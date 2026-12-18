@@ -1,0 +1,12 @@
+# An answer that cannot be read: Check for Updates
+# says so, and the status bar gets nothing.
+project hosting
+github
+settings {"updates": {"channel": "stable", "api": "@GITHUB@/repos/wye/broken"}}
+open README.md
+---
+action check-for-updates
+expect status cannot check for updates: the answer is not one that can be read
+expect update failed
+expect-hidden status-item toggle-update
+quit

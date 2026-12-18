@@ -48,6 +48,7 @@ What the configuration folder holds:
 | `trusted.json` | The folders you trusted to run their own programs |
 | `python.json` | Per project, the Python interpreter chosen in the list; see [Python](python.md) (written by Wye) |
 | `recent.json` | The recent folders of File > Open Recent |
+| `updates.json` | The release or the commit skipped in the card of an update; see [Updates](updates.md) (written by Wye) |
 | `sessions/` | One file per project: open tabs, splits, panels (written by Wye) |
 | `logs/` | One log per language server, and `remote.log` for remote projects (written by Wye) |
 | `threads/` | Agent threads kept, one folder per project, with pasted pictures; see [Agent threads](agent-threads.md) (written by Wye) |
@@ -479,6 +480,7 @@ need; you do not have to keep the rest.
 | `data_sources` | [Data sources](data-sources.md) |
 | `local_history` | [Local history](local-history.md) |
 | `telemetry` | [Telemetry](telemetry.md) |
+| `updates` | [Updates](updates.md#settings) |
 | `containers` | [Containers](containers.md) |
 | `http_client` | [HTTP client](http-client.md) |
 | `remote` | [Remote development](remote-development.md) |

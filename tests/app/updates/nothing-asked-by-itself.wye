@@ -1,0 +1,11 @@
+# A window nobody sees asks nothing until Check for Updates is run: a test or a script never
+# reaches the network by itself.
+project hosting
+github
+settings {"updates": {"channel": "stable", "api": "@GITHUB@/repos/wye/newer"}}
+open README.md
+---
+advance 90000000
+expect update not checked
+expect-no-match file .git/fake-github.log /repos/wye/
+quit

@@ -134,7 +134,9 @@ containers are built and tested by machine, some not yet with a real counterpart
   consoles, query plans as a tree compared with the plan before), an
   HTTP client for `.http` request files, and the Docker containers of the machine as a graph by
   Compose project, with their links, stats, logs, shells and actions; statistics of the project
-  or a folder (languages, lines of code, comments, folders, the longest files).
+  or a folder (languages, lines of code, comments, folders, the longest files). Wye says when
+  a newer release, or new commits of `main`, exist ([Updates](documentation/updates.md)); it
+  installs nothing.
 - **Working with others and with models**: a folder shared over the network through a relay
   that cannot read the traffic, a remote folder edited over ssh or inside a container
   (`wye-host` on the far side), an AI agent that follows the project's rules file
@@ -188,6 +190,7 @@ other side of the protocol, so the outcome is the same on every run.
 | Settings editor | [Settings editor](documentation/settings-editor.md) | built; the file editing checked with unit and property tests and a fuzz target, the tab with application tests and a screenshot on macOS (Metal); no mutation run yet; not yet drawn under OpenGL or on Linux, nor in daily use |
 | Project statistics | [Project statistics](documentation/project-statistics.md) | built; checked with unit, property and application tests, a fuzz target and screenshots on macOS (Metal and OpenGL), not yet on Linux |
 | Circuit boards | [Circuit boards](documentation/circuit-boards.md) | built; checked with unit, property and application tests and a fuzz target on small hand-written boards, not yet on boards from real projects |
+| Updates | [Updates](documentation/updates.md) | built; the answers read checked with unit, property and mutation tests and a fuzz target, Check for Updates, the status bar's item and the card with application tests against a scripted GitHub; the check made by itself at start and a request to the real GitHub not yet seen by a person |
 | Application tests | [Application tests](documentation/testing.md) | assertions, named targets, runner, fixtures and controlled clock built; no golden images, no events through SDL, no record and replay |
 
 Every page ends with a "Limits" section that says what the feature does not do.
@@ -212,7 +215,7 @@ each with its keys, menus and settings. Start from:
 The other pages (editing, display, projects and files, search, previews, languages, language
 servers, local history, terminal and tasks, git, review, pull requests, debugger, Python,
 boards and microcontrollers, data sources, containers, project statistics, telemetry,
-collaboration, AI agent, inline assistant, EditorConfig, HTML tags and Emmet, edit
+updates, collaboration, AI agent, inline assistant, EditorConfig, HTML tags and Emmet, edit
 predictions, extensions) are listed in
 [documentation/README.md](documentation/README.md).
 
@@ -387,7 +390,7 @@ its range. Settings of one feature are on its page: language servers (`lsp`,
 (`inline_blame`, `git`: blame column, commit messages, pull, pull requests), large files (`large_files`: read in the background, plain, read-only), the project scan (`file_scan_exclusions`,
 `file_scan_inclusions`), the review (`review`), comparing two files (`compare`), collaboration (`collab`), the agent (`ai`,
 `mcp_servers`, `agents`), edit predictions (`edit_predictions`), voice input (`voice`), screen recording (`record`), data sources
-(`data_sources`), local history (`local_history`), zen mode (`zen_mode`) and telemetry (`telemetry`); [documentation/settings.md](documentation/settings.md#settings-described-elsewhere)
+(`data_sources`), local history (`local_history`), zen mode (`zen_mode`), telemetry (`telemetry`) and the check for a newer Wye (`updates`); [documentation/settings.md](documentation/settings.md#settings-described-elsewhere)
 has the table.
 
 Secrets are never written in the settings. The model key is read from the environment variable
@@ -432,7 +435,7 @@ src/collab     sharing over a socket, network, encryption, relay, sessions; wye-
 src/net        HTTP client (plain sockets, Unix sockets, curl for HTTPS), child processes,
                the hosting service's API (pull requests, threads, checks), ZMTP and the
                Jupyter kernel protocol (zmtp.c, jupyter.c), what a second `wye` hands to the
-               one that runs (instance.c)
+               one that runs (instance.c), whether a newer Wye exists (update.c)
 src/ai         model providers, tools, MCP, agent loop, ACP, project rules files, following
                an agent through the files (follow.c)
 src/predict    edit predictions: history, prompt, engine, models, llama-server

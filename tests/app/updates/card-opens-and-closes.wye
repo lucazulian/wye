@@ -1,0 +1,25 @@
+# The item of the status bar opens the card and closes it; so do Escape and a click elsewhere.
+# View Release names the page it opens.
+project hosting
+github
+settings {"updates": {"channel": "stable", "api": "@GITHUB@/repos/wye/newer"}}
+open README.md
+---
+action check-for-updates
+expect-not update.card closed
+click status-item toggle-update
+expect update.card closed
+expect-visible status-item toggle-update
+click status-item toggle-update
+expect-not update.card closed
+key escape
+expect update.card closed
+click status-item toggle-update
+click text 1:1
+expect update.card closed
+click status-item toggle-update
+click update-button "View Release"
+expect status opening https://example.com/wye/newer/releases/tag/v99.1.0
+expect update.card closed
+expect update Wye 99.1.0 is available
+quit

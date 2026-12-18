@@ -1,0 +1,16 @@
+# The latest release is not newer than this build: Check for Updates says so, and nothing is
+# added to the status bar.
+project hosting
+github
+settings {"updates": {"channel": "stable", "api": "@GITHUB@/repos/wye/current"}}
+open README.md
+---
+action check-for-updates
+expect update up to date
+expect-match status ^Wye [0-9.]+ is the latest release$
+expect update.card closed
+expect-hidden status-item toggle-update
+action toggle-update
+expect-match status ^no update was found
+expect update.card closed
+quit

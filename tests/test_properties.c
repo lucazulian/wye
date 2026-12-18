@@ -80,6 +80,7 @@
 #include "workspace/user_snippets.h"
 #include "workspace/worktree.h"
 #include "ext/registry.h"
+#include "net/update.h"
 #include "workspace/test_results.h"
 
 #include <limits.h>
@@ -7629,4 +7630,82 @@ PROP(ai_prop_file_type_is_from_the_table, 300) {
         PROP_CHECK_STR(str_from_cstr(by_name), S("application/pdf"));
     if (str_eq(ext, S("weird")) || !ext.len)
         PROP_CHECK_STR(str_from_cstr(by_name), S("application/octet-stream"));
+}
+
+// --- net/update ---------------------------------------------------------------------------
+
+static Str prop_update_version(Prop *p, UpdateVersion *v) {
+    *v = (UpdateVersion){0};
+    u32 parts = prop_range_u32(p, 1, UPDATE_VERSION_PARTS);
+    Str text = prop_bool(p) ? S("v") : S("");
+    for (u32 i = 0; i < parts; i++) {
+        v->part[i] = prop_bool(p) ? prop_u32(p, 12) : prop_u32(p, 999999999);
+        text = str_fmt(prop_arena(p), "%.*s%s%u", STR_ARG(text), i ? "." : "", v->part[i]);
+    }
+    return text;
+}
+
+PROP(update_prop_version_reads_back_what_was_written, 300) {
+    UpdateVersion want, got;
+    Str text = prop_update_version(p, &want);
+    prop_note(p, "version %.*s", STR_ARG(text));
+    PROP_CHECK(update_version_parse(text, &got));
+    for (u32 i = 0; i < UPDATE_VERSION_PARTS; i++) PROP_CHECK_EQ(got.part[i], want.part[i]);
+    PROP_CHECK_EQ(update_version_compare(&got, &want), 0);
+    // One part more makes it newer, whatever follows that part, and the order has two sides.
+    u32 at = prop_u32(p, UPDATE_VERSION_PARTS - 1);
+    UpdateVersion next = want;
+    next.part[at]++;
+    for (u32 i = at + 1; i < UPDATE_VERSION_PARTS; i++) next.part[i] = prop_u32(p, 999999999);
+    PROP_CHECK_EQ(update_version_compare(&next, &want), 1);
+    PROP_CHECK_EQ(update_version_compare(&want, &next), -1);
+}
+
+PROP(update_prop_release_is_newer_when_its_version_is, 300) {
+    UpdateVersion mine, latest;
+    Str current = prop_update_version(p, &mine), tag = prop_update_version(p, &latest);
+    if (str_starts_with(current, S("v"))) current = str_sub(current, 1, current.len);
+    bool draft = prop_chance(p, 10), pre = prop_chance(p, 10);
+    u32 notes = prop_u32(p, 9);
+    Str body = S("Notes.\\n");
+    for (u32 i = 0; i < notes; i++)
+        body = str_fmt(prop_arena(p), "%.*s%s note %u\\n", STR_ARG(body), i % 2 ? "-" : "*", i);
+    Str json =
+        str_fmt(prop_arena(p),
+                "{\"tag_name\":\"%.*s\",\"draft\":%s,\"prerelease\":%s,"
+                "\"html_url\":\"https://e.example/r\",\"body\":\"%.*s\"}",
+                STR_ARG(tag), draft ? "true" : "false", pre ? "true" : "false", STR_ARG(body));
+    prop_note(p, "have %.*s, answer %.*s", STR_ARG(current), STR_ARG(json));
+    Update u;
+    PROP_CHECK(update_read_release(json, current, &u));
+    PROP_CHECK_EQ(u.newer, !draft && !pre && update_version_compare(&latest, &mine) > 0);
+    PROP_CHECK_EQ(u.line_count, MIN(notes, UPDATE_LINES));
+    PROP_CHECK_EQ(u.more, notes - MIN(notes, UPDATE_LINES));
+    UpdateVersion id;
+    PROP_CHECK(update_version_parse(str_from_cstr(u.id), &id));
+    PROP_CHECK_EQ(update_version_compare(&id, &latest), 0);
+}
+
+PROP(update_prop_commits_are_counted_and_listed_newest_first, 300) {
+    u32 listed = prop_range_u32(p, 1, 12), ahead = listed + prop_u32(p, 400);
+    Str commits = S("");
+    for (u32 i = 0; i < listed; i++)
+        commits =
+            str_fmt(prop_arena(p),
+                    "%.*s%s{\"sha\":\"%040x\",\"commit\":{\"message\":\"commit %u\\n\\nbody\"}}",
+                    STR_ARG(commits), i ? "," : "", i + 1, i + 1);
+    Str json = str_fmt(prop_arena(p),
+                       "{\"ahead_by\":%u,\"html_url\":\"https://e.example/c\",\"commits\":[%.*s]}",
+                       ahead, STR_ARG(commits));
+    prop_note(p, "%u listed of %u", listed, ahead);
+    Update u;
+    PROP_CHECK(update_read_commits(json, &u));
+    PROP_CHECK(u.newer && u.commits);
+    PROP_CHECK_EQ(u.count, ahead);
+    PROP_CHECK_EQ(u.line_count, MIN(listed, UPDATE_LINES));
+    PROP_CHECK_EQ(u.line_count + u.more, ahead);
+    PROP_CHECK_STR(str_from_cstr(u.id), str_fmt(prop_arena(p), "%040x", listed));
+    for (u32 i = 0; i < u.line_count; i++)
+        PROP_CHECK_STR(str_from_cstr(u.lines[i].text),
+                       str_fmt(prop_arena(p), "commit %u", listed - i));
 }

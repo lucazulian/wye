@@ -841,6 +841,10 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
         static const char *const pages[] = {"metrics", "events", "reports"};
         *out = !app->tel.open ? S("closed")
                               : str_from_cstr(pages[MIN(app->tel.page, ARRAY_LEN(pages) - 1)]);
+    } else if (IS("update")) {
+        *out = update_state_text(app, arena);
+    } else if (IS("update.card")) {
+        *out = update_card_text(app, arena);
     } else if (IS("extensions")) {
         *out = ext_summary(app, arena);
     } else if (IS("misspelled")) {
@@ -937,7 +941,7 @@ Str app_query_dump(App *app, Arena *arena) {
         "excerpts.folded", "tree.rows",    "tree.problems",  "status.right", "tree.selected",
         "tree.marked",     "tree.sizes",   "theme",          "clipboard",    "remote.cursors",
         "conflicts",       "about",        "performance",    "telemetry",    "device",
-        "statistics"};
+        "statistics",      "update",       "update.card"};
     Str out = S("");
     for (usize i = 0; i < ARRAY_LEN(k_plain); i++) dump_one(app, arena, &out, k_plain[i]);
     for (usize i = 0; app->win->picker.open && i < MIN(app->win->picker.items.len, 20); i++) {
@@ -1202,6 +1206,10 @@ bool app_target(App *app, Str spec, f32 *x, f32 *y, Arena *arena, Str *error) {
         // A row of the open context menu, by its label: menu-item "Record Tab".
         r = menus_context_row(app, arg);
         if (r.w <= 0) return fail(arena, error, spec, "the open menu has no such row");
+    } else if (str_eq(kind, S("update-button"))) {
+        // A button of the card of an update, by its label: update-button "View Release".
+        r = update_button_rect(app, arg);
+        if (r.w <= 0) return fail(arena, error, spec, "the card of an update has no such button");
     } else if (str_eq(kind, S("record-control"))) {
         // A control of a recording floating at the corner, when there is no status bar:
         // "record-control mark", "pause" or "stop".

@@ -711,6 +711,8 @@ static void dispatch_event(App *app, const Event *ev) {
         status_bar_mouse_move(app, ev->x, ev->y);
         stats_mouse_move(app, ev->x, ev->y);
         settings_view_mouse_move(app, ev->x, ev->y);
+        // The buttons of an update's card light up under the pointer.
+        if (app->update_card.open) app->dirty = true;
         app_scrollbar_hover(app, ev->x, ev->y);
         // The preview button lights up under the pointer.
         Pane *over = app_pane_at(app, ev->x, ev->y);
@@ -1091,6 +1093,7 @@ static const char *app_pending(App *app, bool animating) {
     if (git_writing_message(app)) return "a commit message being written";
     if (hosting_busy(app)) return "the hosting service being asked";
     if (record_finishing(app)) return "a recording being written";
+    if (update_busy(app)) return "a check for updates on its way";
     return NULL;
 }
 
@@ -2388,6 +2391,7 @@ void wye_restart(Wye *wye) {
     wye->closing_all = true;
     while (wye->apps.len) wye_close_app(wye, array_last(&wye->apps));
     wye->closing_all = false;
+    update_forget(wye);
     if (!wye_restore_windows(wye)) wye_open_app(wye, wye->opt.path, false, width, height);
     for (usize i = 0; now && i < wye->apps.len; i++) wye->apps.items[i]->now_ns = now;
 }
@@ -3025,6 +3029,7 @@ int main(int argc, char **argv) {
     pool_free(wye->pool);
     array_free(&wye->font_groups);
     if (wye->instance) control_close(wye->instance);
+    update_forget(wye);
     winset_free(wye->set);
     platform_shutdown();
     return g_exit_status;

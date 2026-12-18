@@ -1,0 +1,16 @@
+# The picture of a newer release in documentation/updates.md: `make screenshots`. The item of
+# the status bar and its card, as a scripted service answers.
+project hosting
+github
+tags screenshot
+window 1440 900
+settings {"updates": {"channel": "stable", "api": "@GITHUB@/repos/wye/newer"}}
+open README.md
+---
+action check-for-updates
+expect update Wye 99.1.0 is available
+advance 10000
+expect status 
+expect-not update.card closed
+shot build/screenshots/update.bmp
+quit

@@ -31,6 +31,10 @@
 // what it answers afterwards. Requests need a token: none is 401, the token "expired" is 401
 // "Bad credentials". Approving one's own pull request (#12) is 422.
 //
+// For the update check (net/update), which sends no token: the repository wye/newer has the
+// release v99.1.0, with six notes, and six commits on main past any commit; wye/current has the
+// release v0.0.1 and no commit past any; wye/broken answers JSON cut short. Any other is 404.
+//
 // For the client's failures: acme/broken answers JSON cut short, acme/slow answers after three
 // seconds, acme/echo answers 403 with the token in the message, acme/scalar answers a number.
 #include "base/arena.h"
@@ -873,6 +877,74 @@ static void repo_request(int fd, Str method, Str rest, const JsonValue *req) {
     }
 }
 
+// What the update check asks: the latest release, and the commits of main past one.
+static void serve_updates(int fd, Str rest) {
+    static const char *const subjects[] = {
+        "Check for updates from releases or commits", "Keep notebook outputs across a restart",
+        "Search large projects without rescanning",   "Draw the minimap on the thread pool",
+        "Fix a leak in the terminal's scrollback",    "Bump the version to 99.1.0"};
+    bool newer = str_starts_with(rest, S("newer/")), current = str_starts_with(rest, S("current/"));
+    Str what = str_sub(rest, MIN(str_find_char(rest, '/'), rest.len), rest.len);
+    bool release = str_eq(what, S("/releases/latest"));
+    bool compare = str_starts_with(what, S("/compare/")) && str_ends_with(what, S("...main"));
+    if (str_starts_with(rest, S("broken/"))) {
+        reply(fd, 200, "application/json", S("{\"tag_name\":\"v99.1.0\",\"commits\":["), NULL);
+        return;
+    }
+    if (!(newer || current) || !(release || compare)) {
+        reply_message(fd, 404, "Not Found");
+        return;
+    }
+    ByteBuf b = {0};
+    JsonWriter w = json_writer(&b);
+    json_begin_object(&w);
+    if (release) {
+        key_str(&w, "tag_name", newer ? "v99.1.0" : "v0.0.1");
+        json_key(&w, "draft");
+        json_write_bool(&w, false);
+        json_key(&w, "prerelease");
+        json_write_bool(&w, false);
+        key_str(&w, "html_url",
+                newer ? "https://example.com/wye/newer/releases/tag/v99.1.0"
+                      : "https://example.com/wye/current/releases/tag/v0.0.1");
+        key_str(&w, "body",
+                "Wye is a code editor.\r\n\r\nSince 99.0.0:\r\n\r\n"
+                "- Updates are looked for, as releases or as commits.\r\n"
+                "- Notebook outputs are kept when a kernel restarts.\r\n"
+                "- Project search is faster on large folders.\r\n"
+                "- The minimap is drawn on the thread pool.\r\n"
+                "- A leak in the terminal's scrollback is fixed.\r\n"
+                "- Thirty more languages.\r\n\r\nBuild from source with `make release`.");
+    } else {
+        u32 ahead = newer ? ARRAY_LEN(subjects) : 0;
+        key_str(&w, "status", newer ? "ahead" : "identical");
+        json_key(&w, "ahead_by");
+        json_write_int(&w, ahead);
+        key_str(&w, "html_url", "https://example.com/wye/newer/compare/build...main");
+        json_key(&w, "commits");
+        json_begin_array(&w);
+        // Oldest first, as the service lists them.
+        for (u32 i = ahead; i-- > 0;) {
+            char sha[41];
+            memset(sha, (char)('a' + i), 40);
+            sha[40] = 0;
+            json_begin_object(&w);
+            key_str(&w, "sha", sha);
+            json_key(&w, "commit");
+            json_begin_object(&w);
+            char message[160];
+            snprintf(message, sizeof message, "%s\n\nIts body.", subjects[i]);
+            key_str(&w, "message", message);
+            json_end_object(&w);
+            json_end_object(&w);
+        }
+        json_end_array(&w);
+    }
+    json_end_object(&w);
+    reply_json(fd, 200, &b);
+    array_free(&b);
+}
+
 static void *serve(void *arg) {
     int fd = (int)(intptr_t)arg;
     ByteBuf in = {0};
@@ -908,6 +980,8 @@ static void *serve(void *arg) {
         if (str_starts_with(path, S("/blob/"))) {
             Str after;
             serve_blob(fd, leading_number(str_sub(path, 6, path.len), &after));
+        } else if (str_starts_with(path, S("/repos/wye/"))) {
+            serve_updates(fd, str_sub(path, 11, path.len));
         } else if (!token.len) {
             reply_message(fd, 401, "Requires authentication");
         } else if (str_eq(token, S("expired"))) {

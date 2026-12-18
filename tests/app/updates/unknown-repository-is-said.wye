@@ -1,0 +1,14 @@
+# A repository the service does not know, or a commit it does not have: Check for Updates says
+# how the service answered.
+project hosting
+github
+settings {"updates": {"channel": "unstable", "api": "@GITHUB@/repos/wye/gone"}}
+open README.md
+---
+action check-for-updates
+expect status cannot check for updates: the service answered 404
+expect update failed
+expect-hidden status-item toggle-update
+action update-skip
+expect-match status ^no update was found
+quit

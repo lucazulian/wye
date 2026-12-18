@@ -402,9 +402,9 @@ static void read_review(const JsonValue *v, ReviewSettings *r) {
     r->split = pick(json_get(v, "layout"), layouts, 2, r->split) != 0;
 }
 
-// An address the hosting service's token may be sent to: https anywhere, plain http to this
-// machine only.
-static bool hosting_api_ok(Str url) {
+// An address of a service's API that may be asked, with a token or without: https anywhere,
+// plain http to this machine only.
+static bool api_address_ok(Str url) {
     if (!url.len) return true;
     for (usize i = 0; i < url.len; i++) // mutate: ignore (a bad first byte fails below too)
         if ((u8)url.ptr[i] <= ' ' || (u8)url.ptr[i] == 0x7f) return false;
@@ -422,6 +422,15 @@ static bool hosting_api_ok(Str url) {
     return false;
 }
 
+// The address of a service's API, without its final slashes. One that is not a string, does
+// not fit or may not be asked leaves what was there.
+static void read_api(const JsonValue *api, char *out, usize cap) {
+    if (!api || api->type != JSON_STRING) return;
+    Str url = str_trim(api->string);
+    while (url.len && url.ptr[url.len - 1] == '/') url.len--;
+    if (url.len < cap && api_address_ok(url)) copy_str(out, cap, url);
+}
+
 // The keys of "git" beside "git_gutter".
 static void read_git(const JsonValue *v, GitSettings *g) {
     if (!v || v->type != JSON_OBJECT) return;
@@ -432,13 +441,15 @@ static void read_git(const JsonValue *v, GitSettings *g) {
     g->pull = pick(json_get(v, "pull"), pulls, 3, g->pull);
     static const char *const hostings[] = {"none", "github"};
     g->hosting = pick(json_get(v, "hosting"), hostings, 2, g->hosting);
-    const JsonValue *api = json_get(v, "hosting_api");
-    if (api && api->type == JSON_STRING) {
-        Str url = str_trim(api->string);
-        while (url.len && url.ptr[url.len - 1] == '/') url.len--;
-        if (url.len < sizeof g->hosting_api && hosting_api_ok(url))
-            copy_str(g->hosting_api, sizeof g->hosting_api, url);
-    }
+    read_api(json_get(v, "hosting_api"), g->hosting_api, sizeof g->hosting_api);
+}
+
+// "updates": { "channel": "stable", "api": "" }
+static void read_updates(const JsonValue *v, UpdateSettings *u) {
+    if (!v || v->type != JSON_OBJECT) return;
+    static const char *const channels[] = {"stable", "unstable", "off"};
+    u->channel = pick(json_get(v, "channel"), channels, 3, u->channel);
+    read_api(json_get(v, "api"), u->api, sizeof u->api);
 }
 
 // "compare": { "layout": "split", "context": 3, ... }
@@ -748,6 +759,7 @@ bool settings_load(Settings *s, Str json, Arena *arena, Str *error) {
     read_review(json_get(root, "review"), &s->review);
     read_compare(json_get(root, "compare"), &s->compare);
     read_telemetry(json_get(root, "telemetry"), &s->telemetry);
+    read_updates(json_get(root, "updates"), &s->updates);
     read_containers(json_get(root, "containers"), &s->containers);
     read_http_client(json_get(root, "http_client"), &s->http_client);
     read_remote(json_get(root, "remote"), &s->remote);
@@ -1273,6 +1285,14 @@ void settings_write(JsonWriter *w, const Settings *s) {
     key_bool(w, "diagnostics", s->telemetry.diagnostics);
     key_u32(w, "hang_ms", s->telemetry.hang_ms);
     key_bool(w, "status_bar", s->telemetry.status_bar);
+    json_end_object(w);
+
+    // Updates
+    static const char *const channels[] = {"stable", "unstable", "off"};
+    json_key(w, "updates");
+    json_begin_object(w);
+    key_name(w, "channel", channels, ARRAY_LEN(channels), s->updates.channel);
+    key_str(w, "api", s->updates.api);
     json_end_object(w);
 
     // Containers

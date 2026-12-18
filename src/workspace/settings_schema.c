@@ -36,6 +36,7 @@ static const char *const k_groups[] = {
     "Spell checking",
     "Local history",
     "Telemetry",
+    "Updates",
     "Containers",
     "HTTP client",
     "Remote development",

@@ -622,7 +622,7 @@ target_link_libraries(wye-gdb PRIVATE wye_debug)
 # The HTTP client and child processes with pipes (once part of wye_ai, moved out so
 # that wye_docker can use them). Over base and platform only.
 add_library(wye_net STATIC src/net/http.c src/net/http_file.c src/net/spawn.c src/net/control.c src/net/instance.c
-  src/net/hosting_github.c src/net/zmtp.c src/net/jupyter.c)
+  src/net/hosting_github.c src/net/zmtp.c src/net/jupyter.c src/net/update.c)
 target_link_libraries(wye_net PUBLIC wye_os)
 
 # Model providers, tools, MCP, the agent loop and ACP.
@@ -798,7 +798,7 @@ add_executable(wye_tests
   tests/test_voice.c
   tests/test_record.c
   tests/test_icons.c
-  tests/test_http_file.c tests/test_remote.c tests/test_hosting.c
+  tests/test_http_file.c tests/test_remote.c tests/test_hosting.c tests/test_update.c
   tests/prop.c tests/test_prop.c tests/test_properties.c
   fuzz/fuzz_converge.c)
 target_include_directories(wye_tests PRIVATE tests fuzz)
@@ -846,7 +846,7 @@ endif()
 
 foreach(target utf8 rope ops converge editor regex json diff term syntax lsp snippets preview multi
         dap net http wasm pg sql git telemetry docker voice icons thread history control http_file testresults spell merge3 hosting proposal plan pcb uf2 gdbmi svd code_stats
-        editorconfig emmet html_tags inline_assist html_text rule python_env pip_list notebook zmtp jupyter_msg python_data instance jsonc_edit)
+        editorconfig emmet html_tags inline_assist html_text rule python_env pip_list notebook zmtp jupyter_msg python_data instance jsonc_edit update)
   add_executable(fuzz_${target} fuzz/fuzz_${target}.c)
   target_include_directories(fuzz_${target} PRIVATE fuzz)
   target_link_libraries(fuzz_${target} PRIVATE wye_editor wye_term wye_later)
@@ -973,7 +973,7 @@ if(WYE_BUILD_APP)
                  src/app/control.c ${CMAKE_BINARY_DIR}/embedded_skill.c
                  src/app/predict.c
                  src/app/voice.c src/app/mic.c src/app/record.c
-                 src/app/query.c
+                 src/app/query.c src/app/update.c
                  src/app/extensions.c
                  src/app/outline.c
                  src/app/database.c src/app/grid.c src/app/plan_view.c src/app/console.c

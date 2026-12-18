@@ -1,0 +1,11 @@
+# On the unstable channel, a build that has every commit of main is told so.
+project hosting
+github
+settings {"updates": {"channel": "unstable", "api": "@GITHUB@/repos/wye/current"}}
+open README.md
+---
+action check-for-updates
+expect update up to date
+expect status Wye has every commit of main
+expect-hidden status-item toggle-update
+quit

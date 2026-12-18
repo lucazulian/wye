@@ -64,6 +64,7 @@ each key with its default and the values it takes. All the keys together are als
 | [Project statistics](project-statistics.md) | Files, languages, lines of code, comments and blank lines, folders and the longest files of the project or a folder |
 | [Containers](containers.md) | Docker containers as a graph by Compose project: state, links, stats, logs, actions |
 | [Telemetry](telemetry.md) | Local metrics, the event log, crash and hang reports, the telemetry panel |
+| [Updates](updates.md) | Being told of a newer release, or of new commits: the check, the status bar's item, the card |
 
 ## Working with others and with models
 

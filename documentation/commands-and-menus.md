@@ -83,6 +83,7 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Item | Action | Key on macOS |
 | --- | --- | --- |
 | About Wye | `about` |  |
+| Check for Updates… | `check-for-updates` |  |
 | Settings > Settings Editor… | `open-settings-editor` |  |
 | Settings > Open Settings | `open-settings` | `cmd-,` |
 | Settings > Open Default Settings | `open-default-settings` |  |
@@ -92,8 +93,12 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Extensions > Show Extensions | `extensions` |  |
 | Extensions > Install Extension from Folder… | `install-extension` |  |
 | Extensions > Browse Registry… | `browse-extensions` |  |
-| Extensions > Check for Updates | `check-extension-updates` |  |
-| Extensions > Update Extension | `update-extension` |  |
+| Extensions > Check for Updates | `check-for-updates` |  | Wye > Check for Updates… | Asks whether there is a newer Wye, and says what came of it |
+| `check-extension-updates` |  |
+| Extensions > Update Extension | `update-copy-command` |  | The update card's Copy Update Command | Unstable channel: copies `git pull && make release` |
+| `update-extension` |  |
+| `update-skip` |  | The update card's Skip This Version or Skip These Commits | Takes the newer Wye that was found out of the status bar until the next one |
+| `update-view` |  | The update card's View Release or View Changes | Opens the release's page, or the comparison of the commits, in the browser |
 | Extensions > Turn Extension Off or On | `toggle-extension` |  |
 | Extensions > Reload Extensions | `reload-extensions` |  |
 | Extensions > (commands of extensions) | `ext:...` | |
@@ -257,7 +262,8 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Circuit Board > Outline | `pcb-toggle-outline` |  |
 | Circuit Board > Holes | `pcb-toggle-holes` |  |
 | Circuit Board > Drawings | `pcb-toggle-drawings` |  |
-| Toggle Soft Wrap | `toggle-wrap` | `alt-z` |
+| Toggle Soft Wrap | `toggle-update` |  | A click on the status bar's Update item | Shows or hides the card of the newer Wye that was found |
+| `toggle-wrap` | `alt-z` |
 | Toggle Fold | `toggle-fold` | `alt-cmd-[` |
 | Toggle Inlay Hints | `toggle-inlay-hints` |  |
 | Toggle Keystrokes | `toggle-keystrokes` | `ctrl-alt-cmd-k` |
