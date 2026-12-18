@@ -571,7 +571,8 @@ smoke-agent: debug
 	for i in $$(seq 100); do test -s $(AGENT_RUN)/port && break; sleep 0.1; done; \
 	printf '{ "ai": { "base_url": "http://127.0.0.1:%s" }, "inline_blame": false }\n' \
 		"$$(cat $(AGENT_RUN)/port)" > $(AGENT_RUN)/config/settings.json; \
-	ANTHROPIC_API_KEY=test-key WYE_CONFIG_DIR=$(AGENT_RUN)/config build/debug/wye --hidden \
+	ANTHROPIC_API_KEY=test-key WYE_CONFIG_DIR=$(AGENT_RUN)/config \
+		GIT_CEILING_DIRECTORIES=$(AGENT_RUN) build/debug/wye --hidden \
 		--no-lsp --no-session --script $(AGENT_RUN)/script $(AGENT_RUN)/project \
 		2> $(AGENT_RUN)/errors.txt; cat $(AGENT_RUN)/errors.txt; test ! -s $(AGENT_RUN)/errors.txt
 	@seq -f 'line %02g' 1 20 | sed 's/^line 02$$/line 02 changed by the agent/' \
