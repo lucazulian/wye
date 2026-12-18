@@ -325,7 +325,7 @@ same working tree; check its `--diff` first. Lines moved without changes are not
 
 `make format-check` fails when lines changed since `BASE` (default `main`, uncommitted changes
 included) are not formatted, and prints the fix. CI runs it on every pull request and push with
-`clang-format` 23.1.5; use version 23 locally (`pip install clang-format==23.1.5` if another is
+`clang-format` 23.1.8; use version 23 locally (`pip install clang-format==23.1.8` if another is
 installed) so the two agree.
 
 - **Standard**: C11, `CMAKE_C_EXTENSIONS OFF`, with `_POSIX_C_SOURCE=200809L`, `_DARWIN_C_SOURCE`

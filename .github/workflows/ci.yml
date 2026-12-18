@@ -81,7 +81,7 @@ jobs:
       - name: Install clang-format
         run: |
           python3 -m venv "$RUNNER_TEMP/clang-format"
-          "$RUNNER_TEMP/clang-format/bin/pip" install clang-format==23.1.5
+          "$RUNNER_TEMP/clang-format/bin/pip" install clang-format==23.1.8
           echo "$RUNNER_TEMP/clang-format/bin" >> "$GITHUB_PATH"
       - name: Check the changed lines
         env:
@@ -118,7 +118,7 @@ jobs:
           done
       - name: Upload crashes
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: fuzz-crashes
           path: |

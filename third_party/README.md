@@ -40,7 +40,7 @@ naming the repository and the exact commit.
 | `tree-sitter-html/` | Generated HTML parser, scanner and its tag table, highlight and injection queries | MIT |
 | `tree-sitter-latex/` | Generated LaTeX parser and scanner (v0.6.0, 44 MB), from the package its authors publish: the repository does not hold the generated parser; Wye has its own queries | MIT |
 | `tree-sitter-awk/` | Generated AWK parser and scanner (v0.7.2); Wye has its own queries | MIT |
-| `tree-sitter-racket/` | Generated Racket parser and scanner (v0.25.0); Wye has its own queries | MIT |
+| `tree-sitter-racket/` | Generated Racket parser and scanner (after v0.25.0); Wye has its own queries | MIT |
 | `tree-sitter-commonlisp/` | Generated Common Lisp parser (after v0.4.1, 5.6 MB), built on tree-sitter-clojure's reader; Wye has its own queries | MIT |
 | `tree-sitter-elisp/` | Generated Emacs Lisp parser (after 1.7.2, ABI 15) and highlight query | MIT |
 | `tree-sitter-scheme/` | Generated Scheme parser (after v0.25.0, ABI 15), used for the Lisp dialects without a grammar of their own; Wye has its own queries | MIT |
@@ -48,9 +48,9 @@ naming the repository and the exact commit.
 | `tree-sitter-objc/` | Generated Objective-C parser (27 MB), built on tree-sitter-c, and highlight query (Wye's copy drops a pattern it cannot run) | MIT |
 | `tree-sitter-java/` | Generated Java parser and highlight query | MIT |
 | `tree-sitter-kotlin/` | Generated Kotlin parser (34 MB), scanner and highlight query | MIT |
-| `tree-sitter-c-sharp/` | Generated C# parser (38 MB), scanner and highlight query | MIT |
+| `tree-sitter-c-sharp/` | Generated C# parser (v0.25.0, 27 MB), scanner and highlight query | MIT |
 | `tree-sitter-fsharp/` | Generated F# parser (56 MB) and scanner, with its shared scanner header and highlight query, and the grammar of signature files (`fsharp_signature/`, 17 MB), which Wye colors with its own queries | MIT |
-| `tree-sitter-swift/` | Generated Swift parser (v0.7.1, 17 MB), scanner and highlight query, from the package its authors publish: the repository does not hold the generated parser | MIT |
+| `tree-sitter-swift/` | Generated Swift parser (0.7.4, 22 MB), scanner and highlight query, from the tag `0.7.4-with-generated-files`: the main branch does not hold the generated parser | MIT |
 | `tree-sitter-julia/` | Generated Julia parser (v0.25.0, 23 MB), scanner and highlight query | MIT |
 | `tree-sitter-nim/` | Generated Nim parser (39 MB), scanner and highlight query | MPL 2.0 |
 | `tree-sitter-elm/` | Generated Elm parser, scanner and highlight query | MIT |
@@ -61,15 +61,15 @@ naming the repository and the exact commit.
 | `tree-sitter-diff/` | Generated diff parser (v0.2.0) and highlight query | MIT |
 | `tree-sitter-gitcommit/` | Generated parser of git commit messages, scanner, highlight and injection queries | MIT |
 | `tree-sitter-csv/` | Generated CSV and TSV parsers; Wye has its own queries | MIT |
-| `tree-sitter-scala/` | Generated Scala parser (v0.26.9, 27 MB), scanner and highlight query | MIT |
+| `tree-sitter-scala/` | Generated Scala parser (after v0.26.15, 29 MB), scanner and highlight query | MIT |
 | `tree-sitter-graphql/` | Generated GraphQL parser and highlight query, from bkegley/tree-sitter-graphql | MIT |
 | `tree-sitter-hcl/` | Generated HCL parser and scanner, for HCL and Terraform; Wye has its own queries | Apache 2.0 |
-| `tree-sitter-openscad/` | Generated OpenSCAD parser (v0.7.1) and highlight query | MIT |
+| `tree-sitter-openscad/` | Generated OpenSCAD parser (after v0.7.1) and highlight query | MIT |
 | `tree-sitter-pio/` | Generated parser of the Raspberry Pi Pico's PIO assembly, scanner, highlight and injection queries | MIT |
 | `tree-sitter-asm/` | Generated assembly parser (after v0.24.0, ABI 14), from RubixDev/tree-sitter-asm; Wye has its own queries | MIT |
 | `tree-sitter-nix/` | Generated Nix parser and scanner (after v0.3.0, ABI 15); Wye has its own queries | MIT |
-| `tree-sitter-xml/` | Generated XML and DTD parsers and scanners (v0.7.0); Wye has its own queries | MIT |
-| `tree-sitter-query/` | Generated parser of tree-sitter's query language, the `.scm` files (v0.8.0); Wye has its own queries | Apache 2.0 |
+| `tree-sitter-xml/` | Generated XML and DTD parsers and scanners (after v0.7.0); Wye has its own queries | MIT |
+| `tree-sitter-query/` | Generated parser of tree-sitter's query language, the `.scm` files (after v0.8.0); Wye has its own queries | Apache 2.0 |
 | `tree-sitter-sql/` | Generated SQL parser (v0.3.13, 47 MB), scanner for dollar-quoted strings and highlight query, from the package its authors publish: the repository does not hold the generated parser | MIT |
 
 The grammars are refreshed with `python3 tools/fetch_grammars.py`, which pins

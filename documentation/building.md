@@ -114,7 +114,7 @@ time it runs.
 | `make tsan` | Debug build with ThreadSanitizer, headless | `build/tsan` |
 | `make sanopt` | Optimised build with ASan and UBSan, headless, for long fuzz runs | `build/sanopt` |
 | `make format` | Runs `clang-format -i` on every `.c` and `.h` under `src`, `tests` and `fuzz`. The tree is not formatted uniformly, so this rewrites many lines; to format only your change, use `git clang-format HEAD -- path...` | |
-| `make format-check` | Fails if the lines changed since `BASE` (default `main`, uncommitted changes included) are not formatted, and prints how to fix them. CI runs it on every pull request and push with `clang-format` 23.1.5; use version 23 so the two agree | |
+| `make format-check` | Fails if the lines changed since `BASE` (default `main`, uncommitted changes included) are not formatted, and prints how to fix them. CI runs it on every pull request and push with `clang-format` 23.1.8; use version 23 so the two agree | |
 | `make werror` | The debug build with warnings as errors, as CI builds, in a folder of its own | `build/werror` |
 | `make check` | Everything a change must pass, one after the other, stopping at the first failure: `make format-check`, `make werror`, `make test`, `make app-test` and every `make smoke-*` target. The application tests and the smoke targets need a display. The long runs (`fuzz`, `converge`, `properties`, `mutate`) and the checks against real programs (`lsp`, `dap`, `pg`, `docker`, `servers`) are not part of it | |
 | `make clean` | Removes the whole `build/` folder and `compile_commands.json` | |
