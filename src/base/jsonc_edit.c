@@ -385,8 +385,10 @@ bool jsonc_set(Str text, const Str *path, u32 path_len, Str value, Arena *arena,
         } else {
             Str m = member_text(scratch.arena, path, path_len, value, S("    "), S("\n"), false);
             bool newline = !text.len || text.ptr[text.len - 1] == '\n';
-            *out = str_fmt(arena, "%.*s%s{\n    %.*s\n}\n", STR_ARG(text), newline ? "" : "\n",
-                           STR_ARG(m));
+            // Concatenated, not formatted: %.*s would stop at a NUL byte inside a comment.
+            Str object =
+                str_fmt(scratch.arena, "%s{\n    %.*s\n}\n", newline ? "" : "\n", STR_ARG(m));
+            *out = str_concat(arena, text, object);
         }
         scratch_end(scratch);
         return true;

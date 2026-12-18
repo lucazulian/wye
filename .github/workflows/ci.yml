@@ -94,7 +94,7 @@ jobs:
           fi
           make format-check BASE="$BASE"
 
-  # Coverage-guided fuzzing with libFuzzer, a minute per target.
+  # Coverage-guided fuzzing with libFuzzer, a minute per target, one target per core.
   fuzz:
     name: Fuzz (libFuzzer)
     runs-on: ubuntu-24.04
@@ -108,23 +108,43 @@ jobs:
         run: |
           cmake --preset fuzz
           cmake --build build/fuzz
+      # libFuzzer prints a line per input it keeps, which for every target together is more
+      # than the log can hold, and its dictionary entries can read as workflow commands. Each
+      # target writes to a file instead, with its exit status and any crashing input beside
+      # it; then the final stats are shown, and the end of the log (the report) of each target
+      # that failed. Every target runs; the step fails after them.
       - name: Run
         run: |
-          for target in utf8 rope ops converge editor regex json diff term syntax lsp snippets preview multi dap net http wasm pg sql git telemetry docker voice icons thread history control http_file testresults spell merge3 hosting proposal plan pcb uf2 gdbmi svd code_stats editorconfig emmet html_tags inline_assist html_text rule python_env pip_list notebook zmtp jupyter_msg python_data instance jsonc_edit; do
-            echo "::group::fuzz_$target"
-            mkdir -p corpus/$target
-            build/fuzz/fuzz_$target -max_total_time=60 -max_len=4096 -print_final_stats=1 corpus/$target
-            echo "::endgroup::"
+          targets="utf8 rope ops converge editor regex json diff term syntax lsp snippets preview multi dap net http wasm pg sql git telemetry docker voice icons thread history control http_file testresults spell merge3 hosting proposal plan pcb uf2 gdbmi svd code_stats editorconfig emmet html_tags inline_assist html_text rule python_env pip_list notebook zmtp jupyter_msg python_data instance jsonc_edit"
+          mkdir -p fuzz-logs
+          printf '%s\n' $targets | xargs -P "$(nproc)" -I{} sh -c '
+            mkdir -p corpus/$1
+            build/fuzz/fuzz_$1 -max_total_time=60 -max_len=4096 -print_final_stats=1 \
+              -artifact_prefix=fuzz-logs/$1- corpus/$1 > fuzz-logs/$1.log 2>&1
+            echo $? > fuzz-logs/$1.status' sh {}
+          failed=""
+          for target in $targets; do
+            log=fuzz-logs/$target.log
+            if [ "$(cat fuzz-logs/$target.status)" = 0 ]; then
+              echo "fuzz_$target: $(grep -E '^stat::(number_of_executed_units|new_units_added)' $log | tr -s ' ' | tr '\n' ' ')"
+            else
+              echo "::error::fuzz_$target failed"
+              echo "::stop-commands::fuzz-report"
+              tail -n 100 $log
+              echo "::fuzz-report::"
+              failed="$failed $target"
+            fi
           done
-      - name: Upload crashes
+          if [ -n "$failed" ]; then
+            echo "Failed:$failed"
+            exit 1
+          fi
+      - name: Upload crashes and logs
         if: failure()
         uses: actions/upload-artifact@v7
         with:
           name: fuzz-crashes
-          path: |
-            crash-*
-            timeout-*
-            oom-*
+          path: fuzz-logs/
 
   # The CRDT's convergence, kept running: five replicas, random operations,
   # random delivery order, no divergence and no sanitizer report.

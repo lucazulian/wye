@@ -129,7 +129,7 @@ where something changed.
 
 | Command | What it does | Needs |
 | --- | --- | --- |
-| `make test` | Builds `debug` and `tsan`, then runs the unit tests and a 3-second run of every fuzz target in both | Nothing else |
+| `make test` | Builds `debug` and `tsan`, then runs the unit tests and a 3-second run of every fuzz target in both, as many at once as there are cores | Nothing else |
 | `build/debug/wye_tests [filter]` | Only the unit tests whose name contains `filter` | A `make` first |
 | `make fuzz` | Every fuzz target for `FUZZ_SECONDS` seconds each (default 30), on `build/sanopt` | Nothing else |
 | `make converge DURATION=3600` | The long convergence run of the text buffer, 5 replicas, for `DURATION` seconds (default 3600) | Nothing else |

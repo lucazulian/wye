@@ -142,6 +142,17 @@ TEST(jsonc_empty_or_comment_only_file_gets_an_object) {
     arena_free(a);
 }
 
+TEST(jsonc_comment_only_file_keeps_a_nul_inside_a_comment) {
+    Arena *a = arena_new(0);
+    Str text = S("/* a\0b */");
+    Str path[] = {S("x")};
+    Str out = {0}, error = {0};
+    CHECK(jsonc_set(text, path, 1, S("1"), a, &out, &error));
+    CHECK_STR(out, S("/* a\0b */\n{\n    \"x\": 1\n}\n"));
+    CHECK(json_parse(a, out, NULL) != NULL);
+    arena_free(a);
+}
+
 TEST(jsonc_refuses_text_that_does_not_parse_or_is_not_an_object) {
     Arena *a = arena_new(0);
     Str out = S("kept"), error = {0};

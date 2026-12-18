@@ -88,9 +88,11 @@ release: build/release/build.ninja
 	cmake --build build/release
 
 # The application tests need a display: they are `make app-test`, not part of this.
+# The short fuzz runs go beside the unit tests, one per core, rather than after them.
+CPUS := $(shell getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
 test: debug tsan
-	ctest --test-dir build/debug --output-on-failure -LE app
-	ctest --test-dir build/tsan --output-on-failure -LE app
+	ctest --test-dir build/debug --output-on-failure -LE app -j $(CPUS)
+	ctest --test-dir build/tsan --output-on-failure -LE app -j $(CPUS)
 
 fuzz: sanopt
 	@for t in utf8 rope ops converge editor regex json diff term syntax lsp snippets preview multi \

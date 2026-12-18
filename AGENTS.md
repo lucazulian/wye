@@ -644,8 +644,8 @@ file that is not added there is not built.
 **A test file.** Add `tests/test_x.c` to `add_executable(wye_tests ...)`.
 
 **A fuzz target.** Add `fuzz/fuzz_x.c`, then add `x` to three lists that must stay equal: the
-`foreach(target ...)` in `CMakeLists.txt`, the loop of `fuzz:` in the `Makefile`, and the loop
-of the `fuzz` job in `.github/workflows/ci.yml`.
+`foreach(target ...)` in `CMakeLists.txt`, the loop of `fuzz:` in the `Makefile`, and `targets`
+in the `fuzz` job of `.github/workflows/ci.yml`.
 
 **An application test.** `tests/app/<area>/<behaviour>.wye`, nothing else to register: the
 runner finds it. A fixture is a folder in `tests/app/fixtures/` (a file a fixture's own
@@ -790,7 +790,8 @@ with a placeholder. Do not make a request to a real model service from a test.
   headless modules; macOS builds everything with `-Werror`, runs `make test`, the smoke targets
   (allowed to fail: they need a window server) and a release build; a format job runs
   `make format-check` against the base of the pull request or the previous push; a libFuzzer
-  job runs every target for a minute; the convergence run is nightly. Code in headless modules must therefore
+  job runs every target for a minute, one per core, each into its own log (the job prints only
+  the stats, and the report of a target that fails); the convergence run is nightly. Code in headless modules must therefore
   compile on Linux with both compilers even though development happens on macOS.
   `make ci-linux` runs the two Linux jobs in a container; the macOS job is the same commands
   run here. What differs from a real run is in `documentation/building.md`.
