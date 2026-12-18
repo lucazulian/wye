@@ -26,8 +26,10 @@ bool update_version_parse(Str text, UpdateVersion *out) {
 }
 
 int update_version_compare(const UpdateVersion *a, const UpdateVersion *b) {
-    for (u32 i = 0; i < UPDATE_VERSION_PARTS; i++) // mutate: ignore (<=: they differ here)
-        if (a->part[i] != b->part[i]) return a->part[i] < b->part[i] ? -1 : 1;
+    for (u32 i = 0; i < UPDATE_VERSION_PARTS; i++) {
+        if (a->part[i] == b->part[i]) continue;
+        return a->part[i] < b->part[i] ? -1 : 1; // mutate: ignore (<=: they differ here)
+    }
     return 0;
 }
 
@@ -119,7 +121,7 @@ bool update_read_release(Str json, Str current, Update *out) {
                   str_starts_with(tag, S("v")) ? str_sub(tag, 1, tag.len) : tag);
         read_notes(out, json_str(json_get(root, "body"), S("")));
     }
-    scratch_end(scratch);
+    scratch_end(scratch); // mutate: ignore (scratch memory: nothing a test can see)
     return ok;
 }
 
@@ -134,28 +136,32 @@ bool update_read_commits(Str json, Update *out) {
         // The service lists them oldest first.
         ok = commits && commits->type == JSON_ARRAY && commits->item_count > 0 &&
              copy_page(out->url, sizeof out->url, json_str(json_get(root, "html_url"), S("")));
-        for (u32 i = ok ? commits->item_count : 0;
-             ok && i-- > 0 && out->line_count < UPDATE_LINES;) {
+        u32 i = ok ? commits->item_count : 0; // mutate: ignore (1: not ok, nothing is read)
+        while (ok && i-- > 0 && out->line_count < UPDATE_LINES) {
             const JsonValue *c = commits->items[i];
             Str name = json_str(json_get(c, "sha"), S(""));
             Str message = json_str(json_path(c, "commit.message"), S(""));
             ok = is_commit(name);
             if (!ok) break;
-            if (!out->id[0]) copy_text(out->id, sizeof out->id, name);
+            // The first one read is the newest; a name has more than one character.
+            if (!out->id[0]) copy_text(out->id, sizeof out->id, name); // mutate: ignore
             add_line(out, str_sub(name, 0, 7),
                      str_sub(message, 0, MIN(str_find_char(message, '\n'), message.len)));
         }
         out->newer = ok;
         out->count = (u32)ahead;
-        out->more = out->count > out->line_count ? out->count - out->line_count : 0;
+        // As many shown as there are leaves none, whichever way they are compared.
+        u32 shown = out->line_count;
+        out->more = out->count > shown ? out->count - shown : 0; // mutate: ignore
     }
-    scratch_end(scratch);
+    scratch_end(scratch); // mutate: ignore (scratch memory: nothing a test can see)
     return ok;
 }
 
 bool update_due(bool asked, bool same_channel, u64 asked_ns, u64 now_ns) {
     if (!asked || !same_channel) return true;
-    return now_ns >= asked_ns && now_ns - asked_ns >= UPDATE_EVERY_NS;
+    if (now_ns < asked_ns) return false; // mutate: ignore (<=: no time passed is not a day)
+    return now_ns - asked_ns >= UPDATE_EVERY_NS;
 }
 
 void update_label(const Update *u, char *out, usize cap) {

@@ -287,6 +287,18 @@ TEST(update_commits_more_than_the_service_lists) {
     CHECK_EQ(u.more, 0);
 }
 
+TEST(update_commits_past_those_shown_are_not_read) {
+    // Five listed: the oldest, which no line shows, is not looked at.
+    Update u;
+    CHECK(update_read_commits(S("{\"ahead_by\":5,\"html_url\":\"https://e.example/c\","
+                                "\"commits\":[{\"sha\":\"zz\"}," COMMIT("b", "B") "," COMMIT(
+                                    "c", "C") "," COMMIT("d", "D") "," COMMIT("e", "E") "]}"),
+                              &u));
+    CHECK_EQ(u.line_count, 4);
+    CHECK_EQ(u.more, 1);
+    CHECK_STR(str_from_cstr(u.lines[3].text), S("B"));
+}
+
 TEST(update_commits_none_ahead) {
     Update u;
     CHECK(update_read_commits(S("{\"status\":\"identical\",\"ahead_by\":0,\"commits\":[]}"), &u));
