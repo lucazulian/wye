@@ -248,6 +248,11 @@ static const MenuDef k_bar[] = {
     {1, "-", NULL},
     {1, "Zen Mode", "toggle-zen-mode"},
     {1, "Enter Full Screen", "native:fullscreen"},
+    {1, "-", NULL},
+    {1, "Record Window", "record-window"},
+    {1, "Record Tab", "record-tab"},
+    {1, "Pause Recording", "record-pause"},
+    {1, "Stop Recording", "record-stop"},
 
     {0, "Go", NULL},
     {1, "Back", "go-back"},
@@ -905,6 +910,8 @@ static const RowDef k_tab_menu[] = {
     {"-", NULL},
     {"Split Right", "split-right"},
     {"Split Down", "split-down"},
+    {"-", NULL},
+    {"Record Tab", "record-tab"},
 };
 
 // The menu of a notebook's cell.
@@ -1107,6 +1114,7 @@ bool menus_enabled(App *app, const char *action) {
     if (!strcmp(action, "prediction-dismiss") || !strncmp(action, "prediction-accept", 17))
         return predict_visible(app);
     if (!strncmp(action, "voice-", 6)) return voice_action_enabled(app, action);
+    if (!strncmp(action, "record-", 7)) return record_enabled(app, action);
     if (!strncmp(action, "agent-", 6) || strstr(action, "inline-completion"))
         return agent_enabled(app, action);
     if (!strncmp(action, "ext:", 4) || strstr(action, "extension")) return ext_enabled(app, action);
@@ -1571,6 +1579,35 @@ static i32 row_at(const App *app, f32 x, f32 y) {
         top += h;
     }
     return -1;
+}
+
+// For tests: the rows of the open context menu, "-" for a separator and "(off)" after a row
+// that cannot be chosen; "closed" when none is open.
+Str menus_context_text(App *app, Arena *arena) {
+    const ContextMenu *m = &app->win->ctx;
+    if (!m->open) return S("closed");
+    Str out = S("");
+    for (usize i = 0; i < m->rows.len; i++) {
+        const MenuRow *row = &m->rows.items[i];
+        out = str_fmt(arena, "%.*s%s%s%s", STR_ARG(out), i ? ", " : "",
+                      row->separator ? "-" : row->label,
+                      row->separator || row->enabled ? "" : " (off)");
+    }
+    return out;
+}
+
+// The rectangle of the open context menu's row with that label; empty when there is none.
+RectF menus_context_row(App *app, Str label) {
+    const ContextMenu *m = &app->win->ctx;
+    if (!m->open) return (RectF){0};
+    f32 top = m->rect.y + px(app, 4);
+    for (usize i = 0; i < m->rows.len; i++) {
+        f32 h = row_height(app, &m->rows.items[i]);
+        if (!m->rows.items[i].separator && str_eq(str_from_cstr(m->rows.items[i].label), label))
+            return (RectF){m->rect.x, top, m->rect.w, h};
+        top += h;
+    }
+    return (RectF){0};
 }
 
 static void ctx_run(App *app, i32 index) {

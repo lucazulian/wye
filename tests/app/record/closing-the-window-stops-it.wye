@@ -1,0 +1,25 @@
+# A recording is of one window of the project. Closing that window stops it and writes the
+# file; the project's other window goes on, and can record in turn.
+project recording
+open a.txt
+window 1200 600
+settings {"record": {"folder": "videos", "encoder": "ffmpeg", "ffmpeg": "@BIN@/fake_ffmpeg"}}
+---
+action new-window-on-project
+action record-window
+expect-match record ^recording window
+advance 1000
+text a
+advance 1000
+action close-window
+expect record idle
+expect-match record.file ^Wye Recording .*\.mp4 frames [1-9]
+expect-match status ^recording saved as .* \(its window was closed\)
+key escape
+window 1
+action record-window
+expect-match record ^recording window
+action record-stop
+key escape
+expect record idle
+quit

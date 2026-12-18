@@ -425,6 +425,22 @@
         "full_screen": false,           // the window goes full screen, and back; default: false
     },
 
+    // Screen recording (documentation/recording.md): View > Record Window, Record Tab.
+    "record": {
+        "fps": 30,                      // the most frames a second, 10 to 60; default: 30
+        "audio": true,                  // the microphone as the sound; default: true
+        "device": "",                   // the microphone by name; default: "" (the system's)
+        // Where videos go; default: "" (~/Movies, else ~/Videos, else the home folder).
+        // "~/..." is in the home folder, a relative path is in the project.
+        "folder": "",
+        "cursor": true,                 // the mouse pointer drawn in; default: true
+        "button": true,                 // the record button in the status bar; default: true
+        "encoder": "auto",              // "auto" (AVFoundation on macOS, ffmpeg elsewhere) or
+                                        // "ffmpeg"; default: "auto"
+        "ffmpeg": "",                   // the ffmpeg program, a path or a name on the PATH;
+                                        // default: "" ("ffmpeg")
+    },
+
     // --- Theme ---------------------------------------------------------------------
 
     // "wye-dark" (default), "wye-light", one of the built-in themes modelled on tuicr's:

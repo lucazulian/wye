@@ -1,0 +1,18 @@
+# An encoder that fails (here an ffmpeg that cannot write) is not taken for a recording that
+# worked: the last file says why. When a failing ffmpeg is noticed, during the recording or at
+# its stop, depends on real time, so the test stops it and checks what holds either way (the
+# status bar's last words differ); the writer's own tests cover a failure in the middle
+# (record_writer_ffmpeg_that_refuses).
+project recording
+open a.txt
+window 1200 600
+settings {"record": {"folder": "refuse", "encoder": "ffmpeg", "ffmpeg": "@BIN@/fake_ffmpeg"}}
+---
+action record-window
+advance 1000
+text a
+advance 1000
+action record-stop
+expect record idle
+expect-match record.file ^failed: ffmpeg
+quit

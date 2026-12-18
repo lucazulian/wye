@@ -1,0 +1,20 @@
+# The microphone is the video's sound when record.audio is on. A script's WAV file stands for
+# it (a hidden window never opens a real one); without one, the video has no sound and the
+# status bar says why.
+project recording
+open a.txt
+window 1200 600
+settings {"record": {"folder": "videos", "encoder": "ffmpeg", "ffmpeg": "@BIN@/fake_ffmpeg"}}
+---
+action record-window
+expect-no-match record audio
+expect-match status no sound: a hidden window does not record
+action record-stop
+key escape
+voice-audio speech.wav
+action record-window
+expect-match record audio$
+advance 1500
+action record-stop
+key escape
+quit

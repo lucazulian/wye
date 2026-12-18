@@ -72,6 +72,7 @@ Smoke checks, each driving the real editor hidden, with a scripted input file fr
 | `make smoke-control` | A shell script (`tests/app/control.sh`) drives a running Wye with `wye ctl`: a thread in a worktree, waited for, its diff |
 | `make smoke-predict` | Edit predictions from a scripted local model, started as `llama-server` |
 | `make smoke-voice` | Dictation and spoken commands, against `tests/fake_whisper.c` started as `whisper-server`, with a WAV file for the microphone |
+| `make smoke-record` | Screen recording with the system's encoder: the window with a WAV file as sound and a pause, a tab; both videos read back by `record_check`, and 10 minutes encoded in step |
 | `make smoke-ext` | An extension brings a language, a theme and commands |
 | `make smoke-db` | Database panel, table grid, SQL console and its safety rules, query plans and their comparison, against `tests/fake_pg.c` |
 | `make smoke-containers` | Containers tab: graph of 34 containers, a stop from the context menu, detail, logs, a removal declined, against `tests/fake_docker.c` |
@@ -130,6 +131,9 @@ formatted with it (`brew install clang-format`; `clang-format` on Debian and Ubu
    For `src/docker`: `make smoke-containers`, `build/sanopt/fuzz_docker --seconds 60`, and
    `make docker` when Docker is running.
    For `src/voice` or `src/app/voice.c`: `make smoke-voice` and `fuzz_voice`.
+   For `src/record`, `src/platform/record*`, `src/app/record.c` or `src/app/mic.c`:
+   `make smoke-record`, `make app-test TESTS=record/`, and `make smoke-voice` (the microphone
+   is shared).
    For `src/pcb` or `src/app/pcb_view.c`: `build/sanopt/fuzz_pcb --seconds 60` and
    `make app-test TESTS=pcb/`.
    For `src/device`, `src/platform/serial.c` or `src/app/device.c`: `make smoke-device` and
@@ -166,6 +170,8 @@ src/platform   os.c files/clock, process.c, pty.c, socket.c, watch.c, channel.c,
                tls.c: the only file that includes OpenSSL
                window_sdl.c: the only file that includes SDL
                cocoa.m: Objective-C (macOS menu bar, Trash)
+               record_avf.m: Objective-C, the system's video encoder (AVFoundation); record.c
+               is the same interface where there is none
 src/text       metric tree, rope, CRDT buffer, operation codec, documents, diff, patch,
                three-way merge (merge3.c), multibuffer, search, Markdown parsing, formulas as
                text (md_math.c), Mermaid flowcharts read and laid out (mermaid.c), Jupyter
@@ -207,6 +213,9 @@ src/ext        WebAssembly interpreter, extension loader
 src/predict    edit predictions: history, prompt, engine, models, llama-server
 src/voice      voice input: settings and models, WAV and the speech listener, transcription
                requests, spoken commands and dictation, whisper-server
+src/record     screen recording: the clock that places frames and sound (record.c), frames
+               fitted and the pointer drawn, the encoder's thread (writer.c), ffmpeg fed a
+               Matroska stream (ffmpeg.c, mkv.c)
 src/db         PostgreSQL protocol, connections, catalog, SQL tokenizer, data sources,
                changed cells turned into UPDATEs (edit.c)
 src/docker     Docker: endpoint, Engine API engine, decoders and the machine, Compose topology,
@@ -250,6 +259,7 @@ wye_ai <- wye_predict <- wye_voice (which reuses predict_fetch for its downloads
 wye_net <- wye_docker
 wye_base <- wye_pcb
 wye_os <- wye_device
+wye_os <- wye_record (the system's encoder is in wye_os: src/platform/record_avf.m)
 wye_language <- wye_debug
 wye_os <- wye_db
 wye_os + SDL3 <- wye_window        wye_base + FreeType/HarfBuzz/Metal or GL <- wye_gfx
@@ -277,8 +287,10 @@ Breaking one of these is a design error, not a style issue.
 - **Commands a user should find are in the menus too** (`src/app/menus.c`): the menu bar, and
   the context menu of what they act on.
 - **Almost everything is written by hand.** Allowed libraries: SDL3, OpenGL (Metal on macOS,
-  which is part of the system), FreeType, HarfBuzz, tree-sitter, and OpenSSL 3 for TLS alone,
-  included only by `src/platform/tls.c`.
+  which is part of the system), FreeType, HarfBuzz, tree-sitter, OpenSSL 3 for TLS alone,
+  included only by `src/platform/tls.c`, and AVFoundation (with CoreMedia and CoreVideo, part
+  of macOS) for encoding video alone, included only by `src/platform/record_avf.m`. Elsewhere
+  video goes through the `ffmpeg` program, run as a child process, not linked.
   Do not add a dependency; JSON, regex, HTTP, crypto, PNG, SVG, the WASM interpreter and the
   LSP/DAP/MCP/ACP clients are in this repository on purpose.
 - **Input from outside is hostile**: files, sockets, language servers, debug adapters, models,
@@ -354,7 +366,7 @@ installed) so the two agree.
   banners, no restating the line below, no names of people, tickets or dates.
 - **Platform code** stays in `src/platform`. `#ifdef __APPLE__` elsewhere is a smell; SDL only
   in `window_sdl.c`, OpenGL only in `gfx/renderer.c`, Metal only in `gfx/renderer_metal.m`,
-  Objective-C only in `cocoa.m` and `renderer_metal.m`. The application never asks which
+  Objective-C only in `cocoa.m`, `renderer_metal.m` and `record_avf.m`. The application never asks which
   backend it has: a change to what is drawn goes in both, and is checked on both
   (`-DWYE_RENDERER=OPENGL` builds the OpenGL one on macOS).
 
@@ -380,7 +392,8 @@ TEST(rope_insert_at_end) {
 - Tests are hermetic: temporary files through `os_temp_file`, no network, no dependence on the
   person's configuration. Protocols are tested against the scripted stand-ins in `tests/`
   (`fake_lsp`, `fake_dap`, `fake_gdb`, `fake_board`, `fake_model`, `fake_mcp`, `fake_acp`,
-  `fake_pg`, `fake_docker`, `fake_whisper`, `fake_remote`, `fake_github`, `fake_kernel`), which
+  `fake_pg`, `fake_docker`, `fake_whisper`, `fake_remote`, `fake_github`, `fake_kernel`,
+  `fake_ffmpeg`), which
   run as real
   child processes; their paths reach the tests as compile
   definitions (`WYE_FAKE_LSP`...).
@@ -446,8 +459,9 @@ too, plus those of the previous section):
 | `wait-data TEXT` | The same on the table of a Python value in the dock (the query `data`) |
 | `wait-file PATH` | Waits (up to 120 s) until a file exists, while a shell drives Wye through `wye ctl` (refused in a test) |
 | `clipboard-image PATH` | A picture of the project on the hidden window's private clipboard, as if copied |
-| `voice-audio PATH` | A WAV file voice input hears instead of the microphone (a hidden window never opens the microphone) |
-| `debug-state PATH`, `db-state PATH`, `docker-state PATH`, `voice-state PATH`, `keycast-state PATH`, `dump-syntax PATH` | Write state to a file for the Makefile to check |
+| `voice-audio PATH` | A WAV file voice input and screen recording hear instead of the microphone (a hidden window never opens the microphone) |
+| `wait-record TEXT` | The same on screen recording's state text (`state`, `finished`, `file`, `frames`, `dropped`, `error`) |
+| `debug-state PATH`, `db-state PATH`, `docker-state PATH`, `voice-state PATH`, `record-state PATH`, `keycast-state PATH`, `dump-syntax PATH` | Write state to a file for the Makefile to check |
 | `shot PATH` | Screenshot (BMP) |
 | `expect QUERY VALUE`, `expect-not`, `expect-match`, `expect-no-match`, `expect-visible TARGET`, `expect-hidden`, `dump [PATH]` | Checks and the state (see above); a failure exits with 1 |
 | `click TARGET [mods]`, `double-click`, `triple-click`, `middle-click`, `rclick`, `hover`, `drag T to T`, `drag T by DX DY`, `scroll T by DX DY` | Mouse on named targets: `tab "a.c"`, `tab-close`, `tree "src"`, `picker N`, `pane N`, `divider N`, `sidebar-edge`, `status`, `text ROW:COL [in pane N]`, `gutter N`, `run N` (the ▶ beside line N), `cell N` and `cell-prompt N` (a notebook's), `grid-column NAME` |
@@ -479,8 +493,8 @@ Rules for running the application from an agent:
   says so for any other.
 
 Useful flags: `--script`, `--test`, `--hidden`, `--no-session`, `--no-lsp`, `--screenshot`, `--size`,
-`--line`, `--wrap`, `--bench N`, `--bench-type`, `--bench-lsp`, `--bench-containers`,
-`--bench-windows N`, `--new-window`, `--new-process`,
+`--line`, `--wrap`, `--bench N`, `--bench-type`, `--bench-record`, `--bench-lsp`,
+`--bench-containers`, `--bench-windows N`, `--new-window`, `--new-process`,
 `--host SOCK`, `--join SOCK`, `--demo-peer`, `--version`. `wye ctl ...` is a client of a running
 window's control socket (`documentation/agent-threads.md`); a run of your own should not leave a
 window on a project you then drive, other than a throwaway one.

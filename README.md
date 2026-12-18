@@ -173,6 +173,7 @@ other side of the protocol, so the outcome is the same on every run.
 | HTML tags and Emmet | [HTML tags and Emmet](documentation/html-tags-and-emmet.md) | built; checked with unit, property and application tests and fuzz targets, not yet in daily use |
 | Agent threads | [Agent threads](documentation/agent-threads.md) | built: threads kept and listed with their state, mode, branch and changes, the branch each works on under its message box and on its tab (also a worktree its agent made with git), a worktree per thread whose commands can commit and whose branch is reviewed, merged or sent as a pull request here, commands with permission modes, rules and a sandbox, `wye ctl`; tested with scripted agents on macOS, the Linux sandbox by unit tests in a container, not on a Linux desktop, and not yet with a real agent |
 | Edit predictions | [Edit predictions](documentation/edit-predictions.md) | built and tested with a scripted model; not yet run with a real one |
+| Screen recording | [Screen recording](documentation/recording.md) | built; checked with application tests against a scripted ffmpeg, and on macOS with AVFoundation and the real ffmpeg 9: files read back, 10 minutes with a pause in step to the millisecond, typing latency measured. Not yet on a Linux desktop, nor with a real microphone |
 | Voice input | [Voice input](documentation/voice-input.md) | built; checked with a scripted whisper-server, with real ones and synthetic speech; not yet with a real microphone |
 | Extensions | [Extensions](documentation/extensions.md) | done |
 | Review | [Review](documentation/review.md) | built; checked on a temporary repository, not yet on a real 32-file branch |
@@ -256,6 +257,7 @@ make smoke-agent     # a scripted model proposes a multi-file change, accepted h
 make smoke-control   # a shell script drives a running Wye with `wye ctl`: a thread in a worktree
 make smoke-predict   # edit predictions, with a scripted model in place of llama-server
 make smoke-voice     # dictation and spoken commands, with a scripted whisper-server and a WAV file
+make smoke-record    # the window and a tab recorded as videos, checked; 10 minutes kept in step
 make smoke-ext       # an extension brings a language, a theme and commands
 make smoke-db        # the Database panel, a table, a SQL console and query plans, against a scripted server
 make smoke-containers  # the Containers tab against a scripted Docker: graph, stop, detail, logs
@@ -293,6 +295,7 @@ build/release/wye-relay --port 4747             # a relay for collaboration over
 build/release/wye-host --relay HOST:4747 .      # share a folder without a window; prints an invitation
 build/release/wye --bench 10 big-file.c         # auto-scroll, print frame statistics
 build/release/wye --bench 10 --bench-containers . # the Containers tab on 200 generated containers
+build/release/wye --bench 10 --bench-type --bench-record file.c # typing while the window is recorded
 build/release/wye --hidden --script s.txt .     # feed scripted input (for checks)
 ```
 
@@ -371,7 +374,7 @@ its range. Settings of one feature are on its page: language servers (`lsp`,
 `document_highlights`, `code_lens`, `format_on_type`), spell checking (`spell_check`), extensions (`extension_registry`), git
 (`inline_blame`, `git`: blame column, commit messages, pull, pull requests), large files (`large_files`: read in the background, plain, read-only), the project scan (`file_scan_exclusions`,
 `file_scan_inclusions`), the review (`review`), comparing two files (`compare`), collaboration (`collab`), the agent (`ai`,
-`mcp_servers`, `agents`), edit predictions (`edit_predictions`), voice input (`voice`), data sources
+`mcp_servers`, `agents`), edit predictions (`edit_predictions`), voice input (`voice`), screen recording (`record`), data sources
 (`data_sources`), local history (`local_history`), zen mode (`zen_mode`) and telemetry (`telemetry`); [documentation/settings.md](documentation/settings.md#settings-described-elsewhere)
 has the table.
 
@@ -393,6 +396,7 @@ src/base       arenas, strings, arrays, hash maps, UTF-8, grapheme clusters, thr
 src/platform   headless: clock, files, child processes, pty, sockets, file watching, TLS (tls.c)
                window_sdl.c: window, events, timers, clipboard, dialogs
                cocoa.m: the macOS menu bar and Trash (Objective-C)
+               record.c, record_avf.m: the system's video encoder (AVFoundation on macOS)
 src/text       metric tree, rope, CRDT buffer, operation codec, documents on disk, line diff,
                patch, three-way merge, multibuffer, search, Markdown parsing, Jupyter
                notebooks as JSON text (notebook.c)
@@ -421,6 +425,8 @@ src/ai         model providers, tools, MCP, agent loop, ACP, project rules files
                an agent through the files (follow.c)
 src/predict    edit predictions: history, prompt, engine, models, llama-server
 src/voice      voice input: WAV, speech detection, Whisper requests, spoken commands, whisper-server
+src/record     screen recording: the clock of frames and sound, frames fitted and the pointer drawn,
+               the encoder's thread, ffmpeg fed a Matroska stream
 src/ext        WebAssembly interpreter, extension loader
 src/db         PostgreSQL protocol, connections, catalog, SQL tokenizer, data source settings,
                query plans (plan.c)

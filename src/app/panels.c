@@ -1437,6 +1437,7 @@ void panels_draw(App *app) {
     for (u32 i = 0; i < SIDE_DOCKS; i++) draw_side_dock(app, &app->win->docks[i]);
     draw_find_bar(app);
     status_bar_draw(app);
+    record_draw(app);
     assist_draw(app);
     perf_draw(app);
     telemetry_draw(app);
@@ -1694,6 +1695,7 @@ bool panels_mouse_down(App *app, const Event *ev) {
     }
     if (perf_mouse_down(app, x, y)) return true;
     if (telemetry_mouse_down(app, x, y)) return true;
+    if (record_mouse_down(app, x, y)) return true;
     if (rect_contains(app->win->status_rect, x, y)) {
         if (ev->button == 1) status_bar_click(app, x, y);
         return true;

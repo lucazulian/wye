@@ -1,0 +1,11 @@
+# Without ffmpeg where the settings send a recording, nothing starts and the status bar says
+# why.
+project recording
+open a.txt
+window 1200 600
+settings {"record": {"folder": "videos", "encoder": "ffmpeg", "ffmpeg": "/nonexistent/ffmpeg"}}
+---
+action record-window
+expect-match status ^recording: recording needs ffmpeg, which is not installed
+expect record idle
+quit

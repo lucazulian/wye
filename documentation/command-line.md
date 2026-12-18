@@ -49,6 +49,7 @@ the path. `wye` with no path, from a folder, hands over that folder.
 | `--bench-type` | With `--bench`: type in the middle of the file instead of scrolling, and report how often highlighting lagged behind |
 | `--bench-lsp` | With `--bench`: keep the language servers running |
 | `--bench-windows N` | With `--bench`: first open `N` more windows on the project (at most 32) and print when the first window had its first frame and what memory the process held then, and the time and memory each further window took |
+| `--bench-record` | With `--bench`: record the window while it runs, with the `record` settings, and say after the report what was recorded (see [Screen recording](recording.md)) |
 | `--bench-containers` | With `--bench`: open the Containers tab on a generated scene of 200 containers in 20 projects (no Docker needed) and alternate between the overview and zoom 1 |
 | `--continuous` | Redraw on every display refresh, even when nothing changes |
 | `--no-vsync` | Do not wait for the display between frames (for measurements). With Metal a hidden window is still held to the display's rate |
@@ -236,13 +237,15 @@ after each command are a test's only.
 | `db-state PATH` | Writes the data sources' state as text to a file |
 | `wait-docker TEXT` | The same as `wait-for`, on the Containers tab's state: boxes, cards with their state and position, links with their kind, the selection, the detail. It never holds an environment value |
 | `docker-state PATH` | Writes that state as text to a file |
-| `voice-audio PATH` | A WAV file (8- or 16-bit PCM, 8 to 48 kHz) that voice input hears instead of the microphone, from the next recording on |
+| `voice-audio PATH` | A WAV file (8- or 16-bit PCM, 8 to 48 kHz) that stands for the microphone: voice input hears it from its next recording on, a screen recording from its start. A relative path is in the project |
 | `wait-voice TEXT` | The same as `wait-for`, on voice input's state as text (`state`, `setup`, `heard`, `text`, `result` lines) |
 | `wait-tests TEXT` | The same, on the last test run's summary (the query `tests`) |
 | `wait-python TEXT` | The same, on what the Python Console's terminal holds (the query `python.console`) |
 | `wait-notebook TEXT` | The same, on the state of the notebook in front: four lines, `kernel:`, `cells:`, `outputs:` and `input:`, each with the value of its `notebook.` query (see [Testing](testing.md)) |
 | `wait-data TEXT` | The same, on the table of a Python value in the dock (the query `data`) |
 | `voice-state PATH` | Writes voice input's state as text to a file |
+| `wait-record TEXT` | The same as `wait-for`, on screen recording's state: lines `state` (the query `record`), `finished` (recordings written so far), `file`, `frames`, `dropped`, `error` |
+| `record-state PATH` | Writes that state as text to a file |
 | `keycast-state PATH` | Writes the keystrokes overlay's state to a file: on or off, each bubble with its text and opacity, and the font in use (see [Keystrokes overlay](keystrokes.md)) |
 | `dump-syntax PATH` | Writes the active file's language, how many colored spans it has, and the theme's background color |
 | `shot PATH` | Saves a screenshot (BMP) of the next frame once nothing is moving |

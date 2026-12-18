@@ -13,6 +13,7 @@ before a change is done.
 | Everything | A C11 compiler (clang or gcc), CMake 3.20 or later, Ninja |
 | Everything | OpenSSL 3 (used for TLS only) |
 | The editor window (`wye`) | SDL3, FreeType and HarfBuzz, found with `pkg-config`, and something to draw with: Metal on macOS (part of the system), OpenGL 3.3 elsewhere |
+| Screen recording | On macOS nothing (AVFoundation is part of the system); elsewhere the `ffmpeg` program at run time, not to build (see [Screen recording](recording.md)) |
 | Working on Wye: formatting changes, `make format` | `clang-format` (not needed to build) |
 | `make app` | macOS, with `iconutil`, `plutil` and `codesign` (part of the system) |
 
@@ -176,6 +177,7 @@ machine. Each prints `NAME: ok` at the end when it passes.
 | `make smoke-control` | A shell script (`tests/app/control.sh`) drives a running Wye with `wye ctl`: a thread in a worktree, waited for, its diff |
 | `make smoke-predict` | Edit predictions from a scripted local model |
 | `make smoke-voice` | Dictation and spoken commands, from a scripted `whisper-server` and a WAV file |
+| `make smoke-record` | Screen recording with the system's encoder: the window with a WAV file as its sound and a pause, then a tab; `record_check` reads both videos (a picture and a sound track each), then encodes 10 minutes with a pause, with the system's encoder and with `ffmpeg` where installed, and requires picture and sound to end within 100 ms of each other |
 | `make smoke-ext` | An extension brings a language, a theme and a command |
 | `make smoke-db` | The Database panel, a table and a SQL console, against a scripted server |
 | `make smoke-containers` | The Containers tab against a scripted Docker serving 34 containers in 9 projects: the graph, a stop from the context menu, the detail, the logs, a removal declined |

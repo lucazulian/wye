@@ -33,11 +33,7 @@ typedef struct Voice {
     // Recording.
     Mode mode; // MODE_NONE when not listening
     VoiceListener listener;
-    bool mic;            // the microphone is open (else the script's audio is played)
-    u64 listen_start_ms; // for the script's audio, which arrives as time passes
-    usize script_pos;
-    i16 *script_audio; // a script's stand-in for the microphone
-    usize script_count;
+    bool mic;   // the microphone is open (mic.c: a script's audio stands for it)
     u32 key;    // the shortcut that started the recording, for push-to-talk
     u64 key_ms; // when it went down
     u32 pressed_key;
@@ -170,7 +166,7 @@ static bool open_mic(App *app) {
     char error[200];
     bool fell_back;
     const char *name = microphone(v);
-    if (!window_audio_open(app->win->window, VOICE_RATE, name, &fell_back, error, sizeof error)) {
+    if (!mic_open(app, MIC_VOICE, name, &fell_back, error, sizeof error)) {
         app_set_status(app, "voice: %s", error);
         return false;
     }
@@ -276,7 +272,7 @@ static bool ask_setup(App *app, Mode mode) {
 
 static void close_source(App *app) {
     Voice *v = app->voice;
-    if (v->mic) window_audio_close(app->win->window);
+    if (v->mic) mic_close(app, MIC_VOICE);
     v->mic = false;
 }
 
@@ -330,14 +326,10 @@ static void start(App *app, Mode mode) {
     }
     if (ask_setup(app, mode)) return;
     start_server(app);
-    if (!v->script_audio) {
-        if (!open_mic(app)) return;
-        v->mic = true;
-    }
+    if (!open_mic(app)) return;
+    v->mic = true;
     voice_listener_init(&v->listener, v->settings.silence_ms, v->settings.max_seconds);
     v->mode = mode;
-    v->listen_start_ms = now_ms(app);
-    v->script_pos = 0;
     v->key = v->pressed_key;
     v->key_ms = now_ms(app);
     say(app, mode == MODE_DICTATE ? "listening for dictation" : "listening for a command");
@@ -417,19 +409,7 @@ static void listen_tick(App *app) {
     i16 buf[4096];
     VoiceListen state = VOICE_LISTEN_GOING;
     for (;;) {
-        usize n = 0;
-        if (v->mic) {
-            n = window_audio_read(app->win->window, buf, ARRAY_LEN(buf));
-        } else {
-            // The script's audio as a microphone would give it: as time passes, then silence.
-            u64 due = (now_ms(app) - v->listen_start_ms) * VOICE_RATE / 1000;
-            if (due > v->script_pos) n = (usize)MIN(due - v->script_pos, ARRAY_LEN(buf));
-            for (usize i = 0; i < n; i++) {
-                usize at = v->script_pos + i;
-                buf[i] = at < v->script_count ? v->script_audio[at] : 0;
-            }
-            v->script_pos += n;
-        }
+        usize n = v->mic ? mic_read(app, MIC_VOICE, buf, ARRAY_LEN(buf)) : 0;
         if (!n) break;
         state = voice_listener_feed(&v->listener, buf, n);
         if (state != VOICE_LISTEN_GOING) break;
@@ -622,7 +602,6 @@ void voice_shutdown(App *app) {
     cancel(app);
     stop_server(app);
     voice_settings_free(&v->settings);
-    free(v->script_audio);
     free(v);
     app->voice = NULL;
 }
@@ -705,7 +684,6 @@ const char *voice_status_text(App *app, int *tone) {
 }
 
 bool voice_set_script_audio(App *app, const char *path) {
-    Voice *v = app->voice;
     ArenaMark scratch = scratch_begin(NULL);
     Str data;
     bool ok = os_read_file(scratch.arena, path, &data);
@@ -718,9 +696,7 @@ bool voice_set_script_audio(App *app, const char *path) {
         fprintf(stderr, "script: %s: %s\n", path, error);
         return false;
     }
-    free(v->script_audio);
-    v->script_audio = samples;
-    v->script_count = count;
+    mic_set_script(app, samples, count); // the microphone's, for a recording too
     return true;
 }
 
@@ -775,7 +751,7 @@ static void microphone_chosen(App *app, const PickItem *item, Str text) {
     // A recording goes on from the new device.
     v->mic_note[0] = 0;
     if (v->mic) {
-        window_audio_close(app->win->window);
+        mic_close(app, MIC_VOICE);
         v->mic = open_mic(app);
         if (!v->mic) {
             cancel(app); // the status bar says why

@@ -1,0 +1,16 @@
+# "record": {"button": false} hides the status bar's record button. The actions stay in the View
+# menu, and a recording that runs still shows its controls.
+project recording
+open a.txt
+window 1200 600
+settings {"record": {"button": false, "folder": "videos", "encoder": "ffmpeg", "ffmpeg": "@BIN@/fake_ffmpeg"}}
+---
+expect-no-match status.right record-menu
+menu View > Record Window
+expect-match record ^recording window
+expect-match status.right record-stop
+menu View > Stop Recording
+key escape
+expect record idle
+expect-no-match status.right record-menu
+quit

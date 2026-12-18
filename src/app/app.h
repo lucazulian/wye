@@ -59,6 +59,8 @@
 //   container_detail.c  a container's detail in the dock, its logs, shell and actions
 //   stats_view.c   statistics of the project or a folder: languages, lines, folders, files
 //   voice.c        voice input: dictation and spoken commands through a Whisper server
+//   mic.c          the microphone, shared by voice input and screen recording
+//   record.c       screen recording: the window or a tab as a video, the status bar's controls
 //   query.c        what the application holds and where its parts are, for application tests
 //
 // One process holds every window, so nothing here lives in a global. State belongs to one
@@ -1039,6 +1041,7 @@ typedef struct Options {
     f64 bench_seconds;
     u32 start_line;
     bool continuous, no_vsync, wrap, demo_peer, no_session, hidden, bench_type, bench_lsp, no_lsp;
+    bool bench_record;     // --bench-record: the window is recorded while the benchmark runs
     bool bench_containers; // --bench draws the container graph of a generated scene
     u32 bench_windows;     // --bench-windows N: what N more windows on the project cost
     bool new_window;       // --new-window: the path opens in a window of its own
@@ -1305,6 +1308,8 @@ struct App {
     struct Extensions *ext;                 // extensions.c
     struct Predict *predict;                // predict.c
     struct Voice *voice;                    // voice.c
+    struct Mic *mic;                        // mic.c: the microphone, for voice.c and record.c
+    struct Recorder *rec;                   // record.c: one recording of a window at a time
     struct Database *db;                    // database.c, grid.c, console.c
     struct Containers *containers;          // containers.c, container_detail.c
     struct Stats *stats;                    // stats_view.c
@@ -1735,6 +1740,11 @@ typedef enum UiIcon {
     // The on/off controls under the agent's message box.
     UI_FOLLOW,
     UI_AGENTS,
+    // Screen recording's, in the status bar.
+    UI_RECORD,
+    UI_PAUSE,
+    UI_PLAY,
+    UI_STOP,
 } UiIcon;
 void ui_icon_draw(App *app, UiIcon icon, RectF box, Color color);
 // The same icon drawn size pixels wide with its top left corner at x, y. Sizes are kept in a
@@ -2632,6 +2642,9 @@ typedef struct MenuRowDef {
     const char *label, *action;
 } MenuRowDef;
 void menus_open_rows(App *app, f32 x, f32 y, const MenuRowDef *rows, usize count);
+// For tests: the open context menu's rows as text, and where a row is.
+Str menus_context_text(App *app, Arena *arena);
+RectF menus_context_row(App *app, Str label);
 
 // files.c
 enum {
@@ -3357,6 +3370,55 @@ enum {
     PREDICT_MENU,
 };
 void act_predict(App *app, int what, int b);
+
+// mic.c: the microphone, shared. Voice input and a recording each open it and each read every
+// sample (16-bit mono at VOICE_RATE); the first to open it chooses the device. With a script's
+// audio set (voice-audio), that plays instead and no device is opened.
+enum { MIC_VOICE, MIC_RECORD, MIC_USERS };
+void mic_init(App *app);
+void mic_shutdown(App *app);
+bool mic_open(App *app, u32 user, const char *device, bool *fell_back, char *error, usize cap);
+void mic_close(App *app, u32 user);
+bool mic_is_open(App *app, u32 user);
+// The window closes: a microphone opened on it is let go (its users hear nothing more).
+void mic_window_closing(App *app, Window *window);
+usize mic_read(App *app, u32 user, i16 *out, usize cap);
+// Takes the samples over (malloc'd).
+void mic_set_script(App *app, i16 *samples, usize count);
+
+// record.c: screen recording.
+void record_init(App *app);
+// Ends a recording that runs, and waits for its file.
+void record_shutdown(App *app);
+void record_tick(App *app);
+// `ms`, or less while recording: the elapsed time shown, a frame owed, the microphone.
+u32 record_wait_ms(App *app, u32 ms);
+// After a frame is drawn and before it is shown: takes it when a recording wants it.
+void record_frame(App *app);
+// Over everything else: the outline of a recorded tab, and the controls when there is no status
+// bar to hold them.
+void record_draw(App *app);
+bool record_mouse_down(App *app, f32 x, f32 y);
+// The floating controls of the last frame, for tests: "mark", "pause" or "stop"; empty when
+// they are not shown.
+RectF record_control_rect(App *app, Str which);
+// What the status bar shows: false when nothing is recorded. *paused, the elapsed time as text,
+// and whether the red mark is lit (it blinks once a second).
+bool record_status(App *app, bool *paused, char *elapsed, usize cap, bool *lit);
+bool record_enabled(App *app, const char *action);
+// A recording was stopped and its file is not written yet.
+bool record_finishing(App *app);
+// A recording runs, or is paused.
+bool record_active(App *app);
+// The window is closing: a recording of it stops and is written.
+void record_window_closing(App *app, AppWindow *w);
+// For application tests: "idle", "recording window 640x400 frames 3"...; the last file.
+Str record_state_text(App *app, Arena *arena);
+Str record_last_file(App *app, Arena *arena);
+// For scripts: "state ...\nfile PATH\nframes N\ndropped N\nerror ...\n", the file in full.
+Str record_script_text(App *app, Arena *arena);
+enum { RECORD_WINDOW, RECORD_TAB, RECORD_PAUSE, RECORD_STOP, RECORD_MENU, RECORD_REVEAL };
+void act_record(App *app, int what, int b);
 
 // voice.c: voice input.
 void voice_init(App *app);

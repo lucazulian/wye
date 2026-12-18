@@ -1,0 +1,13 @@
+# With "record": {"audio": false} the video has no sound, even where a microphone is there.
+project recording
+open a.txt
+window 1200 600
+settings {"record": {"audio": false, "folder": "videos", "encoder": "ffmpeg", "ffmpeg": "@BIN@/fake_ffmpeg"}}
+---
+voice-audio speech.wav
+action record-window
+expect-no-match record audio
+expect-no-match status no sound
+action record-stop
+key escape
+quit

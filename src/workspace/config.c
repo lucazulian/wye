@@ -85,6 +85,10 @@ void settings_default(Settings *s) {
     s->zen.hide_line_numbers = true;
     s->zen.center_layout = true;
     s->zen.max_width = 100;
+    s->record.fps = 30;
+    s->record.audio = true;
+    s->record.cursor = true;
+    s->record.button = true;
     copy_str(s->review.base, sizeof s->review.base, S("head"));
     s->review.context = 3;
     s->review.word_diff = true;
@@ -252,6 +256,27 @@ static void read_zen(const JsonValue *v, ZenSettings *z) {
     z->max_width = (u32)CLAMP(json_int(json_get(v, "max_width"), z->max_width), ZEN_MAX_WIDTH_MIN,
                               ZEN_MAX_WIDTH_MAX);
     z->full_screen = json_bool(json_get(v, "full_screen"), z->full_screen);
+}
+
+// "record": { "fps": 30, "audio": true, "device": "", "folder": "", "cursor": true, ... }
+static void read_record(const JsonValue *v, RecordSettings *r) {
+    if (!v || v->type != JSON_OBJECT) return;
+    r->fps = (u32)CLAMP(json_int(json_get(v, "fps"), r->fps), RECORD_SETTING_FPS_MIN,
+                        RECORD_SETTING_FPS_MAX);
+    r->audio = json_bool(json_get(v, "audio"), r->audio);
+    r->cursor = json_bool(json_get(v, "cursor"), r->cursor);
+    r->button = json_bool(json_get(v, "button"), r->button);
+    Str encoder = json_str(json_get(v, "encoder"), S(""));
+    if (str_eq(encoder, S("auto"))) r->encoder = RECORD_ENCODER_AUTO;
+    if (str_eq(encoder, S("ffmpeg"))) r->encoder = RECORD_ENCODER_FFMPEG;
+    const JsonValue *device = json_get(v, "device"), *folder = json_get(v, "folder"),
+                    *ffmpeg = json_get(v, "ffmpeg");
+    if (device && device->type == JSON_STRING && device->string.len < sizeof r->device)
+        copy_str(r->device, sizeof r->device, device->string);
+    if (folder && folder->type == JSON_STRING && folder->string.len < sizeof r->folder)
+        copy_str(r->folder, sizeof r->folder, folder->string);
+    if (ffmpeg && ffmpeg->type == JSON_STRING && ffmpeg->string.len < sizeof r->ffmpeg)
+        copy_str(r->ffmpeg, sizeof r->ffmpeg, ffmpeg->string);
 }
 
 // "local_history": false, or { "enabled": true, "max_age_days": 30, "keep_undo": true, ... }
@@ -703,6 +728,7 @@ bool settings_load(Settings *s, Str json, Arena *arena, Str *error) {
     s->tree_indent_guides = json_bool(json_get(root, "tree_indent_guides"), s->tree_indent_guides);
     read_keystrokes(json_get(root, "keystrokes"), &s->keystrokes);
     read_zen(json_get(root, "zen_mode"), &s->zen);
+    read_record(json_get(root, "record"), &s->record);
     read_spell(json_get(root, "spell_check"), &s->spell);
     const JsonValue *registry = json_get(root, "extension_registry");
     if (registry && registry->type == JSON_STRING &&
@@ -1170,6 +1196,21 @@ void settings_write(JsonWriter *w, const Settings *s) {
     key_bool(w, "center_layout", z->center_layout);
     key_u32(w, "max_width", z->max_width);
     key_bool(w, "full_screen", z->full_screen);
+    json_end_object(w);
+
+    // Screen recording
+    const RecordSettings *rec = &s->record;
+    static const char *const encoders[] = {"auto", "ffmpeg"};
+    json_key(w, "record");
+    json_begin_object(w);
+    key_u32(w, "fps", rec->fps);
+    key_bool(w, "audio", rec->audio);
+    key_str(w, "device", rec->device);
+    key_str(w, "folder", rec->folder);
+    key_bool(w, "cursor", rec->cursor);
+    key_bool(w, "button", rec->button);
+    key_name(w, "encoder", encoders, 2, rec->encoder);
+    key_str(w, "ffmpeg", rec->ffmpeg);
     json_end_object(w);
 
     // Theme: a name, or the object of a mode.

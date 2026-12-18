@@ -409,6 +409,9 @@ An `agent.` query is about the thread shown; `agent.last:2` asks the same of the
 | `hosting.checks` | What its checks say: `5 passed, 1 failed` |
 | `hosting.viewed` | The files the service has as viewed, comma separated |
 | `hosting.outdated` | Threads not shown because their lines are gone |
+| `menu` | The open context menu's rows, comma separated, `-` for a separator and ` (off)` after a row that cannot be chosen; `closed` when none is open |
+| `record` | Screen recording: `idle`, or `recording window 2400x1600 frames 12 audio`: `recording` or `paused`, `window` or `tab`, the video's size in pixels, the frames written, and `audio` when the microphone is recorded |
+| `record.file` | The last recording written: its file name and frames (`Wye Recording 2026-12-17 at 15.04.05.mp4 frames 41`), or `failed: ` and why; empty before the first |
 | `hosting.log` | The name of the check whose log is open; empty for none |
 
 A query that has no answer now (`line 9` of a three-line file, `cursor` on an image) fails the
@@ -452,6 +455,8 @@ the last frame drawn, so it follows the layout, the font size and the window siz
 | `dock-icon NAME` | An icon at the top of the dock that holds the files: `files` or `git` |
 | `minimap N%` | The point of the active editor's minimap `N` percent of the way down its strip; `minimap` alone is its middle |
 | `agent PART` | A control of the agent's panel: `send` (the round button in the message box while the agent is idle), `code-N` (the `N`-th code block of the conversation on screen), `image-N` (the `N`-th picture of the conversation on screen), `time-N` (the `N`-th mark of time on screen, from the top), `note-N` (the first row of the `N`-th note of the conversation, from 1, when it is on screen), `queued-N` (the text of the `N`-th queued message, left of its arrow and cross), `copy` (the Copy button over the code block under the pointer), `stop` (the same button while it works), `follow` (the sight icon under it), `where` (the branch where the thread works, under the message box), `thread-N` (the tab of the `N`-th thread) |
+| `menu-item "LABEL"` | A row of the open context menu, by its label: `menu-item "Record Tab"` |
+| `record-control NAME` | A control of a screen recording floating at the bottom right when there is no status bar: `mark`, `pause` or `stop`. With a status bar, use `status-item record-stop` and `status-item record-pause` |
 | `conflict BUTTON`, `conflict N:BUTTON` | A button above the first (or `N`-th) merge conflict on screen: `ours`, `theirs`, `both`, `base` or `agent` |
 
 `tab`, `text` and `gutter` take `in pane N` to look in another pane: `click text 2:1 in pane 2`.
