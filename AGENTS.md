@@ -617,6 +617,28 @@ A language that does not need to be built in is an extension: see
 **An icon.** Drop an SVG in `icons/`; the build embeds every `icons/*.svg` and generates
 `file_icons.h`. Re-run CMake if it does not notice.
 
+**A dependency brought up to date.** When a feature leans on something pinned (a grammar or
+the tree-sitter runtime in `third_party/`, an action or a tool version in
+`.github/workflows/ci.yml`, the image of `packaging/ci/Dockerfile`), check first whether
+upstream has a newer version, and whether it is one the feature needs: a fix for a bug the
+feature would hit, a construct the grammar did not parse, a node or field the queries want.
+Compare each `COMMIT` with upstream (`git ls-remote https://github.com/OWNER/REPO HEAD`, the
+latest tag, and the files the commits in between touch: a change to tests, README or bindings
+alone is not worth taking). To update:
+1. A grammar: its commit in `GRAMMARS` (or `PACKAGES`, for one published on npm) in
+   `tools/fetch_grammars.py`, then `python3 tools/fetch_grammars.py tree-sitter-x`; the
+   version and size in its row of `third_party/README.md` and in the comment above its entry.
+2. The runtime: `lib/src` and `lib/include` of the release copied over
+   `third_party/tree-sitter/src` and `include` (check first that the files vendored are the
+   previous release's, unchanged), and its `COMMIT`.
+3. An action or a tool: its version in `ci.yml` and everywhere the version is written
+   (`grep -rn` the old number outside `third_party/` and `build/`), after reading the release
+   notes for breaking changes.
+
+Then `build/debug/wye_tests language` and `syntax` (every query must still compile),
+`make werror`, `make test`, `fuzz_syntax` for at least 30 s, and for the runtime
+`make converge DURATION=60`. Say which dependencies were left behind, and why.
+
 ## Do not edit
 
 - `third_party/`: vendored at pinned commits (each folder has a `COMMIT` file), about 230 MB of
