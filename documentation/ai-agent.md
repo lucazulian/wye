@@ -143,8 +143,8 @@ next queued message, or write a new message: it goes behind the queued ones, and
 them is sent. From then on the queue goes on as before.
 
 A queued message that carried a file or a selection has them as text when it is edited: the
-field then shows all of what was to be sent. Its images go back as attachments, under the names
-they were sent with (`picture 1`, `picture 2`... when the names cannot be found).
+field then shows all of what was to be sent. Its images, PDF files and other files sent as
+themselves go back as attachments, under the names they were sent with.
 
 The limits: 32 messages can wait in one thread, the panel lists the first 4 and counts the
 rest, and the queue is kept for the run only, like the conversation.
@@ -231,7 +231,7 @@ that was attached is there as text. A turn under way is stopped when the edited 
 queued messages stay in the queue, behind it.
 
 Changes the agent proposed in the turns that are dropped stay in the editor, to review as
-before. A message with images cannot be edited. External agents (ACP) cannot take a turn back,
+before. A message with images or other files sent as themselves cannot be edited. External agents (ACP) cannot take a turn back,
 so their messages cannot be edited: the frame does not light up and Edit Message says so.
 
 ### Copying the conversation
@@ -271,13 +271,29 @@ is of selected (`agent-open-attachment` does it for the last one added).
   Text in the panel's context menu (`agent-paste-as-text`) pastes the text itself.
 - **A file**: drop it on the panel from the Finder, drag it from the file tree, choose Add to
   Agent Thread in the file tree's context menu (`agent-add-tree-file`), or run `agent-add-file`
-  from the command palette to pick one of the project's files.
+  from the command palette to pick one of the project's files. A text file goes as its text;
+  a picture, a PDF or any other file that is not text goes as itself (see the next two items).
 - **Images** (PNG, JPEG, GIF, WebP): added the same way as files, or pasted with Cmd+V
   (`paste`) in the message field when the clipboard holds a picture and no text: a screenshot
   copied with Cmd+Ctrl+Shift+4, or an image copied in a browser or Preview (a TIFF is turned
   into a PNG). A file copied in the Finder is not pasted as its icon. At most 8 per message and
   5 MB each. Only the Anthropic provider and external agents that accept images can take them;
   local models cannot.
+- **PDF files and other files that are not text**, added the same way as files. Wye tells
+  the type by the file's first bytes, else by its extension (PDF, WAV, MP3, OGG, FLAC, Word,
+  Excel and PowerPoint documents, OpenDocument files, ZIP archives, and others; a type it does
+  not know goes as `application/octet-stream`). What takes what:
+
+  | Who answers | What it takes as itself |
+  | --- | --- |
+  | Wye Agent with an Anthropic model | Images and PDF files: a PDF is sent as a document, titled with its file's name, which the model reads page by page, its text and its pictures |
+  | An external agent (Claude Agent...) | Images when it says it takes them; sounds as audio when it says it takes audio; any file, PDF included, as a resource embedded in the message, with its bytes and its address (`file://` and its path), when it says it takes those (`embeddedContext`) |
+  | Wye Agent with a local model | Nothing but text |
+
+  A file that the one answering does not take is not attached: the status bar says what it
+  is and who would take it. At most 8 images and files in one message, 20 MB each for a file
+  other than a picture. The conversation shows the file by its name, in the list under the
+  message.
   A pasted picture is kept as `pasted-<hash>.png` in an `images` folder beside the project's
   threads (`<config>/threads/<hash>/images`), so the conversation can draw it later too.
   Once the message is sent, each image is drawn under it, and so is an SVG file, which goes to
@@ -326,8 +342,8 @@ opens; the one chosen adds what it says, and the `/` is taken out of the message
 Elsewhere in a message `/` is a `/`. `agent-slash-command` opens the list from anywhere.
 
 Text added to one message is limited to 64 KB. A project file that does not fit goes by path
-instead (its chip says "by path"): the message asks the agent to read it with its tools. Only
-text and images can be added; other binary files are refused.
+instead (its chip says "by path"): the message asks the agent to read it with its tools. Files
+that are not text go as themselves, as described above, to whoever takes them.
 
 ### Checkpoints
 
@@ -799,7 +815,15 @@ The model chosen in the panel lasts for the run; Wye does not rewrite `settings.
   on one line.
 
 - Tried only against scripted stand-ins of the model, MCP servers and external agents, not
-  against the real services.
+  against the real services. That covers files sent as themselves: the scripted model checks
+  that a document's source is base64 of `application/pdf`, as the service asks, but whether a
+  real model reads a given PDF, and how many of its pages, is not checked. Anthropic refuses a
+  PDF of more than 100 pages, or a request of more than 32 MB; its error is shown as any other.
+- A file sent as itself is read whole before it is looked at, however large. Its bytes are
+  kept in the thread's conversation, which is saved with the thread, as pictures are. A Word,
+  Excel or other document goes to Wye Agent only as a PDF: export it first. A local model
+  takes no file but text. An external agent is given each file whole, as base64: what it does
+  with a type it does not read is up to it. A text file goes as text whatever its extension.
 - `curl` must be installed for `https://` addresses.
 - System notifications exist only on macOS and only when Wye runs as `Wye.app` built by
   `make app`, which signs it; started from a terminal, or on Linux, only the Dock icon or the

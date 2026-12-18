@@ -11,7 +11,8 @@
 // "use mcp", "which tools", "run inside", "run outside", "run this: COMMAND", "show rules",
 // "show my rules" (the person's own rules the system prompt names),
 // "delete one", "rename one", "escape files", "search", "refuse", "max tokens", "overloaded",
-// "busy once", "status 400", "hang", "slow", "markdown"; "Staged changes:" (a commit message is
+// "busy once", "status 400", "hang", "slow", "markdown", "what files" (the images and documents
+// that came with it); "Staged changes:" (a commit message is
 // wanted) gets one. The inline assistant gets the part it sent in capitals, fenced, and a command
 // for a terminal gets "ls -la | head", fenced, with a sentence after it. Requests are checked, and
 // one that the real service would refuse is refused here with a 400 that says why.
@@ -317,6 +318,20 @@ static const char *check_anthropic(const JsonValue *req) {
             }
             if (!assistant && str_eq(type, S("tool_result")) && i == 0)
                 return "tool_result without a tool_use before it";
+            // A file of the person's, as the API takes it: base64 of a type it knows.
+            if (str_eq(type, S("image")) || str_eq(type, S("document"))) {
+                const JsonValue *src = json_get(b, "source");
+                Str media = json_str(json_get(src, "media_type"), S(""));
+                bool image = str_eq(type, S("image"));
+                if (assistant) return "files come from the user";
+                if (!str_eq(json_str(json_get(src, "type"), S("")), S("base64")) ||
+                    !json_str(json_get(src, "data"), S("")).len)
+                    return "a file's source must be base64 data";
+                if (image ? !str_starts_with(media, S("image/"))
+                          : !str_eq(media, S("application/pdf")))
+                    return image ? "image: media_type must be an image's"
+                                 : "document: media_type must be application/pdf";
+            }
         }
     }
     return NULL;
@@ -518,6 +533,24 @@ static void anthropic(int fd, const JsonValue *req, Str key, Str version) {
                    "```diff\n context\n-old line\n+new line\n```\n\n"
                    "| Key | Value |\n| --- | ---: |\n| font | 12 |\n\n"
                    "![a picture](pic.png)\n\n---\n\nDone.");
+        message_end(&b, "end_turn");
+    } else if (has(said, "what files")) {
+        // The files that came with the last message, as the model was given them.
+        const JsonValue *last = messages->items[messages->item_count - 1];
+        const JsonValue *content = json_get(last, "content");
+        Str list = S("");
+        for (u32 k = 0; content && content->type == JSON_ARRAY && k < content->item_count; k++) {
+            const JsonValue *f = content->items[k];
+            Str type = json_str(json_get(f, "type"), S(""));
+            if (!str_eq(type, S("image")) && !str_eq(type, S("document"))) continue;
+            list = str_fmt(scratch.arena, "%.*s%s%.*s %.*s%s%.*s", STR_ARG(list),
+                           list.len ? ", " : "", STR_ARG(type),
+                           STR_ARG(json_str(json_get(json_get(f, "source"), "media_type"), S(""))),
+                           json_get(f, "title") ? " titled " : "",
+                           STR_ARG(json_str(json_get(f, "title"), S(""))));
+        }
+        message_start(&b);
+        text_block(&b, &index, str_cstr(scratch.arena, list.len ? list : S("no files")));
         message_end(&b, "end_turn");
     } else if (has(said, "say hello")) {
         message_start(&b);

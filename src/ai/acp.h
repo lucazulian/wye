@@ -75,10 +75,11 @@ Transcript *acp_transcript(AcpAgent *a);
 // prompt is being answered the message waits in the queue and goes when the
 // turn ends. False when it is empty, the agent failed or the queue is full.
 bool acp_prompt(AcpAgent *a, Str text, Str shown);
-// An image that goes with a prompt: its type ("image/png") and its bytes in base64.
-typedef AiImage AcpImage;
-// The same, with images before the text. False also when the agent said it takes none.
-bool acp_prompt_with(AcpAgent *a, Str text, Str shown, const AcpImage *images, u32 count);
+// A file that goes with a prompt: its type ("image/png"), its bytes in base64 and its name.
+typedef AiFile AcpFile;
+// The same, with files before the text. False also when the agent said it does not take one of
+// them (acp_takes_file).
+bool acp_prompt_with(AcpAgent *a, Str text, Str shown, const AcpFile *files, u32 count);
 // The messages waiting, as ai_agent_queue.
 MessageQueue *acp_queue(AcpAgent *a);
 // Sends the first message waiting, when no prompt is being answered.
@@ -88,6 +89,10 @@ bool acp_resume(AcpAgent *a);
 bool acp_send_now(AcpAgent *a, u32 index);
 // Whether the agent said it takes images; true until it has said (its answer comes first).
 bool acp_takes_images(const AcpAgent *a);
+// Whether the agent takes a file of this type: an image when it takes images, a sound when it
+// takes audio, and anything as a resource embedded in the prompt when it takes those
+// ("embeddedContext"). True until it has said.
+bool acp_takes_file(const AcpAgent *a, const char *mime);
 // Asks the agent to stop the turn under way.
 void acp_cancel(AcpAgent *a);
 // What the agent is waiting to be told, if anything.

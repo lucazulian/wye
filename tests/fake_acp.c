@@ -10,6 +10,8 @@
 //   "go to worktree" reads a file of the worktree .claude/worktrees/rec, as an agent that made
 //            one with git and works there; "come back" reads a.txt of the project again
 //   "expire" forgets that anybody signed in, and refuses with "authentication required"
+// A prompt that starts with files (images, audio, resources) gets them described, then its text.
+// It takes images, audio and embedded files; with --images-only, only images.
 // Started with --auth FILE it wants a sign-in before it opens or loads a session: one is
 // made by an "authenticate" request for "fake-login" ("fake-broken" is refused), or by FILE
 // being there, which is what its terminal sign-in, a command that makes FILE, leaves.
@@ -425,6 +427,8 @@ int main(int argc, char **argv) {
     // With --replay-call, a loaded session tells a tool call again, with where it was.
     bool replay_call = argc > 1 && !strcmp(argv[1], "--replay-call");
     g_toggles = argc > 1 && !strcmp(argv[1], "--toggles");
+    // With --images-only, it takes images in a prompt but no audio and no embedded files.
+    bool images_only = argc > 1 && !strcmp(argv[1], "--images-only");
     if (argc > 2 && !strcmp(argv[1], "--auth")) g_auth_file = argv[2];
     g_arena = arena_new(0);
     for (;;) {
@@ -461,12 +465,19 @@ int main(int argc, char **argv) {
                             g_auth_file)));
                 continue;
             }
+            if (images_only) {
+                respond(id, "{\"protocolVersion\":1,\"agentCapabilities\":{\"promptCapabilities\":"
+                            "{\"image\":true}},\"authMethods\":[]}");
+                continue;
+            }
             respond(id,
                     can_load
                         ? "{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":"
-                          "true,\"promptCapabilities\":{\"image\":true}},\"authMethods\":[]}"
+                          "true,\"promptCapabilities\":{\"image\":true,\"audio\":true,"
+                          "\"embeddedContext\":true}},\"authMethods\":[]}"
                         : "{\"protocolVersion\":1,\"agentCapabilities\":{\"promptCapabilities\":"
-                          "{\"image\":true}},\"authMethods\":[]}");
+                          "{\"image\":true,\"audio\":true,\"embeddedContext\":true}},"
+                          "\"authMethods\":[]}");
         } else if (str_eq(method, S("authenticate"))) {
             if (str_eq(json_str(json_get(params, "methodId"), S("")), S("fake-login"))) {
                 g_signed_in = true;
@@ -541,17 +552,47 @@ int main(int argc, char **argv) {
                                  str_fmt(g_arena, "{\"configOptions\":%s}", config_options())));
         } else if (str_eq(method, S("session/prompt"))) {
             if (!str_eq(json_str(json_get(params, "sessionId"), S("")), S("sess_1"))) exit(5);
-            // Images come first: say what came, and the text after them.
+            // Files come first (images, audio, resources): say what came, and the text after.
             const JsonValue *blocks = json_get(params, "prompt"), *first = json_at(blocks, 0);
-            if (str_eq(json_str(json_get(first, "type"), S("")), S("image"))) {
-                Str said = str_fmt(g_arena,
-                                   "{\"sessionUpdate\":\"agent_message_chunk\",\"content\":"
-                                   "{\"type\":\"text\",\"text\":\"an %.*s of %u base64 bytes, "
-                                   "then: %.*s\"}}",
-                                   STR_ARG(json_str(json_get(first, "mimeType"), S(""))),
-                                   (u32)json_str(json_get(first, "data"), S("")).len,
-                                   STR_ARG(json_str(json_get(json_at(blocks, 1), "text"), S(""))));
-                update(str_cstr(g_arena, said));
+            if (!str_eq(json_str(json_get(first, "type"), S("")), S("text"))) {
+                Str list = S(""), text = S("");
+                for (u32 k = 0; blocks && k < blocks->item_count; k++) {
+                    const JsonValue *f = blocks->items[k];
+                    Str type = json_str(json_get(f, "type"), S(""));
+                    const JsonValue *res = json_get(f, "resource");
+                    if (str_eq(type, S("text"))) {
+                        text = json_str(json_get(f, "text"), S(""));
+                    } else if (str_eq(type, S("resource"))) {
+                        list = str_fmt(g_arena, "%.*s%sa resource %.*s at %.*s of %u base64 bytes",
+                                       STR_ARG(list), list.len ? ", " : "",
+                                       STR_ARG(json_str(json_get(res, "mimeType"), S(""))),
+                                       STR_ARG(json_str(json_get(res, "uri"), S(""))),
+                                       (u32)json_str(json_get(res, "blob"), S("")).len);
+                    } else {
+                        list = str_fmt(g_arena, "%.*s%s%s %.*s of %u base64 bytes", STR_ARG(list),
+                                       list.len ? ", " : "",
+                                       str_eq(type, S("image")) ? "an" : "audio,",
+                                       STR_ARG(json_str(json_get(f, "mimeType"), S(""))),
+                                       (u32)json_str(json_get(f, "data"), S("")).len);
+                    }
+                }
+                ByteBuf said = {0};
+                JsonWriter jw = json_writer(&said);
+                json_begin_object(&jw);
+                json_key(&jw, "sessionUpdate");
+                json_write_str(&jw, S("agent_message_chunk"));
+                json_key(&jw, "content");
+                json_begin_object(&jw);
+                json_key(&jw, "type");
+                json_write_str(&jw, S("text"));
+                json_key(&jw, "text");
+                json_write_str(&jw,
+                               str_fmt(g_arena, "%.*s, then: %.*s", STR_ARG(list), STR_ARG(text)));
+                json_end_object(&jw);
+                json_end_object(&jw);
+                array_push(&said, 0);
+                update((const char *)said.items);
+                array_free(&said);
                 respond(id, "{\"stopReason\":\"end_turn\"}");
                 continue;
             }

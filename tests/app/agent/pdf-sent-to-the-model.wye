@@ -1,0 +1,16 @@
+# A PDF added to a message goes to the model as a document titled with its file's name, and the
+# conversation shows its name under the message.
+project attachments
+model
+---
+action agent-panel
+action agent-add-file
+text guide.pdf
+key enter
+expect agent.attached guide.pdf
+text what files
+key enter
+expect agent.state idle
+expect-match agent.transcript what files\n\[guide\.pdf\]
+expect-match agent.transcript document application/pdf titled guide\.pdf
+quit

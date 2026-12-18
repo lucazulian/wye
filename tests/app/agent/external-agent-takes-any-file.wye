@@ -1,0 +1,21 @@
+# An external agent that takes embedded files gets any file as itself: a PDF and an archive go
+# as resources with their addresses, before the text.
+project attachments
+settings {"agents": {"Scripted": {"command": ["@BIN@/fake_acp"]}}}
+---
+action agent-panel
+action agent-choose-model
+text Scripted
+key enter
+action agent-add-file
+text guide.pdf
+key enter
+action agent-add-file
+text archive.zip
+key enter
+expect agent.attached guide.pdf,archive.zip
+text what are these
+key enter
+expect agent.state idle
+expect-match agent.transcript a resource application/pdf at file://[^ ]*/guide\.pdf of 1704 base64 bytes, a resource application/zip at file://[^ ]*/archive\.zip of 48 base64 bytes, then: what are these
+quit

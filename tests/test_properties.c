@@ -7288,3 +7288,26 @@ PROP(mkv_prop_sizes_round_trip, 500) {
     // The shortest that holds it: one byte less would not.
     if (n > 1) PROP_CHECK(v >= ((u64)1 << (7 * (n - 1))) - 1);
 }
+
+// A file's type is always a string of the table, read back as the same string; the first bytes
+// of a PDF win over any name, and a known extension decides for bytes that say nothing.
+PROP(ai_prop_file_type_is_from_the_table, 300) {
+    Arena *arena = prop_arena(p);
+    static const char *const exts[] = {"pdf", "PDF", "docx", "mp3", "zip", "png", "weird", ""};
+    Str ext = prop_one_of(p, exts, ARRAY_LEN(exts));
+    Str name = str_fmt(arena, "%.*s.%.*s", STR_ARG(prop_ascii(p, 12)), STR_ARG(ext));
+    Str bytes = prop_bytes(p, 40);
+    const char *mime = ai_file_mime(name, bytes);
+    PROP_CHECK(mime != NULL);
+    PROP_CHECK(ai_mime_known(str_from_cstr(mime)) == mime ||
+               !strcmp(mime, "application/octet-stream"));
+    Str pdf = str_concat(arena, S("%PDF-"), bytes);
+    PROP_CHECK_STR(str_from_cstr(ai_file_mime(name, pdf)), S("application/pdf"));
+    // Bytes no signature starts with: the extension, whatever its case, else nothing known.
+    Str plain = str_concat(arena, S("\x01"), bytes);
+    const char *by_name = ai_file_mime(name, plain);
+    if (str_eq(ext, S("pdf")) || str_eq(ext, S("PDF")))
+        PROP_CHECK_STR(str_from_cstr(by_name), S("application/pdf"));
+    if (str_eq(ext, S("weird")) || !ext.len)
+        PROP_CHECK_STR(str_from_cstr(by_name), S("application/octet-stream"));
+}

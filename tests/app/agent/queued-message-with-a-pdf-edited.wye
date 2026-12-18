@@ -1,0 +1,38 @@
+# A queued message with a PDF goes back into the field on a click: its text, and the PDF as an
+# attachment under its name. Sent again, the model gets the document.
+project attachments
+model
+---
+action agent-panel
+text hang
+nosettle
+key enter
+nosettle
+advance 100
+nosettle
+expect agent.state working
+nosettle
+action agent-add-file
+nosettle
+text guide.pdf
+nosettle
+key enter
+nosettle
+text what files
+nosettle
+key enter
+nosettle
+expect agent.queued 1
+nosettle
+click agent queued-1
+nosettle
+expect agent.draft what files
+nosettle
+expect agent.attached guide.pdf
+nosettle
+click agent stop
+expect agent.state idle
+key enter
+expect agent.state idle
+expect-match agent.transcript document application/pdf titled guide\.pdf
+quit

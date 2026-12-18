@@ -3,6 +3,7 @@
 #include "base/base64.h"
 #include "base/sha256.h"
 #include "base/utf8.h"
+#include "language/lsp.h"
 #include "platform/os.h"
 #include "text/diff.h"
 
@@ -52,7 +53,9 @@ struct AcpAgent {
     // A message was sent while an earlier session was being loaded: it waits in the queue,
     // and goes once the agent has told the conversation again, so it comes after it.
     bool after_load;
-    bool images_known, takes_images; // promptCapabilities.image, once initialize answered
+    // promptCapabilities, once initialize answered: images, audio, and files embedded as
+    // resources ("embeddedContext").
+    bool images_known, takes_images, takes_audio, takes_context;
     Transcript transcript;
     AcpQuestion question;
     char *question_id; // the JSON of the request's id
@@ -220,21 +223,47 @@ static void show_history(AcpAgent *a, const char *why) {
     transcript_add(&a->transcript, NOTE_INFO, str_from_cstr(why));
 }
 
-// The prompt's content blocks, as a JSON array: the images, then the text.
-static char *prompt_blocks(Str text, const AcpImage *images, u32 count) {
+// The address an embedded file is given: its path as a file URI, else its name.
+static Str file_uri(Arena *arena, const char *name) {
+    Str n = str_from_cstr(name ? name : "");
+    if (n.len && n.ptr[0] == '/') return lsp_path_to_uri(arena, n);
+    return str_fmt(arena, "attachment:%.*s", STR_ARG(n.len ? n : S("file")));
+}
+
+// The prompt's content blocks, as a JSON array: the files, then the text. An image goes as an
+// image, a sound as audio where the agent takes it, anything else as a resource with its bytes.
+static char *prompt_blocks(const AcpAgent *a, Str text, const AcpFile *files, u32 count) {
     ByteBuf out = {0};
     JsonWriter w = json_writer(&out);
+    ArenaMark scratch = scratch_begin(NULL);
     json_begin_array(&w);
     for (u32 i = 0; i < count; i++) {
+        const char *mime = files[i].mime;
+        bool image = ai_mime_is_image(mime);
+        bool audio = !image && a->takes_audio && !strncmp(mime, "audio/", 6);
         json_begin_object(&w);
         json_key(&w, "type");
-        json_write_str(&w, S("image"));
-        json_key(&w, "mimeType");
-        json_write_str(&w, str_from_cstr(images[i].mime));
-        json_key(&w, "data");
-        json_write_str(&w, images[i].data);
+        if (image || audio) {
+            json_write_str(&w, image ? S("image") : S("audio"));
+            json_key(&w, "mimeType");
+            json_write_str(&w, str_from_cstr(mime));
+            json_key(&w, "data");
+            json_write_str(&w, files[i].data);
+        } else {
+            json_write_str(&w, S("resource"));
+            json_key(&w, "resource");
+            json_begin_object(&w);
+            json_key(&w, "uri");
+            json_write_str(&w, file_uri(scratch.arena, files[i].name));
+            json_key(&w, "mimeType");
+            json_write_str(&w, str_from_cstr(mime));
+            json_key(&w, "blob");
+            json_write_str(&w, files[i].data);
+            json_end_object(&w);
+        }
         json_end_object(&w);
     }
+    scratch_end(scratch);
     json_begin_object(&w);
     json_key(&w, "type");
     json_write_str(&w, S("text"));
@@ -478,7 +507,7 @@ static void take_next(AcpAgent *a) {
     queue_hold(&a->queue, false);
     transcript_add(&a->transcript, NOTE_USER, q.shown.len ? q.shown : q.text);
     a->plan_note = 0; // a new turn, a new plan
-    char *blocks = prompt_blocks(q.text, q.images, q.image_count);
+    char *blocks = prompt_blocks(a, q.text, q.files, q.file_count);
     queued_free(&q);
     if (a->state == ACP_STARTING) {
         a->queued = blocks; // sent once the session is open
@@ -490,11 +519,12 @@ static void take_next(AcpAgent *a) {
 
 static bool auth_ask(AcpAgent *a);
 
-bool acp_prompt_with(AcpAgent *a, Str text, Str shown, const AcpImage *images, u32 count) {
+bool acp_prompt_with(AcpAgent *a, Str text, Str shown, const AcpFile *files, u32 count) {
     if ((!text.len && !count) || a->state == ACP_FAILED) return false;
-    if (count && !acp_takes_images(a)) return false;
+    for (u32 i = 0; i < count; i++)
+        if (!acp_takes_file(a, files[i].mime)) return false;
     // Behind what waits already: the messages go in the order they were written.
-    if (!queue_push(&a->queue, text, shown, images, count)) return false;
+    if (!queue_push(&a->queue, text, shown, files, count)) return false;
     take_next(a);
     // Said to an agent that still waits for a sign-in: the question that was put away is back.
     if (a->needs_auth && !acp_auth_busy(a)) auth_ask(a);
@@ -513,6 +543,13 @@ bool acp_resume(AcpAgent *a) {
 
 bool acp_takes_images(const AcpAgent *a) {
     return !a->images_known || a->takes_images;
+}
+
+bool acp_takes_file(const AcpAgent *a, const char *mime) {
+    if (!a->images_known) return true;
+    if (ai_mime_is_image(mime)) return a->takes_images;
+    if (!strncmp(mime, "audio/", 6) && a->takes_audio) return true;
+    return a->takes_context;
 }
 
 static Str session_params(AcpAgent *a, Arena *arena) {
@@ -1669,11 +1706,12 @@ static void on_response(AcpAgent *a, const JsonValue *msg) {
             failed(a, why);
             return;
         }
+        const JsonValue *prompt =
+            json_get(json_get(result, "agentCapabilities"), "promptCapabilities");
         a->images_known = true;
-        a->takes_images = json_bool(
-            json_get(json_get(json_get(result, "agentCapabilities"), "promptCapabilities"),
-                     "image"),
-            false);
+        a->takes_images = json_bool(json_get(prompt, "image"), false);
+        a->takes_audio = json_bool(json_get(prompt, "audio"), false);
+        a->takes_context = json_bool(json_get(prompt, "embeddedContext"), false);
         a->can_load =
             json_bool(json_get(json_get(result, "agentCapabilities"), "loadSession"), false);
         read_auth_methods(a, json_get(result, "authMethods"));

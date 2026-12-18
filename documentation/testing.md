@@ -121,6 +121,7 @@ place.
 | `unicode` | `wide.txt`: CJK, a combining accent, an emoji, a tab |
 | `code` | `main.c`: nested blocks for folds, brackets and indentation |
 | `pdf` | `guide.pdf` (three pages: Letter, Letter turned by `/Rotate 90`, A4), `square.pdf` (one page of 400 x 400 points), `broken.pdf` (not a PDF) |
+| `attachments` | `guide.pdf` (the `pdf` fixture's) and `archive.zip` (binary bytes that start as a ZIP archive): files that go to the agent as themselves |
 | `lines` | `a.txt` (twenty lines `line 01`...), `sub/b.txt`, an ignored `.env`, and `.agents/linked` naming it: what the scripted model's "edit three" changes |
 
 `basic/ignored.txt` is ignored by the fixture's own `.gitignore`, and so by Git too: add it with

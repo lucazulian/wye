@@ -1526,6 +1526,61 @@ TEST(ai_agent_conversation) {
     world_free(w);
 }
 
+// A file's type from its first bytes, else from its name; the table's own strings.
+TEST(ai_file_types) {
+    CHECK_STR(str_from_cstr(ai_file_mime(S(""), S("\x89PNG\r\n\x1a\nrest"))), S("image/png"));
+    CHECK_STR(str_from_cstr(ai_file_mime(S("x.txt"), S("%PDF-1.7\n"))), S("application/pdf"));
+    CHECK_STR(str_from_cstr(ai_file_mime(S(""), S("RIFF\0\0\0\0WAVEfmt "))), S("audio/wav"));
+    CHECK_STR(str_from_cstr(ai_file_mime(S(""), S("RIFF\0\0\0\0WEBPVP8 "))), S("image/webp"));
+    CHECK_STR(str_from_cstr(ai_file_mime(S("/a/Report.DOCX"), S("PK\3\4"))),
+              S("application/vnd.openxmlformats-officedocument.wordprocessingml.document"));
+    CHECK_STR(str_from_cstr(ai_file_mime(S("song.mp3"), S("\xff\xfb"))), S("audio/mpeg"));
+    CHECK_STR(str_from_cstr(ai_file_mime(S("a.weird"), S("\1\2"))), S("application/octet-stream"));
+    CHECK_STR(str_from_cstr(ai_file_mime(S("dir.pdf/noext"), S("\1"))),
+              S("application/octet-stream"));
+    CHECK_STR(str_from_cstr(ai_file_mime(S(".pdf"), S("\1"))), S("application/pdf"));
+    const char *pdf = ai_file_mime(S("a.pdf"), S(""));
+    CHECK(ai_mime_known(S("application/pdf")) == pdf);
+    CHECK_STR(str_from_cstr(ai_mime_known(S("text/evil"))), S("application/octet-stream"));
+    CHECK(ai_mime_is_image("image/gif"));
+    CHECK(!ai_mime_is_image("image/tiff"));
+    CHECK(ai_provider_takes(AI_ANTHROPIC, "application/pdf"));
+    CHECK(ai_provider_takes(AI_ANTHROPIC, "image/jpeg"));
+    CHECK(!ai_provider_takes(AI_ANTHROPIC, "application/zip"));
+    CHECK(!ai_provider_takes(AI_ANTHROPIC, "image/tiff"));
+    CHECK(!ai_provider_takes(AI_OPENAI, "image/png"));
+    CHECK(!ai_provider_takes(AI_OPENAI, "application/pdf"));
+}
+
+// A PDF goes to the model as a document titled with its file's name, after an image; a file the
+// model does not take is refused, and nothing waits.
+TEST(ai_agent_sends_documents) {
+    World *w = world_new(true);
+    AiAgent *a = ai_agent_new(&w->config, &w->env, NULL, NULL);
+    AiFile files[] = {{"image/png", S("iVBORw0KGgo="), "shot.png"},
+                      {"application/pdf", S("JVBERi0x"), "/p/docs/spec.pdf"}};
+    CHECK(ai_agent_send_with(a, S("what files"), S("what files\n[shot.png, spec.pdf]"), files, 2));
+    u64 start = os_now_ns();
+    while (ai_agent_busy(a) && os_now_ns() - start < 30000000000ull) {
+        ai_agent_poll(a);
+        pool_run_main(w->pool);
+        os_sleep_ms(1);
+    }
+    CHECK_STR(last_note(a, NOTE_ASSISTANT),
+              S("image image/png, document application/pdf titled spec.pdf"));
+    CHECK_STR(last_note(a, NOTE_USER), S("what files\n[shot.png, spec.pdf]"));
+    // Sent with a file, the message is not one to edit as text.
+    Str text;
+    ArenaMark scratch = scratch_begin(NULL);
+    CHECK(!ai_agent_sent_text(a, 0, scratch.arena, &text));
+    scratch_end(scratch);
+    AiFile zip = {"application/zip", S("UEsDBA=="), "/p/a.zip"};
+    CHECK(!ai_agent_send_with(a, S("and this"), S(""), &zip, 1));
+    CHECK_EQ(ai_agent_queue(a)->items.len, 0);
+    ai_agent_free(a);
+    world_free(w);
+}
+
 TEST(ai_agent_edits_three_files) {
     World *w = world_new(true);
     AiAgent *a = ai_agent_new(&w->config, &w->env, NULL, NULL);
@@ -1740,7 +1795,7 @@ TEST(ai_transcript_text_for_copying) {
 
 TEST(ai_queue_keeps_messages_in_order) {
     MessageQueue q = {0};
-    AiImage image = {"image/png", S("iVBORw0KGgo=")};
+    AiFile image = {"image/png", S("iVBORw0KGgo="), "shot.png"};
     CHECK(queue_push(&q, S("one"), S(""), NULL, 0));
     CHECK(queue_push(&q, S("the whole of two"), S("two"), &image, 1));
     CHECK(queue_push(&q, S("three"), S(""), NULL, 0));
@@ -1748,10 +1803,12 @@ TEST(ai_queue_keeps_messages_in_order) {
     // What is shown is the text when nothing else was given; images are copies.
     CHECK_STR(q.items.items[0].shown, S("one"));
     CHECK_STR(q.items.items[1].shown, S("two"));
-    CHECK_EQ(q.items.items[1].image_count, 1);
-    CHECK(q.items.items[1].images[0].data.ptr != image.data.ptr);
-    CHECK_STR(q.items.items[1].images[0].data, image.data);
-    CHECK_STR(str_from_cstr(q.items.items[1].images[0].mime), S("image/png"));
+    CHECK_EQ(q.items.items[1].file_count, 1);
+    CHECK(q.items.items[1].files[0].data.ptr != image.data.ptr);
+    CHECK_STR(q.items.items[1].files[0].data, image.data);
+    CHECK_STR(str_from_cstr(q.items.items[1].files[0].mime), S("image/png"));
+    CHECK_STR(str_from_cstr(q.items.items[1].files[0].name), S("shot.png"));
+    CHECK(q.items.items[1].files[0].name != image.name);
     // The last one first: the other two keep their order behind it.
     CHECK(queue_move_first(&q, 2));
     CHECK(!queue_move_first(&q, 3));
@@ -1768,7 +1825,7 @@ TEST(ai_queue_keeps_messages_in_order) {
     queue_hold(&q, true);
     CHECK(q.held);
     CHECK(queue_pop(&q, &m));
-    CHECK_EQ(m.image_count, 1);
+    CHECK_EQ(m.file_count, 1);
     queued_free(&m);
     CHECK(!q.held);
     CHECK(!queue_pop(&q, &m));
@@ -2106,12 +2163,54 @@ TEST(ai_external_agent_image) {
     AcpAgent *a = acp_start("fake", argv, NULL, &w->env, NULL, NULL, NULL);
     acp_run(a, ACP_READY, false);
     CHECK(acp_takes_images(a));
-    AcpImage image = {"image/png", S("iVBORw0KGgo=")};
+    AcpFile image = {"image/png", S("iVBORw0KGgo="), "shot.png"};
     CHECK(acp_prompt_with(a, S("what is it?"), S("what is it?\n[shot.png]"), &image, 1));
     acp_run(a, ACP_WORKING, false);
     acp_run(a, ACP_READY, false);
     CHECK_STR(acp_last(a, NOTE_ASSISTANT), S("an image/png of 12 base64 bytes, then: what is it?"));
     CHECK_STR(acp_last(a, NOTE_USER), S("what is it?\n[shot.png]"));
+    acp_stop(a);
+    world_free(w);
+}
+
+// A PDF goes as an embedded resource with its file's address, a sound as audio, an image as an
+// image; all before the text.
+TEST(ai_external_agent_files) {
+    World *w = world_new(false);
+    char *argv[] = {WYE_FAKE_ACP, NULL};
+    AcpAgent *a = acp_start("fake", argv, NULL, &w->env, NULL, NULL, NULL);
+    acp_run(a, ACP_READY, false);
+    CHECK(acp_takes_file(a, "application/pdf"));
+    CHECK(acp_takes_file(a, "audio/wav"));
+    CHECK(acp_takes_file(a, "application/zip"));
+    AcpFile files[] = {{"application/pdf", S("JVBERi0x"), "/p/docs/the spec.pdf"},
+                       {"audio/wav", S("UklGRg=="), "/p/note.wav"},
+                       {"application/zip", S("UEsDBA=="), "pasted.zip"}};
+    CHECK(acp_prompt_with(a, S("read them"), S("read them\n[the spec.pdf]"), files, 3));
+    acp_run(a, ACP_WORKING, false);
+    acp_run(a, ACP_READY, false);
+    CHECK_STR(acp_last(a, NOTE_ASSISTANT),
+              S("a resource application/pdf at file:///p/docs/the%20spec.pdf of 8 base64 bytes, "
+                "audio, audio/wav of 8 base64 bytes, a resource application/zip at "
+                "attachment:pasted.zip of 8 base64 bytes, then: read them"));
+    acp_stop(a);
+    world_free(w);
+}
+
+// An agent that takes images alone is not sent a document.
+TEST(ai_external_agent_refuses_files_it_does_not_take) {
+    World *w = world_new(false);
+    char *argv[] = {WYE_FAKE_ACP, "--images-only", NULL};
+    AcpAgent *a = acp_start("fake", argv, NULL, &w->env, NULL, NULL, NULL);
+    // Before it has said, anything is offered; its answer decides.
+    CHECK(acp_takes_file(a, "application/pdf"));
+    acp_run(a, ACP_READY, false);
+    CHECK(acp_takes_file(a, "image/png"));
+    CHECK(!acp_takes_file(a, "application/pdf"));
+    CHECK(!acp_takes_file(a, "audio/wav"));
+    AcpFile pdf = {"application/pdf", S("JVBERi0x"), "/p/a.pdf"};
+    CHECK(!acp_prompt_with(a, S("read it"), S(""), &pdf, 1));
+    CHECK_EQ(acp_queue(a)->items.len, 0);
     acp_stop(a);
     world_free(w);
 }

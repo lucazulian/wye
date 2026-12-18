@@ -1,0 +1,17 @@
+# An external agent that takes images alone is not given a PDF: the status bar says so.
+project attachments
+settings {"agents": {"Scripted": {"command": ["@BIN@/fake_acp", "--images-only"]}}}
+---
+action agent-panel
+action agent-choose-model
+text Scripted
+key enter
+text hello
+key enter
+expect agent.state idle
+action agent-add-file
+text guide.pdf
+key enter
+expect agent.attached 
+expect-match status takes no files but text and pictures: guide\.pdf is application/pdf
+quit

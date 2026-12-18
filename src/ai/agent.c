@@ -340,16 +340,109 @@ static Str own_str(Str s) {
     return (Str){dup_str(s), s.len};
 }
 
-bool queue_push(MessageQueue *q, Str text, Str shown, const AiImage *images, u32 count) {
+// --- files of a message -------------------------------------------------------------------
+
+#define MIME_OCTETS "application/octet-stream"
+
+// Types by extension, for what the first bytes do not tell (Office files are ZIP archives,
+// text formats have no signature). Lowercase extensions.
+static const struct {
+    const char *ext, *mime;
+} k_mimes[] = {
+    {"png", "image/png"},
+    {"jpg", "image/jpeg"},
+    {"jpeg", "image/jpeg"},
+    {"gif", "image/gif"},
+    {"webp", "image/webp"},
+    {"pdf", "application/pdf"},
+    {"wav", "audio/wav"},
+    {"mp3", "audio/mpeg"},
+    {"ogg", "audio/ogg"},
+    {"flac", "audio/flac"},
+    {"m4a", "audio/mp4"},
+    {"aac", "audio/aac"},
+    {"docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"},
+    {"xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"},
+    {"pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"},
+    {"doc", "application/msword"},
+    {"xls", "application/vnd.ms-excel"},
+    {"ppt", "application/vnd.ms-powerpoint"},
+    {"odt", "application/vnd.oasis.opendocument.text"},
+    {"ods", "application/vnd.oasis.opendocument.spreadsheet"},
+    {"odp", "application/vnd.oasis.opendocument.presentation"},
+    {"rtf", "application/rtf"},
+    {"epub", "application/epub+zip"},
+    {"zip", "application/zip"},
+    {"gz", "application/gzip"},
+    {"tar", "application/x-tar"},
+    {"bmp", "image/bmp"},
+    {"tif", "image/tiff"},
+    {"tiff", "image/tiff"},
+    {"heic", "image/heic"},
+    {"ico", "image/vnd.microsoft.icon"},
+    {"mp4", "video/mp4"},
+    {"mov", "video/quicktime"},
+    {"webm", "video/webm"},
+    {"sqlite", "application/vnd.sqlite3"},
+    {"db", "application/vnd.sqlite3"},
+    {"wasm", "application/wasm"},
+};
+
+static const char *mime_of_ext(Str ext) {
+    char lower[16];
+    if (!ext.len || ext.len >= sizeof lower) return NULL;
+    for (usize i = 0; i < ext.len; i++)
+        lower[i] = (char)(ext.ptr[i] >= 'A' && ext.ptr[i] <= 'Z' ? ext.ptr[i] + 32 : ext.ptr[i]);
+    lower[ext.len] = 0;
+    for (usize i = 0; i < ARRAY_LEN(k_mimes); i++)
+        if (!strcmp(lower, k_mimes[i].ext)) return k_mimes[i].mime;
+    return NULL;
+}
+
+const char *ai_file_mime(Str name, Str bytes) {
+    const u8 *b = (const u8 *)bytes.ptr;
+    usize n = bytes.len;
+    if (n >= 8 && !memcmp(b, "\x89PNG\r\n\x1a\n", 8)) return "image/png";
+    if (n >= 3 && b[0] == 0xff && b[1] == 0xd8 && b[2] == 0xff) return "image/jpeg";
+    if (n >= 6 && (!memcmp(b, "GIF87a", 6) || !memcmp(b, "GIF89a", 6))) return "image/gif";
+    if (n >= 12 && !memcmp(b, "RIFF", 4) && !memcmp(b + 8, "WEBP", 4)) return "image/webp";
+    if (n >= 5 && !memcmp(b, "%PDF-", 5)) return "application/pdf";
+    if (n >= 12 && !memcmp(b, "RIFF", 4) && !memcmp(b + 8, "WAVE", 4)) return "audio/wav";
+    if (n >= 4 && !memcmp(b, "fLaC", 4)) return "audio/flac";
+    if (n >= 4 && !memcmp(b, "OggS", 4)) return "audio/ogg";
+    if (n >= 3 && !memcmp(b, "ID3", 3)) return "audio/mpeg";
+    usize dot = name.len;
+    while (dot > 0 && name.ptr[dot - 1] != '.' && name.ptr[dot - 1] != '/') dot--;
+    const char *by_name =
+        dot > 0 && name.ptr[dot - 1] == '.' ? mime_of_ext(str_sub(name, dot, name.len)) : NULL;
+    return by_name ? by_name : MIME_OCTETS;
+}
+
+const char *ai_mime_known(Str mime) {
+    for (usize i = 0; i < ARRAY_LEN(k_mimes); i++)
+        if (str_eq(mime, str_from_cstr(k_mimes[i].mime))) return k_mimes[i].mime;
+    return MIME_OCTETS;
+}
+
+bool ai_mime_is_image(const char *mime) {
+    return mime && (!strcmp(mime, "image/png") || !strcmp(mime, "image/jpeg") ||
+                    !strcmp(mime, "image/gif") || !strcmp(mime, "image/webp"));
+}
+
+bool ai_provider_takes(AiProvider p, const char *mime) {
+    return p == AI_ANTHROPIC && (ai_mime_is_image(mime) || !strcmp(mime, "application/pdf"));
+}
+
+bool queue_push(MessageQueue *q, Str text, Str shown, const AiFile *files, u32 count) {
     if (q->items.len >= QUEUE_MAX) return false;
     Queued m = {.text = own_str(text), .shown = own_str(shown.len ? shown : text)};
     if (count) {
-        m.images = calloc(count, sizeof *m.images);
-        ASSERT(m.images);
+        m.files = calloc(count, sizeof *m.files);
+        ASSERT(m.files);
         for (u32 i = 0; i < count; i++)
-            m.images[i] =
-                (AiImage){dup_str(str_from_cstr(images[i].mime)), own_str(images[i].data)};
-        m.image_count = count;
+            m.files[i] = (AiFile){dup_str(str_from_cstr(files[i].mime)), own_str(files[i].data),
+                                  files[i].name ? dup_str(str_from_cstr(files[i].name)) : NULL};
+        m.file_count = count;
     }
     array_push(&q->items, m);
     q->revision++;
@@ -357,11 +450,12 @@ bool queue_push(MessageQueue *q, Str text, Str shown, const AiImage *images, u32
 }
 
 void queued_free(Queued *m) {
-    for (u32 i = 0; i < m->image_count; i++) {
-        free((char *)m->images[i].mime);
-        free((char *)m->images[i].data.ptr);
+    for (u32 i = 0; i < m->file_count; i++) {
+        free((char *)m->files[i].mime);
+        free((char *)m->files[i].data.ptr);
+        free((char *)m->files[i].name);
     }
-    free(m->images);
+    free(m->files);
     free((char *)m->text.ptr);
     free((char *)m->shown.ptr);
     *m = (Queued){0};
@@ -589,29 +683,38 @@ static void take_next(AiAgent *a) {
     if (a->phase != IDLE || !queue_pop(&a->queue, &q)) return;
     queue_hold(&a->queue, false);
     Str text = q.text;
-    const AiImage *images = q.images;
-    u32 count = q.image_count;
+    const AiFile *files = q.files;
+    u32 count = q.file_count;
     transcript_add(&a->transcript, NOTE_USER, q.shown);
     AiMessage *m = ai_add_message(&a->conversation, false);
-    // Images go first, as Anthropic advises; written as the API's own blocks.
+    // Files go first, as Anthropic advises; written as the API's own blocks: an image, or a
+    // document titled with the file's name.
     for (u32 i = 0; i < count; i++) {
+        bool image = ai_mime_is_image(files[i].mime);
         ByteBuf out = {0};
         JsonWriter w = json_writer(&out);
         json_begin_object(&w);
         json_key(&w, "type");
-        json_write_str(&w, S("image"));
+        json_write_str(&w, image ? S("image") : S("document"));
         json_key(&w, "source");
         json_begin_object(&w);
         json_key(&w, "type");
         json_write_str(&w, S("base64"));
         json_key(&w, "media_type");
-        json_write_str(&w, str_from_cstr(images[i].mime));
+        json_write_str(&w, str_from_cstr(files[i].mime));
         json_key(&w, "data");
-        json_write_str(&w, images[i].data);
+        json_write_str(&w, files[i].data);
         json_end_object(&w);
+        if (!image && files[i].name && files[i].name[0]) {
+            json_key(&w, "title");
+            Str title = str_from_cstr(files[i].name);
+            usize slash = title.len;
+            while (slash > 0 && title.ptr[slash - 1] != '/') slash--;
+            json_write_str(&w, str_sub(title, slash, title.len));
+        }
         json_end_object(&w);
-        ai_add_block(m, AI_OPAQUE, (Str){(const char *)out.items, out.len}, S(""), S("image"),
-                     false);
+        ai_add_block(m, AI_OPAQUE, (Str){(const char *)out.items, out.len}, S(""),
+                     image ? S("image") : S("document"), false);
         array_free(&out);
     }
     if (text.len) ai_add_block(m, AI_TEXT, text, S(""), S(""), false);
@@ -621,12 +724,19 @@ static void take_next(AiAgent *a) {
     ask(a);
 }
 
-bool ai_agent_send_with(AiAgent *a, Str text, Str shown, const AiImage *images, u32 count) {
+// Whether the provider takes every one of these files.
+static bool takes_all(const AiAgent *a, const AiFile *files, u32 count) {
+    for (u32 i = 0; i < count; i++)
+        if (!ai_provider_takes(a->config->provider, files[i].mime)) return false;
+    return true;
+}
+
+bool ai_agent_send_with(AiAgent *a, Str text, Str shown, const AiFile *files, u32 count) {
     if (!text.len && !count) return false;
-    if (count && a->config->provider != AI_ANTHROPIC) return false;
+    if (!takes_all(a, files, count)) return false;
     // Behind what waits already, even when the agent is idle and the queue
     // held: the messages go in the order they were written.
-    if (!queue_push(&a->queue, text, shown, images, count)) return false;
+    if (!queue_push(&a->queue, text, shown, files, count)) return false;
     take_next(a);
     return true;
 }
@@ -674,17 +784,17 @@ bool ai_agent_sent_text(const AiAgent *a, u32 note, Arena *arena, Str *out) {
     Str text = S("");
     for (usize i = 0; i < m->blocks.len; i++) {
         const AiBlock *b = &m->blocks.items[i];
-        if (b->kind != AI_TEXT) return false; // an image
+        if (b->kind != AI_TEXT) return false; // a file
         text = str_fmt(arena, "%.*s%s", STR_ARG(text), b->text);
     }
     *out = text;
     return true;
 }
 
-bool ai_agent_resend(AiAgent *a, u32 note, Str text, Str shown, const AiImage *images, u32 count) {
+bool ai_agent_resend(AiAgent *a, u32 note, Str text, Str shown, const AiFile *files, u32 count) {
     usize at;
-    if (!person_message(a, note, &at) || (!text.len && !count) ||
-        (count && a->config->provider != AI_ANTHROPIC) || a->queue.items.len >= QUEUE_MAX)
+    if (!person_message(a, note, &at) || (!text.len && !count) || !takes_all(a, files, count) ||
+        a->queue.items.len >= QUEUE_MAX)
         return false;
     ai_agent_stop(a);
     while (a->conversation.messages.len > at) {
@@ -697,7 +807,7 @@ bool ai_agent_resend(AiAgent *a, u32 note, Str text, Str shown, const AiImage *i
         t->notes.len--;
     }
     t->revision++;
-    bool pushed = queue_push(&a->queue, text, shown, images, count);
+    bool pushed = queue_push(&a->queue, text, shown, files, count);
     ASSERT(pushed); // there was room, checked above
     queue_move_first(&a->queue, (u32)a->queue.items.len - 1);
     take_next(a);

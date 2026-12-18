@@ -120,22 +120,36 @@ void ai_agent_set_mcp(AiAgent *a, McpServer **servers, u32 count);
 // all of it). While the agent is busy the message waits in the queue (see
 // below) and goes when the turn ends. False when it is empty or the queue is full.
 bool ai_agent_send(AiAgent *a, Str text, Str shown);
-// The same, with images before the text: type ("image/png") and base64 bytes.
-// Anthropic only: other providers get no images, and false is returned.
-typedef struct AiImage {
+// A file that goes with a message as itself, not as text: its type ("image/png",
+// "application/pdf"), its bytes in base64, and its name (a path, or what it is shown as; may be
+// NULL), which a document is titled with and an external agent is given as its address.
+typedef struct AiFile {
     const char *mime;
     Str data;
-} AiImage;
-bool ai_agent_send_with(AiAgent *a, Str text, Str shown, const AiImage *images, u32 count);
+    const char *name;
+} AiFile;
+// The type of a file, from its first bytes, else from its name's extension: one of the strings
+// of a fixed table, "application/octet-stream" when neither says. Never NULL.
+const char *ai_file_mime(Str name, Str bytes);
+// The same string of the table for a type written elsewhere ("image/png" read back), or
+// "application/octet-stream" for a type it does not have.
+const char *ai_mime_known(Str mime);
+bool ai_mime_is_image(const char *mime); // PNG, JPEG, GIF or WebP: what models are shown
+// Whether a model of this provider takes such a file: Anthropic's take images and PDF
+// documents; the chat completions of local servers take none.
+bool ai_provider_takes(AiProvider p, const char *mime);
+// The same, with files before the text. False, and nothing sent, when the provider does not
+// take one of them (ai_provider_takes).
+bool ai_agent_send_with(AiAgent *a, Str text, Str shown, const AiFile *files, u32 count);
 
 #define QUEUE_MAX 32 // messages waiting in one thread
 
 // A message written while the agent was at work. It joins the conversation,
 // and the transcript, only when its turn comes. Everything in it is owned.
 typedef struct Queued {
-    Str text, shown; // shown is never empty unless the message is images alone
-    AiImage *images;
-    u32 image_count;
+    Str text, shown; // shown is never empty unless the message is files alone
+    AiFile *files;
+    u32 file_count;
 } Queued;
 
 // The messages waiting, the first to go first, whoever the agent is. One goes
@@ -148,7 +162,7 @@ typedef struct MessageQueue {
 } MessageQueue;
 
 // Copies the message in at the end. False when the queue is full.
-bool queue_push(MessageQueue *q, Str text, Str shown, const AiImage *images, u32 count);
+bool queue_push(MessageQueue *q, Str text, Str shown, const AiFile *files, u32 count);
 // Takes the first one out; the caller frees it with queued_free.
 bool queue_pop(MessageQueue *q, Queued *out);
 void queued_free(Queued *m);
@@ -173,15 +187,15 @@ bool ai_agent_resume(AiAgent *a);
 bool ai_agent_send_now(AiAgent *a, u32 index);
 // What the person sent as note `note` of the transcript, all of it (attached
 // text included), to be edited and sent again. False when that note is not a
-// message of theirs, or it carried images.
+// message of theirs, or it carried files.
 bool ai_agent_sent_text(const AiAgent *a, u32 note, Arena *arena, Str *out);
 // Sends this message in place of the person's at `note`: the turn under way
 // is given up, and that message and everything after it leave the transcript
 // and the conversation. The messages waiting stay, behind this one. False, and
 // nothing changes, when the note is not a message of the person's or the
-// message could not be sent (empty, images to a provider without them, the
+// message could not be sent (empty, files the provider does not take, the
 // queue full).
-bool ai_agent_resend(AiAgent *a, u32 note, Str text, Str shown, const AiImage *images, u32 count);
+bool ai_agent_resend(AiAgent *a, u32 note, Str text, Str shown, const AiFile *files, u32 count);
 // Main thread, whenever woken and while ai_agent_busy.
 void ai_agent_poll(AiAgent *a);
 // Gives up the request and the tools under way.

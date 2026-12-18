@@ -44,7 +44,9 @@
 #define GHOST_MAX 400                 // bytes of a completion
 #define MAX_ATTACHED KB(64)
 #define MAX_IMAGE MB(5) // Anthropic's limit for one image
-#define MAX_IMAGES 8
+// Any other file sent as itself: in base64 it stays under the 32 MB of a request to Anthropic.
+#define MAX_FILE MB(20)
+#define MAX_FILES 8             // sent as themselves (images, documents) in one message
 #define QUEUE_SHOWN 4           // messages waiting that the panel lists; the rest are counted
 #define BOXES_SHOWN 32          // the person's messages on screen, remembered for the pointer
 #define CODE_BLOCKS_SHOWN 32    // code blocks on screen, remembered for the pointer
@@ -147,8 +149,10 @@ typedef struct Ghost {
 // the field.
 typedef struct Attachment {
     char *name;  // as the transcript shows it: path, or path:first-last
-    char *block; // the text it adds in front of the message; "" for an image
-    char *image; // an image's bytes in base64, or NULL
+    char *block; // the text it adds in front of the message; "" for a file sent as itself
+    // A file sent as itself (an image, a PDF, any file that is not text): its bytes in base64,
+    // or NULL; and its type, a string of ai_file_mime's table.
+    char *data;
     const char *mime;
     // The file it is of and its lines there, counted from 1, for a click to go to; a whole
     // file has no lines, and what is not of a file no path.
@@ -860,7 +864,7 @@ static void attachments_free(Attachments *list) {
     for (usize i = 0; i < list->len; i++) {
         free(list->items[i].name);
         free(list->items[i].block);
-        free(list->items[i].image);
+        free(list->items[i].data);
     }
     array_free(list);
 }
@@ -1113,7 +1117,7 @@ static void attached_remove(Agent *a, usize index) {
     a->attached_bytes -= strlen(at->block);
     free(at->name);
     free(at->block);
-    free(at->image);
+    free(at->data);
     free(at->path);
     array_remove(&a->attached, index);
 }
@@ -3000,15 +3004,15 @@ static void send(App *app) {
         attached = str_fmt(scratch.arena, "%.*s%s", STR_ARG(attached), at->block);
         names = str_fmt(scratch.arena, "%.*s%s%s", STR_ARG(names), i ? ", " : "", at->name);
     }
-    // The images go as images, before the text.
-    AcpImage acp_images[MAX_IMAGES];
-    AiImage ai_images[MAX_IMAGES];
+    // The files sent as themselves go before the text; one the agent does not take is named.
+    AiFile files[MAX_FILES];
     u32 images = 0;
-    for (usize i = 0; i < a->attached.len && images < MAX_IMAGES; i++) {
+    const char *refused = NULL;
+    for (usize i = 0; i < a->attached.len && images < MAX_FILES; i++) {
         const Attachment *at = &a->attached.items[i];
-        if (!at->image) continue;
-        acp_images[images] = (AcpImage){at->mime, str_from_cstr(at->image)};
-        ai_images[images++] = (AiImage){at->mime, str_from_cstr(at->image)};
+        if (!at->data) continue;
+        files[images++] =
+            (AiFile){at->mime, str_from_cstr(at->data), at->path ? at->path : at->name};
     }
     const char *why = unusable(a);
     bool was_busy = busy(a);
@@ -3050,25 +3054,36 @@ static void send(App *app) {
                 scratch_end(scratch);
                 return;
             }
-            if (images && !acp_takes_images(a->acp)) {
-                app_set_status(app, "%s takes no images: take them out to send", agent_name(a));
+            for (u32 i = 0; i < images && !refused; i++)
+                if (!acp_takes_file(a->acp, files[i].mime)) refused = files[i].mime;
+            if (refused) {
+                app_set_status(app, "%s does not take %s files: take them out to send",
+                               agent_name(a), refused);
                 scratch_end(scratch);
                 return;
             }
-            sent = acp_prompt_with(a->acp, text, shown, acp_images, images);
+            sent = acp_prompt_with(a->acp, text, shown, files, images);
             if (!sent)
                 app_set_status(app, "%s: %s", agent_name(a),
                                acp_error(a->acp)[0] ? acp_error(a->acp) : "cannot be asked now");
         } else {
             if (!a->thread)
                 a->thread = new_ai_thread(app, &a->thread_config, NULL, meta_env(app, &a->meta));
-            if (images && a->thread_config->provider != AI_ANTHROPIC) {
-                app_set_status(app, "local models get no images: take them out to send");
+            for (u32 i = 0; i < images && !refused; i++)
+                if (!ai_provider_takes(a->thread_config->provider, files[i].mime))
+                    refused = files[i].mime;
+            if (refused) {
+                app_set_status(app, "%s",
+                               a->thread_config->provider == AI_ANTHROPIC
+                                   ? "the model takes images and PDF files only: "
+                                     "take the others out to send"
+                                   : "local models get no files but text: take "
+                                     "them out to send");
                 scratch_end(scratch);
                 return;
             }
-            sent = editing ? ai_agent_resend(a->thread, edited, text, shown, ai_images, images)
-                           : ai_agent_send_with(a->thread, text, shown, ai_images, images);
+            sent = editing ? ai_agent_resend(a->thread, edited, text, shown, files, images)
+                           : ai_agent_send_with(a->thread, text, shown, files, images);
             if (sent && editing) {
                 a->selected = false; // what it selected may be gone
                 agent_checkpoints_forget(app, a->meta.id, edited);
@@ -3125,7 +3140,7 @@ static void edit_message(App *app, int which) {
     } else if (!editing && (buf_len(a->input_buf) || a->attached.len)) {
         app_set_status(app, "send or clear what is in the field first");
     } else if (!a->thread || !ai_agent_sent_text(a->thread, note, scratch.arena, &text)) {
-        app_set_status(app, "a message with images cannot be edited: write it again");
+        app_set_status(app, "a message with files cannot be edited: write it again");
     } else {
         // Another message instead of the one being edited: the field takes it.
         clear_input(a);
@@ -3188,32 +3203,9 @@ static void queue_take_out(App *app, int which) {
     app_set_status(app, "taken out of the queue; %u left", waiting_count(a));
 }
 
-static const char *image_path(App *app, Arena *arena, Str src);
-
-// The kinds of picture a message takes: an attachment's mime is one of these, never freed.
-static const char *const k_image_mimes[] = {"image/png", "image/jpeg", "image/gif", "image/webp"};
-
-// The names of a queued message's pictures, from the "[a, b]" line its shown text ends
-// with: those of the names that are pictures, in order. Fewer than `count` when not found.
-static u32 queued_image_names(App *app, Str shown, Arena *arena, Str *names, u32 count) {
-    usize nl = shown.len;
-    while (nl > 0 && shown.ptr[nl - 1] != '\n') nl--;
-    Str last = str_sub(shown, nl, shown.len);
-    if (last.len < 2 || last.ptr[0] != '[' || last.ptr[last.len - 1] != ']') return 0;
-    Str rest = str_sub(last, 1, last.len - 1);
-    u32 n = 0;
-    while (rest.len && n < count) {
-        usize comma = str_find(rest, S(", "));
-        Str name = comma == STR_NPOS ? rest : str_sub(rest, 0, comma);
-        rest = comma == STR_NPOS ? S("") : str_sub(rest, comma + 2, rest.len);
-        if (image_path(app, arena, name)) names[n++] = name;
-    }
-    return n;
-}
-
 // A waiting message goes back into the field, to be changed and sent again.
 // Its text is all of what was to be sent: an attached file is by now part of it.
-// Its pictures become attachments again, under the names they were sent with.
+// Its files sent as themselves become attachments again, under the names they were sent with.
 static void queue_edit(App *app, int which) {
     Agent *a = app->agent;
     u32 index;
@@ -3223,20 +3215,22 @@ static void queue_edit(App *app, int which) {
         app_set_status(app, "send or clear what is in the field first");
     } else {
         ArenaMark scratch = scratch_begin(NULL);
-        Str names[MAX_IMAGES];
-        u32 count = MIN(m->image_count, MAX_IMAGES);
-        u32 named = queued_image_names(app, m->shown, scratch.arena, names, count);
+        u32 count = MIN(m->file_count, MAX_FILES);
+        usize root_len = app->root ? strlen(app->root) : 0;
         for (u32 i = 0; i < count; i++) {
-            const char *mime = k_image_mimes[0];
-            for (usize k = 0; k < ARRAY_LEN(k_image_mimes); k++)
-                if (m->images[i].mime && !strcmp(m->images[i].mime, k_image_mimes[k]))
-                    mime = k_image_mimes[k];
-            attached_add(a, named == count ? names[i] : str_fmt(scratch.arena, "picture %u", i + 1),
-                         S(""));
+            // The name is the file's path, shown from the project's folder, or what it was
+            // shown as (a pasted picture's).
+            const char *path = m->files[i].name;
+            Str shown = path ? str_from_cstr(path) : str_fmt(scratch.arena, "file %u", i + 1);
+            if (root_len && shown.len > root_len + 1 && !strncmp(path, app->root, root_len) &&
+                path[root_len] == '/')
+                shown = str_sub(shown, root_len + 1, shown.len);
+            attached_add(a, shown, S(""));
+            if (path && path[0] == '/') attached_place(a, path, 0, 0);
             Attachment *at = &a->attached.items[a->attached.len - 1];
-            at->image = strndup(m->images[i].data.ptr, m->images[i].data.len);
-            ASSERT(at->image);
-            at->mime = mime;
+            at->data = strndup(m->files[i].data.ptr, m->files[i].data.len);
+            ASSERT(at->data);
+            at->mime = ai_mime_known(str_from_cstr(m->files[i].mime ? m->files[i].mime : ""));
         }
         scratch_end(scratch);
         editor_insert(a->input, m->text);
@@ -6953,47 +6947,62 @@ void act_agent(App *app, int what, int b) {
 
 // A whole file joins what the next message carries, as a selection does
 // (add_selection): dropped on the panel, dragged there from the file tree, or
-// chosen from the list of files. A picture goes as a picture, the same way as
-// one pasted from the clipboard (agent_paste_image).
+// chosen from the list of files. Text goes as text; a picture, a PDF or any file that is not
+// text goes as itself (add_binary), a picture the same way as one pasted from the clipboard
+// (agent_paste_image).
+
 // PNG, JPEG, GIF or WebP, told by their first bytes, as the models take them; or NULL.
 static const char *image_type(Str d) {
-    const u8 *b = (const u8 *)d.ptr;
-    if (d.len >= 8 && !memcmp(b, "\x89PNG\r\n\x1a\n", 8)) return "image/png";
-    if (d.len >= 3 && b[0] == 0xff && b[1] == 0xd8 && b[2] == 0xff) return "image/jpeg";
-    if (d.len >= 6 && (!memcmp(b, "GIF87a", 6) || !memcmp(b, "GIF89a", 6))) return "image/gif";
-    if (d.len >= 12 && !memcmp(b, "RIFF", 4) && !memcmp(b + 8, "WEBP", 4)) return "image/webp";
-    return NULL;
+    const char *mime = ai_file_mime(S(""), d);
+    return ai_mime_is_image(mime) ? mime : NULL;
 }
 
-// Whether the next message cannot take this picture; the status bar says why.
-static bool image_refused(App *app, Str shown, Str bytes) {
+// Whether the next message cannot take this file, sent as itself; the status bar says why.
+static bool file_refused(App *app, Str shown, Str bytes, const char *mime) {
     Agent *a = app->agent;
-    u32 images = 0;
-    for (usize i = 0; i < a->attached.len; i++) images += a->attached.items[i].image != NULL;
-    if (a->chosen >= 0 && a->acp && !acp_takes_images(a->acp)) {
-        app_set_status(app, "%s takes no images", agent_name(a));
+    bool image = ai_mime_is_image(mime);
+    u32 files = 0;
+    for (usize i = 0; i < a->attached.len; i++) files += a->attached.items[i].data != NULL;
+    if (a->chosen >= 0 && a->acp && !acp_takes_file(a->acp, mime)) {
+        if (image)
+            app_set_status(app, "%s takes no images", agent_name(a));
+        else
+            app_set_status(app, "%s takes no files but text and pictures: %.*s is %s",
+                           agent_name(a), STR_ARG(shown), mime);
     } else if (a->chosen < 0 && a->config.provider != AI_ANTHROPIC) {
+        app_set_status(app, image ? "local models get no images: choose Claude Agent or an "
+                                    "Anthropic model"
+                                  : "local models get no files but text: choose Claude Agent "
+                                    "or an Anthropic model");
+    } else if (a->chosen < 0 && !ai_provider_takes(a->config.provider, mime)) {
         app_set_status(app,
-                       "local models get no images: choose Claude Agent or an Anthropic model");
-    } else if (bytes.len > MAX_IMAGE) {
+                       "%.*s is %s: the model takes text, images and PDF files; an external "
+                       "agent such as Claude Agent takes any file",
+                       STR_ARG(shown), mime);
+    } else if (image && bytes.len > MAX_IMAGE) {
         app_set_status(app, "%.*s is over 5 MB, more than a model takes", STR_ARG(shown));
-    } else if (images >= MAX_IMAGES) {
-        app_set_status(app, "at most %d images in one message", MAX_IMAGES);
+    } else if (!image && bytes.len > MAX_FILE) {
+        app_set_status(app, "%.*s is over 20 MB, more than a message takes", STR_ARG(shown));
+    } else if (files >= MAX_FILES) {
+        app_set_status(app, "at most %d images and files in one message", MAX_FILES);
     } else {
         return false;
     }
     return true;
 }
 
-static bool add_image(App *app, Str shown, Str bytes) {
+// A file that goes as itself: a picture, a PDF, or any file that is not text. path: its
+// absolute path, or NULL for a picture pasted.
+static bool add_binary(App *app, Str shown, Str bytes, const char *mime, const char *path) {
     Agent *a = app->agent;
-    if (image_refused(app, shown, bytes)) return false;
+    if (file_refused(app, shown, bytes, mime)) return false;
     ArenaMark scratch = scratch_begin(NULL);
     attached_add(a, shown, S(""));
+    if (path) attached_place(a, path, 0, 0);
     Attachment *at = &a->attached.items[a->attached.len - 1];
-    at->image = strdup(base64_encode(scratch.arena, bytes).ptr);
-    ASSERT(at->image);
-    at->mime = image_type(bytes);
+    at->data = strdup(base64_encode(scratch.arena, bytes).ptr);
+    ASSERT(at->data);
+    at->mime = mime;
     scratch_end(scratch);
     return true;
 }
@@ -7005,7 +7014,7 @@ bool agent_paste_image(App *app, Str bytes) {
         return false;
     }
     // Checked before it is kept, so a picture refused leaves no file behind.
-    if (image_refused(app, S("the picture"), bytes)) return false;
+    if (file_refused(app, S("the picture"), bytes, mime)) return false;
     ArenaMark scratch = scratch_begin(NULL);
     const char *ext = !strcmp(mime, "image/png")    ? "png"
                       : !strcmp(mime, "image/jpeg") ? "jpg"
@@ -7014,7 +7023,8 @@ bool agent_paste_image(App *app, Str bytes) {
     char name[THREAD_IMAGE_NAME_MAX];
     const char *dir = str_cstr(scratch.arena, pasted_dir(app, scratch.arena));
     bool kept = thread_save_image(dir, bytes, ext, name);
-    bool added = add_image(app, kept ? str_from_cstr(name) : S("pasted picture"), bytes);
+    bool added =
+        add_binary(app, kept ? str_from_cstr(name) : S("pasted picture"), bytes, mime, NULL);
     if (added && !kept) app_set_status(app, "the picture could not be kept: it goes, unseen");
     if (added) {
         app_show_side(app, SIDE_AGENT);
@@ -7046,11 +7056,10 @@ bool agent_add_file(App *app, const char *path) {
         app_set_status(app, "%.*s is a folder: add the files in it", STR_ARG(shown));
     } else if (!os_read_file(scratch.arena, path, &text)) {
         app_set_status(app, "cannot read %.*s", STR_ARG(shown));
-    } else if (image_type(text)) {
-        added = add_image(app, shown, text);
-    } else if (!utf8_valid(text) || str_find_char(text, 0) != STR_NPOS) {
-        app_set_status(app, "%.*s is not text: only text can be added to a message",
-                       STR_ARG(shown));
+    } else if (strcmp(ai_file_mime(S(""), text), "application/octet-stream") || !utf8_valid(text) ||
+               str_find_char(text, 0) != STR_NPOS) {
+        // Told by its first bytes (a picture, a PDF, a sound), or not text: it goes as itself.
+        added = add_binary(app, shown, text, ai_file_mime(str_from_cstr(path), text), path);
     } else if (a->attached_bytes + text.len <= MAX_ATTACHED) {
         Str block = str_fmt(scratch.arena, "From %.*s:\n```\n%.*s%s```\n\n", STR_ARG(shown),
                             STR_ARG(text), !text.len || text.ptr[text.len - 1] == '\n' ? "" : "\n");
