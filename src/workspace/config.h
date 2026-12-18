@@ -175,6 +175,19 @@ typedef struct TelemetrySettings {
     bool status_bar;  // its button beside the CPU meter, while either is on
 } TelemetrySettings;
 
+// "updates": whether a newer Wye is looked for, and of which kind.
+typedef enum UpdateChannel {
+    UPDATES_STABLE,   // releases
+    UPDATES_UNSTABLE, // commits of the main branch
+    UPDATES_OFF,      // nothing is asked
+} UpdateChannel;
+
+typedef struct UpdateSettings {
+    u8 channel; // UpdateChannel
+    // The repository asked, as its address in the hosting service's API; empty for Wye's own.
+    char api[256];
+} UpdateSettings;
+
 // "containers": the Containers tab.
 typedef enum ContainerActions {
     CONTAINER_ACTIONS_ALL,     // every container may be changed
@@ -445,6 +458,7 @@ typedef struct Settings {
     GitSettings git;
     CompareSettings compare;
     TelemetrySettings telemetry;
+    UpdateSettings updates;
     ContainersSettings containers;
     HttpClientSettings http_client;
     RemoteSettings remote;

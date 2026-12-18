@@ -1,0 +1,21 @@
+# Check for Updates on the stable channel finds a release newer than this build: the status bar
+# says so, and the card above it lists what is new.
+project hosting
+github
+settings {"updates": {"channel": "stable", "api": "@GITHUB@/repos/wye/newer"}}
+open README.md
+---
+expect update not checked
+expect update.card closed
+expect-hidden status-item toggle-update
+menu Wye > Check for Updates…
+expect update Wye 99.1.0 is available
+expect status Wye 99.1.0 is available
+expect-visible status-item toggle-update
+expect-match update.card ^Wye 99\.1\.0 is available\nYou have Wye [0-9.]+\n- Updates are looked for, as releases or as commits\.\n
+expect-match update.card \n- The minimap is drawn on the thread pool\.\nand 2 more in the release notes\n\[View Release\]\n\[Skip This Version\]$
+expect-no-match update.card Copy Update Command
+expect-visible update-button "View Release"
+expect-match file .git/fake-github.log GET /repos/wye/newer/releases/latest auth=no
+expect-no-match file .git/fake-github.log compare
+quit

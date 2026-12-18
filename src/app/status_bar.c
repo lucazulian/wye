@@ -322,6 +322,10 @@ void status_bar_draw(App *app) {
         right =
             text_item(app, right, min_x, str_from_cstr(text), "git-switch-branch", "Switch Branch");
     }
+    // A newer Wye, in the color of good news; nothing while there is none.
+    if (update_status_text(app, text, sizeof text))
+        right = colored_item(app, right, min_x, str_from_cstr(text), g_theme.good, "toggle-update",
+                             "What is new in it");
 
     // In between: the last message, the problem at the cursor, what the
     // server is doing, or just which file this is.

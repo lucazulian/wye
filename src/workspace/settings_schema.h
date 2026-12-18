@@ -248,6 +248,8 @@ typedef struct SettingRow {
     X(telemetry_diagnostics, "telemetry.diagnostics", BOOL, 0, "Telemetry", 0, 0, NULL, "The event log, and crash and hang reports on disk") \
     X(telemetry_hang, "telemetry.hang_ms", NUMBER, SETTING_INTEGER | SETTING_ZERO, "Telemetry", 100, 600000, NULL, "Milliseconds of a busy main thread that make a hang; 0 for none") \
     X(telemetry_status_bar, "telemetry.status_bar", BOOL, 0, "Telemetry", 0, 0, NULL, "The Telemetry button in the status bar") \
+    X(updates_channel, "updates.channel", ENUM, 0, "Updates", 0, 0, "stable|unstable|off", "What is looked for: releases, commits of the main branch, or nothing") \
+    X(updates_api, "updates.api", STRING, 0, "Updates", 0, 0, NULL, "The repository asked, in the hosting service's API; empty for Wye's own") \
     X(containers_host, "containers.host", STRING, 0, "Containers", 0, 0, NULL, "Where Docker listens, unix:///path; empty to find it") \
     X(containers_stats, "containers.stats", BOOL, 0, "Containers", 0, 0, NULL, "Live CPU and memory on the cards") \
     X(containers_interval, "containers.stats_interval_ms", NUMBER, SETTING_INTEGER, "Containers", 1000, 30000, NULL, "Milliseconds between two readings of the stats") \

@@ -341,6 +341,67 @@ TEST(keycast_bubbles_group_and_fade) {
     CHECK(keycast_click(&k, &s, t, KC_CMD, 1));
 }
 
+TEST(config_updates_settings) {
+    Arena *a = arena_new(0);
+    Settings s;
+    Str err;
+    settings_default(&s);
+    CHECK_EQ(s.updates.channel, UPDATES_STABLE);
+    CHECK_STR(str_from_cstr(s.updates.api), S(""));
+    CHECK(settings_load(&s, S("{\"updates\": {\"channel\": \"unstable\"}}"), a, &err));
+    CHECK_EQ(s.updates.channel, UPDATES_UNSTABLE);
+    CHECK(settings_load(&s, S("{\"updates\": {\"channel\": \"off\"}}"), a, &err));
+    CHECK_EQ(s.updates.channel, UPDATES_OFF);
+    // A word that is not a channel, or no word at all, keeps the one there was.
+    CHECK(settings_load(&s, S("{\"updates\": {\"channel\": \"nightly\"}}"), a, &err));
+    CHECK_EQ(s.updates.channel, UPDATES_OFF);
+    CHECK(settings_load(&s, S("{\"updates\": {\"channel\": true}}"), a, &err));
+    CHECK_EQ(s.updates.channel, UPDATES_OFF);
+    CHECK(settings_load(&s, S("{\"updates\": \"stable\"}"), a, &err));
+    CHECK_EQ(s.updates.channel, UPDATES_OFF);
+    CHECK(settings_load(&s, S("{\"updates\": {\"channel\": \"stable\"}}"), a, &err));
+    CHECK_EQ(s.updates.channel, UPDATES_STABLE);
+    // The repository: https anywhere, plain http on this machine alone, no final slash.
+    CHECK(settings_load(
+        &s, S("{\"updates\": {\"api\": \" https://git.example.com/api/v3/repos/me/wye/ \"}}"), a,
+        &err));
+    CHECK_STR(str_from_cstr(s.updates.api), S("https://git.example.com/api/v3/repos/me/wye"));
+    CHECK(settings_load(&s, S("{\"updates\": {\"api\": \"http://example.com/repos/me/wye\"}}"), a,
+                        &err));
+    CHECK_STR(str_from_cstr(s.updates.api), S("https://git.example.com/api/v3/repos/me/wye"));
+    CHECK(settings_load(&s, S("{\"updates\": {\"api\": 3}}"), a, &err));
+    CHECK_STR(str_from_cstr(s.updates.api), S("https://git.example.com/api/v3/repos/me/wye"));
+    CHECK(settings_load(&s, S("{\"updates\": {\"api\": \"http://127.0.0.1:8080/repos/a/b\"}}"), a,
+                        &err));
+    CHECK_STR(str_from_cstr(s.updates.api), S("http://127.0.0.1:8080/repos/a/b"));
+    usize most = sizeof s.updates.api - 1;
+    char fits[300] = "https://";
+    memset(fits + 8, 'a', sizeof fits - 8);
+    CHECK(settings_load(&s, str_fmt(a, "{\"updates\": {\"api\": \"%.*s\"}}", (int)most, fits), a,
+                        &err));
+    CHECK_STR(str_from_cstr(s.updates.api), ((Str){fits, most}));
+    CHECK(settings_load(&s, str_fmt(a, "{\"updates\": {\"api\": \"%.*s\"}}", (int)most + 1, fits),
+                        a, &err));
+    CHECK_STR(str_from_cstr(s.updates.api), ((Str){fits, most}));
+    CHECK(settings_load(&s, S("{\"updates\": {\"api\": \"\"}}"), a, &err));
+    CHECK_STR(str_from_cstr(s.updates.api), S(""));
+    // What is written is read back the same.
+    s.updates.channel = UPDATES_UNSTABLE;
+    snprintf(s.updates.api, sizeof s.updates.api, "https://e.example/repos/me/wye");
+    ByteBuf out = {0};
+    JsonWriter w = json_writer(&out);
+    json_begin_object(&w);
+    settings_write(&w, &s);
+    json_end_object(&w);
+    Settings back;
+    settings_default(&back);
+    CHECK(settings_load(&back, (Str){(const char *)out.items, out.len}, a, &err));
+    CHECK_EQ(back.updates.channel, UPDATES_UNSTABLE);
+    CHECK_STR(str_from_cstr(back.updates.api), S("https://e.example/repos/me/wye"));
+    array_free(&out);
+    arena_free(a);
+}
+
 TEST(config_telemetry_settings) {
     Arena *a = arena_new(0);
     Settings s;

@@ -96,7 +96,7 @@ test: debug tsan
 
 fuzz: sanopt
 	@for t in utf8 rope ops converge editor regex json diff term syntax lsp snippets preview multi \
-			dap net http wasm pg sql git telemetry docker voice icons thread history control http_file testresults spell merge3 hosting proposal plan pcb uf2 gdbmi svd code_stats editorconfig emmet html_tags inline_assist html_text rule python_env pip_list notebook zmtp jupyter_msg python_data instance jsonc_edit; do \
+			dap net http wasm pg sql git telemetry docker voice icons thread history control http_file testresults spell merge3 hosting proposal plan pcb uf2 gdbmi svd code_stats editorconfig emmet html_tags inline_assist html_text rule python_env pip_list notebook zmtp jupyter_msg python_data instance jsonc_edit update; do \
 		echo "== fuzz_$$t ($(FUZZ_SECONDS)s)"; \
 		build/sanopt/fuzz_$$t --seconds $(FUZZ_SECONDS) || exit 1; \
 	done
@@ -143,10 +143,10 @@ screenshots: debug
 		sips -s format png build/screenshots/$$name.bmp \
 			--out documentation/screenshots/review-$$name.png > /dev/null || exit 1; \
 	done
-	@for name in agent-threads agent-threads-overview agent-follow markdown-preview notebook python data-table settings-editor; do \
+	@for name in agent-threads agent-threads-overview agent-follow markdown-preview notebook python data-table settings-editor update; do \
 		sips -s format png build/screenshots/$$name.bmp \
 			--out documentation/screenshots/$$name.png > /dev/null || exit 1; \
-	done; echo "screenshots: documentation/screenshots/review-*.png, agent-threads*.png, agent-follow.png, markdown-preview.png, notebook.png, python.png, data-table.png, settings-editor.png"
+	done; echo "screenshots: documentation/screenshots/review-*.png, agent-threads*.png, agent-follow.png, markdown-preview.png, notebook.png, python.png, data-table.png, settings-editor.png, update.png"
 	@rm -rf $(README_SHOTS) && mkdir -p $(README_SHOTS)/project/queries $(README_SHOTS)/project/tests
 	@cp -R documentation extensions icons src AGENTS.md CMakeLists.txt Makefile README.md $(README_SHOTS)/project/
 	@cp -R queries/c $(README_SHOTS)/project/queries/ && cp tests/*.c tests/*.h $(README_SHOTS)/project/tests/

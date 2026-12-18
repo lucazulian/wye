@@ -1,0 +1,13 @@
+# With "updates.channel" off nothing is asked, not even by Check for Updates.
+project hosting
+github
+settings {"updates": {"channel": "off", "api": "@GITHUB@/repos/wye/newer"}}
+open README.md
+---
+expect update off
+action check-for-updates
+expect-match status ^updates are off
+expect update off
+expect-hidden status-item toggle-update
+expect-no-match file .git/fake-github.log /repos/wye/
+quit

@@ -1,0 +1,22 @@
+# On the unstable channel the commits of main this build lacks are counted and listed, newest
+# first, with a command that brings them.
+project hosting
+github
+settings {"updates": {"channel": "unstable", "api": "@GITHUB@/repos/wye/newer"}}
+open README.md
+---
+action check-for-updates
+expect update 6 new commits on main
+expect status 6 new commits on main
+expect-visible status-item toggle-update
+expect-match update.card ^6 new commits on main\nYou built [0-9a-f]{7}, of Wye [0-9.]+\naaaaaaa Check for updates from releases or commits\nbbbbbbb Keep notebook outputs across a restart\n
+expect-match update.card \nddddddd Draw the minimap on the thread pool\nand 2 more\n\[View Changes\]\n\[Copy Update Command\]\n\[Skip These Commits\]$
+expect-match file .git/fake-github.log GET /repos/wye/newer/compare/[0-9a-f]+\.\.\.main auth=no
+click update-button "Copy Update Command"
+expect clipboard git pull && make release
+expect status copied: git pull && make release
+expect-not update.card closed
+click update-button "View Changes"
+expect status opening https://example.com/wye/newer/compare/build...main
+expect update.card closed
+quit

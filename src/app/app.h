@@ -62,6 +62,7 @@
 //   voice.c        voice input: dictation and spoken commands through a Whisper server
 //   mic.c          the microphone, shared by voice input and screen recording
 //   record.c       screen recording: the window or a tab as a video, the status bar's controls
+//   update.c       whether a newer Wye exists: the check, its item of the status bar, its card
 //   query.c        what the application holds and where its parts are, for application tests
 //
 // One process holds every window, so nothing here lives in a global. State belongs to one
@@ -424,6 +425,13 @@ typedef struct TelViewHit {
     u32 index;
     char name[TEL_NAME_MAX]; // a series'
 } TelViewHit;
+// The card that says what a newer Wye brings, above the status bar (update.c).
+#define UPDATE_BUTTONS 3
+typedef struct UpdateCard {
+    bool open;
+    RectF rect, buttons[UPDATE_BUTTONS]; // of the last frame; a button not drawn is empty
+} UpdateCard;
+
 typedef struct TelemetryView {
     bool open;
     RectF rect;   // of the last frame
@@ -1330,6 +1338,7 @@ struct App {
     UsageMeter usage;
     bool perf_open;    // the performance panel above the status bar
     TelemetryView tel; // telemetry.c
+    UpdateCard update_card; // update.c
 
     // A test's "hold-loads": files to read on the pool wait until released. Kept across a
     // restart, which a test uses to see a session restored.
@@ -1374,6 +1383,8 @@ struct Wye {
     // NULL when "windows.single_instance" is off or the socket could not be made.
     struct ControlServer *instance;
     bool single_instance; // this run listens there
+    // update.c: the check for a newer Wye and what it found. NULL until it is first needed.
+    struct UpdateCheck *update;
 };
 
 // main.c: windows and projects of the process.
@@ -1702,6 +1713,23 @@ bool telemetry_mouse_down(App *app, f32 x, f32 y); // true when the click was it
 bool telemetry_scroll(App *app, f32 x, f32 y, f32 dy);
 enum { TELEMETRY_TOGGLE, TELEMETRY_EXPORT, TELEMETRY_CLEAR, TELEMETRY_REPORTS };
 void act_telemetry(App *app, int what, int b);
+
+// update.c: whether there is a newer Wye.
+// Takes the answer of the check on its way, and starts the one that is due.
+void update_tick(App *app);
+bool update_busy(App *app);
+// Lets go of what the process knows of updates, and of a check on its way.
+void update_forget(Wye *wye);
+// What the status bar says when there is something newer the person did not skip.
+bool update_status_text(App *app, char *out, usize cap);
+void update_draw(App *app);
+bool update_mouse_down(App *app, f32 x, f32 y); // true when the click was its own
+// For the tests: the state of the check, the words of the card, where a button of it is.
+Str update_state_text(App *app, Arena *arena);
+Str update_card_text(App *app, Arena *arena);
+RectF update_button_rect(App *app, Str label);
+enum { UPDATE_CHECK, UPDATE_TOGGLE, UPDATE_VIEW, UPDATE_COPY, UPDATE_SKIP };
+void act_update(App *app, int what, int b);
 enum { STATUS_FILES, STATUS_GIT, STATUS_SERVERS };
 // Shows a side panel and gives it the keyboard; when it has it already, the
 // keyboard goes back to the editor. The panels' own "…-panel" actions use it.

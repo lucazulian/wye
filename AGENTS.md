@@ -112,7 +112,7 @@ Everything goes through the Makefile, a thin wrapper around CMake presets.
 | `make check` | `format-check`, `werror`, `test`, `app-test` and every `smoke-*`, in turn, stopping at the first failure. Needs a display |
 | `build/debug/wye_tests [filter]` | Only the tests whose name contains `filter` (fastest loop) |
 | `make app-test` | The application tests `tests/app/<area>/*.wye`, in parallel, under ASan/UBSan; `TESTS="undo find"` filters, `TAGS=slow`, `JOBS=n`, `ALL=1`. Needs a display |
-| `make screenshots` | macOS: the README's pictures of the review, of agent threads, of an agent followed, of a notebook, of Python, of a value viewed as a table and of the Settings tab again, from `tests/app/screenshots/*.wye` (tagged `screenshot`, so `make app-test` skips them) into `documentation/screenshots/review-*.png`, `agent-threads*.png`, `agent-follow.png`, `markdown-preview.png`, `notebook.png`, `python.png`, `data-table.png` and `settings-editor.png`; then `editor.png`, `search.png` and `preview.png` from `tests/app/readme/*.wye`, on a copy of Wye's sources in `build/readme-shots` |
+| `make screenshots` | macOS: the README's pictures of the review, of agent threads, of an agent followed, of a notebook, of Python, of a value viewed as a table, of the Settings tab and of an update's card again, from `tests/app/screenshots/*.wye` (tagged `screenshot`, so `make app-test` skips them) into `documentation/screenshots/review-*.png`, `agent-threads*.png`, `agent-follow.png`, `markdown-preview.png`, `notebook.png`, `python.png`, `data-table.png`, `settings-editor.png` and `update.png`; then `editor.png`, `search.png` and `preview.png` from `tests/app/readme/*.wye`, on a copy of Wye's sources in `build/readme-shots` |
 | `cmake --build build/debug --target wye_tests` | Build one target |
 | `make fuzz` | Every fuzz target for `FUZZ_SECONDS` (default 30) on `build/sanopt` |
 | `make converge DURATION=3600` | The long CRDT convergence run, 5 replicas |
@@ -226,6 +226,8 @@ formatted with it (`brew install clang-format`; `clang-format` on Debian and Ubu
    `fuzz_jupyter_msg`, `fuzz_python_data`, `make smoke-notebook`,
    `make app-test TESTS="notebook/ debugger/"`, and `make jupyter` where ipykernel is
    installed.
+   For `src/net/update.c` or `src/app/update.c`: `fuzz_update` and
+   `make app-test TESTS=updates/`.
 8. The feature's file in `documentation/` says what the code now does (see Documentation).
    A change to what the interface looks like also takes the pictures again: `make screenshots`
    (see Documentation).
@@ -285,7 +287,8 @@ src/net        HTTP client (http.c), child processes with pipes (spawn.c),
                request files .http/.rest (http_file.c),
                the hosting service's API: pull requests, threads, checks (hosting_github.c),
                ZMTP 3.0 framing (zmtp.c) and the Jupyter kernel protocol (jupyter.c),
-               what a second `wye` hands to the one that runs (instance.c)
+               what a second `wye` hands to the one that runs (instance.c),
+               whether a newer Wye exists: releases and commits asked and read (update.c)
 src/ai         model providers, tools, MCP, agent loop, ACP,
                threads kept on disk (thread_file.c), what following an agent through the
                files needs (follow.c)

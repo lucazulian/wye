@@ -1,0 +1,20 @@
+# Skip This Version takes the item out of the status bar, and it stays out when Wye starts
+# again; asking again still says what there is.
+project hosting
+github
+settings {"updates": {"channel": "stable", "api": "@GITHUB@/repos/wye/newer"}}
+open README.md
+---
+action check-for-updates
+click update-button "Skip This Version"
+expect-match status ^skipped: it is not shown again
+expect update.card closed
+expect update Wye 99.1.0 is available (skipped)
+expect-hidden status-item toggle-update
+restart-all
+expect update not checked
+action check-for-updates
+expect update Wye 99.1.0 is available (skipped)
+expect-hidden status-item toggle-update
+expect-not update.card closed
+quit

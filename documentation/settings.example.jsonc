@@ -933,6 +933,17 @@
         "status_bar": true,   // the Telemetry button at the right of the status bar; default: true
     },
 
+    // Whether a newer Wye is looked for: once at start and once a day, one request to the
+    // hosting service, nothing downloaded. See documentation/updates.md.
+    "updates": {
+        "channel": "stable", // "stable": releases; "unstable": commits of main; "off": nothing
+                             // is asked; default: "stable"
+        // The repository asked, as its address in the hosting service's API, such as
+        // "https://api.github.com/repos/you/wye" for a fork. https, or http on this machine.
+        // "" is Wye's own. Default: ""
+        "api": "",
+    },
+
     // The Containers tab. See documentation/containers.md. Nothing talks to
     // Docker before the tab is opened.
     "containers": {
@@ -1057,6 +1068,7 @@
 //   debug/           breakpoints of each project
 //   logs/            language server logs, and remote.log for remote projects
 //   recent.json      recent projects
+//   updates.json     the release or the commit skipped in the card of an update
 //   trusted.json     folders allowed to run their code
 //
 // Environment variables:
