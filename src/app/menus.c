@@ -30,6 +30,7 @@ static const MenuDef k_bar[] = {
     {1, "About Wye", "about"},
     {1, "-", NULL},
     {1, "Settings", NULL},
+    {2, "Settings Editor…", "open-settings-editor"},
     {2, "Open Settings", "open-settings"},
     {2, "Open Default Settings", "open-default-settings"},
     {2, "Open Keymap", "open-keymap"},
@@ -941,6 +942,13 @@ static const RowDef k_notebook_menu[] = {
     {"Show Notebook as JSON", "notebook-toggle-raw"},
 };
 
+static const RowDef k_settings_menu[] = {
+    {"Search Settings", "settings-focus-search"},
+    {"Reset to Default", "settings-reset-key"},
+    {"Edit in settings.json", "settings-edit-in-json"},
+    {"Settings of a Language…", "settings-choose-language"},
+};
+
 static const RowDef k_stats_menu[] = {
     {"Refresh", "statistics-refresh"},
     {"Include Ignored Files", "statistics-toggle-ignored"},
@@ -1166,6 +1174,8 @@ bool menus_enabled(App *app, const char *action) {
         return !strcmp(action, "git-panel") ? !app->no_project : git_enabled(app, action);
     if (!strncmp(action, "conflict-", 9)) return conflict_enabled(app, action);
     if (!strncmp(action, "notebook-", 9)) return notebook_enabled(app, action);
+    if (!strncmp(action, "settings-", 9) || !strcmp(action, "open-settings-editor"))
+        return settings_view_enabled(app, action);
     if (!strncmp(action, "statistics-", 11) || !strcmp(action, "project-statistics") ||
         !strcmp(action, "folder-statistics"))
         return stats_enabled(app, action);
@@ -1758,6 +1768,10 @@ void menus_context(App *app, const Event *ev) {
     }
     if (t->kind == TAB_STATS) {
         ctx_open(app, x, y, k_stats_menu, ARRAY_LEN(k_stats_menu));
+        return;
+    }
+    if (t->kind == TAB_SETTINGS) {
+        ctx_open(app, x, y, k_settings_menu, ARRAY_LEN(k_settings_menu));
         return;
     }
     if (t->kind == TAB_NOTEBOOK) {

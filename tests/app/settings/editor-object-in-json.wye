@@ -1,0 +1,13 @@
+# Settings that are objects open settings.json at their key; every key of the defaults has a
+# row in the Settings tab.
+settings {"tab_width": 3, "lsp": {"clangd": {"command": ["clangd"]}}}
+project basic
+---
+action open-settings-editor
+expect settings-unlisted none
+text lsp
+expect-match settings-editor lsp = .*\(modified\)
+click setting lsp
+expect tab settings.json
+expect cursor 1:18
+quit

@@ -1,0 +1,19 @@
+# The theme is chosen from the installed ones; the one selected in the list is shown at once,
+# and leaving the list without choosing goes back.
+project basic
+---
+action open-settings-editor
+text theme
+click setting theme
+text gruvbox-light
+expect theme gruvbox-light
+key escape
+expect theme wye-dark
+click setting theme
+text gruvbox-light
+key enter
+expect theme gruvbox-light
+expect-match settings-editor theme = gruvbox-light \(modified\)
+action open-settings
+expect-match text "theme": "gruvbox-light"
+quit

@@ -1,0 +1,18 @@
+# The search of the Settings tab matches keys and titles fuzzily; @modified keeps only the keys
+# set in settings.json.
+settings {"tab_width": 3, "soft_wrap": true}
+project basic
+---
+action open-settings-editor
+text sftwrp
+expect-match settings-editor soft_wrap = true
+expect-no-match settings-editor font_size
+key cmd-a
+text @modified
+expect-match settings-editor tab_width = 3 \(modified\)
+expect-match settings-editor soft_wrap = true \(modified\)
+expect-no-match settings-editor font_size
+expect-no-match settings-editor use_tabs
+key escape
+expect-match settings-editor search: \n
+quit

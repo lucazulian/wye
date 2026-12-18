@@ -83,6 +83,7 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Item | Action | Key on macOS |
 | --- | --- | --- |
 | About Wye | `about` |  |
+| Settings > Settings Editor… | `open-settings-editor` |  |
 | Settings > Open Settings | `open-settings` | `cmd-,` |
 | Settings > Open Default Settings | `open-default-settings` |  |
 | Settings > Open Keymap | `open-keymap` |  |
@@ -299,6 +300,16 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Go to Implementation | `go-to-implementation` | `cmd-f12` |
 | Find All References | `find-references` | `shift-f12` |
 | Show Callers | `serial-monitor` |  | Run > Serial Monitor… | Opens a serial monitor on a port (asks which) |
+| `settings-apply` | `enter`, `tab` |  | Writes what the field of the Settings tab holds |
+| `settings-choose-language` |  | The Settings tab's context menu | Chooses the language whose settings the Settings tab shows |
+| `settings-edit-in-json` |  | The Settings tab's context menu | Opens `settings.json` at the key of the setting under the pointer or being edited |
+| `settings-escape` | `escape` |  | Leaves the field of the Settings tab, else empties its search |
+| `settings-focus-search` | `cmd-f` | The Settings tab's context menu | Gives the Settings tab's search the keys |
+| `settings-page-down` | `pagedown` |  | Scrolls the Settings tab down a page |
+| `settings-page-up` | `pageup` |  | Scrolls the Settings tab up a page |
+| `settings-reset-key` |  | The Settings tab's context menu | Removes the setting under the pointer or being edited from `settings.json` |
+| `settings-scroll-down` | `down` |  | Scrolls the Settings tab down a little |
+| `settings-scroll-up` | `up` |  | Scrolls the Settings tab up a little |
 | `show-incoming-calls` |  |
 | Show Calls | `show-outgoing-calls` |  |
 | Show Supertypes | `show-supertypes` |  |
@@ -608,6 +619,7 @@ commands are about what was clicked.
 | A Compose project's box | Up, Restart, Pull, Down…; Open Compose File, Fit Project, Reset Layout |
 | The Containers canvas | Fit, Zoom In, Zoom Out, Lock Layout, Reset Layout; Choose Projects…, Refresh |
 | The Statistics tab | Refresh, Include Ignored Files, Up One Folder |
+| The Settings tab | Search Settings, Reset to Default, Edit in settings.json, Settings of a Language… |
 | A terminal, or a terminal's tab | Copy, Paste, Find, Clear, Inline Assist…; New Terminal, Rename…, Close |
 | A Markdown preview | Edit Markdown; Copy, Select All; Copy Path, Reveal in Finder, Open in Terminal, Reveal in File Tree |
 | An SVG picture | Edit SVG; Zoom In, Zoom Out, Actual Size, Fit to View; Copy Path, Reveal in Finder, Open in Terminal, Reveal in File Tree |
@@ -1068,6 +1080,7 @@ is where the action is in the menu bar, when it is there.
 | `open-recent-in-new-window` |  | File > Open Recent in New Window… | Opens a recent folder in a window of its own |
 | `open-remote-project` |  | File > Open Remote Project… | Opens a folder over ssh or in a container (asks for it) |
 | `open-settings` | `cmd-,` | Wye > Settings > Open Settings | Opens `settings.json` |
+| `open-settings-editor` |  | Wye > Settings > Settings Editor… | Opens the Settings tab |
 | `outdent` | `shift-tab` |  | Removes one level of indentation |
 | `outline-erase` | `backspace` |  | Erases the last character of the outline's filter |
 | `outline-escape` | `escape` |  | Clears the outline's filter, or leaves the panel |

@@ -91,6 +91,30 @@ static char **default_globs(u32 *count) {
     return list;
 }
 
+enum { ROW_PROMPT_TOKENS = 8, ROW_DEBOUNCE = 9 };
+// clang-format off
+static const SettingRow k_predict_rows[] = {
+    {"edit_predictions.enabled", "Edit predictions", NULL, "A model on this machine proposes the next edit; it is downloaded first", 0, 0, SETTING_BOOL, 0},
+    {"edit_predictions.mode", "Edit predictions", "eager|subtle", "Shown at once, or while Alt is held", 0, 0, SETTING_ENUM, 0},
+    {"edit_predictions.model", "Edit predictions", "zeta-2.1|sweep-1.5b|custom", "The model; custom reads the settings below", 0, 0, SETTING_ENUM, 0},
+    {"edit_predictions.download", "Edit predictions", NULL, "Download what is missing; off uses only what is there", 0, 0, SETTING_BOOL, 0},
+    {"edit_predictions.server_path", "Edit predictions", NULL, "A llama-server of your own; empty for the download", 0, 0, SETTING_STRING, 0},
+    {"edit_predictions.disabled_languages", "Edit predictions", NULL, "Languages whose files are never sent to the model", 0, 0, SETTING_STRINGS, 0},
+    {"edit_predictions.disabled_globs", "Edit predictions", NULL, "Paths never sent to the model", 0, 0, SETTING_STRINGS, 0},
+    {"edit_predictions.custom.prompt_format", "Edit predictions", "sweep|zeta2_1", "The prompt a custom model takes", 0, 0, SETTING_ENUM, 0},
+    {"edit_predictions.custom.max_prompt_tokens", "Edit predictions", NULL, "The longest prompt of a custom model, in tokens", 200, 16000, SETTING_NUMBER, SETTING_INTEGER},
+    {"edit_predictions.custom.debounce_ms", "Edit predictions", NULL, "Milliseconds of typing a custom model waits for", 0, 5000, SETTING_NUMBER, SETTING_INTEGER},
+    {"edit_predictions.custom.model_path", "Edit predictions", NULL, "A GGUF file that Wye serves", 0, 0, SETTING_STRING, 0},
+    {"edit_predictions.custom.api_url", "Edit predictions", NULL, "Or a server already running on this machine", 0, 0, SETTING_STRING, 0},
+    {"edit_predictions.custom.model", "Edit predictions", NULL, "The name of the model sent to that server", 0, 0, SETTING_STRING, 0},
+};
+// clang-format on
+
+const SettingRow *predict_settings_schema(u32 *count) {
+    *count = ARRAY_LEN(k_predict_rows);
+    return k_predict_rows;
+}
+
 void predict_settings_parse(const JsonValue *o, PredictSettings *out) {
     *out = (PredictSettings){.download = true,
                              .custom_format = PREDICT_SWEEP,
@@ -126,8 +150,10 @@ void predict_settings_parse(const JsonValue *o, PredictSettings *out) {
             snprintf(out->error, sizeof out->error,
                      "\"prompt_format\" is \"sweep\" or \"zeta2_1\"");
         out->custom_max_prompt_tokens =
-            (u32)CLAMP(json_int(json_get(c, "max_prompt_tokens"), 2000), 200, 16000);
-        out->custom_debounce_ms = (u32)CLAMP(json_int(json_get(c, "debounce_ms"), 75), 0, 5000);
+            (u32)setting_clamp(&k_predict_rows[ROW_PROMPT_TOKENS],
+                               json_num(json_get(c, "max_prompt_tokens"), 2000), NULL);
+        out->custom_debounce_ms = (u32)setting_clamp(
+            &k_predict_rows[ROW_DEBOUNCE], json_num(json_get(c, "debounce_ms"), 75), NULL);
         copy_str(out->custom_model_path, sizeof out->custom_model_path,
                  json_str(json_get(c, "model_path"), S("")));
         Str url = json_str(json_get(c, "api_url"), S(""));

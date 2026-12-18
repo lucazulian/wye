@@ -58,6 +58,7 @@
 //   containers.c   Docker containers as a graph, by Compose project
 //   container_detail.c  a container's detail in the dock, its logs, shell and actions
 //   stats_view.c   statistics of the project or a folder: languages, lines, folders, files
+//   settings_view.c  the Settings tab: every key of settings.json with a control
 //   voice.c        voice input: dictation and spoken commands through a Whisper server
 //   mic.c          the microphone, shared by voice input and screen recording
 //   record.c       screen recording: the window or a tab as a video, the status bar's controls
@@ -533,6 +534,7 @@ typedef enum TabKind {
     TAB_CONTAINER,  // one container's detail, in the dock (container_detail.c)
     TAB_STATS,      // what the files of a folder are made of (stats_view.c), one per window
     TAB_NOTEBOOK,   // a Jupyter notebook as its cells (notebook.c); TAB_TEXT shows its JSON
+    TAB_SETTINGS,   // every setting with a control (settings_view.c), one per project
 } TabKind;
 
 typedef struct TermView TermView;
@@ -1318,6 +1320,7 @@ struct App {
     struct Database *db;                    // database.c, grid.c, console.c
     struct Containers *containers;          // containers.c, container_detail.c
     struct Stats *stats;                    // stats_view.c
+    struct SettingsView *settings_view;     // settings_view.c
     FrameMeter meter; // everything from `settings` to here belongs to the open project
     struct {
         Keycast state;
@@ -1494,6 +1497,8 @@ bool app_key_press(App *app, u32 mods, u32 key, u32 key_char);
 void app_tick(App *app);
 void app_save_session(App *app);
 void app_apply_settings(App *app);
+// The theme and the icon theme of the settings, loaded again (a preview changes their names).
+void app_apply_theme(App *app);
 // The system switched between light and dark: the theme follows when "theme" has a mode.
 void app_appearance_changed(App *app);
 void picker_close(App *app);
@@ -3553,6 +3558,8 @@ Str ext_summary(App *app, Arena *arena);
 void ext_install_folder(App *app, const char *path);
 // workspace.c: reads settings, keymap and theme again now (extensions add to them).
 void app_reload_config(App *app);
+// defaults.c: the default settings, as Open Default Settings shows them.
+Str app_default_settings(App *app, Arena *arena);
 
 // http_client.c: request files (.http, .rest) sent from the editor.
 bool http_client_is_request_file(const OpenDoc *od);
@@ -3743,6 +3750,10 @@ enum {
 };
 void act_containers(App *app, int what, int b);
 
+// agent.c: how long the lines an agent wrote stay tinted (ai.change_highlight_ms), and at most.
+#define AGENT_TINT_MS 2000
+#define AGENT_TINT_MAX_MS 60000
+
 // stats_view.c: the Statistics tab, what the files of the project or of one of its folders are
 // made of, counted on the thread pool (workspace/code_stats.h).
 enum {
@@ -3767,6 +3778,41 @@ void stats_shutdown(App *app);
 // "crumb 0", "refresh", "ignored", "more").
 Str stats_state(App *app, Arena *arena);
 bool stats_target(App *app, Str what, Str arg, RectF *out);
+
+// settings_view.c: the Settings tab, every setting with a control, written into settings.json
+// with the file's comments and layout kept (base/jsonc_edit.h).
+enum {
+    SETTINGS_VIEW_OPEN,
+    SETTINGS_VIEW_FOCUS_SEARCH,
+    SETTINGS_VIEW_RESET,     // the row being edited, or under the pointer, back to its default
+    SETTINGS_VIEW_EDIT_JSON, // settings.json opened at that row's key
+    SETTINGS_VIEW_APPLY,     // what the field holds, written
+    SETTINGS_VIEW_ESCAPE,    // the field closed, else the search emptied
+    SETTINGS_VIEW_LANGUAGE,  // choose the language whose settings are shown
+    SETTINGS_VIEW_SCROLL,    // b: ±1 a line, ±2 a page
+};
+void act_settings_view(App *app, int what, int b);
+bool settings_view_enabled(App *app, const char *action);
+bool settings_view_is(const Tab *t);
+// A value of the menu of the row last opened ("settings-choose:N").
+void settings_view_choose(App *app, u32 index);
+void settings_view_draw(App *app, Tab *t, RectF area);
+bool settings_view_update(App *app, Tab *t);
+void settings_view_mouse_down(App *app, Tab *t, const Event *ev);
+void settings_view_mouse_up(App *app, Tab *t, f32 x, f32 y);
+void settings_view_mouse_move(App *app, f32 x, f32 y);
+void settings_view_scroll(App *app, Tab *t, const Event *ev);
+// The field that has the keys while the tab is shown (the search, or a value), or NULL.
+Editor *settings_view_editor(App *app);
+// "settings-field" while a value is edited, else "settings".
+const char *settings_view_context(App *app);
+void settings_view_tab_free(App *app, Tab *t);
+void settings_view_shutdown(App *app);
+// For tests: the rows shown as "key = value", and where a part of the tab is (see the comment
+// of settings_view_target); the keys of the defaults no row covers, or "none".
+Str settings_view_state(App *app, Arena *arena);
+bool settings_view_target(App *app, Str what, Str arg, RectF *out);
+Str settings_view_unlisted(App *app, Arena *arena);
 
 // panels.c
 void panels_layout(App *app);

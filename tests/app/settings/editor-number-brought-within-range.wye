@@ -1,0 +1,17 @@
+# A number out of its range is written as the nearest value the setting takes, and the status
+# bar says so; text that is not a number is refused.
+project basic
+---
+action open-settings-editor
+text font_size
+click setting font_size
+text 500
+key enter
+expect setting font_size 72
+expect-match status font_size: brought to 72
+click setting font_size
+text big
+key enter
+expect setting font_size 72
+expect-match status font_size: .*number
+quit

@@ -44,6 +44,27 @@ static bool env_name_ok(const char *s) {
     return true;
 }
 
+enum { ROW_MAX_TOKENS = 7 };
+// clang-format off
+static const SettingRow k_ai_rows[] = {
+    {"ai.provider", "AI agent", "anthropic|openai|openai-compatible|ollama", "Anthropic, or a server of chat completions", 0, 0, SETTING_ENUM, 0},
+    {"ai.model", "AI agent", NULL, "The model of the agent", 0, 0, SETTING_STRING, 0},
+    {"ai.completion_model", "AI agent", NULL, "The model of inline completions", 0, 0, SETTING_STRING, 0},
+    {"ai.base_url", "AI agent", NULL, "Where the provider's API is", 0, 0, SETTING_STRING, 0},
+    {"ai.api_key_env", "AI agent", NULL, "The environment variable the key is read from, and nothing else", 0, 0, SETTING_STRING, 0},
+    {"ai.effort", "AI agent", "|low|medium|high|xhigh|max", "How hard the model thinks; empty for its default", 0, 0, SETTING_ENUM, 0},
+    {"ai.refusal_fallback", "AI agent", NULL, "A refused answer is asked again of another model", 0, 0, SETTING_BOOL, 0},
+    {"ai.max_tokens", "AI agent", NULL, "The longest answer, in tokens; a value outside keeps the default", 256, 128000, SETTING_NUMBER, SETTING_INTEGER | SETTING_IGNORE},
+    {"ai.notify", "AI agent", NULL, "A notification when a thread finishes or asks, the window not active", 0, 0, SETTING_BOOL, 0},
+    {"ai.notify_sound", "AI agent", "never|when_hidden|always", "When that notification makes a sound", 0, 0, SETTING_ENUM, 0},
+};
+// clang-format on
+
+const SettingRow *ai_settings_schema(u32 *count) {
+    *count = ARRAY_LEN(k_ai_rows);
+    return k_ai_rows;
+}
+
 void ai_config_load(AiConfig *c, const JsonValue *ai) {
     ai_config_default(c);
     Str provider = json_str(json_get(ai, "provider"), S("anthropic"));
@@ -69,8 +90,12 @@ void ai_config_load(AiConfig *c, const JsonValue *ai) {
         copy(c->api_key_env, sizeof c->api_key_env, s);
     if ((s = json_str(json_get(ai, "effort"), S(""))).len) copy(c->effort, sizeof c->effort, s);
     c->refusal_fallback = json_bool(json_get(ai, "refusal_fallback"), true);
-    i64 max = json_int(json_get(ai, "max_tokens"), 0);
-    if (max >= 256 && max <= 128000) c->max_tokens = (u32)max;
+    const JsonValue *max = json_get(ai, "max_tokens");
+    bool in_range = false;
+    f64 tokens = max && max->type == JSON_NUMBER
+                     ? setting_clamp(&k_ai_rows[ROW_MAX_TOKENS], max->number, &in_range)
+                     : 0;
+    if (in_range) c->max_tokens = (u32)tokens;
     c->notify = json_bool(json_get(ai, "notify"), true);
     Str sound = json_str(json_get(ai, "notify_sound"), S(""));
     if (str_eq(sound, S("when_hidden"))) c->notify_sound = AI_SOUND_WHEN_HIDDEN;

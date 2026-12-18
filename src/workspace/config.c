@@ -4,6 +4,7 @@
 #include "platform/os.h"
 #include "platform/serial.h"
 #include "workspace/icon_theme.h"
+#include "workspace/settings_schema.h"
 #include "workspace/project.h"
 #include "workspace/theme_palettes.h"
 
@@ -213,10 +214,10 @@ bool large_file_background(const LargeFileSettings *l, u64 bytes) {
 static void read_large_files(const JsonValue *v, LargeFileSettings *l) {
     if (!v || v->type != JSON_OBJECT) return;
     l->background_kb =
-        (u32)CLAMP(json_int(json_get(v, "background_kb"), l->background_kb), 1, LARGE_FILE_KB_MAX);
-    l->plain_kb = (u32)CLAMP(json_int(json_get(v, "plain_kb"), l->plain_kb), 1, LARGE_FILE_KB_MAX);
+        (u32)setting_read(SETTING_large_background, json_get(v, "background_kb"), l->background_kb);
+    l->plain_kb = (u32)setting_read(SETTING_large_plain, json_get(v, "plain_kb"), l->plain_kb);
     l->read_only_kb =
-        (u32)CLAMP(json_int(json_get(v, "read_only_kb"), l->read_only_kb), 1, LARGE_FILE_KB_MAX);
+        (u32)setting_read(SETTING_large_read_only, json_get(v, "read_only_kb"), l->read_only_kb);
 }
 
 // "keystrokes": true, or { "show": true, "mode": "all", "position": "top-right", ... }
@@ -232,13 +233,16 @@ static void read_keystrokes(const JsonValue *v, KeycastSettings *k) {
     Str position = json_str(json_get(v, "position"), S(""));
     for (u8 i = 0; i < KEYCAST_POSITION_COUNT; i++)
         if (str_eq(position, str_from_cstr(k_keycast_positions[i]))) k->position = i;
-    k->margin_x = (f32)CLAMP(json_num(json_get(v, "margin_x"), k->margin_x), 0, 2000);
-    k->margin_y = (f32)CLAMP(json_num(json_get(v, "margin_y"), k->margin_y), 0, 2000);
-    k->font_size = (f32)CLAMP(json_num(json_get(v, "font_size"), k->font_size), 8, 96);
-    k->fade_delay = (f32)CLAMP(json_num(json_get(v, "fade_delay"), k->fade_delay), 0.1, 60);
-    k->fade_duration = (f32)CLAMP(json_num(json_get(v, "fade_duration"), k->fade_duration), 0, 10);
+    k->margin_x = (f32)setting_read(SETTING_keys_margin_x, json_get(v, "margin_x"), k->margin_x);
+    k->margin_y = (f32)setting_read(SETTING_keys_margin_y, json_get(v, "margin_y"), k->margin_y);
+    k->font_size =
+        (f32)setting_read(SETTING_keys_font_size, json_get(v, "font_size"), k->font_size);
+    k->fade_delay =
+        (f32)setting_read(SETTING_keys_fade_delay, json_get(v, "fade_delay"), k->fade_delay);
+    k->fade_duration = (f32)setting_read(SETTING_keys_fade_duration, json_get(v, "fade_duration"),
+                                         k->fade_duration);
     k->keystroke_delay =
-        (f32)CLAMP(json_num(json_get(v, "keystroke_delay"), k->keystroke_delay), 0, 10);
+        (f32)setting_read(SETTING_keys_delay, json_get(v, "keystroke_delay"), k->keystroke_delay);
     u32 color;
     if (parse_color(json_str(json_get(v, "background"), S("")), &color)) k->background = color;
     if (parse_color(json_str(json_get(v, "text"), S("")), &color)) k->text = color;
@@ -253,16 +257,14 @@ static void read_zen(const JsonValue *v, ZenSettings *z) {
     z->hide_status_bar = json_bool(json_get(v, "hide_status_bar"), z->hide_status_bar);
     z->hide_line_numbers = json_bool(json_get(v, "hide_line_numbers"), z->hide_line_numbers);
     z->center_layout = json_bool(json_get(v, "center_layout"), z->center_layout);
-    z->max_width = (u32)CLAMP(json_int(json_get(v, "max_width"), z->max_width), ZEN_MAX_WIDTH_MIN,
-                              ZEN_MAX_WIDTH_MAX);
+    z->max_width = (u32)setting_read(SETTING_zen_max_width, json_get(v, "max_width"), z->max_width);
     z->full_screen = json_bool(json_get(v, "full_screen"), z->full_screen);
 }
 
 // "record": { "fps": 30, "audio": true, "device": "", "folder": "", "cursor": true, ... }
 static void read_record(const JsonValue *v, RecordSettings *r) {
     if (!v || v->type != JSON_OBJECT) return;
-    r->fps = (u32)CLAMP(json_int(json_get(v, "fps"), r->fps), RECORD_SETTING_FPS_MIN,
-                        RECORD_SETTING_FPS_MAX);
+    r->fps = (u32)setting_read(SETTING_record_fps, json_get(v, "fps"), r->fps);
     r->audio = json_bool(json_get(v, "audio"), r->audio);
     r->cursor = json_bool(json_get(v, "cursor"), r->cursor);
     r->button = json_bool(json_get(v, "button"), r->button);
@@ -285,9 +287,12 @@ static void read_local_history(const JsonValue *v, LocalHistorySettings *h) {
     if (!v || v->type != JSON_OBJECT) return;
     h->enabled = json_bool(json_get(v, "enabled"), h->enabled);
     h->keep_undo = json_bool(json_get(v, "keep_undo"), h->keep_undo);
-    h->max_age_days = (u32)CLAMP(json_int(json_get(v, "max_age_days"), h->max_age_days), 1, 3650);
-    h->max_size_mb = (u32)CLAMP(json_int(json_get(v, "max_size_mb"), h->max_size_mb), 1, 100000);
-    h->undo_max_kb = (u32)CLAMP(json_int(json_get(v, "undo_max_kb"), h->undo_max_kb), 16, 1048576);
+    h->max_age_days = (u32)setting_read(SETTING_local_history_max_age, json_get(v, "max_age_days"),
+                                        h->max_age_days);
+    h->max_size_mb = (u32)setting_read(SETTING_local_history_max_size, json_get(v, "max_size_mb"),
+                                       h->max_size_mb);
+    h->undo_max_kb = (u32)setting_read(SETTING_local_history_undo_max, json_get(v, "undo_max_kb"),
+                                       h->undo_max_kb);
 }
 
 // "telemetry": true, or { "metrics": true, "diagnostics": true, "hang_ms": 2000, ... }
@@ -297,8 +302,7 @@ static void read_telemetry(const JsonValue *v, TelemetrySettings *t) {
     t->metrics = json_bool(json_get(v, "metrics"), t->metrics);
     t->diagnostics = json_bool(json_get(v, "diagnostics"), t->diagnostics);
     t->status_bar = json_bool(json_get(v, "status_bar"), t->status_bar);
-    i64 hang = json_int(json_get(v, "hang_ms"), t->hang_ms);
-    t->hang_ms = hang <= 0 ? 0 : (u32)CLAMP(hang, 100, 600000);
+    t->hang_ms = (u32)setting_read(SETTING_telemetry_hang, json_get(v, "hang_ms"), t->hang_ms);
 }
 
 static u8 pick(const JsonValue *v, const char *const *names, u8 count, u8 fallback);
@@ -315,8 +319,8 @@ static void read_containers(const JsonValue *v, ContainersSettings *c) {
         if (!c->host_refused && h.len < sizeof c->host) copy_str(c->host, sizeof c->host, h);
     }
     c->stats = json_bool(json_get(v, "stats"), c->stats);
-    c->stats_interval_ms =
-        (u32)CLAMP(json_int(json_get(v, "stats_interval_ms"), c->stats_interval_ms), 1000, 30000);
+    c->stats_interval_ms = (u32)setting_read(
+        SETTING_containers_interval, json_get(v, "stats_interval_ms"), c->stats_interval_ms);
     const JsonValue *actions = json_get(v, "actions");
     if (actions && actions->type == JSON_STRING) {
         // An unknown value counts as the most careful one.
@@ -338,9 +342,10 @@ static void read_containers(const JsonValue *v, ContainersSettings *c) {
 // "http_client": { "timeout_ms": 30000, "max_response_mb": 16, "environment": "" }
 static void read_http_client(const JsonValue *v, HttpClientSettings *h) {
     if (!v || v->type != JSON_OBJECT) return;
-    h->timeout_ms = (u32)CLAMP(json_int(json_get(v, "timeout_ms"), h->timeout_ms), 1000, 600000);
-    h->max_response_mb =
-        (u32)CLAMP(json_int(json_get(v, "max_response_mb"), h->max_response_mb), 1, 1024);
+    h->timeout_ms =
+        (u32)setting_read(SETTING_http_timeout, json_get(v, "timeout_ms"), h->timeout_ms);
+    h->max_response_mb = (u32)setting_read(SETTING_http_max_response,
+                                           json_get(v, "max_response_mb"), h->max_response_mb);
     const JsonValue *env = json_get(v, "environment");
     if (env && env->type == JSON_STRING && env->string.len < sizeof h->environment)
         copy_str(h->environment, sizeof h->environment, str_trim(env->string));
@@ -386,7 +391,7 @@ static void read_review(const JsonValue *v, ReviewSettings *r) {
     const JsonValue *branch = json_get(v, "base_branch");
     if (branch && branch->type == JSON_STRING)
         copy_str(r->base_branch, sizeof r->base_branch, str_trim(branch->string));
-    r->context = (u32)CLAMP(json_int(json_get(v, "context"), r->context), 0, 20);
+    r->context = (u32)setting_read(SETTING_review_context, json_get(v, "context"), r->context);
     r->word_diff = json_bool(json_get(v, "word_diff"), r->word_diff);
     r->ignore_whitespace = json_bool(json_get(v, "ignore_whitespace"), r->ignore_whitespace);
     r->collapse_reviewed = json_bool(json_get(v, "collapse_reviewed"), r->collapse_reviewed);
@@ -444,18 +449,16 @@ static void read_compare(const JsonValue *v, CompareSettings *c) {
         if (str_eq(layout->string, S("unified"))) c->layout = COMPARE_UNIFIED;
         if (str_eq(layout->string, S("split"))) c->layout = COMPARE_SPLIT;
     }
-    c->context = (u32)CLAMP(json_int(json_get(v, "context"), c->context), 0, 20);
+    c->context = (u32)setting_read(SETTING_compare_context, json_get(v, "context"), c->context);
     c->word_diff = json_bool(json_get(v, "word_diff"), c->word_diff);
     c->ignore_whitespace = json_bool(json_get(v, "ignore_whitespace"), c->ignore_whitespace);
 }
 
 // { "font": "Inter", "font_size": 12 }: a font of its own for one part of the window.
-static void read_area_font(const JsonValue *v, AreaFont *f, f64 max_size) {
+static void read_area_font(const JsonValue *v, AreaFont *f, SettingId size) {
     const JsonValue *font = json_get(v, "font");
     if (font && font->type == JSON_STRING) copy_str(f->font, sizeof f->font, font->string);
-    const JsonValue *size = json_get(v, "font_size");
-    if (size && size->type == JSON_NUMBER)
-        f->size = size->number <= 0 ? 0 : (f32)CLAMP(size->number, 6, max_size);
+    f->size = (f32)setting_read(size, json_get(v, "font_size"), f->size);
 }
 
 // The index of s in names, or fallback.
@@ -479,9 +482,7 @@ static void read_autosave(const JsonValue *v, Settings *s) {
     if (v->type != JSON_OBJECT || !delay) return;
     s->autosave = AUTOSAVE_AFTER_DELAY;
     const JsonValue *ms = json_get(delay, "milliseconds");
-    if (ms && ms->type == JSON_NUMBER)
-        s->autosave_delay_ms = (u32)CLAMP(json_int(ms, s->autosave_delay_ms), AUTOSAVE_DELAY_MIN_MS,
-                                          AUTOSAVE_DELAY_MAX_MS);
+    s->autosave_delay_ms = (u32)setting_read(SETTING_autosave_delay, ms, s->autosave_delay_ms);
 }
 
 // "windows": { "open_in", "restore", "quit_when_last_window_closes", "single_instance" }
@@ -505,7 +506,7 @@ static void read_areas(const JsonValue *root, Settings *s) {
     // "tabs": { "font", "font_size", "file_icons", "git_status", "close_button", "indicator" }
     const JsonValue *tabs = json_get(root, "tabs");
     if (tabs && tabs->type == JSON_OBJECT) {
-        read_area_font(tabs, &s->tab_font, 48);
+        read_area_font(tabs, &s->tab_font, SETTING_tabs_font_size);
         s->tab_icons = json_bool(json_get(tabs, "file_icons"), s->tab_icons);
         s->tab_git_status = json_bool(json_get(tabs, "git_status"), s->tab_git_status);
         static const char *const close[] = {"always", "hover", "hidden"};
@@ -531,8 +532,9 @@ static void read_areas(const JsonValue *root, Settings *s) {
         s->line_numbers = json_bool(json_get(gutter, "line_numbers"), s->line_numbers);
         s->gutter_folds = json_bool(json_get(gutter, "folds"), s->gutter_folds);
         s->gutter_runnables = json_bool(json_get(gutter, "runnables"), s->gutter_runnables);
-        s->min_line_number_digits = (u32)CLAMP(
-            json_int(json_get(gutter, "min_line_number_digits"), s->min_line_number_digits), 1, 10);
+        s->min_line_number_digits =
+            (u32)setting_read(SETTING_gutter_digits, json_get(gutter, "min_line_number_digits"),
+                              s->min_line_number_digits);
     }
     // "git": { "git_gutter": "tracked_files" or "hide" }
     const JsonValue *git = json_get(root, "git");
@@ -568,14 +570,16 @@ static void read_areas(const JsonValue *root, Settings *s) {
     // "preview_tabs": { "enabled": true }
     s->preview_tabs = json_bool(json_path(root, "preview_tabs.enabled"), s->preview_tabs);
     // "window": { "opacity": 1 }
-    s->window_opacity =
-        (f32)CLAMP(json_num(json_path(root, "window.opacity"), s->window_opacity), 0.3, 1.0);
+    s->window_opacity = (f32)setting_read(SETTING_window_opacity, json_path(root, "window.opacity"),
+                                          s->window_opacity);
     s->relative_line_numbers =
         json_bool(json_get(root, "relative_line_numbers"), s->relative_line_numbers);
-    s->vertical_scroll_margin = (u32)CLAMP(
-        json_int(json_get(root, "vertical_scroll_margin"), s->vertical_scroll_margin), 0, 32);
-    s->horizontal_scroll_margin = (u32)CLAMP(
-        json_int(json_get(root, "horizontal_scroll_margin"), s->horizontal_scroll_margin), 0, 32);
+    s->vertical_scroll_margin =
+        (u32)setting_read(SETTING_vertical_scroll_margin, json_get(root, "vertical_scroll_margin"),
+                          s->vertical_scroll_margin);
+    s->horizontal_scroll_margin =
+        (u32)setting_read(SETTING_horizontal_scroll_margin,
+                          json_get(root, "horizontal_scroll_margin"), s->horizontal_scroll_margin);
     static const char *const beyond[] = {"one_page", "off", "vertical_scroll_margin"};
     s->scroll_beyond_last_line =
         pick(json_get(root, "scroll_beyond_last_line"), beyond, 3, s->scroll_beyond_last_line);
@@ -583,8 +587,9 @@ static void read_areas(const JsonValue *root, Settings *s) {
     // "sizes" }
     const JsonValue *tree = json_get(root, "file_tree");
     if (tree && tree->type == JSON_OBJECT) {
-        read_area_font(tree, &s->tree_font, 48);
-        s->tree_indent = (f32)CLAMP(json_num(json_get(tree, "indent_size"), s->tree_indent), 0, 40);
+        read_area_font(tree, &s->tree_font, SETTING_tree_font_size);
+        s->tree_indent =
+            (f32)setting_read(SETTING_tree_indent, json_get(tree, "indent_size"), s->tree_indent);
         s->tree_indent_guides = json_bool(json_get(tree, "indent_guides"), s->tree_indent_guides);
         s->tree_auto_fold = json_bool(json_get(tree, "auto_fold_dirs"), s->tree_auto_fold);
         s->tree_sizes = json_bool(json_get(tree, "sizes"), s->tree_sizes);
@@ -594,22 +599,21 @@ static void read_areas(const JsonValue *root, Settings *s) {
     // "status_bar": { "show", "meters", "font", "font_size" }
     const JsonValue *status = json_get(root, "status_bar");
     if (status && status->type == JSON_OBJECT) {
-        read_area_font(status, &s->status_font, 48);
+        read_area_font(status, &s->status_font, SETTING_status_font_size);
         s->show_status_bar = json_bool(json_get(status, "show"), s->show_status_bar);
         s->status_meters = json_bool(json_get(status, "meters"), s->status_meters);
     }
     // "terminal": { "font", "font_size", "line_height" }
     const JsonValue *term = json_get(root, "terminal");
     if (term && term->type == JSON_OBJECT) {
-        read_area_font(term, &s->terminal_font, 72);
-        const JsonValue *lh = json_get(term, "line_height");
-        if (lh && lh->type == JSON_NUMBER)
-            s->terminal_line_height = lh->number <= 0 ? 0 : (f32)CLAMP(lh->number, 1.0, 3.0);
+        read_area_font(term, &s->terminal_font, SETTING_terminal_font_size);
+        s->terminal_line_height = (f32)setting_read(
+            SETTING_terminal_line_height, json_get(term, "line_height"), s->terminal_line_height);
         static const char *const cursor[] = {"block", "bar", "underline", "hollow"};
         s->terminal_cursor = pick(json_get(term, "cursor_shape"), cursor, 4, s->terminal_cursor);
         s->terminal_scrollback =
-            (u32)CLAMP(json_int(json_get(term, "max_scroll_history_lines"), s->terminal_scrollback),
-                       0, 100000);
+            (u32)setting_read(SETTING_terminal_scrollback,
+                              json_get(term, "max_scroll_history_lines"), s->terminal_scrollback);
     }
     // "serial": { "baud": 115200, "enter": "cr" }
     const JsonValue *serial = json_get(root, "serial");
@@ -623,19 +627,25 @@ static void read_areas(const JsonValue *root, Settings *s) {
     // "active_pane_modifiers": { "border_size": 2, "inactive_opacity": 0.6 }
     const JsonValue *pane = json_get(root, "active_pane_modifiers");
     if (pane && pane->type == JSON_OBJECT) {
-        s->active_pane_border =
-            (f32)CLAMP(json_num(json_get(pane, "border_size"), s->active_pane_border), 0, 8);
-        s->inactive_pane_opacity = (f32)CLAMP(
-            json_num(json_get(pane, "inactive_opacity"), s->inactive_pane_opacity), 0.2, 1);
+        s->active_pane_border = (f32)setting_read(
+            SETTING_active_pane_border, json_get(pane, "border_size"), s->active_pane_border);
+        s->inactive_pane_opacity =
+            (f32)setting_read(SETTING_inactive_pane_opacity, json_get(pane, "inactive_opacity"),
+                              s->inactive_pane_opacity);
     }
     // "wrap_guides": [80, 100]: columns, in the order given; "show_wrap_guides": false hides them.
     const JsonValue *guides = json_get(root, "wrap_guides");
     if (guides && guides->type == JSON_ARRAY) {
         s->wrap_guide_count = 0;
-        for (u32 i = 0; i < guides->item_count && s->wrap_guide_count < WRAP_GUIDES_MAX; i++)
-            if (guides->items[i]->type == JSON_NUMBER && guides->items[i]->number >= 1 &&
-                guides->items[i]->number <= 1000)
-                s->wrap_guides[s->wrap_guide_count++] = (u32)guides->items[i]->number;
+        for (u32 i = 0; i < guides->item_count && s->wrap_guide_count < WRAP_GUIDES_MAX; i++) {
+            bool in_range;
+            const JsonValue *g = guides->items[i];
+            f64 column = g->type == JSON_NUMBER
+                             ? setting_clamp(setting_row(SETTING_wrap_guides), g->number, &in_range)
+                             : 0;
+            if (g->type == JSON_NUMBER && in_range)
+                s->wrap_guides[s->wrap_guide_count++] = (u32)column;
+        }
     }
     s->show_wrap_guides = json_bool(json_get(root, "show_wrap_guides"), s->show_wrap_guides);
     // "current_line_highlight": "none", "gutter", "line" or "all". The older
@@ -682,14 +692,15 @@ bool settings_load(Settings *s, Str json, Arena *arena, Str *error) {
         if (error) *error = S("settings must be a JSON object");
         return false;
     }
-    s->font_size = (f32)CLAMP(json_num(json_get(root, "font_size"), s->font_size), 6, 72);
-    s->tab_width = (u32)CLAMP(json_int(json_get(root, "tab_width"), s->tab_width), 1, 16);
-    s->indent_width = (u32)CLAMP(json_int(json_get(root, "indent_width"), s->indent_width), 1, 16);
+    s->font_size = (f32)setting_read(SETTING_font_size, json_get(root, "font_size"), s->font_size);
+    s->tab_width = (u32)setting_read(SETTING_tab_width, json_get(root, "tab_width"), s->tab_width);
+    s->indent_width =
+        (u32)setting_read(SETTING_indent_width, json_get(root, "indent_width"), s->indent_width);
     s->use_tabs = json_bool(json_get(root, "use_tabs"), s->use_tabs);
     s->soft_wrap = json_bool(json_get(root, "soft_wrap"), s->soft_wrap);
     s->show_sidebar = json_bool(json_get(root, "show_sidebar"), s->show_sidebar);
     s->sidebar_width =
-        (f32)CLAMP(json_num(json_get(root, "sidebar_width"), s->sidebar_width), 120, 800);
+        (f32)setting_read(SETTING_sidebar_width, json_get(root, "sidebar_width"), s->sidebar_width);
     s->restore_session = json_bool(json_get(root, "restore_session"), s->restore_session);
     read_windows(json_get(root, "windows"), &s->windows);
     read_local_history(json_get(root, "local_history"), &s->local_history);
@@ -767,13 +778,12 @@ bool settings_load(Settings *s, Str json, Arena *arena, Str *error) {
              str_eq(line_height->string, S("compact")))
         s->line_height = 1.25f;
     else if (line_height && line_height->type == JSON_NUMBER)
-        s->line_height = (f32)CLAMP(line_height->number, 1.0, 3.0);
+        s->line_height = (f32)setting_read(SETTING_line_height, line_height, s->line_height);
     JsonValue *ui_font = json_get(root, "ui_font");
     if (ui_font && ui_font->type == JSON_STRING)
         copy_str(s->ui_font, sizeof s->ui_font, ui_font->string);
-    JsonValue *ui_size = json_get(root, "ui_font_size");
-    if (ui_size && ui_size->type == JSON_NUMBER)
-        s->ui_font_size = ui_size->number <= 0 ? 0 : (f32)CLAMP(ui_size->number, 6, 48);
+    s->ui_font_size =
+        (f32)setting_read(SETTING_ui_font_size, json_get(root, "ui_font_size"), s->ui_font_size);
     // "cursor": "block", or { "shape": "block", "blink": false, "width": 2 }
     JsonValue *cursor = json_get(root, "cursor");
     JsonValue *shape = cursor && cursor->type == JSON_OBJECT ? json_get(cursor, "shape") : cursor;
@@ -782,7 +792,8 @@ bool settings_load(Settings *s, Str json, Arena *arena, Str *error) {
         if (str_eq(shape->string, str_from_cstr(shapes[i]))) s->cursor_shape = i;
     if (cursor && cursor->type == JSON_OBJECT) {
         s->cursor_blink = json_bool(json_get(cursor, "blink"), s->cursor_blink);
-        s->cursor_width = (f32)CLAMP(json_num(json_get(cursor, "width"), s->cursor_width), 1, 8);
+        s->cursor_width =
+            (f32)setting_read(SETTING_cursor_width, json_get(cursor, "width"), s->cursor_width);
     }
     s->cursor_blink = json_bool(json_get(root, "cursor_blink"), s->cursor_blink);
     JsonValue *side = json_get(root, "sidebar_position");
@@ -804,12 +815,13 @@ bool settings_load(Settings *s, Str json, Arena *arena, Str *error) {
     // "ui": { "row_padding": 6, "radius": 0, "scrollbar_width": 10, "border_width": 1 }
     JsonValue *ui = json_get(root, "ui");
     if (ui && ui->type == JSON_OBJECT) {
-        s->ui_row_padding =
-            (f32)CLAMP(json_num(json_get(ui, "row_padding"), s->ui_row_padding), 0, 24);
-        s->ui_radius = (f32)CLAMP(json_num(json_get(ui, "radius"), s->ui_radius), 0, 16);
-        s->scrollbar_width =
-            (f32)CLAMP(json_num(json_get(ui, "scrollbar_width"), s->scrollbar_width), 0, 24);
-        s->border_width = (f32)CLAMP(json_num(json_get(ui, "border_width"), s->border_width), 0, 8);
+        s->ui_row_padding = (f32)setting_read(SETTING_ui_row_padding, json_get(ui, "row_padding"),
+                                              s->ui_row_padding);
+        s->ui_radius = (f32)setting_read(SETTING_ui_radius, json_get(ui, "radius"), s->ui_radius);
+        s->scrollbar_width = (f32)setting_read(SETTING_ui_scrollbar_width,
+                                               json_get(ui, "scrollbar_width"), s->scrollbar_width);
+        s->border_width = (f32)setting_read(SETTING_ui_border_width, json_get(ui, "border_width"),
+                                            s->border_width);
     }
     // "scroll": { "invert_vertical": true, "invert_horizontal": true }, or "invert": true for both.
     JsonValue *scroll = json_get(root, "scroll");

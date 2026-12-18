@@ -337,7 +337,7 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
             [TAB_IMAGE] = "image",         [TAB_TERMINAL] = "terminal",
             [TAB_GRID] = "grid",           [TAB_CONTAINERS] = "containers",
             [TAB_CONTAINER] = "container", [TAB_STATS] = "statistics",
-            [TAB_NOTEBOOK] = "notebook",
+            [TAB_NOTEBOOK] = "notebook",   [TAB_SETTINGS] = "settings",
         };
         *out = tab ? str_from_cstr(kinds[tab->kind]) : S("");
     } else if (IS("panes")) {
@@ -873,6 +873,10 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
         *out = str_from_cstr(note ? note : "");
     } else if (IS("statistics")) {
         *out = stats_state(app, arena);
+    } else if (IS("settings-editor")) {
+        *out = settings_view_state(app, arena);
+    } else if (IS("settings-unlisted")) {
+        *out = settings_view_unlisted(app, arena);
     } else if (IS("compare")) {
         NEEDS(compare_is(tab), "the active tab is not a comparison");
         *out = compare_state(app, arena);
@@ -1298,6 +1302,10 @@ bool app_target(App *app, Str spec, f32 *x, f32 *y, Arena *arena, Str *error) {
         if (str_eq(part, S("button"))) part = arg, arg = S("");
         if (!stats_target(app, part, arg, &r))
             return fail(arena, error, spec, "no such part of the Statistics tab on screen");
+    } else if (str_eq(kind, S("setting")) || str_starts_with(kind, S("setting-")) ||
+               str_starts_with(kind, S("settings-"))) {
+        if (!settings_view_target(app, kind, arg, &r))
+            return fail(arena, error, spec, "no such part of the Settings tab on screen");
     } else if (str_eq(kind, S("cell")) || str_eq(kind, S("cell-prompt"))) {
         if (!notebook_target(app, kind, arg, &r))
             return fail(arena, error, spec, "no such cell of a notebook on screen");

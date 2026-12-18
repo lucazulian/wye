@@ -18,6 +18,10 @@ Cmd+, (Ctrl+, on Linux), the action `open-settings`, or Wye > Settings > Open Se
 `settings.json`, and creates it with a few common keys when it does not exist yet.
 `open-keymap` does the same for `keymap.json`.
 
+Wye > Settings > Settings Editor… (`open-settings-editor`) opens the Settings tab instead: every
+setting with a control, a search and a description, written into `settings.json` with your
+comments and layout kept. See [Settings editor](settings-editor.md).
+
 Wye > Settings > Open Default Settings (`open-default-settings`) shows every key with the value
 Wye uses when `settings.json` leaves it out, in the same form, in a tab of its own. The tab is
 read-only: copy a key from it into `settings.json` to change it. It is written from the values
@@ -488,7 +492,8 @@ files of their own (see the table of the configuration folder above).
 
 ## Limits
 
-- There is no settings editor; settings are edited as JSON.
+- The Settings tab edits objects (`lsp`, `theme_overrides`, `data_sources`...) only by opening
+  `settings.json` at their key; see [Settings editor](settings-editor.md).
 - Open Default Settings shows values, not what they mean: the meanings and ranges are on this
   page and the pages of each feature.
 - Unknown and misspelt keys are ignored without a message.

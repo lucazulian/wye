@@ -287,7 +287,7 @@ void status_bar_draw(App *app) {
         right = text_item(app, right, min_x, str_from_cstr(text), "containers-show", "Containers");
     if (tab &&
         (tab->kind == TAB_GRID || tab->kind == TAB_CONTAINERS || tab->kind == TAB_CONTAINER ||
-         tab->kind == TAB_STATS || tab->kind == TAB_NOTEBOOK)) {
+         tab->kind == TAB_STATS || tab->kind == TAB_SETTINGS || tab->kind == TAB_NOTEBOOK)) {
         // The grid and the graph say what they hold in their own bars.
     } else if (tab && tab->kind != TAB_TEXT) {
         preview_status(app, tab, text, sizeof text);

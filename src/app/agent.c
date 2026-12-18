@@ -54,8 +54,8 @@
 #define COPIED_NS 1500000000ull // a Copy button says Copied this long after a click
 #define REVIEW_TITLE "Agent Changes"
 #define THREAD_SAVE_NS 2000000000ull // a thread at work is written at most this often
-#define TINT_MS 2000                 // ai.change_highlight_ms: lines an agent wrote stay tinted
-#define TINT_MAX_MS 60000
+#define TINT_MS AGENT_TINT_MS        // ai.change_highlight_ms: lines an agent wrote stay tinted
+#define TINT_MAX_MS AGENT_TINT_MAX_MS
 
 // A file an agent changed, and its text from before. A deletion or a new name is proposed
 // too: nothing moves on disk until it is accepted.

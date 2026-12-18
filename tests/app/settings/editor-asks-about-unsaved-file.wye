@@ -1,0 +1,22 @@
+# When settings.json is open with unsaved changes, the Settings tab asks before it writes, and
+# saving keeps those changes too.
+settings {"tab_width": 3}
+project basic
+---
+action open-settings
+key cmd-up
+text // mine\n
+expect dirty true
+action open-settings-editor
+text soft_wrap
+click setting soft_wrap
+expect-match picker settings.json has unsaved changes
+key enter
+expect setting soft_wrap true
+click tab settings.json
+expect dirty false
+expect-match text // mine\n
+expect-match text "soft_wrap": true
+key cmd-z
+expect-no-match text soft_wrap
+quit

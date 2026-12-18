@@ -94,11 +94,24 @@ static void write_ai(JsonWriter *w) {
     json_write_bool(w, false);
     json_key(w, "command_timeout");
     json_write_int(w, TOOL_COMMAND_TIMEOUT);
+    json_key(w, "allowed_commands");
+    json_begin_array(w);
+    json_end_array(w);
+    json_key(w, "denied_commands");
+    json_begin_array(w);
+    json_end_array(w);
+    json_key(w, "follow");
+    json_write_bool(w, false);
+    json_key(w, "change_highlight_ms");
+    json_write_int(w, AGENT_TINT_MS);
+    json_key(w, "default_profile");
+    json_write_str(w, S("write"));
+    empty_object(w, "profiles");
     json_end_object(w);
     ai_config_free(&c);
 }
 
-static Str default_settings(App *app, Arena *arena) {
+Str app_default_settings(App *app, Arena *arena) {
     ByteBuf out = {0};
     const char *head =
         "// Wye's default settings, read-only. To change one, copy it into settings.json\n"
@@ -209,7 +222,7 @@ void act_open_defaults(App *app, int which, int b) {
         }
     }
     ArenaMark scratch = scratch_begin(NULL);
-    Str text = which ? default_keymap(scratch.arena) : default_settings(app, scratch.arena);
+    Str text = which ? default_keymap(scratch.arena) : app_default_settings(app, scratch.arena);
     OpenDoc *od = app_add_revision(app, text, title, which ? "keymap.jsonc" : "settings.jsonc");
     buf_set_edit_filter(od->doc->buf, refuse_edit, app);
     app_show_doc(app, od);

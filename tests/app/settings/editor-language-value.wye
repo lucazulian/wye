@@ -1,0 +1,17 @@
+# With a language chosen, a value of the Settings tab goes to languages.NAME in settings.json.
+project basic
+---
+action open-settings-editor
+click settings-language
+text python
+key enter
+expect-match settings-editor language: python
+expect-no-match settings-editor font_size
+click setting tab_width
+text 2
+key enter
+expect-match settings-editor tab_width = 2 \(modified\)
+expect setting tab_width 4
+action open-settings
+expect-match text "languages": \{\s*"python": \{\s*"tab_width": 2
+quit

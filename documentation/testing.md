@@ -220,7 +220,7 @@ values.
 | `focus` | `editor`, `find`, `replace`, `picker`, `tree`, `project-find`, `git`, `commit`, `debug`, `collab`, `agent`, `extensions`, `outline`, `database`, `review` or `compare-old` (the left column of a split comparison) |
 | `tabs` | Names of the active pane's tabs, comma separated, the active one marked with `*`: `a.txt,*b.txt` |
 | `tab` | Name of the active tab |
-| `tab.kind` | What the active tab shows: `text`, `markdown` (a rendered Markdown file), `image` (a picture, an SVG drawn or a PDF), `terminal`, `grid`, `containers`, `container`, `statistics` or `notebook` (a notebook shown as its cells) |
+| `tab.kind` | What the active tab shows: `text`, `markdown` (a rendered Markdown file), `image` (a picture, an SVG drawn or a PDF), `terminal`, `grid`, `containers`, `container`, `statistics`, `settings` or `notebook` (a notebook shown as its cells) |
 | `panes` | Number of panes that hold tabs |
 | `pane` | Number of the focused pane, or `dock` |
 | `layout` | The pane tree: `row(tabs:2, column(tabs:1, tabs:1))` |
@@ -236,6 +236,8 @@ values.
 | `preview` | What the status bar says about the image, PDF or circuit board of the active tab: `page 2 of 3   792 x 612   1.2 KB   92%`; for a PDF also `loading` or `this PDF cannot be shown`; for a board `20.1 x 10.1 mm   6 layers   top   150%`, or what stopped its file from being read |
 | `compare` | The active comparison: `LAYOUT OLD → NEW +ADDED -REMOVED`, as `unified old.txt → new.txt +3 -2` |
 | `statistics` | The Statistics tab, one line each: `scope:` the folder (`/` for the project), `state:` `counting`, `done` or `none`, `ignored:` `included` or `left out`; once counted `files: N, N binary, N unread, N folders`, `lines: N code, N comment, N blank`, `languages:` name and lines of code of each, `folders:` path (`.` for the files directly in it) and lines, `longest:` path and lines. `closed` with no tab |
+| `settings-editor` | The Settings tab: `group:`, `search:`, `language:` (`all` or a language's name), `error:` (why settings.json does not parse, or `none`), `editing:` (the key whose field is open, or `none`), then one line per setting shown, `KEY = VALUE`, lists with commas, ` (modified)` after those settings.json sets. `closed` with no tab |
+| `settings-unlisted` | The keys of the default settings that no row of the Settings tab covers, one a line; `none` when every key has one |
 | `compare.changes` | Number of changes of the active comparison |
 | `compare.old` | Text of the left column of the active comparison when split (blank rows included), else empty |
 | `title` | What the title bar says: the folder git looks at (the project's, or one added to it), then the branch when there is a repository (`project main`) |
@@ -445,6 +447,7 @@ the last frame drawn, so it follows the layout, the font size and the window siz
 | `excerpt-header N`, `excerpt-open N` | The header of the `N`th file drawn in a tab of excerpts, from 1, and its Open button, which shows while the pointer is on the header |
 | `compare-button NAME` | A button of the active comparison's bar: `unified`, `split`, `whitespace`, `swap`, `previous` or `next` |
 | `statistics-folder N`, `statistics-file N`, `statistics-crumb N`, `statistics-button NAME` | A part of the Statistics tab: the `N`th folder that can be entered and the `N`th longest file, from 1; a part of the path at the top, from 0 for the project; the button `refresh`, `ignored` or `more` (the other languages) |
+| `setting KEY`, `setting-reset KEY`, `setting-item KEY:N`, `setting-add KEY`, `setting-up KEY:N`, `setting-down KEY:N`, `setting-remove KEY:N`, `settings-group NAME`, `settings-search`, `settings-language`, `settings-open`, `settings-error` | A part of the Settings tab: a setting's control, its Reset button, the `N`th item of a list (from 1) and its buttons, a group on the left (quoted when it has spaces), the search, the language button, Open settings.json, Open at the Error |
 | `old-text ROW:COL` | A position in the left column of a split comparison, from 1:1 |
 | `text ROW:COL` | A position in the active view, from 1:1, columns in characters. The click lands on the position, not after it |
 | `gutter N` | The gutter beside line `N` |

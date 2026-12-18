@@ -1,0 +1,12 @@
+# The picture of the Settings tab in documentation/settings-editor.md: `make screenshots`. The
+# Editing group, with a few keys set in settings.json.
+project basic
+tags screenshot
+window 1440 900
+settings {"tab_width": 2, "soft_wrap": true, "autosave": "on_focus_change"}
+---
+action open-settings-editor
+click settings-group Editing
+expect-match settings-editor group: Editing
+shot build/screenshots/settings-editor.bmp
+quit

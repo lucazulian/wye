@@ -1,0 +1,14 @@
+# A value written by the Settings tab changes only its own bytes: the comments of the file stay.
+settings {"font_size": 15, /* mine */ "tab_width": 3}
+project basic
+---
+action open-settings-editor
+text font_size
+click setting font_size
+expect-match settings-editor editing: font_size
+text 18
+key enter
+expect setting font_size 18
+action open-settings
+expect-match text "font_size": 18, /\* mine \*/ "tab_width": 3
+quit
