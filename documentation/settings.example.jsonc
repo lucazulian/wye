@@ -7,7 +7,9 @@
 // Comments and trailing commas are allowed. Every key is optional: a missing
 // key keeps the default, an unknown key is ignored, and a file that does not
 // parse leaves the previous values in place (the status bar says why).
-// The file is reloaded when it changes.
+// The file is reloaded when it changes. The Settings tab (Wye > Settings > Settings
+// Editor…, open-settings-editor) shows every key below with a control and writes this file
+// keeping its comments and layout; see documentation/settings-editor.md.
 //
 // "default:" in a comment is the value used when the key is absent.
 {
@@ -1001,7 +1003,8 @@
 //   file), "http" (a request file), "git-log" (the Git Log tab), "debug-console",
 //   "terminal", "preview", "image", "picker", "find", "project-find", "tree", "outline",
 //   "git", "commit", "debug", "collab", "agent", "extensions", "database", "grid",
-//   "grid-field", "containers", "container", "completion", "ghost", "prediction",
+//   "grid-field", "settings" (the Settings tab), "settings-field" (a value edited there),
+//   "statistics", "containers", "container", "completion", "ghost", "prediction",
 //   "voice" (while recording), "menu", "python-cells" (a Python file that has "# %%"
 //   cells). "review" falls back to "excerpts"; "excerpts", "console", "http",
 //   "python-cells", "git-log" and "debug-console" fall back to "editor".

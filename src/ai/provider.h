@@ -10,6 +10,7 @@
 
 #include "net/http.h"
 #include "base/json.h"
+#include "workspace/settings_schema.h"
 
 #define AI_MAX_BLOCKS 512        // content blocks in one answer
 #define AI_MAX_ERROR_BODY KB(64) // of an answer that is an error
@@ -47,6 +48,8 @@ void ai_config_load(AiConfig *c, const JsonValue *ai);
 // Writes the members of "ai" that the configuration holds, in the form ai_config_load reads.
 // Never the key: it has no place in a file.
 void ai_config_write(JsonWriter *w, const AiConfig *c);
+// The rows of the members ai_config_write writes, as keys under "ai" (workspace/settings_schema).
+const SettingRow *ai_settings_schema(u32 *count);
 void ai_config_free(AiConfig *c);
 // Whether requests can be made: a hosted provider needs a key.
 bool ai_config_usable(const AiConfig *c);

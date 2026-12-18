@@ -1,0 +1,24 @@
+# A list setting is edited item by item: added, changed, moved and removed.
+project basic
+---
+action open-settings-editor
+text allowed_commands
+click setting-add ai.allowed_commands
+text make test
+key enter
+click setting-add ai.allowed_commands
+text go test
+key enter
+expect-match settings-editor ai.allowed_commands = make test,go test \(modified\)
+click setting-up ai.allowed_commands:2
+expect-match settings-editor ai.allowed_commands = go test,make test \(modified\)
+click setting-item ai.allowed_commands:1
+key cmd-a
+text go vet
+key enter
+expect-match settings-editor ai.allowed_commands = go vet,make test \(modified\)
+click setting-remove ai.allowed_commands:2
+expect-match settings-editor ai.allowed_commands = go vet \(modified\)
+action open-settings
+expect-match text "allowed_commands": \["go vet"\]
+quit

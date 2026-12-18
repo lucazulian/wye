@@ -1,0 +1,20 @@
+# A setting with a few values is chosen from a menu under its button; "autosave" set to
+# after_delay is written as the object that holds the delay.
+project basic
+---
+action open-settings-editor
+text cursor.shape
+click setting cursor.shape
+expect-match menu bar, block, underline, hollow
+click menu-item block
+expect-match settings-editor cursor.shape = block \(modified\)
+key cmd-a
+text autosave
+click setting autosave
+click menu-item after_delay
+expect-match settings-editor autosave = after_delay \(modified\)
+expect-match settings-editor autosave.after_delay.milliseconds = 1000 \(modified\)
+action open-settings
+expect-match text "shape": "block"
+expect-match text "autosave": \{"after_delay": \{"milliseconds": 1000\}\}
+quit

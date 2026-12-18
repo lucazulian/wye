@@ -1,0 +1,17 @@
+# A checkbox of the Settings tab writes the key into settings.json, and the editor follows at
+# once.
+settings {"tab_width": 3}
+project basic
+---
+action open-settings-editor
+expect tab.kind settings
+expect setting soft_wrap false
+text soft_wrap
+expect-match settings-editor soft_wrap = false
+click setting soft_wrap
+expect setting soft_wrap true
+expect-match settings-editor soft_wrap = true \(modified\)
+action open-settings
+expect-match text "soft_wrap": true
+expect-match text "tab_width": 3
+quit

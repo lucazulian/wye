@@ -17,6 +17,7 @@ each key with its default and the values it takes. All the keys together are als
 | [Application tests](testing.md) | `make app-test`, writing a test: header, fixtures, queries, targets, the clock |
 | [Property tests and mutation testing](property-and-mutation-tests.md) | `tests/prop.h`, generators and shrinking, `make properties`, `make mutate` |
 | [Settings](settings.md) | Where the files are, how they are read, the general settings |
+| [Settings editor](settings-editor.md) | The Settings tab: every setting with a control, search, `@modified`, reset, a language's own values |
 | [Keymap](keymap.md) | `keymap.json`, key syntax, contexts, every default key |
 | [Themes](themes.md) | Built-in themes, theme files, overrides, every color name |
 | [Interface controls](interface.md) | Buttons, checkboxes, fields, badges and cards: one look and one set of spacings in every panel |

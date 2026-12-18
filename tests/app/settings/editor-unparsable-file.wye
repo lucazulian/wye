@@ -1,0 +1,15 @@
+# A settings.json that does not parse is said at the top of the Settings tab, and nothing is
+# written into it until it does.
+settings {"tab_width": 3,, }
+project basic
+---
+action open-settings-editor
+expect-match settings-editor error: line 1
+expect-visible settings-error
+text soft_wrap
+click setting soft_wrap
+expect setting soft_wrap false
+click settings-error
+expect tab settings.json
+expect-match text \{"tab_width": 3,, \}
+quit

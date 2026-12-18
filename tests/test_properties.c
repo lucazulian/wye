@@ -9,6 +9,8 @@
 #include "base/base64.h"
 #include "base/pool.h"
 #include "base/json.h"
+#include "base/jsonc_edit.h"
+#include "workspace/settings_schema.h"
 #include "ai/proposal.h"
 #include "ai/agent.h"
 #include "ai/thread_file.h"
@@ -327,6 +329,247 @@ PROP(json_prop_damaged_text_parses_or_fails_cleanly, 300) {
         PROP_CHECK(error.len > 0);
     }
     array_free(&buf);
+}
+
+// --- JSON written by hand, edited in place (base/jsonc_edit) ----------------------------------
+
+// Text as a person writes it: comments numbered c0, c1... so that a check can find them, keys
+// from a small set (written twice at times), trailing commas, objects on one line or several.
+typedef struct GenJsonc {
+    Prop *p;
+    ByteBuf *out;
+    u32 comments;
+} GenJsonc;
+
+static const char *const k_jsonc_keys[] = {"a", "b", "c", "d"};
+
+static void gj_put(GenJsonc *g, Str s) {
+    array_append(g->out, (const u8 *)s.ptr, s.len);
+}
+
+static void gj_fmt(GenJsonc *g, const char *fmt, u32 n) {
+    char buf[32];
+    int len = snprintf(buf, sizeof buf, fmt, n);
+    gj_put(g, (Str){buf, (usize)len});
+}
+
+static void gj_indent(GenJsonc *g, u32 level) {
+    for (u32 i = 0; i < level; i++) gj_put(g, S("    "));
+}
+
+// A block comment, sometimes, where blanks may go.
+static void gj_note(GenJsonc *g) {
+    if (prop_chance(g->p, 20)) gj_fmt(g, " /* c%u */", g->comments++);
+}
+
+static void gj_value(GenJsonc *g, u32 depth, u32 level);
+
+static void gj_object(GenJsonc *g, u32 depth, u32 level) {
+    bool lines = prop_chance(g->p, 75);
+    gj_put(g, S("{"));
+    u32 n = 0, count = 0;
+    while (prop_more(g->p, &n, 3, 6)) count++;
+    for (u32 i = 0; i < count; i++) {
+        if (lines) {
+            gj_put(g, S("\n"));
+            if (prop_chance(g->p, 15)) {
+                gj_indent(g, level + 1);
+                gj_fmt(g, "// c%u\n", g->comments++);
+            }
+            gj_indent(g, level + 1);
+        } else if (i) {
+            gj_put(g, S(" "));
+        }
+        gj_put(g, S("\""));
+        gj_put(g, prop_one_of(g->p, k_jsonc_keys, ARRAY_LEN(k_jsonc_keys)));
+        gj_put(g, S("\": "));
+        gj_value(g, depth, level + 1);
+        gj_note(g);
+        if (i + 1 < count || prop_chance(g->p, 30)) gj_put(g, S(","));
+        if (lines && prop_chance(g->p, 20)) gj_fmt(g, " // c%u", g->comments++);
+    }
+    if (lines) {
+        gj_put(g, S("\n"));
+        gj_indent(g, level);
+    }
+    gj_put(g, S("}"));
+}
+
+static void gj_value(GenJsonc *g, u32 depth, u32 level) {
+    switch (prop_weighted(g->p, (const u32[]){4, 3, 2, depth ? 3 : 0, depth ? 4 : 0}, 5)) {
+    case 0:
+        gj_fmt(g, "%u", prop_u32(g->p, 1000));
+        break;
+    case 1:
+        gj_put(g, prop_one_of(g->p, (const char *const[]){"\"x\"", "\"{ // }\"", "\"/*\"", "\"\""},
+                              4));
+        break;
+    case 2:
+        gj_put(g, prop_one_of(g->p, (const char *const[]){"true", "false", "null"}, 3));
+        break;
+    case 3:
+        gj_put(g, S("[1, \"]\", {\"a\": 2}]"));
+        break;
+    default:
+        gj_object(g, depth - 1, level);
+        break;
+    }
+}
+
+static Str gen_jsonc(Prop *p, u32 *comments) {
+    ByteBuf b = {0};
+    GenJsonc g = {.p = p, .out = &b};
+    if (prop_chance(p, 20)) gj_fmt(&g, "// c%u\n", g.comments++);
+    gj_object(&g, 3, 0);
+    gj_put(&g, S("\n"));
+    Str text = str_dup(prop_arena(p), (Str){(const char *)b.items, b.len});
+    array_free(&b);
+    *comments = g.comments;
+    return text;
+}
+
+// What a reader finds at the path: the last member of each name.
+static const JsonValue *jsonc_at(const JsonValue *v, const Str *path, u32 n) {
+    for (u32 i = 0; i < n && v; i++) {
+        if (v->type != JSON_OBJECT) return NULL;
+        const JsonValue *found = NULL;
+        for (u32 m = 0; m < v->member_count; m++)
+            if (str_eq(v->members[m].key, path[i])) found = v->members[m].value;
+        v = found;
+    }
+    return v;
+}
+
+// Every value a reader finds, but at `path` and below it, is the same in both.
+static bool jsonc_same_except(const JsonValue *a, const JsonValue *b, const Str *path, u32 n) {
+    if (!a || !b || a->type != JSON_OBJECT || b->type != JSON_OBJECT) return json_same(a, b);
+    for (u32 side = 0; side < 2; side++) {
+        const JsonValue *v = side ? b : a;
+        for (u32 m = 0; m < v->member_count; m++) {
+            Str key = v->members[m].key;
+            const JsonValue *x = jsonc_at(a, &key, 1), *y = jsonc_at(b, &key, 1);
+            if (n && str_eq(key, path[0])) {
+                if (n == 1 || !x || !y) continue;
+                if (!jsonc_same_except(x, y, path + 1, n - 1)) return false;
+            } else if (!x || !y || !json_same(x, y)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+static u32 gen_path(Prop *p, Str *path) {
+    u32 n = prop_range_u32(p, 1, 3);
+    for (u32 i = 0; i < n; i++)
+        path[i] = prop_one_of(p, (const char *const[]){"a", "b", "c", "d", "new"}, 5);
+    return n;
+}
+
+static Str gen_small_value(Prop *p) {
+    return prop_one_of(p, (const char *const[]){"1", "true", "\"s\"", "[2, 3]", "{\"k\": null}"},
+                       5);
+}
+
+// After a value is set, a reader finds it at its path and every other value where it was.
+PROP(jsonc_prop_set_then_parse_gives_the_value, 400) {
+    u32 comments;
+    Str text = gen_jsonc(p, &comments);
+    Str path[3];
+    u32 n = gen_path(p, path);
+    Str value = gen_small_value(p);
+    prop_note(p, "text:\n%.*s", STR_ARG(text));
+    prop_note(p, "path %u keys, first %.*s, value %.*s", n, STR_ARG(path[0]), STR_ARG(value));
+    Arena *a = prop_arena(p);
+    JsonValue *before = json_parse(a, text, NULL);
+    PROP_CHECK(before != NULL);
+    Str out = {0}, error = {0};
+    bool ok = jsonc_set(text, path, n, value, a, &out, &error);
+    if (!ok) {
+        // Only when the path goes through something that is not an object.
+        prop_label(p, "refused");
+        bool blocked = false;
+        for (u32 i = 1; i < n; i++) {
+            const JsonValue *v = jsonc_at(before, path, i);
+            blocked = blocked || (v && v->type != JSON_OBJECT);
+        }
+        PROP_CHECK(blocked);
+        return;
+    }
+    prop_label(p, jsonc_at(before, path, n) ? "replaced" : "inserted");
+    JsonValue *after = json_parse(a, out, NULL);
+    PROP_CHECK(after != NULL);
+    if (!after || !before) return;
+    PROP_CHECK(json_same(jsonc_at(after, path, n), json_parse(a, value, NULL)));
+    PROP_CHECK(jsonc_same_except(before, after, path, n));
+}
+
+// Setting a value keeps every comment of the file, in order, but those inside a value it
+// replaces.
+PROP(jsonc_prop_set_keeps_other_bytes, 400) {
+    u32 comments;
+    Str text = gen_jsonc(p, &comments);
+    Str path[3];
+    u32 n = gen_path(p, path);
+    Str value = gen_small_value(p);
+    prop_note(p, "text:\n%.*s", STR_ARG(text));
+    Arena *a = prop_arena(p);
+    const JsonValue *old = jsonc_at(json_parse(a, text, NULL), path, n);
+    Str out = {0}, error = {0};
+    if (!jsonc_set(text, path, n, value, a, &out, &error)) return;
+    prop_note(p, "out:\n%.*s", STR_ARG(out));
+    if (old && (old->type == JSON_OBJECT || old->type == JSON_ARRAY)) {
+        prop_label(p, "replaced a container");
+        return;
+    }
+    usize from = 0;
+    for (u32 c = 0; c < comments; c++) {
+        char mark[16];
+        snprintf(mark, sizeof mark, " c%u ", c);
+        Str marker = str_from_cstr(mark);
+        // A line comment ends at the line's end: look for it without its last blank.
+        usize at = str_find(str_sub(out, from, out.len), marker);
+        if (at == STR_NPOS) {
+            snprintf(mark, sizeof mark, " c%u\n", c);
+            at = str_find(str_sub(out, from, out.len), str_from_cstr(mark));
+        }
+        PROP_CHECK(at != STR_NPOS);
+        if (at == STR_NPOS) return;
+        from += at + 1;
+    }
+    // The text before the first change and after the last is the original's.
+    usize head = 0;
+    while (head < text.len && head < out.len && text.ptr[head] == out.ptr[head]) head++;
+    PROP_CHECK(head > 0);
+}
+
+// A key that was not in an object, set and removed again, leaves the text as it was.
+PROP(jsonc_prop_remove_after_insert_restores_the_text, 400) {
+    u32 comments;
+    Str text = gen_jsonc(p, &comments);
+    Arena *a = prop_arena(p);
+    const JsonValue *root = json_parse(a, text, NULL);
+    // A parent that is an object with members, then a key it does not have.
+    Str path[4];
+    u32 n = 0;
+    const JsonValue *parent = root;
+    while (n < 2 && prop_bool(p)) {
+        Str key = prop_one_of(p, k_jsonc_keys, ARRAY_LEN(k_jsonc_keys));
+        const JsonValue *v = jsonc_at(parent, &key, 1);
+        if (!v || v->type != JSON_OBJECT) break;
+        path[n++] = key;
+        parent = v;
+    }
+    if (!prop_assume(p, parent && parent->member_count > 0)) return;
+    path[n++] = S("fresh");
+    Str value = gen_small_value(p);
+    prop_note(p, "text:\n%.*s", STR_ARG(text));
+    prop_note(p, "%u keys deep, value %.*s", n, STR_ARG(value));
+    Str with = {0}, back = {0}, error = {0};
+    PROP_CHECK(jsonc_set(text, path, n, value, a, &with, &error));
+    prop_note(p, "with:\n%.*s", STR_ARG(with));
+    PROP_CHECK(jsonc_set(with, path, n, S(""), a, &back, &error));
+    PROP_CHECK_STR(back, text);
 }
 
 // --- Rope -----------------------------------------------------------------------------------
@@ -1427,6 +1670,82 @@ PROP(telemetry_prop_memory_parts_add_up, 300) {
 }
 
 // --- Settings ---------------------------------------------------------------------------------
+
+// The value at a dotted key of what settings_write writes for `s`.
+static const JsonValue *written_at(Prop *p, const Settings *s, const char *key) {
+    ByteBuf out = {0};
+    JsonWriter w = json_writer(&out);
+    json_begin_object(&w);
+    settings_write(&w, s);
+    json_end_object(&w);
+    JsonValue *doc = json_parse(prop_arena(p), (Str){(const char *)out.items, out.len}, NULL);
+    array_free(&out);
+    return json_path(doc, key);
+}
+
+// settings.json with one key set, as the Settings tab writes it.
+static Str one_key(Prop *p, const char *key, Str json) {
+    Str parts[4];
+    u32 n = 0;
+    Str rest = str_from_cstr(key);
+    while (rest.len && n < 4) {
+        usize dot = str_find_char(rest, '.');
+        parts[n++] = dot == STR_NPOS ? rest : str_sub(rest, 0, dot);
+        rest = dot == STR_NPOS ? S("") : str_sub(rest, dot + 1, rest.len);
+    }
+    Str out = {0}, error = {0};
+    jsonc_set(S("{}"), parts, n, json, prop_arena(p), &out, &error);
+    return out;
+}
+
+// Any number a row's field takes, written and read by settings_load, comes back as the
+// schema says: brought within range, whole where it must be, 0 where 0 follows something else,
+// and an ignored one leaves the default.
+PROP(settings_prop_schema_and_load_agree, 600) {
+    u32 count;
+    const SettingRow *rows = settings_schema(&count);
+    const SettingRow *row = &rows[prop_u32(p, count - 1)];
+    if (!prop_assume(p, row->kind == SETTING_NUMBER || row->kind == SETTING_ENUM)) return;
+    Settings s, d;
+    settings_default(&d);
+    s = d;
+    Arena *a = prop_arena(p);
+    if (row->kind == SETTING_ENUM) {
+        Str value;
+        u32 n = 0;
+        while (setting_value_at(row, n, &value)) n++;
+        setting_value_at(row, prop_u32(p, n - 1), &value);
+        prop_note(p, "%s = %.*s", row->key, STR_ARG(value));
+        // A speed this system does not have is not kept; "after_delay" is written as its object.
+        if (!strcmp(row->key, "serial.baud") || str_eq(value, S("after_delay"))) return;
+        Str error = {0};
+        PROP_CHECK(
+            settings_load(&s, one_key(p, row->key, setting_value_json(a, value)), a, &error));
+        Str got = setting_text(a, written_at(p, &s, row->key));
+        PROP_CHECK_STR(got, value);
+        return;
+    }
+    f64 span = row->max - row->min;
+    f64 v = row->min - span / 2 + prop_u32(p, 1000000) / 1e6 * span * 2;
+    if (prop_chance(p, 20)) v = prop_bool(p) ? row->min : row->max;
+    if (prop_chance(p, 10)) v = 0;
+    if (prop_chance(p, 30) && fabs(v) < 1e15) v = trunc(v);
+    char text[40];
+    snprintf(text, sizeof text, "%.17g", v);
+    prop_note(p, "%s = %s", row->key, text);
+    Str error = {0};
+    PROP_CHECK(settings_load(&s, one_key(p, row->key, str_from_cstr(text)), a, &error));
+    bool in_range;
+    f64 want = setting_clamp(row, v, &in_range);
+    const JsonValue *got = written_at(p, &s, row->key);
+    if ((row->flags & SETTING_IGNORE) && !in_range) {
+        const JsonValue *before = written_at(p, &d, row->key);
+        PROP_CHECK(got && before && got->number == before->number);
+        return;
+    }
+    // Fractions are kept as f32 by the settings.
+    PROP_CHECK(got && got->type == JSON_NUMBER && (f32)got->number == (f32)want);
+}
 
 // Words some settings take, so that random values often mean something.
 static const char *const k_setting_words[] = {"left",

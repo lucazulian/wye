@@ -139,6 +139,34 @@ static void parse_phrases(const JsonValue *o, VoiceSettings *out) {
     scratch_end(scratch);
 }
 
+enum { ROW_SILENCE = 11, ROW_MAX_SECONDS = 12 };
+// clang-format off
+static const SettingRow k_voice_rows[] = {
+    {"voice.enabled", "Voice input", NULL, "Dictation and spoken commands", 0, 0, SETTING_BOOL, 0},
+    {"voice.engine", "Voice input", "whisper|api", "whisper-server on this machine, or a transcription API", 0, 0, SETTING_ENUM, 0},
+    {"voice.model", "Voice input", "tiny|base|base.en|small|small.en|large-v3-turbo-q5_0", "The Whisper model, downloaded on first use", 0, 0, SETTING_ENUM, 0},
+    {"voice.language", "Voice input", NULL, "The language spoken: auto, or a code such as en", 0, 0, SETTING_STRING, 0},
+    {"voice.models", "Voice input", NULL, "A model for some languages, by their codes", 0, 0, SETTING_OBJECT, 0},
+    {"voice.download", "Voice input", NULL, "Download or build what is missing", 0, 0, SETTING_BOOL, 0},
+    {"voice.server_path", "Voice input", NULL, "A whisper-server of your own", 0, 0, SETTING_STRING, 0},
+    {"voice.model_path", "Voice input", NULL, "A ggml model of your own", 0, 0, SETTING_STRING, 0},
+    {"voice.api_url", "Voice input", NULL, "The transcription API: https://, or http:// on this machine", 0, 0, SETTING_STRING, 0},
+    {"voice.api_model", "Voice input", NULL, "The model name sent to the API", 0, 0, SETTING_STRING, 0},
+    {"voice.api_key_env", "Voice input", NULL, "The environment variable that holds the API's key", 0, 0, SETTING_STRING, 0},
+    {"voice.silence_ms", "Voice input", NULL, "Milliseconds of silence that end a recording; 0 for a key only", 0, 10000, SETTING_NUMBER, SETTING_INTEGER},
+    {"voice.max_seconds", "Voice input", NULL, "The longest recording, in seconds", 5, VOICE_MAX_SECONDS, SETTING_NUMBER, SETTING_INTEGER},
+    {"voice.fallback", "Voice input", "palette|agent|none", "Where a command nobody knows goes", 0, 0, SETTING_ENUM, 0},
+    {"voice.vocabulary", "Voice input", NULL, "Names near the cursor sent as a hint", 0, 0, SETTING_BOOL, 0},
+    {"voice.microphone", "Voice input", NULL, "A recording device by name; empty for the system's", 0, 0, SETTING_STRING, 0},
+    {"voice.commands", "Voice input", NULL, "Phrases of your own and the actions they run", 0, 0, SETTING_OBJECT, 0},
+};
+// clang-format on
+
+const SettingRow *voice_settings_schema(u32 *count) {
+    *count = ARRAY_LEN(k_voice_rows);
+    return k_voice_rows;
+}
+
 void voice_settings_parse(const JsonValue *o, VoiceSettings *out) {
     *out = (VoiceSettings){.engine = VOICE_ENGINE_WHISPER,
                            .download = true,
@@ -173,8 +201,10 @@ void voice_settings_parse(const JsonValue *o, VoiceSettings *out) {
              json_str(json_get(o, "api_model"), S("whisper-1")));
     Str key_env = json_str(json_get(o, "api_key_env"), S(""));
     copy_str(out->api_key_env, sizeof out->api_key_env, key_env);
-    out->silence_ms = (u32)CLAMP(json_int(json_get(o, "silence_ms"), 1200), 0, 10000);
-    out->max_seconds = (u32)CLAMP(json_int(json_get(o, "max_seconds"), 60), 5, VOICE_MAX_SECONDS);
+    out->silence_ms = (u32)setting_clamp(&k_voice_rows[ROW_SILENCE],
+                                         json_num(json_get(o, "silence_ms"), 1200), NULL);
+    out->max_seconds = (u32)setting_clamp(&k_voice_rows[ROW_MAX_SECONDS],
+                                          json_num(json_get(o, "max_seconds"), 60), NULL);
     Str fallback = json_str(json_get(o, "fallback"), S("palette"));
     if (str_eq(fallback, S("agent")))
         out->fallback = VOICE_FALLBACK_AGENT;

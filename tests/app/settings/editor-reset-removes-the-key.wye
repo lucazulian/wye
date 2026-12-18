@@ -1,0 +1,13 @@
+# Reset to Default takes the key out of settings.json, and the default is in force again.
+settings {"tab_width": 3, "soft_wrap": true}
+project basic
+---
+action open-settings-editor
+text @modified
+click setting-reset tab_width
+expect setting tab_width 4
+expect-no-match settings-editor tab_width
+action open-settings
+expect-no-match text tab_width
+expect-match text "soft_wrap": true
+quit

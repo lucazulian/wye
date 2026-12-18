@@ -160,6 +160,8 @@ A context says where a binding applies. Wye works out the context from what has 
 | `containers` | The Containers tab (the graph) |
 | `container` | A container's detail, in the dock |
 | `statistics` | The Statistics tab |
+| `settings` | The Settings tab, while no value is edited |
+| `settings-field` | A value being edited in the Settings tab |
 | `image` | An image or SVG picture |
 | `preview` | A Markdown preview |
 
@@ -844,6 +846,27 @@ See [Project statistics](project-statistics.md).
 | `pagedown` | `statistics-page-down` |  |
 | `home` | `statistics-top` |  |
 | `end` | `statistics-bottom` |  |
+
+### settings
+
+See [Settings editor](settings-editor.md). Typing goes to the search.
+
+| Key | Action | Note |
+| --- | --- | --- |
+| `escape` | `settings-escape` | Empties the search |
+| `cmd-f` | `settings-focus-search` |  |
+| `up` | `settings-scroll-up` |  |
+| `down` | `settings-scroll-down` |  |
+| `pageup` | `settings-page-up` |  |
+| `pagedown` | `settings-page-down` |  |
+
+### settings-field
+
+| Key | Action | Note |
+| --- | --- | --- |
+| `enter` | `settings-apply` | Writes the value |
+| `tab` | `settings-apply` |  |
+| `escape` | `settings-escape` | Leaves the field, changing nothing |
 
 ### grid-field
 

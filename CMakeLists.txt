@@ -63,7 +63,7 @@ find_package(OpenSSL 3 REQUIRED)
 add_library(wye_base STATIC
   src/base/arena.c src/base/array.c src/base/str.c src/base/map.c
   src/base/utf8.c src/base/grapheme.c src/base/pool.c
-  src/base/regex.c src/base/fuzzy.c src/base/json.c src/base/sha256.c src/base/secret.c
+  src/base/regex.c src/base/fuzzy.c src/base/json.c src/base/jsonc_edit.c src/base/sha256.c src/base/secret.c
   src/base/keys.c
   src/base/md5.c src/base/base64.c
   src/base/png.c src/base/svg.c src/base/xml.c src/base/css_color.c)
@@ -580,7 +580,7 @@ configure_file(tests/data/quill-night.json ${TEST_EXT_DIR}/themes/night.json COP
 # Headless building blocks of the workspace: .gitignore rules and the
 # terminal core.
 add_library(wye_workspace STATIC src/workspace/ignore.c src/workspace/project.c
-  src/workspace/config.c src/workspace/theme_palettes.c src/workspace/icon_theme.c src/workspace/keycast.c src/workspace/project_search.c src/workspace/tasks.c src/workspace/disk_usage.c src/workspace/code_stats.c src/workspace/git.c src/workspace/conflict.c src/workspace/rebase.c src/workspace/spell.c src/workspace/user_snippets.c src/workspace/review.c
+  src/workspace/config.c src/workspace/settings_schema.c src/workspace/theme_palettes.c src/workspace/icon_theme.c src/workspace/keycast.c src/workspace/project_search.c src/workspace/tasks.c src/workspace/disk_usage.c src/workspace/code_stats.c src/workspace/git.c src/workspace/conflict.c src/workspace/rebase.c src/workspace/spell.c src/workspace/user_snippets.c src/workspace/review.c
   src/workspace/test_results.c
   src/workspace/worktree.c
   src/workspace/windows.c
@@ -776,7 +776,7 @@ add_executable(wye_tests
   tests/test_tree.c tests/test_rope.c tests/test_buffer.c tests/test_document.c
   tests/test_local_history.c
   tests/test_display.c tests/test_editor.c tests/test_emmet.c tests/test_html_tags.c
-  tests/test_regex.c tests/test_fuzzy.c tests/test_json.c tests/test_diff.c
+  tests/test_regex.c tests/test_fuzzy.c tests/test_json.c tests/test_jsonc_edit.c tests/test_settings_schema.c tests/test_diff.c
   tests/test_ignore.c tests/test_term.c tests/test_workspace.c tests/test_windows.c tests/test_language.c tests/test_cells.c tests/test_notebook.c tests/test_jupyter.c
   tests/test_test_results.c
   tests/test_editorconfig.c tests/test_inline_assist.c
@@ -846,7 +846,7 @@ endif()
 
 foreach(target utf8 rope ops converge editor regex json diff term syntax lsp snippets preview multi
         dap net http wasm pg sql git telemetry docker voice icons thread history control http_file testresults spell merge3 hosting proposal plan pcb uf2 gdbmi svd code_stats
-        editorconfig emmet html_tags inline_assist html_text rule python_env pip_list notebook zmtp jupyter_msg python_data instance)
+        editorconfig emmet html_tags inline_assist html_text rule python_env pip_list notebook zmtp jupyter_msg python_data instance jsonc_edit)
   add_executable(fuzz_${target} fuzz/fuzz_${target}.c)
   target_include_directories(fuzz_${target} PRIVATE fuzz)
   target_link_libraries(fuzz_${target} PRIVATE wye_editor wye_term wye_later)
@@ -978,7 +978,7 @@ if(WYE_BUILD_APP)
                  src/app/outline.c
                  src/app/database.c src/app/grid.c src/app/plan_view.c src/app/console.c
                  src/app/http_client.c
-                 src/app/containers.c src/app/container_detail.c src/app/stats_view.c
+                 src/app/containers.c src/app/container_detail.c src/app/stats_view.c src/app/settings_view.c
                  src/app/file_icons.c ${CMAKE_BINARY_DIR}/embedded_icons.c
                  src/app/icon.c)
   if(CMAKE_BUILD_TYPE MATCHES "^Rel" AND NOT WYE_SANITIZE)

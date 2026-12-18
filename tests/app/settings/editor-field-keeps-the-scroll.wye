@@ -1,0 +1,21 @@
+# Typing a value in a field of the Settings tab leaves the list where it is; a new search goes
+# back to the top.
+project basic
+window 1000 700
+---
+action open-settings-editor
+text width
+key escape
+text width
+action settings-scroll-down
+expect-match settings-editor scrolled: yes
+click setting indent_width
+text 8
+expect-match settings-editor scrolled: yes
+key enter
+expect setting indent_width 8
+click settings-search
+key cmd-a
+text wrap
+expect-match settings-editor scrolled: no
+quit

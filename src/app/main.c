@@ -360,6 +360,8 @@ static bool update_views(App *app, Pane *p, f64 dt, FontMetrics m) {
         p->tabs.items[p->active]->kind == TAB_CONTAINER)
         return containers_update(app, p->tabs.items[p->active]);
     if (p->tabs.items[p->active]->kind == TAB_STATS) return false;    // laid out as it is drawn
+    if (p->tabs.items[p->active]->kind == TAB_SETTINGS)
+        return settings_view_update(app, p->tabs.items[p->active]);
     if (p->tabs.items[p->active]->kind == TAB_NOTEBOOK) return false; // the same
     if (p->tabs.items[p->active]->kind != TAB_TEXT)
         return preview_update(app, p->tabs.items[p->active], dt, p->content);
@@ -564,6 +566,10 @@ static void dispatch_event(App *app, const Event *ev) {
             stats_scroll(app, pane->tabs.items[pane->active], ev);
             break;
         }
+        if (pane->tabs.items[pane->active]->kind == TAB_SETTINGS) {
+            settings_view_scroll(app, pane->tabs.items[pane->active], ev);
+            break;
+        }
         if (pane->tabs.items[pane->active]->kind == TAB_NOTEBOOK) {
             notebook_scroll(app, pane->tabs.items[pane->active], ev);
             break;
@@ -660,6 +666,11 @@ static void dispatch_event(App *app, const Event *ev) {
             stats_mouse_down(app, t, ev);
             break;
         }
+        if (t->kind == TAB_SETTINGS) {
+            app->win->drag_tab = t;
+            settings_view_mouse_down(app, t, ev);
+            break;
+        }
         if (t->kind == TAB_NOTEBOOK) {
             app->win->drag_tab = t;
             notebook_mouse_down(app, t, ev);
@@ -699,6 +710,7 @@ static void dispatch_event(App *app, const Event *ev) {
         menus_mouse_move(app, ev->x, ev->y);
         status_bar_mouse_move(app, ev->x, ev->y);
         stats_mouse_move(app, ev->x, ev->y);
+        settings_view_mouse_move(app, ev->x, ev->y);
         app_scrollbar_hover(app, ev->x, ev->y);
         // The preview button lights up under the pointer.
         Pane *over = app_pane_at(app, ev->x, ev->y);
@@ -797,6 +809,8 @@ static void dispatch_event(App *app, const Event *ev) {
                 containers_mouse_up(app, released, ev->x, ev->y);
             else if (released->kind == TAB_STATS)
                 stats_mouse_up(app, released, ev->x, ev->y);
+            else if (released->kind == TAB_SETTINGS)
+                settings_view_mouse_up(app, released, ev->x, ev->y);
             else if (released->kind == TAB_NOTEBOOK)
                 notebook_mouse_up(app, released);
             else

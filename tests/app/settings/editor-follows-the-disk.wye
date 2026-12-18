@@ -1,0 +1,11 @@
+# The Settings tab follows settings.json when it changes on disk.
+settings {"tab_width": 3}
+project basic
+---
+action open-settings-editor
+text tab_width
+expect-match settings-editor tab_width = 3 \(modified\)
+disk-write ../config/settings.json {"tab_width": 6}
+advance 2000
+expect-match settings-editor tab_width = 6 \(modified\)
+quit

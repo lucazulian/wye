@@ -19,6 +19,7 @@
 #include "base/arena.h"
 #include "base/json.h"
 #include "base/str.h"
+#include "workspace/settings_schema.h"
 
 #define VOICE_RATE 16000         // samples per second, mono, what Whisper is trained on
 #define VOICE_FRAME 320          // 20 ms: the listener's unit
@@ -108,6 +109,8 @@ typedef struct VoiceSettings {
 void voice_settings_parse(const JsonValue *object, VoiceSettings *out);
 // Writes the members of "voice" for *s: parsing them gives *s back, when *s has no error.
 void voice_settings_write(JsonWriter *w, const VoiceSettings *s);
+// The rows of the members voice_settings_write writes, as keys under "voice".
+const SettingRow *voice_settings_schema(u32 *count);
 void voice_settings_free(VoiceSettings *s);
 // Whether two settings run the same server (the rest can change under a running one).
 bool voice_settings_same_server(const VoiceSettings *a, const VoiceSettings *b);

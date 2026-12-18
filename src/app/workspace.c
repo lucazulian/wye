@@ -94,6 +94,7 @@ Editor *app_focused_editor(App *app) {
     if (app->win->focus == FOCUS_COMPARE) return compare_editor(app);
     Tab *grid = app_active_tab(app);
     if (grid && grid->kind == TAB_GRID) return grid_field(grid);
+    if (grid && grid->kind == TAB_SETTINGS) return settings_view_editor(app);
     bool is_notebook;
     Editor *cell = notebook_editor(app, &is_notebook);
     if (is_notebook) return cell;
@@ -260,6 +261,15 @@ static const DefaultBinding k_default_keymap[] = {
     {"cmd-enter", "grid", "grid-submit-changes"},
     {"cmd-f", "grid", "grid-filter"},
     {"enter", "grid-field", "grid-apply"},
+    {"enter", "settings-field", "settings-apply"},
+    {"tab", "settings-field", "settings-apply"},
+    {"escape", "settings-field", "settings-escape"},
+    {"escape", "settings", "settings-escape"},
+    {"cmd-f", "settings", "settings-focus-search"},
+    {"up", "settings", "settings-scroll-up"},
+    {"down", "settings", "settings-scroll-down"},
+    {"pageup", "settings", "settings-page-up"},
+    {"pagedown", "settings", "settings-page-down"},
     {"escape", "grid-field", "grid-leave"},
     {"tab", "grid-field", "grid-next-field"},
     // The extensions panel.
@@ -1087,6 +1097,12 @@ void app_apply_settings(App *app) {
     app->dirty = true;
 }
 
+void app_apply_theme(App *app) {
+    load_theme(app);
+    load_icon_theme(app);
+    app->dirty = true;
+}
+
 void app_appearance_changed(App *app) {
     if (app->settings.theme_mode != THEME_MODE_SYSTEM) return;
     load_theme(app);
@@ -1578,6 +1594,7 @@ static void tab_free(App *app, Tab *t) {
     grid_free(app, t);
     containers_tab_free(app, t);
     stats_tab_free(app, t);
+    settings_view_tab_free(app, t);
     notebook_tab_free(app, t);
     merge_tab_free(app, t);
     free(t->view.runs);
@@ -4473,6 +4490,17 @@ static const Action k_actions[] = {
     {"open-settings", act_open_config, 0, 0},
     {"open-keymap", act_open_config, 1, 0},
     {"open-default-settings", act_open_defaults, 0, 0},
+    {"open-settings-editor", act_settings_view, SETTINGS_VIEW_OPEN, 0},
+    {"settings-focus-search", act_settings_view, SETTINGS_VIEW_FOCUS_SEARCH, 0},
+    {"settings-reset-key", act_settings_view, SETTINGS_VIEW_RESET, 0},
+    {"settings-edit-in-json", act_settings_view, SETTINGS_VIEW_EDIT_JSON, 0},
+    {"settings-apply", act_settings_view, SETTINGS_VIEW_APPLY, 0},
+    {"settings-escape", act_settings_view, SETTINGS_VIEW_ESCAPE, 0},
+    {"settings-choose-language", act_settings_view, SETTINGS_VIEW_LANGUAGE, 0},
+    {"settings-scroll-up", act_settings_view, SETTINGS_VIEW_SCROLL, -1},
+    {"settings-scroll-down", act_settings_view, SETTINGS_VIEW_SCROLL, 1},
+    {"settings-page-up", act_settings_view, SETTINGS_VIEW_SCROLL, -2},
+    {"settings-page-down", act_settings_view, SETTINGS_VIEW_SCROLL, 2},
     {"open-default-keymap", act_open_defaults, 1, 0},
     {"configure-snippets", act_configure_snippets, 0, 0},
     {"font-bigger", act_font, 1, 0},
@@ -5087,6 +5115,11 @@ bool app_run_action(App *app, const char *name) {
         app_request_project(app, name + 13);
         return true;
     }
+    if (!strncmp(name, "settings-choose:", 16)) {
+        settings_view_choose(app, (u32)atoi(name + 16));
+        app->dirty = true;
+        return true;
+    }
     if (!strncmp(name, "open-project-in-new-window:", 27)) {
         if (!wye_open_path(app->wye, name + 27, true, 0))
             app_set_status(app, "cannot open %s in a new window", name + 27);
@@ -5205,6 +5238,7 @@ static const char *focus_context(const App *app) {
         if (t && t->kind == TAB_CONTAINERS) return "containers";
         if (t && t->kind == TAB_CONTAINER) return "container";
         if (t && t->kind == TAB_STATS) return "statistics";
+        if (t && t->kind == TAB_SETTINGS) return settings_view_context((App *)app);
         if (notebook_is(t)) return notebook_context((App *)app, t);
         if (review_is(t)) return "review";
         if (compare_is(t)) return "compare";
@@ -5961,6 +5995,7 @@ void app_shutdown_workspace(App *app) {
     database_shutdown(app);   // after the grids, which give their portals back
     containers_shutdown(app); // after its tabs, which stopped its engine
     stats_shutdown(app);      // after its tab, which stopped its count
+    settings_view_shutdown(app);
     share_stop(app);
     assist_shutdown(app);
     menus_shutdown(app);

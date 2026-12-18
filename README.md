@@ -88,7 +88,8 @@ containers are built and tested by machine, some not yet with a real counterpart
 
 - **Editing**: multiple cursors, find and replace, soft wrap, folds, inlay hints, panes and tabs
   that can be split, dragged and pinned, preview tabs for files opened by one click, settings,
-  keymap, themes and icon themes in files. In the text: indent guides, brackets colored by
+  keymap, themes and icon themes in files, and a Settings tab that writes `settings.json` with
+  its comments kept. In the text: indent guides, brackets colored by
   depth (`colorize_brackets`), diagnostics written in the line (`diagnostics.inline`), squares
   of color beside the colors of a stylesheet, a minimap (`minimap.show`), and the matches of
   find and the diagnostics marked on the scroll bar. Autosave (`autosave`), the tabs by when
@@ -184,6 +185,7 @@ other side of the protocol, so the outcome is the same on every run.
 | Compare | [Compare](documentation/compare.md) | built; checked with application tests, a smoke target and screenshots, not yet in daily use |
 | Data sources | [Data sources](documentation/data-sources.md) | built; checked against a scripted server and PostgreSQL 18.6, not yet with 1Password |
 | Containers | [Containers](documentation/containers.md) | built; checked with a scripted Engine API (34 containers) and the real Docker |
+| Settings editor | [Settings editor](documentation/settings-editor.md) | built; the file editing checked with unit and property tests and a fuzz target, the tab with application tests and a screenshot on macOS (Metal); no mutation run yet; not yet drawn under OpenGL or on Linux, nor in daily use |
 | Project statistics | [Project statistics](documentation/project-statistics.md) | built; checked with unit, property and application tests, a fuzz target and screenshots on macOS (Metal and OpenGL), not yet on Linux |
 | Circuit boards | [Circuit boards](documentation/circuit-boards.md) | built; checked with unit, property and application tests and a fuzz target on small hand-written boards, not yet on boards from real projects |
 | Application tests | [Application tests](documentation/testing.md) | assertions, named targets, runner, fixtures and controlled clock built; no golden images, no events through SDL, no record and replay |
@@ -201,6 +203,7 @@ each with its keys, menus and settings. Start from:
 | [Command line](documentation/command-line.md) | Flags of `wye`, `wye-relay` and `wye-host`, environment variables |
 | [Application tests](documentation/testing.md) | `make app-test`, and how to write a test of the editor |
 | [Settings](documentation/settings.md) | Where the files are, how they are read, every general setting |
+| [Settings editor](documentation/settings-editor.md) | The Settings tab: every setting with a control and a search |
 | [Keymap](documentation/keymap.md) | `keymap.json` and every default key |
 | [Themes](documentation/themes.md) | Built-in themes, theme files, overrides |
 | [Icon themes](documentation/icon-themes.md) | Wye's file icons, and icon themes that replace them |
@@ -315,9 +318,16 @@ applies a change within a second, without a restart. A missing key keeps its def
 unknown key is ignored, a number out of range is brought into range, and a file that does not
 parse is reported in the status bar.
 
+![The Settings tab on its Editing group: the groups on the left, each setting with its key, a description, its control and a modified mark](documentation/screenshots/settings-editor.png)
+
+[The Settings tab](documentation/settings-editor.md) (Wye > Settings > Settings Editor…) shows
+every setting with a control, a one-line description and a search; `@modified` lists what your
+file sets. A change is written into `settings.json` with your comments and layout kept, and
+applies at once.
+
 | File | What it holds | Opened by | Documented in |
 | --- | --- | --- | --- |
-| `settings.json` | Every setting; write only what you change | Cmd+, (`open-settings`) | [Settings](documentation/settings.md) |
+| `settings.json` | Every setting; write only what you change | Cmd+, (`open-settings`), or the Settings tab (`open-settings-editor`) | [Settings](documentation/settings.md), [Settings editor](documentation/settings-editor.md) |
 | `keymap.json` | Your key bindings, which win over the defaults | `open-keymap` | [Keymap](documentation/keymap.md) |
 | `themes/NAME.json` | Your themes | | [Themes](documentation/themes.md) |
 | `icon_themes/NAME.json` | Your icon themes, with their SVG files beside them; `"icon_theme": "NAME"` picks one | | [Icon themes](documentation/icon-themes.md) |

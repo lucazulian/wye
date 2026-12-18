@@ -13,6 +13,7 @@
 
 #include "base/json.h"
 #include "predict/prompt.h"
+#include "workspace/settings_schema.h"
 
 #define PREDICT_MAX_FILE_BYTES MB(10)
 #define PREDICT_TIMEOUT_MS 30000
@@ -70,6 +71,8 @@ void predict_settings_parse(const JsonValue *object, PredictSettings *out);
 // error. The "custom" object is written whatever the model, with its values.
 void predict_settings_write(JsonWriter *w, const PredictSettings *s);
 void predict_settings_free(PredictSettings *s);
+// The rows of the members predict_settings_write writes, as keys under "edit_predictions".
+const SettingRow *predict_settings_schema(u32 *count);
 bool predict_settings_same(const PredictSettings *a, const PredictSettings *b);
 // Whether a file may be sent to the model: its language and its path are not turned off.
 bool predict_settings_allow(const PredictSettings *s, Str language, Str path);

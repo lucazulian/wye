@@ -717,6 +717,10 @@ static void draw_pane_content(App *app, Pane *p) {
         stats_draw(app, t, p->content);
         return;
     }
+    if (t->kind == TAB_SETTINGS) {
+        settings_view_draw(app, t, p->content);
+        return;
+    }
     if (t->kind == TAB_NOTEBOOK) {
         notebook_draw(app, t, p->content,
                       p == app->win->active_pane && app->win->focus == FOCUS_EDITOR);
