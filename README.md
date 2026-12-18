@@ -185,7 +185,7 @@ other side of the protocol, so the outcome is the same on every run.
 | Compare | [Compare](documentation/compare.md) | built; checked with application tests, a smoke target and screenshots, not yet in daily use |
 | Data sources | [Data sources](documentation/data-sources.md) | built; checked against a scripted server and PostgreSQL 18.6, not yet with 1Password |
 | Containers | [Containers](documentation/containers.md) | built; checked with a scripted Engine API (34 containers) and the real Docker |
-| Settings editor | [Settings editor](documentation/settings-editor.md) | built; the file editing checked with unit and property tests, a fuzz target and mutation testing, the tab with application tests and a screenshot on macOS (Metal); not yet under OpenGL or on Linux, nor in daily use |
+| Settings editor | [Settings editor](documentation/settings-editor.md) | built; the file editing checked with unit and property tests and a fuzz target, the tab with application tests and a screenshot on macOS (Metal); no mutation run yet; not yet drawn under OpenGL or on Linux, nor in daily use |
 | Project statistics | [Project statistics](documentation/project-statistics.md) | built; checked with unit, property and application tests, a fuzz target and screenshots on macOS (Metal and OpenGL), not yet on Linux |
 | Circuit boards | [Circuit boards](documentation/circuit-boards.md) | built; checked with unit, property and application tests and a fuzz target on small hand-written boards, not yet on boards from real projects |
 | Application tests | [Application tests](documentation/testing.md) | assertions, named targets, runner, fixtures and controlled clock built; no golden images, no events through SDL, no record and replay |
