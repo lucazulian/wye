@@ -238,6 +238,7 @@ values.
 | `statistics` | The Statistics tab, one line each: `scope:` the folder (`/` for the project), `state:` `counting`, `done` or `none`, `ignored:` `included` or `left out`; once counted `files: N, N binary, N unread, N folders`, `lines: N code, N comment, N blank`, `languages:` name and lines of code of each, `folders:` path (`.` for the files directly in it) and lines, `longest:` path and lines. `closed` with no tab |
 | `settings-editor` | The Settings tab: `group:`, `search:`, `language:` (`all` or a language's name), `error:` (why settings.json does not parse, or `none`), `editing:` (the key whose field is open, or `none`), then one line per setting shown, `KEY = VALUE`, lists with commas, ` (modified)` after those settings.json sets. `closed` with no tab |
 | `settings-unlisted` | The keys of the default settings that no row of the Settings tab covers, one a line; `none` when every key has one |
+| `settings-absent` | The settings the application reads itself (collaboration, the agent's own keys, `inline_completions`, the objects) whose key the default settings lack, one a line; `none` when every one has its default |
 | `compare.changes` | Number of changes of the active comparison |
 | `compare.old` | Text of the left column of the active comparison when split (blank rows included), else empty |
 | `title` | What the title bar says: the folder git looks at (the project's, or one added to it), then the branch when there is a repository (`project main`) |

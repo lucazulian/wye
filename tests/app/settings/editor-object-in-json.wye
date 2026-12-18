@@ -5,6 +5,7 @@ project basic
 ---
 action open-settings-editor
 expect settings-unlisted none
+expect settings-absent none
 text lsp
 expect-match settings-editor lsp = .*\(modified\)
 click setting lsp

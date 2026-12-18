@@ -877,6 +877,8 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
         *out = settings_view_state(app, arena);
     } else if (IS("settings-unlisted")) {
         *out = settings_view_unlisted(app, arena);
+    } else if (IS("settings-absent")) {
+        *out = settings_view_absent(app, arena);
     } else if (IS("compare")) {
         NEEDS(compare_is(tab), "the active tab is not a comparison");
         *out = compare_state(app, arena);

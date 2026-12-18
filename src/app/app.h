@@ -3813,6 +3813,7 @@ void settings_view_shutdown(App *app);
 Str settings_view_state(App *app, Arena *arena);
 bool settings_view_target(App *app, Str what, Str arg, RectF *out);
 Str settings_view_unlisted(App *app, Arena *arena);
+Str settings_view_absent(App *app, Arena *arena);
 
 // panels.c
 void panels_layout(App *app);

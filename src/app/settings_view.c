@@ -156,7 +156,7 @@ typedef struct SettingsView {
     RectF area, list_area, groups_area;
     Array(SvTarget) targets;
     i32 hover, pressed;
-    u64 revision; // what the fields held when last drawn
+    u64 revision, field_revision; // what the search and the field held when last drawn
 } SettingsView;
 
 static void refresh(App *app, SettingsView *sv);
@@ -1644,11 +1644,12 @@ bool settings_view_update(App *app, Tab *t) {
     UNUSED(t);
     SettingsView *sv = app->settings_view;
     if (!sv) return false;
-    u64 revision = editor_revision(sv->search) * 31 + editor_revision(sv->field);
-    if (revision == sv->revision) return false;
-    sv->revision = revision;
-    sv->scroll = 0;
-    app->dirty = true;
+    // A new search starts at the top; typing a value keeps the row where it is.
+    u64 search = editor_revision(sv->search), field = editor_revision(sv->field);
+    if (search != sv->revision) sv->scroll = 0;
+    if (search != sv->revision || field != sv->field_revision) app->dirty = true;
+    sv->revision = search;
+    sv->field_revision = field;
     return false;
 }
 
@@ -1665,11 +1666,12 @@ Str settings_view_state(App *app, Arena *arena) {
     u32 groups;
     const char *const *names = settings_groups(&groups);
     Str query = search_text(sv, scratch.arena);
-    Str out = str_fmt(arena, "group: %s\nsearch: %.*s\nlanguage: %s\nerror: %.*s\nediting: %s\n",
-                      sv->group < groups ? names[sv->group] : "", STR_ARG(query),
-                      sv->language[0] ? sv->language : "all",
-                      STR_ARG(sv->error.len ? sv->error : S("none")),
-                      sv->field_open && sv->editing >= 0 ? sv->rows[sv->editing]->key : "none");
+    Str out = str_fmt(
+        arena, "group: %s\nsearch: %.*s\nlanguage: %s\nerror: %.*s\nediting: %s\nscrolled: %s\n",
+        sv->group < groups ? names[sv->group] : "", STR_ARG(query),
+        sv->language[0] ? sv->language : "all", STR_ARG(sv->error.len ? sv->error : S("none")),
+        sv->field_open && sv->editing >= 0 ? sv->rows[sv->editing]->key : "none",
+        sv->scroll > 0 ? "yes" : "no");
     Shown *list;
     u32 n = rows_shown(sv, scratch.arena, &list);
     for (u32 i = 0; i < n; i++) {
@@ -1699,6 +1701,17 @@ Str settings_view_unlisted(App *app, Arena *arena) {
     tables[0] = rows;
     counts[0] = sv->row_count;
     Str out = settings_schema_unlisted(arena, doc, tables, counts, 1);
+    scratch_end(scratch);
+    return out.len ? out : S("none");
+}
+
+// The rows of the application whose key the default document does not have, one a line:
+// such a row would never be shown. "none" when every one has its default.
+Str settings_view_absent(App *app, Arena *arena) {
+    ArenaMark scratch = scratch_begin(arena);
+    const JsonValue *doc =
+        json_parse(scratch.arena, app_default_settings(app, scratch.arena), NULL);
+    Str out = settings_schema_absent(arena, &doc, 1, k_app_rows, ARRAY_LEN(k_app_rows));
     scratch_end(scratch);
     return out.len ? out : S("none");
 }
