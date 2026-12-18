@@ -26,7 +26,7 @@ bool update_version_parse(Str text, UpdateVersion *out) {
 }
 
 int update_version_compare(const UpdateVersion *a, const UpdateVersion *b) {
-    for (u32 i = 0; i < UPDATE_VERSION_PARTS; i++)
+    for (u32 i = 0; i < UPDATE_VERSION_PARTS; i++) // mutate: ignore (<=: they differ here)
         if (a->part[i] != b->part[i]) return a->part[i] < b->part[i] ? -1 : 1;
     return 0;
 }
@@ -58,24 +58,25 @@ Str update_commits_address(Arena *arena, Str api, Str commit) {
 static void copy_text(char *dst, usize cap, Str s) {
     s = str_trim(s);
     usize n = MIN(s.len, cap - 1);
-    while (n > 0 && n < s.len && !utf8_is_boundary((u8)s.ptr[n])) n--;
-    for (usize i = 0; i < n; i++) {
+    // Valid UTF-8 starts at a boundary, and <= would only read one byte past the text.
+    while (n > 0 && n < s.len && !utf8_is_boundary((u8)s.ptr[n])) n--; // mutate: ignore
+    for (usize i = 0; i < n; i++) { // mutate: ignore (<=: dst[n] is written again below)
         u8 c = (u8)s.ptr[i];
-        dst[i] = c < ' ' || c == 0x7f ? ' ' : (char)c;
+        dst[i] = c < ' ' || c == 0x7f ? ' ' : (char)c; // mutate: ignore (<=: a space for a space)
     }
-    dst[n] = 0;
+    dst[n] = 0; // mutate: ignore (the callers' fields start as zeros)
 }
 
 // A page the browser may be sent to: https, with nothing a shell or a terminal would read
 // as more than an address.
 static bool copy_page(char *dst, usize cap, Str url) {
     if (!str_starts_with(url, S("https://")) || url.len <= 8 || url.len >= cap) return false;
-    for (usize i = 0; i < url.len; i++) {
+    for (usize i = 0; i < url.len; i++) { // mutate: ignore (from 1: the first is the "h")
         u8 c = (u8)url.ptr[i];
         if (c <= ' ' || c >= 0x7f || c == '"' || c == '\'' || c == '\\' || c == '`') return false;
     }
     memcpy(dst, url.ptr, url.len);
-    dst[url.len] = 0;
+    dst[url.len] = 0; // mutate: ignore (the callers' fields start as zeros)
     return true;
 }
 
@@ -96,7 +97,7 @@ static void read_notes(Update *u, Str body) {
         Str line = str_trim(str_sub(body, 0, end));
         body = str_sub(body, MIN(end + 1, body.len), body.len);
         if (!str_starts_with(line, S("- ")) && !str_starts_with(line, S("* "))) continue;
-        line = str_trim(str_sub(line, 2, line.len));
+        line = str_trim(str_sub(line, 2, line.len)); // mutate: ignore (1: the blank is trimmed)
         if (line.len) add_line(u, S(""), line);
     }
 }

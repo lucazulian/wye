@@ -71,6 +71,7 @@ TEST(update_addresses) {
                                       SHA256 "0",
                                       "0123456789ABCDEF0123456789abcdef01234567",
                                       "0123456789abcdef0123456789abcdef0123456g",
+                                      "g123456789abcdef0123456789abcdef01234567",
                                       "0123456789abcdef0123456789abcdef0123456/",
                                       "0123456789abcdef 123456789abcdef01234567"};
     for (usize i = 0; i < ARRAY_LEN(bad); i++)
@@ -161,8 +162,18 @@ TEST(update_release_refuses_what_is_not_an_answer) {
         "{\"tag_name\":\"v9.0.0\",\"html_url\":\"https://e.example/\\u00e9\"}",
     };
     Update u;
-    for (usize i = 0; i < ARRAY_LEN(bad); i++)
+    for (usize i = 0; i < ARRAY_LEN(bad); i++) {
         CHECK(!update_read_release(str_from_cstr(bad[i]), S("0.9.5"), &u));
+        CHECK(!u.newer);
+    }
+    // The shortest page there can be, and every character an address may hold.
+    CHECK(
+        update_read_release(S("{\"tag_name\":\"v9\",\"html_url\":\"https://x\"}"), S("0.9.5"), &u));
+    CHECK_STR(str_from_cstr(u.url), S("https://x"));
+    CHECK(update_read_release(
+        S("{\"tag_name\":\"v9\",\"html_url\":\"https://e.example/~a/!$&()*+,;=:@%20?q#f|{}\"}"),
+        S("0.9.5"), &u));
+    CHECK_STR(str_from_cstr(u.url), S("https://e.example/~a/!$&()*+,;=:@%20?q#f|{}"));
     // This build's own version has to be one too.
     CHECK(!update_read_release(S(k_release), S("unknown"), &u));
 }
