@@ -10,6 +10,8 @@ This page covers what the agent panel ([ai-agent.md](ai-agent.md)) does with man
 - **A thread can work in a git worktree of its own**, so that several agents change one
   repository at once without seeing each other's files. Its commands can commit on its branch,
   and its work is reviewed, merged or sent as a pull request from the same window.
+- **Every thread says which branch it works on**, under its message box and on its tab, also
+  when its agent made a worktree by itself.
 - **Agents can run commands**, in a folder you trusted, after your yes or confined by a sandbox,
   and a thread can be put in **plan mode**, where nothing is changed or run. Rules of yours let
   some commands run without asking and refuse others.
@@ -51,7 +53,7 @@ The list is also the overview of what every thread is doing. Under each title it
 | --- | --- | --- |
 | State | `asking` | As on the thread's tab (see below) |
 | Permission mode | `Auto commands` | As under its message box: `Ask before commands`, `Auto commands`, `Plan`, or `No commands` in a folder not trusted |
-| Where it works | `wye/parser-3f2a` | Its worktree's branch, or `project folder` |
+| Where it works | `wye/parser-3f2a` | Its worktree's branch, the branch of a worktree its agent made (see [Where a thread works](#where-a-thread-works)), or `project folder` |
 | Changes to review | `3 changes to review` | The files whose changes it proposed that are not accepted or rejected yet |
 | Last activity | `active 5 min ago` | When something last changed in it: a message, an answer, its mode |
 | Agent | `Wye Agent` | Wye Agent or the external agent's name |
@@ -106,7 +108,8 @@ works in a git worktree of its own:
   terminal in the worktree.
 - Open Worktree in New Window (`agent-open-worktree`) opens a window of this Wye on the
   worktree, where its git panel, review and terminals are the worktree's. A worktree that
-  already has a window gets it brought to the front.
+  already has a window gets it brought to the front. It also opens a worktree the thread's
+  agent made by itself (see [Where a thread works](#where-a-thread-works)).
 - **Its commands can commit** on its branch, also confined by the sandbox (see
   [Commands](#commands-permission-modes-and-plan-mode)).
 - Review Thread's Branch (`agent-review-worktree`) opens the review of its branch since the
@@ -133,6 +136,34 @@ works in a git worktree of its own:
   base branch nor pushed. Otherwise it is kept, and the status bar says why. The branch always
   stays. A thread opened again whose worktree was removed works in the project's folder, and its
   conversation says so.
+
+## Where a thread works
+
+Under the message box, left of the permission mode, the thread shown says on which branch it
+works:
+
+| It works in | The control shows | Its tip says |
+| --- | --- | --- |
+| The project's folder | The branch the project has checked out, dim | `On main, in the project's folder` |
+| Its own worktree | Its worktree's branch, in the accent color | `On wye/parser-3f2a, in its worktree: /path/of/the/worktree` |
+| A worktree its agent made | That worktree's branch, in the accent color | `On screen-recording, in a worktree its agent made: .claude/worktrees/screen-recording` |
+
+In a project that is not a git repository the control is not shown for a thread in the
+project's folder. A click on it opens the worktree in a new window, as Open Worktree in New
+Window (`agent-open-worktree`) does. The tab of every thread says the same when the pointer is
+on it, after the thread's whole title: `Fix the parser · On wye/parser-3f2a, in its worktree:
+...`. The list of threads and `wye ctl threads` give the same branch.
+
+**A worktree the agent made by itself.** An agent can make a worktree of the repository with
+its own commands and work there: Claude Code does, in `.claude/worktrees/NAME`. Wye did not make
+it, but sees it from the files the agent reads and writes. When the agent is at a file inside
+another worktree of the project's repository than the thread's own folder, the thread is said to
+work there, on the branch checked out there; when it is back at a file of the thread's own
+folder, it no longer is. What is checked out there is read again at each file, and when the
+project is opened again. Wye reads git's own files for this (the worktree's `.git` file, its
+`commondir` and `HEAD`) and runs no git. A detached worktree shows the first seven digits of its
+commit. Open Worktree in New Window opens that worktree; Review Thread's Branch and Take Thread's
+Work… stay for the worktrees Wye made.
 
 ## Commands, permission modes and plan mode
 
@@ -212,7 +243,7 @@ a window (an action, a file opened) acts in the one used last.
 
 | Command | What it does |
 | --- | --- |
-| `wye ctl threads` | One line per open thread: id, state, agent, branch, title |
+| `wye ctl threads` | One line per open thread: id, state, agent, branch (of its worktree, or of the one its agent made), title |
 | `wye ctl new [--worktree NAME] [--agent NAME] [PROMPT...]` | Opens a thread, prints its id; with a prompt, sends it (once the worktree is made) |
 | `wye ctl send ID TEXT...` | Sends a message |
 | `wye ctl wait ID [--until STATE] [--timeout SECONDS]` | Waits until the thread no longer works, or reaches STATE; prints the state |
@@ -320,6 +351,12 @@ Branch, Take Thread's Work…, Permission Mode… and Plan Mode On/Off.
   runs in a terminal and is not followed: the page opens whether or not it succeeded.
 - Removing a worktree is refused while one of its files is open with unsaved changes, which
   includes the agent's proposals that nobody accepted or rejected.
+- A worktree an agent made by itself is seen only from the files the agent reads and writes
+  through tool calls that name them: a command it runs (`cd`, `git checkout`) says nothing until
+  it is next at a file. Only a worktree inside the project's folder is seen, since a file outside
+  it is not one Wye leads anybody to. The last file decides: an agent that reads a file of the
+  project's own folder while it works in its worktree is said to be back. Such a worktree is
+  never removed by Wye, and its branch is not reviewed or merged from the thread.
 - Commands run without a terminal: they cannot be typed into, and one waiting for input waits
   until its time runs out. They end with their turn; nothing they start outlives it.
 - On Linux the sandbox needs a kernel with Landlock; without it, commands are asked each time and

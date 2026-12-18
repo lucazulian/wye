@@ -86,6 +86,10 @@ Open it with Cmd+Shift+A, View > Agent Panel, or the spark icon in the status ba
   A thread
   kept from an earlier run starts its external agent as soon as the panel shows it, so its
   models and options can be chosen before the first message.
+- In the same row, left of the permission mode, is the branch the thread works on: the
+  project's, dim, or that of its worktree, lit, also a worktree its agent made by itself. The
+  pointer over it says the folder; a click opens a worktree in a new window. See
+  [Where a thread works](agent-threads.md#where-a-thread-works).
 - A line above the field shows what the thread used: input tokens (and how many were cached),
   output tokens, and the speed in tokens a second. For external agents it can also show the
   context used and the cost, when the agent reports them. A `~` marks an estimate.

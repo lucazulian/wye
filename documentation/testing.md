@@ -258,7 +258,9 @@ values.
 | `agent.model` | The model named under the field: the external agent's, or Wye's own; empty while an external agent has told none |
 | `agent.undo` | The change of the agent's settings that Undo would take back, as the conversation says it; empty for none |
 | `agent.commands` | `none` (the folder is not trusted), `confined` or `not confined` |
-| `agent.branch`, `agent.folder` | The thread's worktree branch (empty without one); the folder it works in |
+| `agent.branch`, `agent.folder` | The branch of the thread's worktree, or of the worktree its agent made (empty in the project's folder); the folder it works in |
+| `agent.where`, `agent.where-label` | Where the thread works, as the tip of the control under the message box says it (`On main, in the project's folder`); what that control shows (the branch; empty when it is not shown) |
+| `agent.tip` | The small box drawn over a control under the message box or under a thread's tab, as of the last frame; empty when there is none |
 | `agent.changes` | The files whose changes the thread proposed, relative to its folder, comma separated |
 | `agent.toggles` | The on/off controls under the message box, in their order: `Fast mode=off:icon,Verbose=off:text,Follow=on:icon`, where `icon` or `text` says how each is shown |
 | `agent.times` | The marks of time on screen in the agent panel, from the top, separated by ` \| `: days, pauses, the times of your messages, the ends of turns, and the time of a note under the pointer; a mark under the pointer as it says it then |
@@ -449,7 +451,7 @@ the last frame drawn, so it follows the layout, the font size and the window siz
 | `find-option NAME`, `search-option NAME` | A button of the find bar, or of the project search: `case` (Aa), `word` (W) or `regex` (.*) |
 | `dock-icon NAME` | An icon at the top of the dock that holds the files: `files` or `git` |
 | `minimap N%` | The point of the active editor's minimap `N` percent of the way down its strip; `minimap` alone is its middle |
-| `agent PART` | A control of the agent's panel: `send` (the round button in the message box while the agent is idle), `code-N` (the `N`-th code block of the conversation on screen), `image-N` (the `N`-th picture of the conversation on screen), `time-N` (the `N`-th mark of time on screen, from the top), `note-N` (the first row of the `N`-th note of the conversation, from 1, when it is on screen), `queued-N` (the text of the `N`-th queued message, left of its arrow and cross), `copy` (the Copy button over the code block under the pointer), `stop` (the same button while it works), `follow` (the sight icon under it) |
+| `agent PART` | A control of the agent's panel: `send` (the round button in the message box while the agent is idle), `code-N` (the `N`-th code block of the conversation on screen), `image-N` (the `N`-th picture of the conversation on screen), `time-N` (the `N`-th mark of time on screen, from the top), `note-N` (the first row of the `N`-th note of the conversation, from 1, when it is on screen), `queued-N` (the text of the `N`-th queued message, left of its arrow and cross), `copy` (the Copy button over the code block under the pointer), `stop` (the same button while it works), `follow` (the sight icon under it), `where` (the branch where the thread works, under the message box), `thread-N` (the tab of the `N`-th thread) |
 | `conflict BUTTON`, `conflict N:BUTTON` | A button above the first (or `N`-th) merge conflict on screen: `ours`, `theirs`, `both`, `base` or `agent` |
 
 `tab`, `text` and `gutter` take `in pane N` to look in another pane: `click text 2:1 in pane 2`.

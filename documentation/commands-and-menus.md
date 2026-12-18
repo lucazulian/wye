@@ -659,7 +659,7 @@ is where the action is in the menu bar, when it is there.
 | `agent-next-thread` |  |  | Switches to the next agent thread |
 | `agent-open-attachment` |  |  | Goes to the file the last attachment of the agent's next message is of, its lines selected |
 | `agent-open-image` |  |  | Opens a picture of the agent's conversation in a tab: the one the context menu was opened on, else the last one |
-| `agent-open-worktree` |  | Agent > Open Worktree in New Window | Starts another Wye on the thread's worktree |
+| `agent-open-worktree` |  | Agent > Open Worktree in New Window | Starts another Wye on the thread's worktree, or on the one its agent made; also a click on the branch under the message box |
 | `agent-options` |  |  | Lists the options of the external agent in use, to change one |
 | `agent-panel` | `cmd-shift-a` | View > Agent Panel | Shows or focuses the Agent panel |
 | `agent-paste-as-text` |  |  | Pastes the clipboard in the agent's message field as text, also when it is lines copied from a file |

@@ -1,0 +1,29 @@
+# Under the message box, the branch where the thread works: the project's, dim, for a thread
+# in the project's folder; its own, lit, for a thread in a worktree of its own. Its tip and the
+# thread's tab say the folder too, and a click opens the worktree in a window of its own.
+project lines
+model
+git
+---
+action agent-panel
+expect agent.where-label main
+expect agent.where On main, in the project's folder
+expect agent.branch 
+hover agent where
+expect agent.tip On main, in the project's folder
+click agent where
+expect status this thread works in the project's folder, not a worktree
+action agent-new-worktree-thread
+text first
+key enter
+expect-match agent.where-label ^wye/first-[0-9a-f]+$
+expect-match agent.where ^On wye/first-[0-9a-f]+, in its worktree: /.+/first-[0-9a-f]+$
+# The tab of a thread not shown says where that one works.
+hover agent thread-1
+expect agent.tip New Thread · On main, in the project's folder
+hover agent thread-2
+expect-match agent.tip ^first · On wye/first-[0-9a-f]+, in its worktree: 
+# A click on the branch opens the worktree in a window of its own.
+click agent where
+expect-match windows ^2\n1: project, [^\n]*\n2\*: first-[0-9a-f]+, 
+quit

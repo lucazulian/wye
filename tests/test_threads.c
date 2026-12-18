@@ -5,6 +5,7 @@
 #include "ai/thread_file.h"
 #include "platform/os.h"
 
+#include <limits.h>
 #include <stdlib.h>
 #include <sys/stat.h>
 #include <string.h>
@@ -87,6 +88,7 @@ TEST(threads_round_trip) {
     CHECK(back.unseen && back.shown && !back.archived);
     CHECK_EQ(back.order, 2);
     CHECK_STR(back.draft, r.draft);
+    CHECK_STR(str_from_cstr(back.seen), S(""));
     CHECK_EQ(back.transcript.notes.len, 4);
     if (back.transcript.notes.len == 4) {
         CHECK_EQ(back.transcript.notes.items[1].kind, NOTE_TOOL);
@@ -114,8 +116,32 @@ TEST(threads_round_trip) {
     CHECK_STR(((Str){(const char *)again.items, again.len}),
               ((Str){(const char *)json.items, json.len}));
     array_free(&again);
-    array_free(&json);
     thread_record_free(&back);
+    // The worktree its agent made, however short its names.
+    snprintf(r.seen, sizeof r.seen, "/");
+    snprintf(r.seen_branch, sizeof r.seen_branch, "x");
+    array_clear(&json);
+    thread_encode(&r, &json);
+    CHECK(thread_decode((Str){(const char *)json.items, json.len}, &back, arena, &why));
+    CHECK_STR(str_from_cstr(back.seen), S("/"));
+    CHECK_STR(str_from_cstr(back.seen_branch), S("x"));
+    thread_record_free(&back);
+    // Too long to be a folder or a branch: the file is not read, rather than read in part.
+    const char *keys[] = {"seen_worktree", "seen_branch"};
+    for (int k = 0; k < 2; k++) {
+        ByteBuf bad = {0};
+        array_append(&bad, json.items, json.len - 1);
+        Str key = str_fmt(arena, ",\"%s\":\"", keys[k]);
+        array_append(&bad, (const u8 *)key.ptr, key.len);
+        for (int i = 0; i < 1100; i++) array_append(&bad, (const u8 *)"a", 1);
+        array_append(&bad, (const u8 *)"\"}", 2);
+        if (thread_decode((Str){(const char *)bad.items, bad.len}, &back, arena, &why)) {
+            test_fail(__FILE__, __LINE__, "read: %s too long", keys[k]);
+            thread_record_free(&back);
+        }
+        array_free(&bad);
+    }
+    array_free(&json);
     thread_record_free(&r);
     arena_free(arena);
 }
@@ -256,7 +282,18 @@ TEST(threads_saved_listed_loaded_deleted) {
         sample(&r);
         r.updated = 1700000000 + i;
         r.archived = i == 0;
+        if (i == 0) {
+            // Its own worktree's branch comes first, however short.
+            snprintf(r.branch, sizeof r.branch, "b");
+            snprintf(r.seen_branch, sizeof r.seen_branch, "other");
+        }
         if (i == 2) r.name[0] = 0; // titled from its first message
+        if (i == 2) {
+            // In the project's folder, but its agent was last at a worktree it made itself.
+            r.root[0] = r.worktree[0] = r.branch[0] = 0;
+            snprintf(r.seen, sizeof r.seen, "/p/roj/.claude/worktrees/rec");
+            snprintf(r.seen_branch, sizeof r.seen_branch, "screen-recording");
+        }
         memcpy(ids[i], r.id, sizeof ids[i]);
         CHECK(thread_save(threads, &r));
         thread_record_free(&r);
@@ -271,8 +308,11 @@ TEST(threads_saved_listed_loaded_deleted) {
         // The last updated first; the broken one, never updated, at the end.
         CHECK_STR(str_from_cstr(list[0].id), str_from_cstr(ids[2]));
         CHECK_STR(str_from_cstr(list[0].title), S("read a.c"));
+        CHECK_STR(str_from_cstr(list[0].branch), S("screen-recording"));
         CHECK_STR(str_from_cstr(list[1].title), S("Fix the parser"));
+        CHECK_STR(str_from_cstr(list[1].branch), S("wye/fix-the-parser"));
         CHECK(list[2].archived);
+        CHECK_STR(str_from_cstr(list[2].branch), S("b"));
         CHECK(list[1].failed && list[1].unseen);
         CHECK_EQ(list[1].messages, 1);
         CHECK(list[3].broken);
@@ -281,6 +321,12 @@ TEST(threads_saved_listed_loaded_deleted) {
     Str why;
     CHECK(thread_load(threads, ids[1], &back, arena, &why));
     CHECK_EQ(back.conversation.messages.len, 4);
+    CHECK_STR(str_from_cstr(back.seen), S(""));
+    thread_record_free(&back);
+    CHECK(thread_load(threads, ids[2], &back, arena, &why));
+    CHECK_STR(str_from_cstr(back.seen), S("/p/roj/.claude/worktrees/rec"));
+    CHECK_STR(str_from_cstr(back.seen_branch), S("screen-recording"));
+    CHECK_STR(str_from_cstr(back.branch), S(""));
     thread_record_free(&back);
     CHECK(!thread_load(threads, "../x", &back, arena, &why));
     CHECK(!thread_load(threads, "0000000000-deadbeef", &back, arena, &why));
@@ -488,6 +534,135 @@ TEST(worktree_add_check_remove) {
     CHECK_STR(text, S("SECRET=1\n"));
     CHECK_EQ(worktree_link(arena, top, fresh, links, n), 0); // there already
     CHECK(worktree_unsafe(arena, fresh, "main") == NULL);    // the link is ignored
+    rm_tree(dir);
+    arena_free(arena);
+}
+
+TEST(worktree_head_names_what_is_checked_out) {
+    Str b = S("kept");
+    CHECK(worktree_head_branch(S("ref: refs/heads/screen-recording\n"), &b));
+    CHECK_STR(b, S("screen-recording"));
+    CHECK(worktree_head_branch(S("ref:refs/heads/wye/x-1a2b"), &b));
+    CHECK_STR(b, S("wye/x-1a2b"));
+    CHECK(worktree_head_branch(S("51c6acc0123456789abcdef0123456789abcdef0\n"), &b));
+    CHECK_STR(b, S("51c6acc"));
+    CHECK(worktree_head_branch(
+        S("51c6acc0123456789abcdef0123456789abcdef0123456789abcdef012345678"), &b));
+    CHECK_STR(b, S("51c6acc"));
+    b = S("kept");
+    static const char *const bad[] = {"",
+                                      "ref: refs/tags/v1\n",
+                                      "ref: refs/heads/\n",
+                                      "ref: refs/heads/a..b\n",
+                                      "ref: refs/heads/a b\n",
+                                      "refs/heads/main\n",
+                                      "51c6acc\n",
+                                      "51C6ACC0123456789ABCDEF0123456789ABCDEF0\n",
+                                      "g1c6acc0123456789abcdef0123456789abcdef0\n",
+                                      "51c6acc0123456789abcdef0123456789abcdefg\n"};
+    for (usize i = 0; i < ARRAY_LEN(bad); i++)
+        if (worktree_head_branch(str_from_cstr(bad[i]), &b))
+            test_fail(__FILE__, __LINE__, "taken: \"%s\"", bad[i]);
+    CHECK_STR(b, S("kept"));
+}
+
+// Which worktree of the repository a file an agent is at belongs to, and its branch: one inside
+// the project's folder as an agent makes by itself, one outside it, and the project's own files.
+TEST(worktree_containing_a_path) {
+    Arena *arena = arena_new(0);
+    char *top;
+    char *dir = repo_new(arena, &top);
+    CHECK(dir != NULL);
+    if (!dir) return;
+    Str why = S(""), common, wt_top, branch;
+    CHECK(worktree_common_dir(arena, top, &common));
+    char git[1024];
+    CHECK(realpath(str_cstr(arena, str_fmt(arena, "%s/.git", top)), git) != NULL);
+    CHECK_STR(common, str_from_cstr(git));
+    char *c = str_cstr(arena, common);
+    char *inside = str_cstr(arena, str_fmt(arena, "%s/.claude/worktrees/screen-recording", top));
+    char *outside = str_cstr(arena, str_fmt(arena, "%s/elsewhere/w", dir));
+    CHECK(worktree_add(arena, top, inside, "screen-recording", "main", &why));
+    CHECK(worktree_add(arena, top, outside, "wye/w-abcd", "main", &why));
+    os_make_dir(str_cstr(arena, str_fmt(arena, "%s/src", inside)));
+
+    // A worktree's common folder is the repository's.
+    CHECK(worktree_common_dir(arena, inside, &wt_top));
+    CHECK_STR(wt_top, common);
+
+    // A file in it, a file not made yet, a folder, the top itself.
+    const char *in[] = {"a.txt", "src/new.c", "src", "src/", ""};
+    for (u32 i = 0; i < ARRAY_LEN(in); i++) {
+        char *p = str_cstr(arena, str_fmt(arena, "%s/%s", inside, in[i]));
+        wt_top = branch = S("");
+        if (!worktree_containing(arena, p, c, &wt_top, &branch))
+            test_fail(__FILE__, __LINE__, "not found: %s", p);
+        CHECK_STR(wt_top, str_from_cstr(inside));
+        CHECK_STR(branch, S("screen-recording"));
+    }
+    CHECK(worktree_containing(arena, str_cstr(arena, str_fmt(arena, "%s/a.txt", outside)), c,
+                              &wt_top, &branch));
+    CHECK_STR(wt_top, str_from_cstr(outside));
+    CHECK_STR(branch, S("wye/w-abcd"));
+
+    // The branch is read again: checked out elsewhere, or detached.
+    git_ok(arena, inside, (const char *const[]){"checkout", "--quiet", "-b", "other", NULL});
+    CHECK(worktree_containing(arena, inside, c, &wt_top, &branch));
+    CHECK_STR(branch, S("other"));
+    git_ok(arena, inside, (const char *const[]){"checkout", "--quiet", "--detach", NULL});
+    GitResult head = git_run(arena, inside, (const char *const[]){"rev-parse", "HEAD", NULL});
+    CHECK(worktree_containing(arena, inside, c, &wt_top, &branch));
+    CHECK_STR(branch, str_sub(head.out, 0, 7));
+
+    // The project's own files, another repository, a relative path, no repository at all.
+    Str kept = S("kept");
+    wt_top = kept;
+    CHECK(!worktree_containing(arena, str_cstr(arena, str_fmt(arena, "%s/a.txt", top)), c, &wt_top,
+                               &branch));
+    CHECK(!worktree_containing(arena, top, c, &wt_top, &branch));
+    char *other = str_cstr(arena, str_fmt(arena, "%s/other", dir));
+    os_make_dir(other);
+    git_ok(arena, other, (const char *const[]){"init", "--quiet", NULL});
+    CHECK(!worktree_containing(arena, other, c, &wt_top, &branch));
+    CHECK(!worktree_containing(arena, "a.txt", c, &wt_top, &branch));
+    CHECK(!worktree_containing(arena, dir, c, &wt_top, &branch));
+    CHECK(!worktree_containing(arena, "/", c, &wt_top, &branch));
+    CHECK(!worktree_containing(arena, inside, "", &wt_top, &branch));
+    char *longest = calloc(PATH_MAX + 1, 1);
+    memset(longest, 'a', PATH_MAX);
+    longest[0] = '/';
+    CHECK(!worktree_containing(arena, longest, c, &wt_top, &branch)); // too long to be one
+    free(longest);
+    CHECK_STR(wt_top, kept);
+    // A worktree of the other repository is not one of this one.
+    git_ok(arena, other,
+           (const char *const[]){"-c", "commit.gpgsign=false", "-c", "user.name=T", "-c",
+                                 "user.email=t@example.com", "commit", "--quiet", "--allow-empty",
+                                 "-m", "x", NULL});
+    char *foreign = str_cstr(arena, str_fmt(arena, "%s/foreign", dir));
+    git_ok(arena, other,
+           (const char *const[]){"worktree", "add", "--quiet", "-b", "f", foreign, NULL});
+    CHECK(!worktree_containing(arena, foreign, c, &wt_top, &branch));
+    // A .git file that leads nowhere, and a HEAD that names no branch.
+    char *dotgit = str_cstr(arena, str_fmt(arena, "%s/.git", outside));
+    Str saved;
+    CHECK(os_read_file(arena, dotgit, &saved));
+    os_write_file(dotgit, S("gitdir: /nowhere\n"));
+    CHECK(!worktree_containing(arena, outside, c, &wt_top, &branch));
+    os_write_file(dotgit, saved);
+    CHECK(worktree_containing(arena, outside, c, &wt_top, &branch));
+    // A HEAD file is read up to WORKTREE_HEAD_MAX bytes, whatever follows its first line.
+    char *head_file = str_cstr(arena, str_fmt(arena, "%s/worktrees/w/HEAD", git));
+    char big[WORKTREE_HEAD_MAX + 1];
+    memset(big, '\n', sizeof big);
+    memcpy(big, "ref: refs/heads/wye/w-abcd\n", 27);
+    os_write_file(head_file, (Str){big, WORKTREE_HEAD_MAX});
+    CHECK(worktree_containing(arena, outside, c, &wt_top, &branch));
+    os_write_file(head_file, (Str){big, WORKTREE_HEAD_MAX + 1});
+    CHECK(!worktree_containing(arena, outside, c, &wt_top, &branch));
+    os_write_file(head_file, S("garbage\n"));
+    CHECK(!worktree_containing(arena, outside, c, &wt_top, &branch));
+    CHECK(!worktree_common_dir(arena, dir, &wt_top));
     rm_tree(dir);
     arena_free(arena);
 }

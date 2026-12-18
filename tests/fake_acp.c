@@ -7,6 +7,8 @@
 //   "terminal" runs a command through the client's terminal, says its exit code and output
 //            ("terminal env": the output comes from an environment variable it sets)
 //   "plan"   sends a plan, then the same plan with a step done
+//   "go to worktree" reads a file of the worktree .claude/worktrees/rec, as an agent that made
+//            one with git and works there; "come back" reads a.txt of the project again
 //   "expire" forgets that anybody signed in, and refuses with "authentication required"
 // Started with --auth FILE it wants a sign-in before it opens or loads a session: one is
 // made by an "authenticate" request for "fake-login" ("fake-broken" is refused), or by FILE
@@ -156,8 +158,27 @@ static void edit_on_disk(const char *name, const char *old, const char *new) {
     fclose(f);
 }
 
+// A tool call that reads one file of the project, by its path from the project's folder.
+static void read_at(const char *call, const char *rel) {
+    update(str_cstr(g_arena,
+                    str_fmt(g_arena,
+                            "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"%s\",\"title\":"
+                            "\"Read %s\",\"kind\":\"read\",\"status\":\"completed\","
+                            "\"locations\":[{\"path\":\"%s/%s\"}]}",
+                            call, rel, g_cwd, rel)));
+}
+
 static void prompt(const JsonValue *id, Str text) {
     bool cancelled = false;
+    if (str_find(text, S("go to worktree")) != STR_NPOS ||
+        str_find(text, S("come back")) != STR_NPOS) {
+        bool there = str_find(text, S("go to worktree")) != STR_NPOS;
+        read_at(there ? "w1" : "w2", there ? ".claude/worktrees/rec/a.txt" : "a.txt");
+        update("{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\","
+               "\"text\":\"read it\"}}");
+        respond(id, "{\"stopReason\":\"end_turn\"}");
+        return;
+    }
     if (str_find(text, S("on disk")) != STR_NPOS) {
         // An agent that writes files itself, as Claude's adapter does, and only says where: an
         // edit of sub/b.txt, asked first, then a call of no kind that shows a diff of a.txt.
