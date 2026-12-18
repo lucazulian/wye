@@ -734,6 +734,38 @@ bool app_key_bound(App *app, u32 mods, u32 key) {
     return false;
 }
 
+// The theme drawn: the one a list of themes shows while it is open, else the settings'.
+static const char *theme_in_use(const App *app) {
+    return app->theme_preview[0] ? app->theme_preview : app->settings.theme;
+}
+
+const char *app_icon_theme_in_use(const App *app) {
+    return app->icon_theme_preview[0] ? app->icon_theme_preview : app->settings.icon_theme;
+}
+
+bool app_read_theme(App *app, Str name, ThemeSpec *spec, i64 *mtime, Arena *arena, Str *error) {
+    *mtime = 0;
+    if (theme_builtin(spec, name)) return true;
+    // A user theme starts from the dark one and overrides what it names.
+    theme_builtin(spec, S("wye-dark"));
+    char *path = str_cstr(
+        arena, str_fmt(arena, "%.*s/themes/%.*s.json", STR_ARG(config_dir(arena)), STR_ARG(name)));
+    *mtime = file_mtime(path);
+    // A theme of an extension, unless the person has a file of that name.
+    char from_ext[4096];
+    if (!*mtime && ext_theme_path(app, name, from_ext, sizeof from_ext)) path = from_ext;
+    Str json, why = {0};
+    if (!os_read_file(arena, path, &json)) {
+        *error = str_fmt(arena, "theme \"%.*s\" not found", STR_ARG(name));
+        return false;
+    }
+    if (!theme_load(spec, json, arena, &why)) {
+        *error = str_fmt(arena, "theme %.*s: %.*s", STR_ARG(name), STR_ARG(why));
+        return false;
+    }
+    return true;
+}
+
 static void load_theme(App *app) {
     // What the settings say about drawing, beside the colors.
     const Settings *s = &app->settings;
@@ -777,26 +809,11 @@ static void load_theme(App *app) {
         &app->settings, !app->win->window || window_dark_appearance(app->win->window));
     if (chosen != app->settings.theme)
         snprintf(app->settings.theme, sizeof app->settings.theme, "%s", chosen);
-    Str name = str_from_cstr(app->settings.theme);
+    Str name = str_from_cstr(theme_in_use(app));
     ArenaMark scratch = scratch_begin(NULL);
-    app->theme_mtime = 0;
-    if (!theme_builtin(&spec, name)) {
-        // A user theme starts from the dark one and overrides what it names.
-        theme_builtin(&spec, S("wye-dark"));
-        char *path =
-            str_cstr(scratch.arena, str_fmt(scratch.arena, "%.*s/themes/%.*s.json",
-                                            STR_ARG(config_dir(scratch.arena)), STR_ARG(name)));
-        app->theme_mtime = file_mtime(path);
-        // A theme of an extension, unless the person has a file of that name.
-        char from_ext[4096];
-        if (!app->theme_mtime && ext_theme_path(app, name, from_ext, sizeof from_ext))
-            path = from_ext;
-        Str json, err = {0};
-        if (!os_read_file(scratch.arena, path, &json))
-            app_set_status(app, "theme \"%.*s\" not found", STR_ARG(name));
-        else if (!theme_load(&spec, json, scratch.arena, &err))
-            app_set_status(app, "theme %.*s: %.*s", STR_ARG(name), STR_ARG(err));
-    }
+    Str why = {0};
+    if (!app_read_theme(app, name, &spec, &app->theme_mtime, scratch.arena, &why))
+        app_set_status(app, "%.*s", STR_ARG(why));
     // "theme_overrides" in the settings: for every theme, and per theme name.
     char *settings_path = str_cstr(scratch.arena, str_fmt(scratch.arena, "%.*s/settings.json",
                                                           STR_ARG(config_dir(scratch.arena))));
@@ -821,7 +838,7 @@ static void load_icon_theme(App *app) {
     app->icon_theme = NULL;
     app->icon_theme_mtime = 0;
     app->icon_theme_generation++;
-    Str name = str_from_cstr(app->settings.icon_theme);
+    Str name = str_from_cstr(app_icon_theme_in_use(app));
     if (str_eq(name, S(ICON_THEME_BUILTIN))) return;
     ArenaMark scratch = scratch_begin(NULL);
     char *path =
@@ -1100,7 +1117,8 @@ void app_apply_settings(App *app) {
 void app_apply_theme(App *app) {
     load_theme(app);
     load_icon_theme(app);
-    app->dirty = true;
+    // The colors are the process's: the windows of every project draw with them.
+    for (usize i = 0; i < app->wye->apps.len; i++) app->wye->apps.items[i]->dirty = true;
 }
 
 void app_appearance_changed(App *app) {
@@ -4499,6 +4517,8 @@ static const Action k_actions[] = {
     {"settings-apply", act_settings_view, SETTINGS_VIEW_APPLY, 0},
     {"settings-escape", act_settings_view, SETTINGS_VIEW_ESCAPE, 0},
     {"settings-choose-language", act_settings_view, SETTINGS_VIEW_LANGUAGE, 0},
+    {"choose-theme", act_choose_theme, 0, 0},
+    {"choose-icon-theme", act_choose_theme, 1, 0},
     {"settings-scroll-up", act_settings_view, SETTINGS_VIEW_SCROLL, -1},
     {"settings-scroll-down", act_settings_view, SETTINGS_VIEW_SCROLL, 1},
     {"settings-page-up", act_settings_view, SETTINGS_VIEW_SCROLL, -2},
@@ -5122,6 +5142,14 @@ bool app_run_action(App *app, const char *name) {
         app_request_project(app, name + 13);
         return true;
     }
+    if (!strncmp(name, "choose-theme:", 13)) {
+        settings_view_set_theme(app, str_from_cstr(name + 13), false);
+        return true;
+    }
+    if (!strncmp(name, "choose-icon-theme:", 18)) {
+        settings_view_set_theme(app, str_from_cstr(name + 18), true);
+        return true;
+    }
     if (!strncmp(name, "settings-choose:", 16)) {
         settings_view_choose(app, (u32)atoi(name + 16));
         app->dirty = true;
@@ -5534,10 +5562,10 @@ static void check_config_files(App *app) {
     char *keymap =
         str_cstr(scratch.arena, str_fmt(scratch.arena, "%.*s/keymap.json", STR_ARG(dir)));
     char *theme = str_cstr(scratch.arena, str_fmt(scratch.arena, "%.*s/themes/%s.json",
-                                                  STR_ARG(dir), app->settings.theme));
+                                                  STR_ARG(dir), theme_in_use(app)));
     bool settings_changed = file_mtime(settings) != app->settings_mtime;
     char *icons = str_cstr(scratch.arena, str_fmt(scratch.arena, "%.*s/icon_themes/%s.json",
-                                                  STR_ARG(dir), app->settings.icon_theme));
+                                                  STR_ARG(dir), app_icon_theme_in_use(app)));
     bool theme_changed = app->theme_mtime != 0 && file_mtime(theme) != app->theme_mtime;
     bool icons_changed = app->icon_theme_mtime != 0 && file_mtime(icons) != app->icon_theme_mtime;
     if (settings_changed) load_settings(app);
@@ -5780,6 +5808,7 @@ void app_tick(App *app) {
     if (app->win->picker.open &&
         buf_text_edit_count(app->win->picker.buf) != app->win->picker.seen_edits)
         picker_refresh(app);
+    settings_view_tick(app); // after the list: the theme it has selected is the one drawn
     if (app->win->status[0] && app->now_ns > app->win->status_until_ns) {
         app->win->status[0] = 0;
         app->dirty = true;

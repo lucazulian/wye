@@ -772,6 +772,8 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
         *out = number(arena, (u32)(window_opacity(app->win->window) * 100 + 0.5f));
     } else if (IS("theme")) {
         *out = str_dup(arena, str_from_cstr(g_theme_spec.name));
+    } else if (IS("icon-theme")) {
+        *out = str_from_cstr(app->icon_theme ? app_icon_theme_in_use(app) : ICON_THEME_BUILTIN);
     } else if (IS("theme.color")) {
         NEEDS(arg.len, "give a color name, such as background");
         u32 i = 0;
@@ -939,9 +941,9 @@ Str app_query_dump(App *app, Arena *arena) {
         "picker",          "picker.items", "find",           "find.count",   "find.current",
         "find.error",      "find.options", "search.options", "search.rows",  "search.count",
         "excerpts.folded", "tree.rows",    "tree.problems",  "status.right", "tree.selected",
-        "tree.marked",     "tree.sizes",   "theme",          "clipboard",    "remote.cursors",
-        "conflicts",       "about",        "performance",    "telemetry",    "device",
-        "statistics",      "update",       "update.card"};
+        "tree.marked",     "tree.sizes",   "theme",          "icon-theme",   "clipboard",
+        "remote.cursors",  "conflicts",    "about",          "performance",  "telemetry",
+        "device",          "statistics",   "update",         "update.card"};
     Str out = S("");
     for (usize i = 0; i < ARRAY_LEN(k_plain); i++) dump_one(app, arena, &out, k_plain[i]);
     for (usize i = 0; app->win->picker.open && i < MIN(app->win->picker.items.len, 20); i++) {

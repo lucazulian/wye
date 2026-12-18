@@ -1,0 +1,22 @@
+# A window closed while its list of themes shows one puts the theme of the settings back in
+# the windows that stay, of the same project and of another.
+settings { "theme": "nord-dark" }
+project basic
+open a.txt
+---
+action new-window-on-project
+action choose-theme
+text gruvbox-light
+expect theme gruvbox-light
+expect window 1 theme gruvbox-light
+action close-window
+expect-match windows ^1\n
+expect theme nord-dark
+action new-window
+action choose-theme
+text gruvbox-light
+expect window 1 theme gruvbox-light
+action close-window
+expect theme nord-dark
+expect file ../config/settings.json { "theme": "nord-dark" }
+quit

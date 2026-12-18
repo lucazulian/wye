@@ -1,0 +1,17 @@
+# theme_overrides apply to the theme shown from the list as they do to the one of the settings:
+# the part for every theme, and the part of the theme selected.
+settings { "theme": "wye-dark", "theme_overrides": { "accent": "#ff00aa", "gruvbox-light": { "text": "#010203" } } }
+project basic
+open a.txt
+---
+expect theme.color accent #ff00aaff
+action choose-theme
+text gruvbox-light
+expect theme gruvbox-light
+expect theme.color accent #ff00aaff
+expect theme.color text #010203ff
+key escape
+expect theme wye-dark
+expect theme.color accent #ff00aaff
+expect-not theme.color text #010203ff
+quit

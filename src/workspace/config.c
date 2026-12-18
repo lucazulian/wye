@@ -8,6 +8,7 @@
 #include "workspace/project.h"
 #include "workspace/theme_palettes.h"
 
+#include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
@@ -1602,6 +1603,55 @@ void theme_resolve(ThemeSpec *t) {
         u32 alpha = (c & 0xff) * k_derived[i].alpha / 100;
         t->colors[k_derived[i].color] = (c & 0xffffff00u) | alpha;
     }
+}
+
+bool theme_is_dark(const ThemeSpec *t) {
+    // The background's luma (Rec. 709), in thousandths of a channel: under half is dark.
+    u32 c = t->colors[THEME_background];
+    u32 luma = 2126 * (c >> 24) + 7152 * ((c >> 16) & 0xff) + 722 * ((c >> 8) & 0xff);
+    return luma < 128 * 10000;
+}
+
+u32 theme_choices_find(const ThemeChoices *list, Str name) {
+    u32 i = 0;
+    while (i < list->len && !str_eq(str_from_cstr(list->items[i].name), name)) i++;
+    return i;
+}
+
+bool theme_choices_add(ThemeChoices *list, Str name, ThemeOrigin origin) {
+    ThemeChoice choice = {.origin = (u8)origin};
+    if (!name.len || name.len >= sizeof choice.name) return false;
+    // A name with a NUL in it would be another name once the settings hold it.
+    if (memchr(name.ptr, 0, name.len)) return false;
+    if (theme_choices_find(list, name) < list->len) return false;
+    memcpy(choice.name, name.ptr, name.len);
+    array_push(list, choice);
+    return true;
+}
+
+void theme_choices_add_builtin(ThemeChoices *list) {
+    for (u32 i = 0; theme_builtin_name(i); i++)
+        theme_choices_add(list, str_from_cstr(theme_builtin_name(i)), THEME_ORIGIN_BUILTIN);
+}
+
+static int choice_by_name(const void *a, const void *b) {
+    return strcmp(((const ThemeChoice *)a)->name, ((const ThemeChoice *)b)->name);
+}
+
+void theme_choices_add_files(ThemeChoices *list, const char *dir) {
+    usize first = list->len;
+    DIR *d = opendir(dir);
+    if (!d) return;
+    for (struct dirent *e; (e = readdir(d));) {
+        Str name = str_from_cstr(e->d_name);
+        if (e->d_name[0] == '.' || !str_ends_with(name, S(".json"))) continue;
+        name.len -= 5;
+        theme_choices_add(list, name, THEME_ORIGIN_FILE);
+    }
+    closedir(d); // mutate: ignore (a leak, not seen by LeakSanitizer on macOS)
+    // A folder is read in no order one can count on.
+    if (list->len > first) // mutate: ignore (sorting nothing changes nothing)
+        qsort(list->items + first, list->len - first, sizeof *list->items, choice_by_name);
 }
 
 const char *theme_builtin_name(u32 index) {

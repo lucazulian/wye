@@ -55,6 +55,7 @@ naming the repository and the exact commit.
 | `tree-sitter-nim/` | Generated Nim parser (39 MB), scanner and highlight query | MPL 2.0 |
 | `tree-sitter-elm/` | Generated Elm parser, scanner and highlight query | MIT |
 | `tree-sitter-ada/` | Generated Ada parser and highlight query | MIT |
+| `tree-sitter-perl/` | Generated Perl parser (v2.1.4, 12 MB), scanner and the tables it includes as headers, from the commit of the `release` branch made from that tag: the master branch does not hold the generated parser. Wye has its own queries | MIT |
 | `tree-sitter-prolog/` | Generated Prolog parser, from Rukiza/tree-sitter-prolog; Wye has its own queries | ISC |
 | `tree-sitter-proto/` | Generated Protocol Buffers parser (0.6.1) and highlight query | MIT |
 | `tree-sitter-ini/` | Generated INI parser and highlight query (Wye's colors added to it) | Apache 2.0 |

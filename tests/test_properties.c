@@ -1954,6 +1954,64 @@ PROP(settings_prop_module_settings_read_back, 300) {
     part_free(part, &first);
 }
 
+// Whatever names are offered to a list of themes, in whatever order: the list holds each name
+// the settings can hold once, in the order they first came, with the origin they first came
+// with; the answer of an addition says whether it was kept, and a name is found where it is.
+PROP(config_prop_theme_choices_keep_the_first_of_each_name, 300) {
+    static const char *const k_names[] = {"wye-dark", "dusk", "Dusk", "dus", "dusk2", "", "a"};
+    ThemeChoices list = {0};
+    char model[32][64];
+    u8 model_origin[32];
+    u32 model_len = 0, count = 0;
+    char long_name[80];
+    memset(long_name, 'n', sizeof long_name);
+    while (prop_more(p, &count, 8, 30)) {
+        u32 pick = prop_pick(p, (u32)ARRAY_LEN(k_names) + 2);
+        Str name = pick < ARRAY_LEN(k_names)
+                       ? str_from_cstr(k_names[pick])
+                       : (Str){long_name, pick == ARRAY_LEN(k_names) ? 63 : 64};
+        ThemeOrigin origin = (ThemeOrigin)prop_pick(p, 3);
+        prop_note(p, "add \"%.*s\" from %d", STR_ARG(name), (int)origin);
+        bool fits = name.len > 0 && name.len < 64;
+        u32 at = 0;
+        while (at < model_len && !str_eq(str_from_cstr(model[at]), name)) at++;
+        bool want = fits && at == model_len;
+        PROP_CHECK_EQ(theme_choices_add(&list, name, origin), want);
+        if (want) {
+            snprintf(model[model_len], sizeof model[0], "%.*s", STR_ARG(name));
+            model_origin[model_len++] = (u8)origin;
+        }
+        PROP_CHECK_EQ(theme_choices_find(&list, name), fits ? at : model_len);
+    }
+    PROP_CHECK_EQ(list.len, model_len);
+    for (u32 i = 0; i < model_len && i < list.len; i++) {
+        PROP_CHECK_STR(str_from_cstr(list.items[i].name), str_from_cstr(model[i]));
+        PROP_CHECK_EQ(list.items[i].origin, model_origin[i]);
+        PROP_CHECK_EQ(theme_choices_find(&list, str_from_cstr(model[i])), i);
+    }
+    array_free(&list);
+}
+
+// A gray background is dark under half way and light from there, whatever the other colors
+// and the alpha are; and making one channel lighter never turns a light background dark.
+PROP(config_prop_theme_darkness_follows_the_background, 300) {
+    ThemeSpec t;
+    PROP_CHECK(theme_builtin(&t, S("wye-dark")));
+    for (u32 i = 0; i < THEME_COLOR_COUNT; i++) t.colors[i] = prop_u32(p, 0xffffffffu);
+    u32 gray = prop_u32(p, 255), alpha = prop_u32(p, 255);
+    t.colors[THEME_background] = gray << 24 | gray << 16 | gray << 8 | alpha;
+    prop_note(p, "gray %u", gray);
+    PROP_CHECK_EQ(theme_is_dark(&t), gray < 128);
+    u32 c = prop_u32(p, 0xffffffffu), shift = 8 + 8 * prop_pick(p, 3);
+    u32 channel = (c >> shift) & 0xff, more = channel + prop_u32(p, 255 - channel);
+    u32 lighter = (c & ~(0xffu << shift)) | more << shift;
+    prop_note(p, "#%08x then #%08x", c, lighter);
+    t.colors[THEME_background] = c;
+    bool was_dark = theme_is_dark(&t);
+    t.colors[THEME_background] = lighter;
+    PROP_CHECK(was_dark || !theme_is_dark(&t));
+}
+
 // Any built-in theme, written out as a theme file, loads back to the same colors: a theme file
 // can say everything a built-in one does. And a color a theme_overrides part names for that
 // theme takes the value given, while every other color the theme names keeps its own.

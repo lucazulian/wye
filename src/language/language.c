@@ -367,6 +367,7 @@ GRAMMAR(kotlin)
 GRAMMAR(c_sharp)
 GRAMMAR(swift)
 GRAMMAR(prolog)
+GRAMMAR(perl)
 GRAMMAR(scala)
 GRAMMAR(graphql)
 GRAMMAR(hcl)
@@ -491,6 +492,7 @@ Q(prolog, highlights)
 Q(prolog, folds)
 Q(prolog, indents)
 Q(prolog, outline)
+QUERIES(perl)
 QUERIES(scala)
 QUERIES(graphql)
 QUERIES(hcl)
@@ -1042,7 +1044,7 @@ static const Builtin k_builtin[] = {
      {.indent_width = 4, .use_tabs = 0}},
     {"prolog",
      tree_sitter_prolog,
-     "pl prolog",
+     "pro prolog",
      "",
      "",
      k_query_prolog_highlights,
@@ -1050,6 +1052,16 @@ static const Builtin k_builtin[] = {
      k_query_prolog_folds,
      k_query_prolog_indents,
      k_query_prolog_outline,
+     {.indent_width = 4, .use_tabs = 0}},
+    // `.pl` is Perl's: far more files with that name are Perl than Prolog.
+    {"perl",
+     tree_sitter_perl,
+     "pl pm t pod psgi PL",
+     "cpanfile",
+     "",
+     k_query_perl_highlights,
+     "",
+     STD(perl),
      {.indent_width = 4, .use_tabs = 0}},
     {"scala",
      tree_sitter_scala,
@@ -1274,6 +1286,7 @@ static const struct {
     {"csharp", "//", "/*", "*/"},
     {"swift", "//", "/*", "*/"},
     {"prolog", "%", "/*", "*/"},
+    {"perl", "#", "", ""},
     {"scala", "//", "/*", "*/"},
     {"graphql", "#", "", ""},
     {"hcl", "#", "/*", "*/"},

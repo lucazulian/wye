@@ -136,6 +136,7 @@ Each language has at most one server. The keys are the language names used in th
 | Scala (`scala`) | Metals | Not downloaded: `cs install metals` (Coursier) | Yes |
 | Elm (`elm`) | elm-language-server; needs `elm` on the `PATH` | npm | No |
 | Ada (`ada`) | Ada Language Server, as `ada_language_server` | Not downloaded: with Alire, or from AdaCore's releases | No |
+| Perl (`perl`) | PerlNavigator, run as `perlnavigator --stdio`; needs `perl` on the `PATH`. It checks a file by compiling it (`perl -c`), which runs its `BEGIN` blocks | npm | Yes |
 | PHP (`php`) | Intelephense: free to use, not open source; its premium features ask for a licence key | npm | No |
 | TypeScript, TSX, JavaScript (`typescript`, `tsx`, `javascript`) | The server built into TypeScript 7 (`tsc --lsp`) | npm | No |
 | GraphQL (`graphql`) | graphql-language-service-cli, run as `graphql-lsp server -m stream`; it needs a GraphQL configuration (`graphql.config.yml`, `.graphqlrc`...) naming the schema | npm | Yes: the configuration can be a JavaScript or TypeScript file |

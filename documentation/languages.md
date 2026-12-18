@@ -72,7 +72,8 @@ status bar shows. "Indent" is the language's own convention; where it is empty, 
 | `openscad` | `scad` | | 4 spaces | `//`, `/* */` |
 | `pio` | `pio` | | 4 spaces | `;`, `/* */` |
 | `php` | `php phtml php3 php4 php5 php7 phps` | | 4 spaces | `//`, `/* */` |
-| `prolog` | `pl prolog` | | 4 spaces | `%`, `/* */` |
+| `perl` | `pl pm t pod psgi PL` | `cpanfile` | 4 spaces | `#` |
+| `prolog` | `pro prolog` | | 4 spaces | `%`, `/* */` |
 | `proto` | `proto` | | 2 spaces | `//`, `/* */` |
 | `python` | `py pyi` | | 4 spaces | `#` |
 | `query` | `scm` | | 2 spaces | `;` |
@@ -171,6 +172,11 @@ writes, and the diff that `git commit -v` adds, colored as a diff.
 `prolog` colors a clause's head and the predicates it calls as functions, variables, atoms,
 the cut and directives (`:- module(...)`); the outline lists the clauses by the name of
 their head.
+`perl` colors keywords, the variables with their sigils (`$x`, `@list`, `%map`; those Perl sets
+by itself, such as `$_`, `@ARGV` and `%ENV`, as constants), strings, here-documents, regular
+expressions, the functions Perl has built in, and POD and what follows `__END__` as comments.
+Subroutines, methods, blocks, lists in brackets and braces, POD and here-documents fold; the
+outline lists packages, classes, subroutines and methods.
 `commonlisp` is Common Lisp, the language plain "Lisp" usually means. Which list is a special
 form or a definition is told by its first symbol: `defun`, `let`, `loop`, `with-open-file` and
 the like are keywords, the first symbol of any other list is colored as what it calls, and the
@@ -457,8 +463,15 @@ changes the colors (see [Themes](themes.md)).
   HTML written inside a PHP string is a plain string.
 - A `.h` file is C, even in an Objective-C project; `.m` is Objective-C, not MATLAB, and
   `.mm` (Objective-C++) is read as Objective-C, so its C++ loses colors.
-- `.pl` is Prolog, not Perl, which Wye does not have. The Prolog grammar does not know the
-  priority of operators: `Head :- A, B` is read as `(Head :- A), B`. Colors do not depend on
+- `.pl` is Perl, not Prolog, whose files are `.pro` and `.prolog` here: choose `prolog` with
+  View > Change Language… for a Prolog file named `.pl`. A `.t` file is Perl (a test), also
+  where another tool uses that extension. In Perl, POD is one comment: its commands (`=head1`)
+  and its formatting codes are not colored, and SQL or HTML in a here-document is a string.
+  Toggle Block Comment has no markers there, since Perl has none but POD. Folding a
+  here-document hides its closing line too. A file with no extension is not told to be Perl by
+  its first line (`#!/usr/bin/perl`).
+- The Prolog grammar does not know the priority of operators: `Head :- A, B` is read as
+  `(Head :- A), B`. Colors do not depend on
   it, but the outline finds a clause's head only in the simplest shapes, and a string
   followed by a list in the arguments of a call (`f("a", [b])`) is a syntax error to it.
 - In an F# signature file, a comment after a type is part of the type for the grammar, so the

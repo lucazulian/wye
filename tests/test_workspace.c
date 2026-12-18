@@ -2140,3 +2140,128 @@ TEST(config_status_meters_tab_buttons_and_tree_diagnostics) {
     CHECK(!s.status_meters && !s.tab_nav_buttons && !s.tab_bar_buttons);
     arena_free(a);
 }
+
+TEST(config_theme_is_dark_by_its_background) {
+    ThemeSpec t;
+    CHECK(theme_builtin(&t, S("wye-dark")));
+    CHECK(theme_is_dark(&t));
+    CHECK(theme_builtin(&t, S("wye-light")));
+    CHECK(!theme_is_dark(&t));
+    // Half way is light; just under it is dark. The alpha says nothing.
+    t.colors[THEME_background] = 0x80808000;
+    CHECK(!theme_is_dark(&t));
+    t.colors[THEME_background] = 0x7f7f7fff;
+    CHECK(theme_is_dark(&t));
+    // Green counts for most of what the eye sees as light, blue for the least.
+    t.colors[THEME_background] = 0x00ff00ff;
+    CHECK(!theme_is_dark(&t));
+    t.colors[THEME_background] = 0xff0000ff;
+    CHECK(theme_is_dark(&t));
+    t.colors[THEME_background] = 0x0000ffff;
+    CHECK(theme_is_dark(&t));
+    t.colors[THEME_background] = 0xff00ffff;
+    CHECK(theme_is_dark(&t));
+    t.colors[THEME_background] = 0xffb300ff; // red and green: 54 + 128
+    CHECK(!theme_is_dark(&t));
+    t.colors[THEME_background] = 0x00b3ffff; // green and blue: 128 + 18
+    CHECK(!theme_is_dark(&t));
+    t.colors[THEME_background] = 0x0096ffff; // green and blue: 107 + 18
+    CHECK(theme_is_dark(&t));
+    // At the edge every part of the sum counts: a hair under half way is dark, and the last
+    // bit of a channel can be what makes a background light.
+    t.colors[THEME_background] = 0x06a85bff; // 0.2126 * 6 + 0.7152 * 168 + 0.0722 * 91 = 127.9994
+    CHECK(theme_is_dark(&t));
+    t.colors[THEME_background] = 0x009beeff; // 128.04; with 154 of green, 127.32
+    CHECK(!theme_is_dark(&t));
+    t.colors[THEME_background] = 0x00a2a9ff; // 128.06; with 168 of blue, 127.99
+    CHECK(!theme_is_dark(&t));
+    // Only the background is looked at.
+    t.colors[THEME_background] = 0x000000ff;
+    t.colors[THEME_text] = 0xffffffff;
+    t.colors[THEME_panel] = 0xffffffff;
+    CHECK(theme_is_dark(&t));
+}
+
+TEST(config_theme_choices_hold_each_name_once) {
+    ThemeChoices list = {0};
+    CHECK_EQ(theme_choices_find(&list, S("mine")), 0);
+    CHECK(theme_choices_add(&list, S("mine"), THEME_ORIGIN_FILE));
+    CHECK(theme_choices_add(&list, S("other"), THEME_ORIGIN_EXTENSION));
+    // The first to come keeps the name: it is the one "theme" loads.
+    CHECK(!theme_choices_add(&list, S("mine"), THEME_ORIGIN_EXTENSION));
+    CHECK_EQ(list.len, 2);
+    CHECK_STR(str_from_cstr(list.items[0].name), S("mine"));
+    CHECK_EQ(list.items[0].origin, THEME_ORIGIN_FILE);
+    CHECK_STR(str_from_cstr(list.items[1].name), S("other"));
+    CHECK_EQ(list.items[1].origin, THEME_ORIGIN_EXTENSION);
+    CHECK_EQ(theme_choices_find(&list, S("mine")), 0);
+    CHECK_EQ(theme_choices_find(&list, S("other")), 1);
+    CHECK_EQ(theme_choices_find(&list, S("min")), 2);
+    CHECK_EQ(theme_choices_find(&list, S("mine2")), 2);
+    // A name the settings cannot hold is left out: empty, 64 bytes or more, or with a NUL.
+    CHECK(!theme_choices_add(&list, S(""), THEME_ORIGIN_FILE));
+    char name[80];
+    memset(name, 'a', sizeof name);
+    CHECK(!theme_choices_add(&list, (Str){name, 64}, THEME_ORIGIN_FILE));
+    CHECK(!theme_choices_add(&list, (Str){"a\0b", 3}, THEME_ORIGIN_FILE));
+    CHECK_EQ(list.len, 2);
+    CHECK(theme_choices_add(&list, (Str){name, 63}, THEME_ORIGIN_FILE));
+    CHECK_EQ(list.len, 3);
+    CHECK_EQ(strlen(list.items[2].name), 63);
+    CHECK_EQ(theme_choices_find(&list, (Str){name, 63}), 2);
+    array_free(&list);
+}
+
+TEST(config_theme_choices_builtin_then_files_by_name) {
+    char dir[] = "/tmp/wye-themes-XXXXXX";
+    CHECK(mkdtemp(dir) != NULL);
+    // Theme files, one named as a built-in theme, and what is not a theme file.
+    static const char *const k_files[] = {"zeta.json",    "alpha.json", "wye-light.json",
+                                          ".hidden.json", "notes.txt",  "json",
+                                          "Beta.json",    ".json"};
+    char path[600];
+    for (usize i = 0; i < ARRAY_LEN(k_files); i++) {
+        snprintf(path, sizeof path, "%s/%s", dir, k_files[i]);
+        CHECK(os_write_file(path, S("{}")));
+    }
+    ThemeChoices list = {0};
+    // A file found before the built-in themes are added stays where it is.
+    CHECK(theme_choices_add(&list, S("mine"), THEME_ORIGIN_EXTENSION));
+    theme_choices_add_builtin(&list);
+    u32 builtin = 0;
+    while (theme_builtin_name(builtin)) builtin++;
+    CHECK_EQ(list.len, builtin + 1);
+    CHECK_STR(str_from_cstr(list.items[1].name), S("wye-dark"));
+    CHECK_STR(str_from_cstr(list.items[2].name), S("wye-light"));
+    for (u32 i = 0; i < builtin; i++) {
+        CHECK_STR(str_from_cstr(list.items[i + 1].name), str_from_cstr(theme_builtin_name(i)));
+        CHECK_EQ(list.items[i + 1].origin, THEME_ORIGIN_BUILTIN);
+    }
+    theme_choices_add_files(&list, dir);
+    // By name, as strcmp orders them; the built-in one of the same name is the one kept.
+    CHECK_EQ(list.len, builtin + 4);
+    CHECK_STR(str_from_cstr(list.items[builtin + 1].name), S("Beta"));
+    CHECK_STR(str_from_cstr(list.items[builtin + 2].name), S("alpha"));
+    CHECK_STR(str_from_cstr(list.items[builtin + 3].name), S("zeta"));
+    for (u32 i = builtin + 1; i < list.len; i++) CHECK_EQ(list.items[i].origin, THEME_ORIGIN_FILE);
+    CHECK_STR(str_from_cstr(list.items[0].name), S("mine"));
+    CHECK_STR(str_from_cstr(list.items[1].name), S("wye-dark"));
+    CHECK_EQ(list.items[theme_choices_find(&list, S("wye-light"))].origin, THEME_ORIGIN_BUILTIN);
+    // The same folder again, and one that is not there, add nothing.
+    theme_choices_add_files(&list, dir);
+    snprintf(path, sizeof path, "%s/none", dir);
+    theme_choices_add_files(&list, path);
+    CHECK_EQ(list.len, builtin + 4);
+    array_free(&list);
+    // A folder alone gives its files, by name, to an empty list.
+    theme_choices_add_files(&list, dir);
+    CHECK_EQ(list.len, 4);
+    CHECK_STR(str_from_cstr(list.items[0].name), S("Beta"));
+    CHECK_STR(str_from_cstr(list.items[3].name), S("zeta"));
+    array_free(&list);
+    for (usize i = 0; i < ARRAY_LEN(k_files); i++) {
+        snprintf(path, sizeof path, "%s/%s", dir, k_files[i]);
+        CHECK(os_remove_file(path));
+    }
+    CHECK(rmdir(dir) == 0);
+}

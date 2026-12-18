@@ -76,6 +76,8 @@ static const struct {
     {"rust", "rust-analyzer", true, NULL, NULL},
     {"python", "pyright", false, NULL, NULL},
     {"php", "intelephense", false, NULL, NULL},
+    // PerlNavigator compiles a file to check it (`perl -c`), which runs its BEGIN blocks.
+    {"perl", "perlnavigator", true, NULL, NULL},
     {"objc", "clangd", false, NULL, NULL},
     // Gradle, Maven, MSBuild, SwiftPM and nimsuggest run the project's build scripts.
     {"java", "jdtls", true, NULL, NULL},

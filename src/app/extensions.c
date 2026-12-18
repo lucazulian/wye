@@ -275,6 +275,17 @@ bool ext_icon_theme_path(App *app, Str name, char *out, usize cap) {
     return theme_path(app, name, true, out, cap);
 }
 
+void ext_theme_choices(App *app, bool icons, ThemeChoices *list) {
+    struct Extensions *x = app->ext;
+    for (usize i = 0; x && i < x->items.len; i++) {
+        Extension *ext = x->items.items[i].disabled ? NULL : x->items.items[i].ext;
+        u32 count = !ext ? 0 : icons ? ext->icon_theme_count : ext->theme_count;
+        for (u32 k = 0; k < count; k++)
+            theme_choices_add(list, icons ? ext->icon_themes[k].name : ext->themes[k].name,
+                              THEME_ORIGIN_EXTENSION);
+    }
+}
+
 u32 ext_command_count(App *app) {
     return app->ext ? (u32)app->ext->commands.len : 0;
 }

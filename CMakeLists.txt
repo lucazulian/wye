@@ -177,6 +177,7 @@ add_library(wye_grammars STATIC
   third_party/tree-sitter-c-sharp/src/parser.c third_party/tree-sitter-c-sharp/src/scanner.c
   third_party/tree-sitter-swift/src/parser.c third_party/tree-sitter-swift/src/scanner.c
   third_party/tree-sitter-prolog/src/parser.c
+  third_party/tree-sitter-perl/src/parser.c third_party/tree-sitter-perl/src/scanner.c
   third_party/tree-sitter-scala/src/parser.c third_party/tree-sitter-scala/src/scanner.c
   third_party/tree-sitter-graphql/src/parser.c
   third_party/tree-sitter-openscad/src/parser.c
@@ -188,7 +189,8 @@ add_library(wye_grammars STATIC
 target_compile_options(wye_grammars PRIVATE -w)
 # Scanners that expect their own headers on the path: TypeScript's two, Gleam's, HTML's,
 # OCaml's two, Racket's, Nix's, XML's, DTD's, PHP's and F#'s two (the last four through a shared
-# common/scanner.h, which looks for them too), and Git commit messages'.
+# common/scanner.h, which looks for them too), Git commit messages' and Perl's, whose tables are
+# headers.
 foreach(part typescript tsx)
   set_source_files_properties(third_party/tree-sitter-typescript/${part}/src/scanner.c
     PROPERTIES INCLUDE_DIRECTORIES
@@ -200,7 +202,8 @@ set_source_files_properties(third_party/tree-sitter-gleam/src/scanner.c
   PROPERTIES INCLUDE_DIRECTORIES ${CMAKE_SOURCE_DIR}/third_party/tree-sitter-gleam/src)
 set_source_files_properties(third_party/tree-sitter-latex/src/scanner.c
   PROPERTIES INCLUDE_DIRECTORIES ${CMAKE_SOURCE_DIR}/third_party/tree-sitter-latex/src)
-foreach(part racket nix xml/xml xml/dtd php/php fsharp/fsharp fsharp/fsharp_signature gitcommit)
+foreach(part racket nix xml/xml xml/dtd php/php fsharp/fsharp fsharp/fsharp_signature gitcommit
+    perl)
   set_source_files_properties(third_party/tree-sitter-${part}/src/scanner.c
     PROPERTIES INCLUDE_DIRECTORIES ${CMAKE_SOURCE_DIR}/third_party/tree-sitter-${part}/src)
 endforeach()
@@ -473,6 +476,10 @@ embed_text(${CMAKE_BINARY_DIR}/embedded_queries.c
   k_query_prolog_folds ${Q}/prolog/folds.scm
   k_query_prolog_indents ${Q}/prolog/indents.scm
   k_query_prolog_outline ${Q}/prolog/outline.scm
+  k_query_perl_highlights ${Q}/perl/highlights.scm
+  k_query_perl_folds ${Q}/perl/folds.scm
+  k_query_perl_indents ${Q}/perl/indents.scm
+  k_query_perl_outline ${Q}/perl/outline.scm
   k_query_scala_highlights ${TP}/tree-sitter-scala/queries/highlights.scm
   k_query_scala_folds ${Q}/scala/folds.scm
   k_query_scala_indents ${Q}/scala/indents.scm

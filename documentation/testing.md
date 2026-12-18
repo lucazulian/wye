@@ -346,7 +346,8 @@ An `agent.` query is about the thread shown; `agent.last:2` asks the same of the
 | `setting NAME` | Current value of a setting: `font_size`, `font`, `line_height`, `cursor_blink`, `line_numbers`, `relative_line_numbers`, `show_tab_bar`, `show_status_bar`, `breadcrumbs`, `sticky_scroll`, `tab_width`, `indent_width`, `use_tabs`, `soft_wrap`, `show_sidebar`, `sidebar_width`, `restore_session`, `format_on_save`, `zen_mode.center_layout`, `zen_mode.max_width` |
 | `hints` | `on` while the shortcut hints are shown, else `off` |
 | `hints.shown` | The badges drawn in the last frame, one per line: the action, then its keys |
-| `theme` | Name of the theme in use |
+| `theme` | Name of the theme in use: the one drawn, which while a list of themes is open is the one selected in it |
+| `icon-theme` | Name of the icon theme whose drawings are in use; `wye` for Wye's own, also when the one asked for did not load |
 | `theme.color NAME` | A color of the theme in use, by its name in [Themes](themes.md#all-colors), as `#rrggbbaa` (`theme.color background` -> `#1e1e2eff`) |
 | `binding ACTION` | The key bound to an action, as the menus show it |
 | `clipboard` | The clipboard's text. A hidden window has a clipboard of its own, never the system's |

@@ -24,6 +24,19 @@ color of the text beside it.
 }
 ```
 
+View > Icon Theme… (also Wye > Settings > Icon Theme… on macOS, and the action
+`choose-icon-theme`) opens the list of the icon themes there are: `wye`, the files of
+`icon_themes/` in the configuration folder by name, and those of the extensions that are on,
+each with where it comes from. It works as the list of [themes](themes.md#choosing-a-theme)
+does: the icon theme selected is used at once in the windows of the project, Enter writes it
+as `icon_theme` in `settings.json`, and Escape or anything else that closes the list goes
+back. `choose-icon-theme:NAME` writes one by its name without the list.
+
+| Action | Default key | Menu | What it does |
+| --- | --- | --- | --- |
+| `choose-icon-theme` | | View > Icon Theme…; Wye > Settings > Icon Theme… | Opens the list of icon themes |
+| `choose-icon-theme:NAME` | | | Writes the icon theme `NAME` to `settings.json`, when there is one of that name |
+
 The name is looked for, in order, as `<config>/icon_themes/<name>.json` and as an icon theme of
 an installed extension. A name is made of letters, digits, spaces, `.`, `-` and `_`, at most 48
 long; another value is ignored. A theme that is not found, or a file that is not an icon
@@ -145,3 +158,7 @@ an extension's.
 - No `chevron_icons`: the arrows of the file tree are Wye's.
 - An icon theme has one look for light and dark themes; the colors adapt, the drawings do not.
 - A change to an SVG file is seen when the JSON file or the settings change, not on its own.
+- The list of icon themes shows the one selected in the windows of the project it was opened
+  in, not in the windows of other projects, which change once it is chosen. A file of
+  `icon_themes/` that is not an icon theme is listed too; selecting it says so in the status
+  bar and Wye's icons stay.

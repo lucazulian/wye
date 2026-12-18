@@ -59,8 +59,10 @@ it sets as modified.
   bar says so ("font_size: brought to 72"). Text that is not a value of the setting is refused,
   with the reason in the status bar. The few numbers that are not used at all when out of
   range (`ai.max_tokens`, `collab.listen_port`...) are refused instead.
-- While the list of themes or icon themes is open, the one selected is shown; leaving the list
-  with Escape goes back to the one in force.
+- The list of themes or icon themes is the one of View > Theme… and View > Icon Theme… (see
+  [Themes](themes.md#choosing-a-theme)): while it is open the one selected is shown, and
+  leaving it without choosing goes back to the one in force. Here a name typed that is in
+  the list of no theme is taken as it is, for a theme not yet installed.
 - Reset, at the right of a modified setting, removes the key from `settings.json`, so the
   default is in force again. Every copy of a key written twice goes.
 - A change applies at once, as saving `settings.json` by hand does.
@@ -132,7 +134,6 @@ The tab has no settings of its own.
 - The list of fonts is made from the names of the font files of the system's font folders
   (`JetBrainsMono` for `JetBrainsMono-Bold.ttf`), not from the family names inside them; a
   family name typed in the field works too.
-- The themes and icon themes of extensions are not in their lists; type their name instead.
 - A key written as an alias (`line_numbers`, `show_tab_bar`...) is not marked on the setting it
   stands for.
 - The descriptions are one line each; the full meaning of a setting is on the page of its

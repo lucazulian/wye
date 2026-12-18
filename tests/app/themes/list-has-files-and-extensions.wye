@@ -1,0 +1,36 @@
+# After the built-in themes the list has the theme files of the configuration folder, by name,
+# then the themes of extensions. A file that does not parse is listed too: selecting it says
+# why it cannot be read, and the rest of the list still works.
+project registry
+---
+action install-extension:old/example
+disk-mkdir ../config/themes
+disk-write ../config/themes/sunset.json { "name": "sunset", "colors": { "background": "#fff0e0" } }
+disk-write ../config/themes/broken.json { "colors":
+disk-write ../config/themes/notes.txt not a theme
+action choose-theme
+expect picker.items 29
+expect picker.selected 1
+text broken
+expect picker.items 1
+expect picker.item 1 broken
+expect picker.detail 1 file
+expect-match status ^theme broken:
+key cmd-a
+text sunset
+expect picker.item 1 sunset
+expect picker.detail 1 file, light
+expect theme sunset
+expect theme.color background #fff0e0ff
+key cmd-a
+text example-dusk
+expect picker.item 1 example-dusk
+expect-match picker.detail 1 ^extension, (dark|light)$
+expect-not theme sunset
+expect-not theme.color background #fff0e0ff
+key cmd-a
+text sunset
+key enter
+expect theme sunset
+expect-match file ../config/settings.json "theme": "sunset"
+quit

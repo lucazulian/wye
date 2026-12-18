@@ -7,7 +7,53 @@ a few colors of any theme from `settings.json`.
 
 ## Choosing a theme
 
-Set `theme` in `settings.json` (see [Settings](settings.md)):
+View > Theme… (also Wye > Settings > Theme… on macOS, and the action `choose-theme`) opens the
+list of every theme there is: the built-in ones, then the files of `themes/` in the
+configuration folder by name, then the themes of the extensions that are on. Beside each name
+is where it comes from (`built-in`, `file`, `extension`) and whether it is a `dark` or a
+`light` one, which Wye tells from its background. The theme in use is marked `current`, and
+is the one selected when the list opens.
+
+| Key or mouse | What it does |
+| --- | --- |
+| Up, Down (Ctrl+P, Ctrl+N), the wheel | Select another theme: the whole window, and every other window of Wye, is drawn with it at once |
+| Typing | Keeps the themes whose names match; the first of them is selected, and shown |
+| Enter, or a click on a theme | Keeps the theme selected: it is written as `theme` in `settings.json`, whose other keys and comments stay |
+| Escape, or a click outside the list | Closes the list and goes back to the theme of the settings |
+
+Moving in the list writes nothing: the theme shown is a preview until Enter. It ends, and the
+theme of the settings is back, whenever the list goes: closed, replaced by another list (Go to
+File, the command palette), or its window closed. `theme_overrides` apply to the theme
+previewed as they would if it were chosen. While nothing matches what is typed, the theme of
+the settings is shown, and Enter chooses nothing. A theme file that cannot be read is listed
+too, without `dark` or `light`: selecting it says why in the status bar.
+
+When `theme` names a light and a dark theme (see [Light and dark](#light-and-dark)), the list
+is about the one in use: the theme chosen is written as `theme.light` or `theme.dark`, and
+the mode and the other theme stay as they are.
+
+| Action | Default key | Menu | What it does |
+| --- | --- | --- | --- |
+| `choose-theme` | | View > Theme…; Wye > Settings > Theme… | Opens the list of themes |
+| `choose-theme:NAME` | | | Writes the theme `NAME` to `settings.json` without the list, when there is a theme of that name; else the status bar says `there is no theme "NAME"` |
+
+`choose-theme:NAME` is for the keymap and for scripts: two keys that switch between a light
+and a dark theme, for example.
+
+```jsonc
+// keymap.json
+[
+    {
+        "bindings": {
+            "f5": "choose-theme:wye-light",
+            "f6": "choose-theme:catppuccin-mocha",
+        },
+    },
+]
+```
+
+The [Settings tab](settings-editor.md) opens the same list from its `theme` row. The theme can
+also be set by hand: `theme` in `settings.json` (see [Settings](settings.md)):
 
 ```jsonc
 "theme": "wye-light"
@@ -20,8 +66,8 @@ Set `theme` in `settings.json` (see [Settings](settings.md)):
 | One of the [other built-in themes](#built-in-themes) | That theme, such as `"catppuccin-mocha"` |
 | Any other name | The file `themes/NAME.json` in the configuration folder; if there is no such file, a theme of that name from an installed extension (see [Extensions](extensions.md)) |
 
-There is no theme picker: the theme changes when the settings are saved. A name that is found
-nowhere leaves the colors of `wye-dark`, and the status bar says `theme "NAME" not found`.
+A theme written by hand changes when the settings are saved. A name that is found nowhere
+leaves the colors of `wye-dark`, and the status bar says `theme "NAME" not found`.
 
 ### Built-in themes
 
@@ -524,7 +570,27 @@ color written here, even with the value it already had, no longer follows its co
 
 ## Limits
 
-- There is no command to choose a theme, and no preview; the theme is set in `settings.json`.
+- The list of themes shows a theme by drawing the window with it; there are no samples of
+  the themes side by side. The pointer resting on a row selects nothing: the preview follows
+  the keys, the wheel and what is typed.
+- `dark` and `light` in the list are told from the background's brightness, not said by the
+  theme; a theme with a background of middle brightness may be called either.
+- The colors are one set for the whole process, so a preview shows in every window. If
+  another project's window loads its theme meanwhile (the system's appearance changes, its
+  settings are read again), every window shows the theme of the settings until the selection
+  moves.
+- With a light and a dark theme, the list changes the one in use; the other is changed in the
+  Settings tab or in `settings.json`.
+- A name of more than 34 bytes does not fit `choose-theme:NAME` in the keymap (see
+  [Keymap](keymap.md)), and a theme file whose name is 64 bytes or more is not listed:
+  `theme` cannot hold it.
+- Choosing a theme writes `settings.json`: when the file does not parse nothing is written,
+  and when it is open with unsaved changes Wye asks first, as the Settings tab does.
+- The list and its preview are covered by application tests (`tests/app/themes/`) through the
+  name and the colors of the theme in use; how a window looks with each theme is not checked
+  by a machine. The preview is application code that no headless test reaches, so it has no
+  property test and no mutation run; the list itself (`theme_choices_*`, `theme_is_dark` in
+  `src/workspace/config.c`) has unit tests, property tests and a mutation run.
 - The built-in themes cannot be replaced by a file or an extension's theme of the same name.
 - The themes modelled on tuicr's take their syntax colors from the palette, not from the
   syntax themes tuicr uses, and do not carry tuicr's own diff backgrounds: Wye's diff colors

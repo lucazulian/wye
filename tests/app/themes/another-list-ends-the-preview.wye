@@ -1,0 +1,26 @@
+# A list that takes the place of the list of themes (Go to File, the command palette) ends the
+# preview: the theme of the settings is back, and the names of the new list are not taken for
+# themes.
+settings { "theme": "nord-dark" }
+project basic
+open a.txt
+---
+action choose-theme
+key down
+expect-not theme nord-dark
+action find-file
+expect-not picker Theme
+expect theme nord-dark
+key down
+expect theme nord-dark
+expect-no-match status theme
+key escape
+action choose-theme
+key down
+expect-not theme nord-dark
+action command-palette
+expect theme nord-dark
+key escape
+expect theme nord-dark
+expect file ../config/settings.json { "theme": "nord-dark" }
+quit

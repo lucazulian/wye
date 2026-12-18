@@ -50,6 +50,8 @@ from `keymap.json`, from a script, or by their menu item.
 | `grid-export:FORMAT:PATH` | Exports the active grid to `PATH`, in `csv`, `tsv`, `json`, `sql`, `md` or `html`. An existing file is not replaced. See [Data sources](data-sources.md) |
 | `container-select:NAME` | Selects the container `NAME` (or id) in the Containers tab and brings it into view. See [Containers](containers.md) |
 | `install-extension:PATH` | Installs the extension in the folder `PATH`. See [Extensions](extensions.md) |
+| `choose-theme:NAME` | Writes the theme `NAME` to `settings.json`, when there is a theme of that name (see [Themes](themes.md#choosing-a-theme)) |
+| `choose-icon-theme:NAME` | The same for an icon theme (see [Icon themes](icon-themes.md)) |
 | `server-log:NAME` | Opens the log of the language server `NAME`, from `logs/NAME.log` in the configuration folder. The Language Servers menu of the status bar uses it |
 | `ext:EXTENSION.COMMAND` | Runs a command of an extension; this is how extension commands are named in menus and keymaps |
 
@@ -90,6 +92,8 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Settings > Open Keymap | `open-keymap` |  |
 | Settings > Open Default Keymap | `open-default-keymap` |  |
 | Settings > Configure Snippets | `configure-snippets` |  |
+| Settings > Theme… | `choose-theme` |  |
+| Settings > Icon Theme… | `choose-icon-theme` |  |
 | Extensions > Show Extensions | `extensions` |  |
 | Extensions > Install Extension from Folder… | `install-extension` |  |
 | Extensions > Browse Registry… | `browse-extensions` |  |
@@ -283,6 +287,8 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Problems | `problems` | `cmd-shift-m` |
 | Language Servers | `language-servers` |  |
 | Change Language… | `choose-language` |  |
+| Theme… | `choose-theme` |  |
+| Icon Theme… | `choose-icon-theme` |  |
 | Zen Mode | `toggle-zen-mode` | `ctrl-cmd-z` |
 | Enter Full Screen | (system) | `ctrl-cmd-f` |
 | Record Window | `record-window` |  |
@@ -713,7 +719,9 @@ is where the action is in the menu bar, when it is there.
 | `browse-extensions` |  | Wye > Extensions > Browse Registry… | Installs an extension from the registry (asks which) |
 | `cancel` | `escape` |  | Closes what is open (menu, picker, find bar, panel focus) or drops extra cursors |
 | `check-extension-updates` |  | Wye > Extensions > Check for Updates | Says which installed extensions the registry has newer |
+| `choose-icon-theme` |  | View > Icon Theme…; Wye > Settings > Icon Theme… | Chooses the icon theme from the list of those there are, the one selected shown at once. See [Icon themes](icon-themes.md) |
 | `choose-language` |  | View > Change Language… | Chooses the language of the current file |
+| `choose-theme` |  | View > Theme…; Wye > Settings > Theme… | Chooses the theme from the list of those there are, the one selected shown at once. See [Themes](themes.md#choosing-a-theme) |
 | `close-all-tabs` |  | File > Close All Tabs | Closes every tab of the pane |
 | `close-other-tabs` |  | File > Close Other Tabs | Closes every other tab of the pane |
 | `close-tab` | `cmd-w`, `ctrl-shift-w` (not macOS) | File > Close Tab | Closes the current tab |

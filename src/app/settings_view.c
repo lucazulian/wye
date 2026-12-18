@@ -146,11 +146,11 @@ typedef struct SettingsView {
     SvChoosing choosing;
     i32 choose_row;
     u32 preselect; // the item of the list in force, while it is filled
-    // A theme shown while the pointer is on it in the list: what to go back to.
+    // A list of themes is open: the one selected in it is drawn (App.theme_preview) until the
+    // list goes, in the window it opened in.
     bool previewing;
     u8 preview_kind; // SETTING_THEME or SETTING_ICON_THEME
-    char preview_theme[64], preview_icons[64], preview_shown[64];
-    u8 preview_mode;
+    AppWindow *preview_win;
 
     f32 scroll, content_h, groups_scroll, groups_h;
     RectF area, list_area, groups_area;
@@ -619,28 +619,57 @@ static void reset_row(App *app, const SettingRow *row) {
 
 // --- lists of values to choose from -----------------------------------------------------------
 
-static void add_item(App *app, Str label, u32 ref, bool current) {
+static void add_item_detail(App *app, Str label, Str detail, u32 ref, bool current) {
     PickItem it = {0};
     snprintf(it.label, sizeof it.label, "%.*s", STR_ARG(label));
+    snprintf(it.detail, sizeof it.detail, "%.*s", STR_ARG(detail));
     it.ref = ref;
     if (current) sv_of(app)->preselect = (u32)app->win->picker.all.len;
     array_push(&app->win->picker.all, it);
 }
 
-// The names of the .json files of a folder of the configuration.
-static void add_files(App *app, const char *folder, Str current, u32 ref) {
+static void add_item(App *app, Str label, u32 ref, bool current) {
+    add_item_detail(app, label, S(""), ref, current);
+}
+
+// The themes, or the icon themes, there are to choose from: Wye's own, the files of the
+// configuration folder, those of the extensions. Free the list with array_free.
+static void theme_choices(App *app, bool icons, ThemeChoices *list) {
     ArenaMark scratch = scratch_begin(NULL);
-    char *dir = str_cstr(scratch.arena, str_fmt(scratch.arena, "%.*s/%s",
-                                                STR_ARG(config_dir(scratch.arena)), folder));
-    DIR *d = opendir(dir);
-    for (struct dirent *e; d && (e = readdir(d));) {
-        Str name = str_from_cstr(e->d_name);
-        if (e->d_name[0] == '.' || !str_ends_with(name, S(".json"))) continue;
-        name.len -= 5;
-        add_item(app, name, ref, str_eq(name, current));
-    }
-    if (d) closedir(d);
+    if (icons)
+        theme_choices_add(list, S(ICON_THEME_BUILTIN), THEME_ORIGIN_BUILTIN);
+    else
+        theme_choices_add_builtin(list);
+    theme_choices_add_files(list,
+                            str_cstr(scratch.arena, str_fmt(scratch.arena, "%.*s/%s",
+                                                            STR_ARG(config_dir(scratch.arena)),
+                                                            icons ? "icon_themes" : "themes")));
+    ext_theme_choices(app, icons, list);
     scratch_end(scratch);
+}
+
+// The list of the themes: beside each name where it comes from, for a theme of colors that
+// can be read whether it is a light or a dark one, and which one the setting holds now.
+static void add_themes(App *app, bool icons, Str current) {
+    static const char *const k_origin[] = {"built-in", "file", "extension"};
+    ThemeChoices list = {0};
+    theme_choices(app, icons, &list);
+    for (usize i = 0; i < list.len; i++) {
+        ArenaMark scratch = scratch_begin(NULL);
+        Str name = str_from_cstr(list.items[i].name);
+        Str detail = str_from_cstr(k_origin[list.items[i].origin]);
+        ThemeSpec spec;
+        i64 mtime;
+        Str why;
+        if (!icons && app_read_theme(app, name, &spec, &mtime, scratch.arena, &why))
+            detail = str_fmt(scratch.arena, "%.*s, %s", STR_ARG(detail),
+                             theme_is_dark(&spec) ? "dark" : "light");
+        bool is_current = str_eq(name, current);
+        if (is_current) detail = str_fmt(scratch.arena, "%.*s, current", STR_ARG(detail));
+        add_item_detail(app, name, detail, 0, is_current);
+        scratch_end(scratch);
+    }
+    array_free(&list);
 }
 
 static bool font_file(Str name) {
@@ -693,22 +722,30 @@ static void add_fonts(App *app, Str current) {
     scratch_end(scratch);
 }
 
-static void stop_preview(App *app, bool keep) {
-    SettingsView *sv = sv_of(app);
-    if (!sv->previewing) return;
-    sv->previewing = false;
-    if (keep) return;
-    snprintf(app->settings.theme, sizeof app->settings.theme, "%s", sv->preview_theme);
-    snprintf(app->settings.icon_theme, sizeof app->settings.icon_theme, "%s", sv->preview_icons);
-    app->settings.theme_mode = sv->preview_mode;
+// Draws with the theme, or the icon theme, `name` instead of the settings'; "" for the
+// settings' again.
+static void preview_show(App *app, SettingsView *sv, const char *name) {
+    char *shown = sv->preview_kind == SETTING_THEME ? app->theme_preview : app->icon_theme_preview;
+    if (!strcmp(shown, name)) return;
+    snprintf(shown, sizeof app->theme_preview, "%s", name);
     app_apply_theme(app);
+}
+
+static void stop_preview(App *app) {
+    SettingsView *sv = app->settings_view;
+    if (!sv || !sv->previewing) return;
+    preview_show(app, sv, "");
+    sv->previewing = false;
+    sv->preview_win = NULL;
 }
 
 static void chosen(App *app, const PickItem *item, Str text) {
     SettingsView *sv = sv_of(app);
     SvChoosing what = sv->choosing;
     sv->choosing = CHOOSE_NONE;
-    stop_preview(app, item != NULL);
+    // The settings' theme again first: the one chosen is drawn once it is written, and a
+    // change that is refused or still asked about leaves nothing of the list behind.
+    stop_preview(app);
     if (!item) return;
     Str label = str_from_cstr(item->label);
     if (what == CHOOSE_LANGUAGE) {
@@ -726,6 +763,7 @@ static void chosen(App *app, const PickItem *item, Str text) {
 // The list of a row's choices: the languages, or the installed themes, icon themes or fonts.
 static void open_choices(App *app, i32 row_index, SvChoosing what) {
     SettingsView *sv = sv_of(app);
+    stop_preview(app); // of a list of themes this one takes the place of
     Picker *pk = &app->win->picker;
     array_clear(&pk->all);
     sv->preselect = 0;
@@ -742,25 +780,13 @@ static void open_choices(App *app, i32 row_index, SvChoosing what) {
         bool modified;
         Str current = value_text(scratch.arena, row, value_of(sv, row, &modified));
         title = row->key;
-        if (row->kind == SETTING_THEME) {
-            for (u32 i = 0; theme_builtin_name(i); i++) {
-                Str name = str_from_cstr(theme_builtin_name(i));
-                add_item(app, name, 0, str_eq(name, current));
-            }
-            add_files(app, "themes", current, 0);
-        } else if (row->kind == SETTING_ICON_THEME) {
-            add_item(app, S(ICON_THEME_BUILTIN), 0, str_eq(current, S(ICON_THEME_BUILTIN)));
-            add_files(app, "icon_themes", current, 0);
-        } else {
-            add_fonts(app, current);
-        }
         if (row->kind == SETTING_THEME || row->kind == SETTING_ICON_THEME) {
+            add_themes(app, row->kind == SETTING_ICON_THEME, current);
             sv->previewing = true;
             sv->preview_kind = row->kind;
-            snprintf(sv->preview_theme, sizeof sv->preview_theme, "%s", app->settings.theme);
-            snprintf(sv->preview_icons, sizeof sv->preview_icons, "%s", app->settings.icon_theme);
-            sv->preview_mode = app->settings.theme_mode;
-            sv->preview_shown[0] = 0;
+            sv->preview_win = app->win;
+        } else {
+            add_fonts(app, current);
         }
     }
     sv->choosing = what;
@@ -771,26 +797,72 @@ static void open_choices(App *app, i32 row_index, SvChoosing what) {
     scratch_end(scratch);
 }
 
-// While the list of themes is open, the theme under the selection is the one drawn.
-static void follow_preview(App *app, SettingsView *sv) {
-    if (!sv->previewing) return;
-    Picker *pk = &app->win->picker;
-    if (!pk->open || sv->choosing != CHOOSE_VALUE) {
+// The list a theme is being chosen from, or NULL once it is gone: closed, replaced by another
+// list, or its window closed.
+static Picker *preview_picker(App *app, SettingsView *sv) {
+    for (usize i = 0; i < app->windows.len; i++) {
+        AppWindow *w = app->windows.items[i];
+        if (w != sv->preview_win) continue;
+        return w->picker.open && w->picker.accept == chosen ? &w->picker : NULL;
+    }
+    return NULL;
+}
+
+// While a list of themes is open, the theme selected in it is the one drawn; with nothing
+// selected (no name matches what is typed) and once the list is gone, the settings' is.
+void settings_view_tick(App *app) {
+    SettingsView *sv = app->settings_view;
+    if (!sv || !sv->previewing) return;
+    Picker *pk = preview_picker(app, sv);
+    if (!pk) {
         sv->choosing = CHOOSE_NONE;
-        stop_preview(app, false);
+        stop_preview(app);
         return;
     }
-    if (pk->selected >= pk->items.len) return;
-    const char *name = pk->items.items[pk->selected].label;
-    if (!strcmp(name, sv->preview_shown)) return;
-    snprintf(sv->preview_shown, sizeof sv->preview_shown, "%s", name);
-    if (sv->preview_kind == SETTING_THEME) {
-        snprintf(app->settings.theme, sizeof app->settings.theme, "%s", name);
-        app->settings.theme_mode = THEME_MODE_FIXED;
-    } else {
-        snprintf(app->settings.icon_theme, sizeof app->settings.icon_theme, "%s", name);
-    }
-    app_apply_theme(app);
+    preview_show(app, sv, pk->selected < pk->items.len ? pk->items.items[pk->selected].label : "");
+}
+
+// --- choosing a theme without the tab ------------------------------------------------------------
+
+// The row a theme chosen now is written to: "theme", or with a light and a dark theme the
+// one of the two in use.
+static i32 theme_row(App *app, SettingsView *sv, bool icons) {
+    const Settings *s = &app->settings;
+    const char *in_use =
+        settings_theme_name(s, !app->win->window || window_dark_appearance(app->win->window));
+    const char *key = icons                      ? "icon_theme"
+                      : in_use == s->theme_light ? "theme.light"
+                      : in_use == s->theme_dark  ? "theme.dark"
+                                                 : "theme";
+    u32 row = 0;
+    while (row < sv->row_count && strcmp(sv->rows[row]->key, key)) row++;
+    ASSERT(row < sv->row_count); // the schema has a row for each of these keys
+    return (i32)row;
+}
+
+void act_choose_theme(App *app, int icons, int b) {
+    UNUSED(b);
+    SettingsView *sv = sv_of(app);
+    refresh(app, sv);
+    open_choices(app, theme_row(app, sv, icons != 0), CHOOSE_VALUE);
+    // Only a theme there is: what is typed filters the list, and is not a name of its own.
+    app->win->picker.free_text = false;
+    snprintf(app->win->picker.title, sizeof app->win->picker.title, "%s",
+             icons ? "Icon theme" : "Theme");
+}
+
+void settings_view_set_theme(App *app, Str name, bool icons) {
+    SettingsView *sv = sv_of(app);
+    refresh(app, sv);
+    ThemeChoices list = {0};
+    theme_choices(app, icons, &list);
+    bool known = theme_choices_find(&list, name) < list.len;
+    array_free(&list);
+    if (!known)
+        app_set_status(app, "there is no %s \"%.*s\"", icons ? "icon theme" : "theme",
+                       STR_ARG(name));
+    else
+        put_text(app, sv->rows[theme_row(app, sv, icons)], name);
 }
 
 // A value of an ENUM row, chosen from its menu ("settings-choose:N").
@@ -1112,12 +1184,14 @@ void settings_view_tab_free(App *app, Tab *t) {
     sv->editing = sv->hover = sv->pressed = -1;
     sv->targets.len = 0;
     forget_pending(sv);
-    stop_preview(app, false);
 }
 
 void settings_view_shutdown(App *app) {
     SettingsView *sv = app->settings_view;
     if (!sv) return;
+    // The colors are the process's: another project's windows must not keep those of a list
+    // that goes with this one.
+    stop_preview(app);
     editor_free(sv->search);
     editor_free(sv->field);
     buf_free(sv->search_buf);
@@ -1406,7 +1480,6 @@ void settings_view_draw(App *app, Tab *t, RectF area) {
     UNUSED(t);
     SettingsView *sv = sv_of(app);
     refresh(app, sv);
-    follow_preview(app, sv);
     Renderer *r = app->win->renderer;
     sv->area = area;
     sv->targets.len = 0;

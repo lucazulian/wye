@@ -1,0 +1,21 @@
+# With a light and a dark theme, the list is about the one in use: the theme chosen is written
+# as the theme of that mode, and the mode and the other theme stay.
+settings { "theme": { "mode": "dark", "light": "wye-light", "dark": "nord-dark" } }
+project basic
+open a.txt
+---
+expect theme nord-dark
+action choose-theme
+expect picker.selected 17
+text gruvbox-dark
+expect theme gruvbox-dark
+key enter
+expect theme gruvbox-dark
+expect-match file ../config/settings.json "mode": "dark"
+expect-match file ../config/settings.json "light": "wye-light"
+expect-match file ../config/settings.json "dark": "gruvbox-dark"
+action choose-theme:tokyo-night-storm
+expect theme tokyo-night-storm
+expect-match file ../config/settings.json "dark": "tokyo-night-storm"
+expect-match file ../config/settings.json "light": "wye-light"
+quit

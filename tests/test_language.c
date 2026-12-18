@@ -1196,8 +1196,8 @@ static const LanguageCase k_language_cases[] = {
       {"\"Hello", SYN_string}},
      "Shape,area,Circle,radius,label,init,area,Color,red,green,Box,items,Name,greet",
      "//"},
-    {"family.pl",
-     "src/family.pl",
+    {"family.pro",
+     "src/family.pro",
      "prolog",
      {{"% Family", SYN_comment},
       {"parent(tom", SYN_function},
@@ -1207,6 +1207,19 @@ static const LanguageCase k_language_cases[] = {
       {"!", SYN_keyword}},
      "parent,parent,grandparent,count,greet",
      "%"},
+    {"app.pl",
+     "bin/app.pl",
+     "perl",
+     {{"# Counts", SYN_comment},
+      {"use strict", SYN_keyword},
+      {"Counter;", SYN_type},
+      {"new {", SYN_function},
+      {"$class", SYN_variable},
+      {"\"counter\"", SYN_string},
+      {"@ARGV", SYN_constant},
+      {"=head1", SYN_comment}},
+     "Counter,new,add,report,main",
+     "#"},
     {"Blink.ino",
      "Blink/Blink.ino",
      "arduino",
@@ -1373,6 +1386,77 @@ TEST(syntax_scala_folds_and_indents) {
     const Rope *rope = buf_text(b);
     u32 row = 0;
     CHECK(syntax_indent_parent(syn, rope_line_end(rope, 0), &row) && row == 0);
+    syntax_free(syn);
+    buf_free(b);
+}
+
+// A subroutine, a list and a loop in it and a here-document fold in Perl, and a block indents.
+TEST(syntax_perl_folds_and_indents) {
+    Buffer *b = buf_new(1, S("sub total {\n"
+                             "    my @n = (\n"
+                             "        1,\n"
+                             "    );\n"
+                             "    for my $x (@n) {\n"
+                             "        print $x;\n"
+                             "    }\n"
+                             "}\n"
+                             "print <<\"END\";\n"
+                             "one\n"
+                             "two\n"
+                             "END\n"));
+    const Language *lang = registry_for_path(reg(), S("total.pl"));
+    CHECK(lang != NULL);
+    if (!lang) {
+        buf_free(b);
+        return;
+    }
+    CHECK_STR(language_name(lang), S("perl"));
+    Syntax *syn = syntax_new(b, reg(), lang, NULL);
+    u32 end = 0;
+    CHECK(syntax_fold_at(syn, 0, &end) && end == 6);  // the subroutine
+    CHECK(syntax_fold_at(syn, 1, &end) && end == 2);  // the list
+    CHECK(syntax_fold_at(syn, 4, &end) && end == 5);  // the loop
+    CHECK(syntax_fold_at(syn, 9, &end) && end == 11); // the here-document, with its last line
+    CHECK(!syntax_fold_at(syn, 5, &end));
+    const Rope *rope = buf_text(b);
+    u32 row = 0;
+    CHECK(syntax_indent_parent(syn, rope_line_end(rope, 0), &row) && row == 0);
+    CHECK(syntax_indent_parent(syn, rope_line_end(rope, 4), &row) && row == 4);
+    syntax_free(syn);
+    buf_free(b);
+}
+
+// The variables Perl sets by itself are told from a program's own, a regular expression and
+// a here-document are strings, and a built-in function is a function.
+TEST(syntax_perl_colors) {
+    Buffer *b = buf_new(1, S("my %seen;\n"
+                             "for (@ARGV) {\n"
+                             "    next if $seen{$_}++ or !/^\\d+$/;\n"
+                             "    push @list, $ENV{HOME};\n"
+                             "}\n"
+                             "print <<\"END\";\n"
+                             "body\n"
+                             "END\n"
+                             "sub area :lvalue { return $w * $h }\n"));
+    const Language *lang = registry_find(reg(), S("perl"));
+    CHECK(lang != NULL);
+    if (!lang) {
+        buf_free(b);
+        return;
+    }
+    Syntax *syn = syntax_new(b, reg(), lang, NULL);
+    CHECK_EQ(style_of(syn, b, "%seen"), SYN_variable);
+    CHECK_EQ(style_of(syn, b, "@ARGV"), SYN_constant);
+    CHECK_EQ(style_of(syn, b, "$_}"), SYN_constant);
+    CHECK_EQ(style_of(syn, b, "$ENV"), SYN_constant);
+    CHECK_EQ(style_of(syn, b, "@list"), SYN_variable);
+    CHECK_EQ(style_of(syn, b, "$w"), SYN_variable);
+    CHECK_EQ(style_of(syn, b, "^\\d"), SYN_string);
+    CHECK_EQ(style_of(syn, b, "body"), SYN_string);
+    CHECK_EQ(style_of(syn, b, "push"), SYN_function);
+    CHECK_EQ(style_of(syn, b, "area"), SYN_function);
+    CHECK_EQ(style_of(syn, b, "lvalue"), SYN_attribute);
+    CHECK_EQ(style_of(syn, b, "next"), SYN_keyword);
     syntax_free(syn);
     buf_free(b);
 }
@@ -2449,7 +2533,13 @@ TEST(language_all_queries_compile) {
                                      {"Main.kt", "kotlin"},
                                      {"Program.cs", "csharp"},
                                      {"main.swift", "swift"},
-                                     {"family.pl", "prolog"},
+                                     {"family.pro", "prolog"},
+                                     {"family.prolog", "prolog"},
+                                     {"app.pl", "perl"},
+                                     {"lib/Counter.pm", "perl"},
+                                     {"t/basic.t", "perl"},
+                                     {"Makefile.PL", "perl"},
+                                     {"cpanfile", "perl"},
                                      {"a.scala", "scala"},
                                      {"a.scad", "openscad"},
                                      {"a.stl", "stl"},

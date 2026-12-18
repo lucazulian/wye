@@ -1247,6 +1247,10 @@ struct App {
     LanguageRegistry *languages;
     Array(Binding) keymap;
     i64 settings_mtime, keymap_mtime, theme_mtime;
+    // A theme and an icon theme drawn instead of the ones the settings name, while a list of
+    // themes is open with one of them selected (settings_view.c); empty for none. They are no
+    // part of the settings, so that reading settings.json again leaves nothing of them behind.
+    char theme_preview[64], icon_theme_preview[64];
     // autosave.c: the document of the tab that was active, and whether the window had the
     // focus, at the last look; a test or a script sets the window's focus (1: has it, 2: lost
     // it, 0: as the window says).
@@ -1510,6 +1514,15 @@ void app_save_session(App *app);
 void app_apply_settings(App *app);
 // The theme and the icon theme of the settings, loaded again (a preview changes their names).
 void app_apply_theme(App *app);
+// The name of the icon theme asked for: the one a list of icon themes shows while it is open,
+// else the settings'. App.icon_theme holds its drawings, NULL for Wye's own or when it did not
+// load.
+const char *app_icon_theme_in_use(const App *app);
+// The theme `name` as "theme" would load it, before the overrides: a built-in one, a file of
+// themes/ in the configuration folder, or an extension's. False with the reason in *error,
+// *spec then holding what could be read over wye-dark. *mtime: when its file in themes/ last
+// changed, 0 when it is not one.
+bool app_read_theme(App *app, Str name, ThemeSpec *spec, i64 *mtime, Arena *arena, Str *error);
 // The system switched between light and dark: the theme follows when "theme" has a mode.
 void app_appearance_changed(App *app);
 void picker_close(App *app);
@@ -3576,6 +3589,9 @@ const JsonValue *ext_lsp_config(App *app, const JsonValue *user, Arena *arena);
 bool ext_theme_path(App *app, Str name, char *out, usize cap);
 // The same for an icon theme.
 bool ext_icon_theme_path(App *app, Str name, char *out, usize cap);
+// Adds the themes (or the icon themes) of the extensions that are on to a list of the ones to
+// choose from, in the order "theme" looks for them.
+void ext_theme_choices(App *app, bool icons, ThemeChoices *list);
 // A folder chosen in the dialog of "install-extension": true when it was
 // taken as the extension to install.
 bool ext_take_folder(App *app, const char *path);
@@ -3821,6 +3837,13 @@ enum {
 };
 void act_settings_view(App *app, int what, int b);
 bool settings_view_enabled(App *app, const char *action);
+// "choose-theme" and "choose-icon-theme": the list of the themes there are, the one selected
+// in it drawn at once; Enter writes it to settings.json, anything else goes back.
+void act_choose_theme(App *app, int icons, int b);
+// "choose-theme:NAME": that theme written to settings.json, when there is one of that name.
+void settings_view_set_theme(App *app, Str name, bool icons);
+// Keeps the theme drawn the one selected in an open list of themes; once a frame.
+void settings_view_tick(App *app);
 bool settings_view_is(const Tab *t);
 // A value of the menu of the row last opened ("settings-choose:N").
 void settings_view_choose(App *app, u32 index);

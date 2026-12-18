@@ -88,7 +88,8 @@ containers are built and tested by machine, some not yet with a real counterpart
 
 - **Editing**: multiple cursors, find and replace, soft wrap, folds, inlay hints, panes and tabs
   that can be split, dragged and pinned, preview tabs for files opened by one click, settings,
-  keymap, themes and icon themes in files, and a Settings tab that writes `settings.json` with
+  keymap, themes and icon themes in files, a list of the themes that shows the one selected
+  before it is chosen (View > Theme…), and a Settings tab that writes `settings.json` with
   its comments kept. In the text: indent guides, brackets colored by
   depth (`colorize_brackets`), diagnostics written in the line (`diagnostics.inline`), squares
   of color beside the colors of a stylesheet, a minimap (`minimap.show`), and the matches of
@@ -98,12 +99,12 @@ containers are built and tested by machine, some not yet with a real counterpart
 - **Languages**: syntax highlighting, folding, outline (panel, breadcrumbs, sticky lines) and
   indentation from tree-sitter for C, C++, Arduino sketches, Objective-C, Rust, Java, Kotlin, Scala,
   C#, F# (and its signature files), Swift, JavaScript, TypeScript, TSX, Python, PHP, Elixir, Erlang,
-  Go, Zig, Ruby, R, Julia, Nim, Elm, Ada, Prolog, Lua, Clojure, Racket, Common Lisp, Emacs Lisp, the
-  other Lisps (Scheme, Fennel, Hy, LFE, Arc), Nix, Gleam, Roc, Haskell, OCaml, Lean, Bash, HTML,
-  XML, DTD, CSS, SCSS, Less, Dockerfile, Makefile, JSON (and JSON Lines), YAML, TOML, INI, `.env`
-  files, CSV and TSV, Protocol Buffers, GraphQL, HCL and Terraform, OpenSCAD, STL (text), Raspberry
-  Pi Pico PIO assembly, Markdown (and Livebook's `.livemd`), LaTeX, SQL, diffs and patches, git
-  commit messages, assembly and tree-sitter queries.
+  Go, Zig, Ruby, Perl, R, Julia, Nim, Elm, Ada, Prolog, Lua, Clojure, Racket, Common Lisp, Emacs
+  Lisp, the other Lisps (Scheme, Fennel, Hy, LFE, Arc), Nix, Gleam, Roc, Haskell, OCaml, Lean, Bash,
+  HTML, XML, DTD, CSS, SCSS, Less, Dockerfile, Makefile, JSON (and JSON Lines), YAML, TOML, INI,
+  `.env` files, CSV and TSV, Protocol Buffers, GraphQL, HCL and Terraform, OpenSCAD, STL (text),
+  Raspberry Pi Pico PIO assembly, Markdown (and Livebook's `.livemd`), LaTeX, SQL, diffs and
+  patches, git commit messages, assembly and tree-sitter queries.
   Completion, diagnostics (and all of the project's in one editable Problems view that
   follows the servers), navigation, call and type hierarchies, rename, formatting, code
   lenses and the uses of a name from language servers, which Wye downloads by itself; several
@@ -208,7 +209,7 @@ each with its keys, menus and settings. Start from:
 | [Settings](documentation/settings.md) | Where the files are, how they are read, every general setting |
 | [Settings editor](documentation/settings-editor.md) | The Settings tab: every setting with a control and a search |
 | [Keymap](documentation/keymap.md) | `keymap.json` and every default key |
-| [Themes](documentation/themes.md) | Built-in themes, theme files, overrides |
+| [Themes](documentation/themes.md) | Choosing a theme from the list with a preview, built-in themes, theme files, overrides |
 | [Icon themes](documentation/icon-themes.md) | Wye's file icons, and icon themes that replace them |
 | [Commands and menus](documentation/commands-and-menus.md) | The command palette, the menus, every action |
 
@@ -332,8 +333,8 @@ applies at once.
 | --- | --- | --- | --- |
 | `settings.json` | Every setting; write only what you change | Cmd+, (`open-settings`), or the Settings tab (`open-settings-editor`) | [Settings](documentation/settings.md), [Settings editor](documentation/settings-editor.md) |
 | `keymap.json` | Your key bindings, which win over the defaults | `open-keymap` | [Keymap](documentation/keymap.md) |
-| `themes/NAME.json` | Your themes | | [Themes](documentation/themes.md) |
-| `icon_themes/NAME.json` | Your icon themes, with their SVG files beside them; `"icon_theme": "NAME"` picks one | | [Icon themes](documentation/icon-themes.md) |
+| `themes/NAME.json` | Your themes; View > Theme… (`choose-theme`) picks one | | [Themes](documentation/themes.md) |
+| `icon_themes/NAME.json` | Your icon themes, with their SVG files beside them; View > Icon Theme… (`choose-icon-theme`) or `"icon_theme": "NAME"` picks one | | [Icon themes](documentation/icon-themes.md) |
 | `tasks.json`, `debug.json` | Tasks and debug configurations for every project | | [Terminal and tasks](documentation/terminal-and-tasks.md), [Debugger](documentation/debugger.md) |
 | `extensions/` | Installed extensions | | [Extensions](documentation/extensions.md) |
 | `containers/layout.json` | Where you dragged cards of the Containers tab (positions only) | | [Containers](documentation/containers.md) |
