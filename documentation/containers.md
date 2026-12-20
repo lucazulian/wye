@@ -13,6 +13,8 @@ and Compose commands run the `docker` program in a terminal tab, so you see what
 Nothing talks to Docker before the tab is opened, and every request stops when it is closed:
 the Docker socket gives root on the machine.
 
+![Docker containers as a graph by Compose project: links coloured by the kind of service they lead to, live CPU and memory on each card, a minimap](screenshots/containers.png)
+
 ## Opening it
 
 | Where | What |
@@ -128,7 +130,7 @@ restart, health) are listed under it with their time, not mixed into the logs.
 | View | What it shows |
 | --- | --- |
 | Info | Image and its id, command, created, status, the Compose project, service, files and folder, networks with addresses and aliases, ports, mounts (bind, volume or tmpfs; source, destination, `rw` or `ro`) |
-| Stats | CPU and memory now, against the limits when set, and charts of the last ten minutes |
+| Stats | Two charts of the last ten minutes, CPU and memory, drawn as in the Performance panel: each titled with its limit (`CPU · limit 100%`, `Memory · no limit`), with the value now, the average and the peak, a bar per reading placed at its time, an empty stretch while there were none (its card out of view), and the scale written on its lines. The scale follows what was seen; the limit's line appears once the readings come near it. A stopped container keeps its last readings, marked `stopped, last reading`. A time axis and how often readings come are under them |
 | Env | Names and values. A value whose name matches `mask_env` shows as dots; a click shows it, one at a time, until another click or until the tab loses the keyboard. A password inside a URL (`postgres://app:secret@db/app`) is also shown as dots. Copy copies what is shown |
 | Config | Restart policy, memory and CPU limits, health check and its last result, exit code, labels, and hints: no memory limit, no CPU limit, no restart policy, an image tagged `:latest` |
 
@@ -223,11 +225,12 @@ greyed out in the menus and the status bar says why.
 ## Limits
 
 - Only Unix sockets: no `tcp://` (plain or with certificates), no `ssh://`.
-- Docker only: not Kubernetes, not Swarm services. Podman's socket is not looked for.
+- Docker only: not Swarm services. Podman has a tab of its own ([Podman](podman.md)), and so
+  has Kubernetes ([Kubernetes](kubernetes.md)).
 - Links are guesses: a service that reads its database's host from a file or a secret is not
   linked unless `wye.links` says so. Links may pass behind a card.
 - Logs go through `docker logs` in a terminal: no filter on stdout or stderr.
-- A container that scrolled out of view has a gap in its charts; there is no history beyond ten
-  minutes, and no alerts.
+- A container that scrolled out of view is not read: its charts have a gap for that time. There
+  is no history beyond ten minutes, and no alerts.
 - Pinching on a trackpad is not a zoom gesture; use Cmd (Ctrl) with scrolling.
 - Containers are not shared with collaboration guests and not given to the agent.

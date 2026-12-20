@@ -108,6 +108,8 @@ static const MenuDef k_bar[] = {
     {0, "Edit", NULL},
     {1, "Undo", "undo"},
     {1, "Redo", "redo"},
+    {1, "Soft Undo", "soft-undo"},
+    {1, "Soft Redo", "soft-redo"},
     {1, "-", NULL},
     {1, "Cut", "cut"},
     {1, "Copy", "copy"},
@@ -129,6 +131,7 @@ static const MenuDef k_bar[] = {
     {2, "Duplicate Line Down", "duplicate-line-down"},
     {2, "Delete Line", "delete-line"},
     {2, "Join Lines", "join-lines"},
+    {2, "Wrap Paragraph", "wrap-paragraph"},
     {2, "-", NULL},
     {2, "Insert Line Above", "insert-line-above"},
     {2, "Insert Line Below", "insert-line-below"},
@@ -145,12 +148,23 @@ static const MenuDef k_bar[] = {
     {2, "snake_case", "convert-to-snake-case"},
     {2, "camelCase", "convert-to-camel-case"},
     {2, "kebab-case", "convert-to-kebab-case"},
+    {2, "sWAP cASE", "swap-case"},
+    {2, "-", NULL},
+    {2, "Transpose", "transpose"},
     {1, "-", NULL},
     {1, "Rename Symbol…", "rename"},
     {1, "Format Document", "format-document"},
     {1, "Format Selection", "format-selection"},
     {1, "Code Actions…", "code-actions"},
     {1, "Code Lens…", "code-lens"},
+    {1, "Refactor", NULL},
+    {2, "Extract Method…", "extract-method"},
+    {2, "Change Signature…", "change-signature"},
+    {2, "Move…", "move-definition"},
+    {1, "Templates", NULL},
+    {2, "Expand Template", "expand-template"},
+    {2, "Insert Template…", "insert-template"},
+    {2, "Surround With…", "surround-with-template"},
     {1, "Inline Assist…", "inline-assist"},
     {1, "Expand Emmet Abbreviation", "emmet-expand"},
     {1, "Spelling", NULL},
@@ -191,10 +205,16 @@ static const MenuDef k_bar[] = {
     {1, "Select All", "select-all"},
     {1, "Expand Selection", "select-larger-syntax-node"},
     {1, "Shrink Selection", "select-smaller-syntax-node"},
+    {1, "Expand Selection To", NULL},
+    {2, "Line", "expand-selection-to-line"},
+    {2, "Brackets", "expand-selection-to-brackets"},
+    {2, "Indentation", "expand-selection-to-indentation"},
+    {2, "Tag", "expand-selection-to-tag"},
     {1, "-", NULL},
     {1, "Add Cursor Above", "add-cursor-above"},
     {1, "Add Cursor Below", "add-cursor-below"},
     {1, "Select Next Occurrence", "select-next-occurrence"},
+    {1, "Skip Occurrence", "skip-occurrence"},
     {1, "Select All Occurrences", "select-all-occurrences"},
     {1, "Column Selection", NULL},
     {2, "Up", "select-column-up"},
@@ -252,6 +272,8 @@ static const MenuDef k_bar[] = {
     {1, "Agent Panel", "agent-panel"},
     {1, "Database Panel", "database-panel"},
     {1, "Containers", "containers-show"},
+    {1, "Podman", "podman-show"},
+    {1, "Kubernetes", "kube-show"},
     {1, "Project Statistics", "project-statistics"},
     {1, "Review Changes", "git-project-diff"},
     {1, "Problems", "problems"},
@@ -435,10 +457,17 @@ static const MenuDef k_bar[] = {
     {1, "Step Into", "debug-step-into"},
     {1, "Step Out", "debug-step-out"},
     {1, "Run to Cursor", "debug-run-to-cursor"},
+    {1, "Step by Instruction", "debug-instruction-steps"},
+    {1, "Show Disassembly", "debug-disassembly"},
     {1, "-", NULL},
     {1, "Toggle Breakpoint", "debug-toggle-breakpoint"},
+    {1, "Edit Breakpoint…", "debug-edit-breakpoint"},
+    {1, "Add Logpoint…", "debug-add-logpoint"},
+    {1, "Add Function Breakpoint…", "debug-add-function-breakpoint"},
     {1, "Clear All Breakpoints", "debug-clear-breakpoints"},
     {1, "Add Watch…", "debug-add-watch"},
+    {1, "Set Value…", "debug-set-value"},
+    {1, "Break When Value Changes", "debug-break-on-value-change"},
     {1, "View Variable as Table", "debug-view-as-table"},
     {1, "Edit Debug Configurations", "debug-edit-configurations"},
     {1, "-", NULL},
@@ -470,12 +499,20 @@ static const MenuDef k_bar[] = {
     {1, "-", NULL},
     {1, "Permission Mode…", "agent-permission-mode"},
     {1, "Plan Mode On/Off", "agent-toggle-plan-mode"},
+    {1, "Comment on Plan…", "agent-plan-comment"},
+    {1, "Revise Plan", "agent-plan-revise"},
+    {1, "Proceed with Plan", "agent-plan-proceed"},
+    {1, "Proceed with Plan in Threads", "agent-plan-proceed-in-threads"},
+    {1, "Open Plan", "agent-plan-open"},
     {1, "Follow Agent On/Off", "agent-follow"},
     {1, "Undo Agent Change", "agent-undo-change"},
     {1, "Restore Checkpoint", "agent-restore-checkpoint"},
     {1, "Profile…", "agent-profile"},
+    {1, "Reasoning Effort…", "agent-reasoning"},
     {1, "Let Agents Run Commands Here…", "agent-trust-folder"},
     {1, "Sign In to Agent…", "agent-sign-in"},
+    {1, "MCP Servers…", "mcp-servers"},
+    {1, "Sign Out of MCP Server…", "mcp-sign-out"},
     {1, "-", NULL},
     {1, "Mention…", "agent-mention"},
     {1, "Slash Command…", "agent-slash-command"},
@@ -511,9 +548,13 @@ static const MenuDef k_bar[] = {
     {1, "Show DDL", "db-show-ddl"},
     {1, "Properties", "db-properties"},
     {1, "Export Data…", "grid-export"},
+    {1, "Import Data…", "grid-import"},
     {1, "-", NULL},
     {1, "Edit Cell", "grid-edit-cell"},
     {1, "Set NULL", "grid-set-null"},
+    {1, "Add Row", "grid-add-row"},
+    {1, "Duplicate Row", "grid-duplicate-row"},
+    {1, "Delete Rows", "grid-delete-rows"},
     {1, "Revert Changes", "grid-revert-changes"},
     {1, "Submit Changes…", "grid-submit-changes"},
     {1, "-", NULL},
@@ -524,6 +565,7 @@ static const MenuDef k_bar[] = {
 
     {0, "Containers", NULL},
     {1, "Show Containers", "containers-show"},
+    {1, "Show Podman", "podman-show"},
     {1, "Choose Projects…", "containers-choose-projects"},
     {1, "Refresh", "containers-refresh"},
     {1, "-", NULL},
@@ -556,6 +598,25 @@ static const MenuDef k_bar[] = {
     {1, "Compose Restart", "compose-restart"},
     {1, "Compose Pull", "compose-pull"},
     {1, "Compose Down…", "compose-down"},
+
+    {0, "Kubernetes", NULL},
+    {1, "Show Kubernetes", "kube-show"},
+    {1, "Choose Context…", "kube-choose-context"},
+    {1, "Refresh", "kube-refresh"},
+    {1, "-", NULL},
+    {1, "Fit", "kube-fit"},
+    {1, "Zoom In", "kube-zoom-in"},
+    {1, "Zoom Out", "kube-zoom-out"},
+    {1, "-", NULL},
+    {1, "Show Detail", "kube-open"},
+    {1, "Show Logs", "kube-logs"},
+    {1, "Describe", "kube-describe"},
+    {1, "Show YAML", "kube-yaml"},
+    {1, "Copy Name", "kube-copy-name"},
+    {1, "Detail", NULL},
+    {2, "Info", "kube-info"},
+    {2, "Pods", "kube-pods"},
+    {2, "Events", "kube-events"},
 
     {0, "Window", NULL},
     {1, "Minimize", "minimize-window"},
@@ -594,6 +655,10 @@ static const RowDef k_editor_menu[] = {
     {"Format Selection", "format-selection"},
     {"Code Actions…", "code-actions"},
     {"Code Lens…", "code-lens"},
+    {"Extract Method…", "extract-method"},
+    {"Change Signature…", "change-signature"},
+    {"Move…", "move-definition"},
+    {"Surround With…", "surround-with-template"},
     {"Inline Assist…", "inline-assist"},
     {"-", NULL},
     {"Show Change", "git-show-change"},
@@ -602,6 +667,8 @@ static const RowDef k_editor_menu[] = {
     {"Revert Change", "git-revert-hunk"},
     {"-", NULL},
     {"Toggle Breakpoint", "debug-toggle-breakpoint"},
+    {"Edit Breakpoint…", "debug-edit-breakpoint"},
+    {"Add Logpoint…", "debug-add-logpoint"},
     {"Run to Cursor", "debug-run-to-cursor"},
     {"Run This Line's Test or Program", "run-at-cursor"},
     {"Debug This Line's Test or Program", "debug-at-cursor"},
@@ -775,10 +842,14 @@ static const RowDef k_grid_menu[] = {
     {"Copy as INSERT", "grid-copy-insert"},
     {"Select All", "grid-select-all"},
     {"Export Data…", "grid-export"},
+    {"Import Data…", "grid-import"},
     {"-", NULL},
     {"View Value", "grid-view-value"},
     {"Edit Cell", "grid-edit-cell"},
     {"Set NULL", "grid-set-null"},
+    {"Add Row", "grid-add-row"},
+    {"Duplicate Row", "grid-duplicate-row"},
+    {"Delete Rows", "grid-delete-rows"},
     {"Revert Changes", "grid-revert-changes"},
     {"Submit Changes…", "grid-submit-changes"},
     {"-", NULL},
@@ -1116,6 +1187,7 @@ bool menus_enabled(App *app, const char *action) {
         return grid_enabled(app, action);
     if (!strncmp(action, "container", 9) || !strncmp(action, "compose-", 8))
         return containers_enabled(app, action);
+    if (!strncmp(action, "kube-", 5)) return kube_enabled(app, action);
     if (!strncmp(action, "review-agent", 12) || !strcmp(action, "review-explain") ||
         !strcmp(action, "review-ask") || str_ends_with(str_from_cstr(action), S("-proposal")))
         return review_agent_enabled(app, action);
@@ -1140,6 +1212,9 @@ bool menus_enabled(App *app, const char *action) {
     if (!strncmp(action, "agent-", 6) || strstr(action, "inline-completion"))
         return agent_enabled(app, action);
     if (!strncmp(action, "ext:", 4) || strstr(action, "extension")) return ext_enabled(app, action);
+    // The links of a hover or of completion documentation are opened from Go > Open Link too.
+    if (!strcmp(action, "open-link") && app->assist.links.len) return true;
+    if (refactor_enabled(app, action)) return true;
     for (usize i = 0; i < ARRAY_LEN(lsp); i++)
         if (!strcmp(action, lsp[i].action))
             return tab && lsp_doc_can(tab->od->lsp, lsp[i].capability);
@@ -1782,6 +1857,10 @@ void menus_context(App *app, const Event *ev) {
     }
     if (t->kind == TAB_CONTAINERS || t->kind == TAB_CONTAINER) {
         containers_context(app, t, ev);
+        return;
+    }
+    if (t->kind == TAB_KUBE || t->kind == TAB_KUBE_OBJECT) {
+        kube_context(app, t, ev);
         return;
     }
     if (t->kind == TAB_STATS) {

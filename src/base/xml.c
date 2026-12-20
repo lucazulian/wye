@@ -112,7 +112,8 @@ XmlEvent xml_next(Xml *x) {
             usize start = x->pos;
             while (x->pos < x->src.len && x->src.ptr[x->pos] != '<') x->pos++;
             x->text = str_sub(x->src, start, x->pos);
-            if (!str_trim(x->text).len) continue;
+            bool blank = !str_trim(x->text).len;
+            if (blank && (!x->keep_space || !x->depth)) continue;
             if (!x->depth) return fail(x, "there is text outside the document's element");
             return XML_TEXT;
         }

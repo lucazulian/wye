@@ -74,7 +74,12 @@ holds the git change bars, breakpoints and run marks, described in [Git](git.md)
 
 **The current line** is highlighted: its number is drawn brighter and a band lies behind it
 (`current_line_highlight`: `"all"`, `"gutter"`, `"line"` or `"none"`). The matching bracket
-pair at the cursor is marked.
+pair at the cursor is marked, and so are the two quotes of a string: `'`, `"` and `` ` ``.
+With a syntax tree a quote pairs with the other end of its string, across lines too, past an
+apostrophe inside it and past a prefix such as `f'` or `u8"`; quotes in a comment or inside
+another string pair with nothing. Without one, quotes pair in turn along their line, leaving
+out those escaped with a backslash and an apostrophe between two letters, as in `don't`.
+Go > Go to Matching Bracket (`cmd-m`) jumps between the two quotes as between brackets.
 
 **Indent guides.** A thin vertical line marks each level of indentation a line is inside,
 from column 0 and every indent width (every tab width in a line indented with tabs) up to
@@ -182,7 +187,7 @@ in the top left corner, with the theme's background around it, instead of being 
 | Action | Default key | Menu | What it does |
 | --- | --- | --- | --- |
 | `split-right`, `split-down` | Cmd+\, Cmd+Shift+\ | View > Editor Layout; tab context menu | Split the pane; the new half shows a second view of the same file |
-| `focus-next-pane` | Cmd+K | View > Editor Layout > Focus Next Pane | Move to the next pane (the terminal dock included when visible) |
+| `focus-next-pane` | Cmd+K Cmd+Right | View > Editor Layout > Focus Next Pane | Move to the next pane (the terminal dock included when visible) |
 | `next-tab`, `previous-tab` | Cmd+Shift+], Cmd+Shift+[ | Go > Next Tab, Previous Tab | Cycle the tabs of the pane |
 | `tab-switcher`, `tab-switcher-previous` | Ctrl+Tab, Ctrl+Shift+Tab | Go > Switch Tab… | The tabs of the editors by when they were last used (see below) |
 | `move-tab-left`, `move-tab-right` | Ctrl+Shift+Page Up, Ctrl+Shift+Page Down | View > Editor Layout; tab context menu | Move the tab within its pane |
@@ -636,6 +641,8 @@ stays. Numbers out of range are clamped.
   either always there or never: it does not come and go with the scrolling.
 - Indent guides do not mark the level the cursor is in, and are not drawn in tabs of
   excerpts. Their step is the indent width of the tab, not what a file's own lines suggest.
+- Without a syntax tree, quotes pair only within one line of 64 KB at most, and a quote
+  that opens a string continued on the next line pairs with nothing.
 - Brackets are colored by depth only where the language has a tree-sitter grammar and only
   for `( ) [ ] { }`: not for the angle brackets of generics or HTML tags. A bracket's depth is
   how many brackets are open before it and not yet closed, counting only those of the nodes

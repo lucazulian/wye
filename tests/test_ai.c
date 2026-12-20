@@ -281,8 +281,9 @@ static Fake fake_start(void) {
     f.process = process_start(argv, NULL, NULL, NULL, NULL);
     CHECK(f.process != NULL);
     ByteBuf out = {0};
+    // Up to a minute: a program built a moment ago may wait for the system to check it.
     for (int i = 0;
-         f.process && i < 5000 && !memchr(out.items ? out.items : (u8 *)"", '\n', out.len); i++) {
+         f.process && i < 60000 && !memchr(out.items ? out.items : (u8 *)"", '\n', out.len); i++) {
         channel_receive(process_channel(f.process), &out);
         os_sleep_ms(1);
     }
@@ -627,7 +628,8 @@ TEST(ai_request_bodies) {
         beta |= str_eq(headers[i].name, S("anthropic-beta"));
     }
     CHECK(key && version && beta);
-    CHECK_STR(ai_request_url(&c, scratch.arena), S("https://api.anthropic.com/v1/messages"));
+    CHECK_STR(ai_request_url(&c, c.model, scratch.arena),
+              S("https://api.anthropic.com/v1/messages"));
 
     // A completion: quick, no tools, no fallbacks.
     r.completion = true;
@@ -646,7 +648,8 @@ TEST(ai_request_bodies) {
                           NULL);
     ai_config_load(&c, settings);
     CHECK(c.api_key == NULL && ai_config_usable(&c));
-    CHECK_STR(ai_request_url(&c, scratch.arena), S("http://localhost:11434/v1/chat/completions"));
+    CHECK_STR(ai_request_url(&c, c.model, scratch.arena),
+              S("http://localhost:11434/v1/chat/completions"));
     r = (AiRequest){.config = &c,
                     .model = c.model,
                     .system = S("sys"),
@@ -847,6 +850,15 @@ typedef struct World {
     char visited[8][300];
     u32 visit_lines[8], visit_counts[8], visits;
     ToolVisit visit_how[8];
+    // write_plan and delegate: the plan last written, and the threads asked for.
+    char plan[512];
+    struct {
+        char title[64];
+        u8 mode;
+        u32 polls;
+        bool cancelled, done;
+    } delegated[4];
+    u32 delegations, delegate_polls_needed, most_at_once;
 } World;
 
 static void world_visit(void *user, const char *abs, u32 line, u32 lines, ToolVisit how) {
@@ -2035,9 +2047,10 @@ TEST(ai_agent_local_model) {
 
 // --- MCP ----------------------------------------------------------------------------------------
 
+// Up to a minute: a program built a moment ago may wait for the system to check it.
 static void mcp_wait(McpServer *s) {
     u64 start = os_now_ns();
-    while (mcp_state(s) == MCP_STARTING && os_now_ns() - start < 20000000000ull) {
+    while (mcp_state(s) == MCP_STARTING && os_now_ns() - start < 60000000000ull) {
         mcp_poll(s);
         os_sleep_ms(1);
     }
@@ -2855,6 +2868,161 @@ TEST(ai_agent_profile_without_mcp) {
     CHECK_STR(last_note(a, NOTE_ASSISTANT), S("mcp said: echo: ping"));
     ai_agent_free(a);
     mcp_stop(s);
+    world_free(w);
+}
+
+static const char *world_plan_write(void *user, Str plan) {
+    World *w = user;
+    snprintf(w->plan, sizeof w->plan, "%.*s", STR_ARG(plan));
+    return NULL;
+}
+
+static u64 world_delegate_start(void *user, const ToolDelegation *d, const char **error) {
+    World *w = user;
+    if (w->delegations >= ARRAY_LEN(w->delegated)) {
+        *error = "too many threads";
+        return 0;
+    }
+    u32 k = w->delegations++;
+    snprintf(w->delegated[k].title, sizeof w->delegated[k].title, "%.*s", STR_ARG(d->title));
+    w->delegated[k].mode = d->mode;
+    return k + 1;
+}
+
+static bool world_delegate_poll(void *user, u64 handle, Arena *arena, Str *result, bool *is_error) {
+    World *w = user;
+    u32 running = 0;
+    for (u32 i = 0; i < w->delegations; i++) running += !w->delegated[i].done;
+    w->most_at_once = MAX(w->most_at_once, running);
+    if (++w->delegated[handle - 1].polls < w->delegate_polls_needed) return false;
+    w->delegated[handle - 1].done = true;
+    *result = str_fmt(arena, "%s finished", w->delegated[handle - 1].title);
+    *is_error = false;
+    return true;
+}
+
+static void world_delegate_cancel(void *user, u64 handle) {
+    World *w = user;
+    w->delegated[handle - 1].cancelled = true;
+}
+
+// In plan mode the plan is written for review; out of it write_plan is neither offered nor
+// run.
+TEST(ai_agent_writes_a_plan_for_review_in_plan_mode) {
+    World *w = world_new(true);
+    AiAgent *a = ai_agent_new(&w->config, &w->env, NULL, NULL);
+    w->env.plan_write = world_plan_write;
+    run_agent(w, a, "which tools");
+    CHECK(str_find(last_note(a, NOTE_ASSISTANT), S("write_plan")) == STR_NPOS);
+    w->env.mode = TOOL_MODE_PLAN;
+    run_agent(w, a, "which tools");
+    CHECK_STR(last_note(a, NOTE_ASSISTANT), S("tools: list_files,read_file,search,write_plan"));
+    run_agent(w, a, "write a plan");
+    CHECK_STR(str_from_cstr(w->plan),
+              S("1. Rename `parse` in a.txt\n2. Add a test\n## Check\nRun the tests.\n"));
+    CHECK_STR(last_note(a, NOTE_ASSISTANT),
+              S("plan: The plan is shown to the person, who comments on it and then"));
+    w->plan[0] = 0;
+    w->env.mode = TOOL_MODE_ASK;
+    run_agent(w, a, "write a plan");
+    CHECK_STR(str_from_cstr(w->plan), S(""));
+    CHECK_STR(last_note(a, NOTE_ASSISTANT),
+              S("plan failed: a plan is written for review in plan mode only"));
+    ai_agent_free(a);
+    world_free(w);
+}
+
+// Two delegate calls in one answer run at the same time; each thread's mode is never more
+// permissive than the parent's, and every result comes back in the order of the calls.
+TEST(ai_agent_delegates_two_tasks_at_once) {
+    World *w = world_new(true);
+    AiAgent *a = ai_agent_new(&w->config, &w->env, NULL, NULL);
+    run_agent(w, a, "which tools");
+    CHECK(str_find(last_note(a, NOTE_ASSISTANT), S("delegate")) == STR_NPOS);
+    w->env.delegate_start = world_delegate_start;
+    w->env.delegate_poll = world_delegate_poll;
+    w->env.delegate_cancel = world_delegate_cancel;
+    w->delegate_polls_needed = 3;
+    run_agent(w, a, "which tools");
+    CHECK(str_ends_with(last_note(a, NOTE_ASSISTANT), S(",delegate")));
+    run_agent(w, a, "delegate two");
+    CHECK_STR(last_note(a, NOTE_ASSISTANT), S("delegated: Parser finished | Tests finished"));
+    CHECK_EQ(w->delegations, 2);
+    CHECK_EQ(w->most_at_once, 2);
+    CHECK_STR(str_from_cstr(w->delegated[0].title), S("Parser"));
+    // Asked for auto from a thread in ask mode: ask.
+    CHECK_EQ(w->delegated[1].mode, TOOL_MODE_ASK);
+    CHECK(!w->delegated[0].cancelled && !w->delegated[1].cancelled);
+    // Stopped while they work: both are given up.
+    w->delegations = 0;
+    w->delegate_polls_needed = 1000000;
+    CHECK(ai_agent_send(a, S("delegate two"), S("")));
+    for (int i = 0; i < 20000 && w->delegations < 2; i++) {
+        ai_agent_poll(a);
+        os_sleep_ms(1);
+    }
+    CHECK_EQ(w->delegations, 2);
+    ai_agent_stop(a);
+    CHECK(w->delegated[0].cancelled && w->delegated[1].cancelled);
+    // Turned off for a thread that was itself delegated.
+    w->env.delegate_start = NULL;
+    run_agent(w, a, "which tools");
+    CHECK(str_find(last_note(a, NOTE_ASSISTANT), S("delegate")) == STR_NPOS);
+    ai_agent_free(a);
+    world_free(w);
+}
+
+TEST(ai_delegate_mode_is_never_more_permissive_than_the_parent) {
+    CHECK_EQ(tool_delegate_mode(TOOL_MODE_PLAN, TOOL_MODE_AUTO), TOOL_MODE_PLAN);
+    CHECK_EQ(tool_delegate_mode(TOOL_MODE_ASK, TOOL_MODE_AUTO), TOOL_MODE_ASK);
+    CHECK_EQ(tool_delegate_mode(TOOL_MODE_AUTO, TOOL_MODE_PLAN), TOOL_MODE_PLAN);
+    CHECK_EQ(tool_delegate_mode(TOOL_MODE_AUTO, TOOL_MODE_ASK), TOOL_MODE_ASK);
+    CHECK_EQ(tool_delegate_mode(TOOL_MODE_AUTO, TOOL_MODE_COUNT), TOOL_MODE_AUTO);
+    CHECK_EQ(tool_delegate_mode(TOOL_MODE_PLAN, TOOL_MODE_COUNT), TOOL_MODE_PLAN);
+    CHECK_EQ(tool_delegate_mode(TOOL_MODE_COUNT, TOOL_MODE_AUTO), TOOL_MODE_ASK);
+}
+
+// What the model sends is checked before a thread is asked for.
+TEST(ai_tools_delegate_refuses_bad_input) {
+    World *w = world_new(false);
+    w->env.delegate_start = world_delegate_start;
+    w->env.delegate_poll = world_delegate_poll;
+    static const char *const bad[][2] = {
+        {"{\"task\": \"x\"}", "title has to be"},
+        {"{\"title\": \"a\\nb\", \"task\": \"x\"}", "title has to be"},
+        {"{\"title\": \"t\", \"task\": \"  \"}", "task has to say"},
+        {"{\"title\": \"t\", \"task\": \"x\", \"mode\": \"full\"}", "mode is plan"},
+        {"{\"title\": \"t\", \"task\": \"x\", \"worktree\": 3}", "worktree has to be"},
+    };
+    Arena *arena = arena_new(0);
+    for (usize i = 0; i < ARRAY_LEN(bad); i++) {
+        ToolRun *run =
+            tool_start(&w->env, S("delegate"), json_parse(arena, str_from_cstr(bad[i][0]), NULL));
+        Str result;
+        bool err = false;
+        CHECK(tool_poll(run, &result, &err) && err);
+        CHECK(str_starts_with(result, str_from_cstr(bad[i][1])));
+        tool_free(run);
+    }
+    // No worktree in plan mode: nothing of the repository changes.
+    w->env.mode = TOOL_MODE_PLAN;
+    ToolRun *run = tool_start(
+        &w->env, S("delegate"),
+        json_parse(arena, S("{\"title\":\"t\",\"task\":\"x\",\"worktree\":\"w\"}"), NULL));
+    Str result;
+    bool err = false;
+    CHECK(tool_poll(run, &result, &err) && err);
+    CHECK(str_starts_with(result, S("no worktree is made in plan mode")));
+    tool_free(run);
+    CHECK_EQ(w->delegations, 0);
+    // Without delegation: refused.
+    w->env.delegate_start = NULL;
+    run = tool_start(&w->env, S("delegate"),
+                     json_parse(arena, S("{\"title\":\"t\",\"task\":\"x\"}"), NULL));
+    CHECK(tool_poll(run, &result, &err) && err);
+    CHECK(str_starts_with(result, S("delegation is off here")));
+    tool_free(run);
+    arena_free(arena);
     world_free(w);
 }
 
@@ -3882,4 +4050,267 @@ TEST(follow_fade_goes_from_one_to_nothing) {
     // A clock that reads earlier than the mark: as if just marked. No time at all: no tint.
     CHECK(follow_fade(100, 40, 2000) == 1.0f);
     CHECK(follow_fade(100, 100, 0) == 0.0f);
+}
+
+// --- MCP tools: permissions and loading on demand --------------------------------------------
+
+// Runs the agent on, after an answer, until it is idle.
+static void agent_finish(World *w, AiAgent *a) {
+    u64 start = os_now_ns();
+    while (ai_agent_busy(a) && os_now_ns() - start < 30000000000ull) {
+        ai_agent_poll(a);
+        pool_run_main(w->pool);
+        os_sleep_ms(1);
+    }
+    CHECK(!ai_agent_busy(a));
+}
+
+static McpServer *fake_mcp_with(McpPermission permission, const McpToolRule *rules, u32 count) {
+    char *argv[] = {WYE_FAKE_MCP, NULL};
+    McpConfig cfg = {.name = "fake",
+                     .argv = argv,
+                     .permission = permission,
+                     .rules = rules,
+                     .rule_count = count};
+    McpServer *s = mcp_open(&cfg, NULL, NULL);
+    mcp_wait(s);
+    return s;
+}
+
+// A tool whose permission is "ask" waits for the person's yes, which runs it.
+TEST(ai_agent_asks_before_an_mcp_tool) {
+    World *w = world_new(true);
+    McpServer *s = fake_mcp_with(MCP_ASK, NULL, 0);
+    AiAgent *a = ai_agent_new(&w->config, &w->env, NULL, NULL);
+    ai_agent_set_mcp(a, &s, 1);
+    CHECK(ai_agent_send(a, S("use mcp"), S("")));
+    CHECK(agent_until_asked(w, a));
+    const AiQuestion *q = ai_agent_question(a);
+    CHECK_EQ(q->kind, AI_ASK_MCP);
+    CHECK_STR(str_from_cstr(q->server), S("fake"));
+    CHECK_STR(str_from_cstr(q->tool), S("echo"));
+    CHECK(strstr(q->command, "ping") != NULL);
+    ai_agent_answer(a, q->request, true);
+    agent_finish(w, a);
+    CHECK_STR(last_note(a, NOTE_ASSISTANT), S("mcp said: echo: ping"));
+    ai_agent_free(a);
+    mcp_stop(s);
+    world_free(w);
+}
+
+// Refused, the model is told so and the server is never called.
+TEST(ai_agent_mcp_tool_refused) {
+    World *w = world_new(true);
+    McpServer *s = fake_mcp_with(MCP_ASK, NULL, 0);
+    AiAgent *a = ai_agent_new(&w->config, &w->env, NULL, NULL);
+    ai_agent_set_mcp(a, &s, 1);
+    CHECK(ai_agent_send(a, S("use mcp"), S("")));
+    CHECK(agent_until_asked(w, a));
+    ai_agent_answer(a, ai_agent_question(a)->request, false);
+    agent_finish(w, a);
+    Str said = last_note(a, NOTE_ASSISTANT);
+    CHECK(str_starts_with(said, S("mcp said: ")));
+    CHECK(str_find(said, S("echo: ping")) == STR_NPOS);
+    ai_agent_free(a);
+    mcp_stop(s);
+    world_free(w);
+}
+
+// Even in auto mode an MCP tool asks: it runs outside the sandbox.
+TEST(ai_agent_mcp_ask_holds_in_auto_mode) {
+    World *w = world_new(true);
+    w->env.mode = TOOL_MODE_AUTO;
+    McpServer *s = fake_mcp_with(MCP_ASK, NULL, 0);
+    AiAgent *a = ai_agent_new(&w->config, &w->env, NULL, NULL);
+    ai_agent_set_mcp(a, &s, 1);
+    CHECK(ai_agent_send(a, S("use mcp"), S("")));
+    CHECK(agent_until_asked(w, a));
+    CHECK_EQ(ai_agent_question(a)->kind, AI_ASK_MCP);
+    ai_agent_answer(a, ai_agent_question(a)->request, true);
+    agent_finish(w, a);
+    ai_agent_free(a);
+    mcp_stop(s);
+    world_free(w);
+}
+
+static Str offered_tools(World *w, AiAgent *a, Arena *arena) {
+    run_agent(w, a, "which tools");
+    return str_dup(arena, last_note(a, NOTE_ASSISTANT));
+}
+
+// A tool the person denies is not offered; one they allow runs without asking.
+TEST(ai_agent_mcp_rules) {
+    ArenaMark scratch = scratch_begin(NULL);
+    World *w = world_new(true);
+    McpToolRule rules[] = {{"env", MCP_DENY}, {"echo", MCP_ALLOW}};
+    McpServer *s = fake_mcp_with(MCP_ASK, rules, 2);
+    AiAgent *a = ai_agent_new(&w->config, &w->env, NULL, NULL);
+    ai_agent_set_mcp(a, &s, 1);
+    Str tools = offered_tools(w, a, scratch.arena);
+    CHECK(str_find(tools, S("fake__echo")) != STR_NPOS);
+    CHECK(str_find(tools, S("fake__env")) == STR_NPOS);
+    CHECK(str_find(tools, S("fake__fail")) != STR_NPOS);
+    run_agent(w, a, "use mcp");
+    CHECK(!ai_agent_question(a)->request);
+    CHECK_STR(last_note(a, NOTE_ASSISTANT), S("mcp said: echo: ping"));
+    ai_agent_free(a);
+    mcp_stop(s);
+    world_free(w);
+    scratch_end(scratch);
+}
+
+// In plan mode only the tools that say they change nothing are offered.
+TEST(ai_agent_mcp_plan_mode_offers_read_only_tools) {
+    ArenaMark scratch = scratch_begin(NULL);
+    World *w = world_new(true);
+    w->env.mode = TOOL_MODE_PLAN;
+    McpServer *s = fake_mcp_with(MCP_ALLOW, NULL, 0);
+    AiAgent *a = ai_agent_new(&w->config, &w->env, NULL, NULL);
+    ai_agent_set_mcp(a, &s, 1);
+    // The stdio fake marks none read only.
+    CHECK(str_find(offered_tools(w, a, scratch.arena), S("fake__")) == STR_NPOS);
+    ai_agent_free(a);
+    mcp_stop(s);
+    world_free(w);
+    scratch_end(scratch);
+}
+
+// On demand, the schemas wait: load_mcp_tools is offered, and a tool it loads is offered whole.
+TEST(ai_agent_mcp_tools_on_demand) {
+    ArenaMark scratch = scratch_begin(NULL);
+    World *w = world_new(true);
+    w->config.mcp_tool_loading = AI_MCP_LOAD_ON_DEMAND;
+    McpServer *s = fake_mcp_with(MCP_ALLOW, NULL, 0);
+    AiAgent *a = ai_agent_new(&w->config, &w->env, NULL, NULL);
+    ai_agent_set_mcp(a, &s, 1);
+    Str tools = offered_tools(w, a, scratch.arena);
+    CHECK(str_find(tools, S(AI_LOAD_MCP_TOOLS)) != STR_NPOS);
+    CHECK(str_find(tools, S("fake__echo")) == STR_NPOS);
+    u32 loaded = 99;
+    CHECK(ai_agent_mcp_lazy(a, &loaded));
+    CHECK_EQ(loaded, 0);
+    // Whole, the same tools come without the loader.
+    w->config.mcp_tool_loading = AI_MCP_LOAD_ALL;
+    tools = offered_tools(w, a, scratch.arena);
+    CHECK(str_find(tools, S(AI_LOAD_MCP_TOOLS)) == STR_NPOS);
+    CHECK(str_find(tools, S("fake__echo")) != STR_NPOS);
+    CHECK(!ai_agent_mcp_lazy(a, &loaded));
+    // Few tools, and "auto": whole.
+    w->config.mcp_tool_loading = AI_MCP_LOAD_AUTO;
+    CHECK(str_find(offered_tools(w, a, scratch.arena), S("fake__echo")) != STR_NPOS);
+    ai_agent_free(a);
+    mcp_stop(s);
+    world_free(w);
+    scratch_end(scratch);
+}
+
+// The model loads a tool by name; the next request offers it whole, and only it.
+TEST(ai_agent_mcp_load_tools) {
+    World *w = world_new(true);
+    w->config.mcp_tool_loading = AI_MCP_LOAD_ON_DEMAND;
+    McpServer *s = fake_mcp_with(MCP_ALLOW, NULL, 0);
+    AiAgent *a = ai_agent_new(&w->config, &w->env, NULL, NULL);
+    ai_agent_set_mcp(a, &s, 1);
+    run_agent(w, a, "load mcp");
+    CHECK_STR(last_note(a, NOTE_ASSISTANT),
+              S("offered fake__echo; Loaded: fake__echo. They can be called from now on. Not "
+                "known: nope."));
+    u32 loaded = 0;
+    CHECK(ai_agent_mcp_lazy(a, &loaded));
+    CHECK_EQ(loaded, 1);
+    ai_agent_free(a);
+    mcp_stop(s);
+    world_free(w);
+}
+
+// --- generate_image --------------------------------------------------------------------------
+
+#include "net/http_serve.h"
+
+typedef struct PictureService {
+    HttpServer *server;
+    atomic_bool stop;
+    const char *answer;
+} PictureService;
+
+// A picture service on the loopback, answering every request with the same body.
+static void *serve_pictures(void *arg) {
+    PictureService *p = arg;
+    Arena *arena = arena_new(0);
+    while (!atomic_load(&p->stop)) {
+        arena_clear(arena);
+        HttpServeRequest *r;
+        u32 n = http_serve_poll(p->server, arena, &r);
+        for (u32 i = 0; i < n; i++)
+            http_serve_respond(p->server, r[i].client, 200, "application/json", NULL, 0,
+                               str_from_cstr(p->answer));
+        os_sleep_ms(1);
+    }
+    arena_free(arena);
+    scratch_release(); // http_serve_respond's scratch arenas belong to this thread
+    return NULL;
+}
+
+TEST(ai_tools_generate_image) {
+    World *w = world_new(false);
+    ArenaMark scratch = scratch_begin(NULL);
+    // A WebP file's first bytes, in base64, asked for as a .png: written as .webp.
+    PictureService svc = {.server = http_serve_start(0, NULL, NULL),
+                          .answer =
+                              "{\"candidates\":[{\"content\":{\"parts\":[{\"inlineData\":{"
+                              "\"mimeType\":\"image/webp\",\"data\":\"UklGRiQAAABXRUJQ\"}}]}}]}"};
+    CHECK(svc.server != NULL);
+    pthread_t t;
+    CHECK(pthread_create(&t, NULL, serve_pictures, &svc) == 0);
+    AiConfig images = {0};
+    ai_config_load(&images, json_parse(scratch.arena,
+                                       str_fmt(scratch.arena,
+                                               "{\"image_provider\":\"gemini\",\"image_base_url\":"
+                                               "\"http://127.0.0.1:%u\"}",
+                                               http_serve_port(svc.server)),
+                                       NULL));
+    free(images.image_api_key);
+    images.image_api_key = strdup("placeholder-key");
+    bool err = false;
+    // Without a service, the tool is neither offered nor run.
+    Str r = run_tool(w, "generate_image", "{\"prompt\":\"a cat\",\"path\":\"cat.png\"}", &err);
+    CHECK(err);
+    w->env.images = &images;
+    r = run_tool(w, "generate_image", "{\"prompt\":\"a cat\",\"path\":\"art/cat.png\"}", &err);
+    CHECK(!err);
+    CHECK_STR(r, S("Wrote art/cat.webp (image/webp, 1 KB)."));
+    Str bytes;
+    CHECK(os_read_file(scratch.arena,
+                       str_cstr(scratch.arena, str_fmt(scratch.arena, "%s/art/cat.webp", w->root)),
+                       &bytes));
+    CHECK(str_starts_with(bytes, S("RIFF")));
+    // What is refused before anything is asked.
+    r = run_tool(w, "generate_image", "{\"prompt\":\"a cat\",\"path\":\"a.txt\"}", &err);
+    CHECK(err);
+    r = run_tool(w, "generate_image", "{\"prompt\":\"\",\"path\":\"b.png\"}", &err);
+    CHECK(err);
+    r = run_tool(w, "generate_image", "{\"prompt\":\"x\",\"path\":\"../out.png\"}", &err);
+    CHECK(err);
+    r = run_tool(w, "generate_image",
+                 "{\"prompt\":\"x\",\"path\":\"c.png\",\"aspect_ratio\":\"7:5\"}", &err);
+    CHECK(err);
+    r = run_tool(w, "generate_image", "{\"prompt\":\"again\",\"path\":\"art/cat.webp\"}", &err);
+    CHECK(err);
+    CHECK(str_find(r, S("already")) != STR_NPOS);
+    // Asked for in "ask" mode, not in auto mode; never in plan mode.
+    w->env.mode = TOOL_MODE_ASK;
+    CHECK(tool_needs_approval(&w->env, S("generate_image"), S("")));
+    w->env.mode = TOOL_MODE_AUTO;
+    CHECK(!tool_needs_approval(&w->env, S("generate_image"), S("")));
+    w->env.mode = TOOL_MODE_PLAN;
+    r = run_tool(w, "generate_image", "{\"prompt\":\"a cat\",\"path\":\"d.png\"}", &err);
+    CHECK(err);
+    w->env.mode = TOOL_MODE_ASK;
+    w->env.images = NULL;
+    atomic_store(&svc.stop, true);
+    pthread_join(t, NULL);
+    http_serve_stop(svc.server);
+    ai_config_free(&images);
+    scratch_end(scratch);
+    world_free(w);
 }

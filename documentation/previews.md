@@ -37,16 +37,12 @@ line that starts with `$$` ends the paragraph before it, as a fence does. A
 dollar is the start of a formula only when what follows it is not a blank, the closing
 dollar is not preceded by one, and no digit follows it: `$5 and $10` stays text.
 
-**Flowcharts.** A fenced block of `mermaid` that holds a flowchart (`graph TD`,
-`flowchart LR`) is drawn: boxes `A[text]`, rounded `A(text)`, diamonds `A{text}` and circles
-`A((text))`, joined by links `-->`, `---`, `-.->` (dotted) and `==>` (thick), with a label as
-`-->|text|` or `-- text -->`, in chains (`A --> B --> C`). Nodes are placed in layers, each
-one layer after the nodes that lead to it, down the page for `TD` and `TB` and across it for
-`LR`. A link to the very next layer is three straight pieces; one that goes back, stays in
-its layer or skips a layer leaves its node into the room between two layers, goes round
-beyond the nodes of the layers it passes and comes into the other node from the room between
-two layers, so that no line goes through a node. The labels can be selected and copied like
-the rest of the page.
+**Diagrams.** A fenced block of `mermaid` is drawn as the diagram it describes, for every kind
+of diagram Mermaid has but ZenUML (see [Mermaid diagrams](#mermaid-diagrams) below). Its texts
+are in the font of code and can be selected and copied like the rest of the page; its colors
+are the theme's, except those the diagram writes itself (`style`, `classDef`...). A block that
+is not understood all the way shows as the code it is. The setting `markdown.mermaid` set to
+`false` shows every block as its code.
 
 The preview follows the text as you type, including unsaved changes. Opened to the side, it
 also keeps the block the editor's cursor is in on screen.
@@ -99,6 +95,67 @@ A code block is colored when its language is one Wye knows, by name or by a comm
 with `/`) or relative to the document. Images on the network are never fetched, since that
 would tell others what you are reading. An image that cannot be shown appears as its
 description in brackets.
+
+### Mermaid diagrams
+
+![A sequence diagram with numbered messages and a note, and a pie chart with its legend](screenshots/mermaid.png)
+
+The first word of the block says which kind of diagram it is. Before it may come a front matter
+between two lines of `---`, whose `title:` is drawn above the diagram, directives
+(`%%{init: ...}%%`) and comments (`%%`), which are passed over, as are `accTitle` and
+`accDescr`.
+
+| Kind | First word | What is drawn |
+| --- | --- | --- |
+| Flowchart | `graph`, `flowchart`, `flowchart-elk` | See below |
+| Sequence | `sequenceDiagram` | Participants and actors (with their symbols for boundary, control, entity, database, collections and queue), messages with every arrow, activations, notes, boxes, loops, alternatives and the other blocks, numbers |
+| Class | `classDiagram`, `classDiagram-v2` | Classes with their members, generics and annotations, relations with their ends, labels and multiplicities, namespaces, notes |
+| State | `stateDiagram`, `stateDiagram-v2` | States, start and end, transitions, composite states, forks, joins, choices, notes, concurrent regions |
+| Entity relationship | `erDiagram` | Entities with their attributes and keys, relationships with crow's feet |
+| Requirement | `requirementDiagram` | Requirements and elements as boxes of fields, their relations |
+| C4 | `C4Context`, `C4Container`, `C4Component`, `C4Dynamic`, `C4Deployment` | People, systems, containers, components and nodes, boundaries, relations |
+| Pie | `pie` | Slices with their share, a legend |
+| Gantt | `gantt` | Tasks as bars on a time axis, sections, milestones, dependencies |
+| XY chart | `xychart`, `xychart-beta` | Bars and lines on two axes |
+| Quadrant | `quadrantChart` | Four quadrants with their names, points |
+| Sankey | `sankey`, `sankey-beta` | Flows between nodes, as wide as their values |
+| Radar | `radar`, `radar-beta` | Axes from a center, a polygon per series |
+| Treemap | `treemap`, `treemap-beta` | Nested rectangles as large as their values |
+| Packet | `packet`, `packet-beta` | Fields of bits in rows of 32 |
+| User journey | `journey` | Sections and tasks with their score as a face, actors |
+| Timeline | `timeline` | Periods with their events, sections |
+| Git graph | `gitGraph` | Branches as lanes, commits, merges, cherry-picks, tags |
+| Mind map | `mindmap` | The root in the middle, branches on both sides, every node shape |
+| Kanban | `kanban` | Columns of cards with ticket, person and priority |
+| Block | `block`, `block-beta` | Blocks in columns, with their shapes, spans and links |
+| Architecture | `architecture`, `architecture-beta` | Groups, services with their pictogram, junctions, edges between sides |
+
+**Flowcharts.** `graph` or `flowchart`, then the way it runs: `TD` or `TB` down the page, `BT`
+up it, `LR` across it, `RL` from right to left. Nodes have the shapes Mermaid writes with
+brackets: `A[box]`, `A(round)`, `A([stadium])`, `A[[subroutine]]`, `A[(database)]`,
+`A((circle))`, `A(((double circle)))`, `A>flag]`, `A{diamond}`, `A{{hexagon}}`,
+`A[/parallelogram/]`, `A[\parallelogram\]`, `A[/trapezoid\]` and `A[\trapezoid/]`, and those it
+names, `A@{ shape: cyl, label: "Text" }`. Links are `-->` and `---`, `-.->` and `-.-` (dotted),
+`==>` and `===` (thick), `~~~` (not drawn, it only places), with an arrow, a circle (`--o`) or
+a cross (`--x`) at their end and at their start too (`<-->`, `o--o`, `x--x`). Each `-`, `.` or
+`=` more makes a link longer by a layer (`--->`). A label is written `-->|text|` or
+`-- text -->`. Links go in chains (`A --> B --> C`) and between groups (`A & B --> C & D`
+is four links). `subgraph id [Title]` ... `end` draws a frame with its title around the nodes
+first named inside it, and subgraphs can be nested; a link to a subgraph's id goes to its first
+node. `style`, `classDef`, `class`, `:::name` and `linkStyle` give fills, outlines, their width,
+dashes and text colors; a `classDef default` applies to every node. Labels can be quoted,
+hold `<br>` to start a line, entities (`#quot;`, `#35;`, `&amp;`) and Markdown strings
+(`` "`**bold**`" ``, shown without their marks).
+
+Nodes are placed in layers, each one layer after the nodes that lead to it, down the page for
+`TD` and across it for `LR`; the nodes of a subgraph are kept next to one another in each
+layer. A link to the very next layer is three straight pieces; one that goes back, stays in
+its layer or skips a layer leaves its node into the room between two layers, goes round
+beyond the nodes of the layers it passes and comes into the other node from the room between
+two layers, so that no line goes through a node. The room between two layers grows to hold the
+labels of the links that cross it. A link back to the layer just before goes straight back when
+it has no label, and round beside the nodes when it has one; the label of a link that goes round
+is beside its outer side, clear of the nodes.
 
 ### Image viewer
 
@@ -188,24 +245,86 @@ A tab showing a preview is restored as a preview with the session.
   integrals have their limits beside them, and there are no matrices, cases or aligned
   equations. A command that is not known shows as its name. A formula is read up to 8 KB,
   and braces nested deeper than 24 lose what is inside the deepest.
-- Of Mermaid only flowcharts are drawn. Sequence, class, state and Gantt diagrams, pie
-  charts and the rest show as the code they are, and so does a flowchart with something
-  that is not understood: several nodes joined with `&`, a link that starts with an arrow
-  (`<-->`), more than 128 nodes or 256 links, a source over 32 KB or one that is not
-  valid UTF-8. Subgraphs are read as
-  their nodes and links, without their frame or title; styles, classes and click actions
-  are passed over; `BT` and `RL` are drawn as `TD` and `LR`. Labels are one line (`<br>` is
-  a blank) of at most 120 bytes; a node with no shape shows its id, cut the same way. A diagram wider than the column is not scaled down: its
-  right part is cut. Links may cross one another and share a stretch where several leave or
-  reach one node, and a label may sit on another link's line; no link goes through a node.
-  A dotted link is dashed in the picture.
+- Mermaid diagrams: ZenUML is not drawn (Mermaid itself needs a plug-in for it). Themes and
+  configuration (`%%{init}%%`, `config:` in the front matter, `themeVariables`) are passed
+  over: colors are the editor theme's. Icons (`fa:fa-car`, `::icon()`), images, click actions,
+  links and tooltips are not drawn. Every diagram is read from at most 32 KB of valid UTF-8,
+  and a line of a label is cut at 120 bytes. A diagram wider than the column is laid out
+  again with its text a quarter smaller; if it is still too wide, it is not scaled down
+  further and its right part is cut. Text is in the font of code: its width is counted in
+  columns.
+- Flowcharts: at most 128 nodes, 256 links and 32 subgraphs. The shapes Mermaid names that
+  have no bracket form (documents, notched and lined rectangles, bolts, braces...) are drawn
+  as boxes. `direction` inside a subgraph is passed over. A link to a subgraph goes to its
+  first node, not to its frame. The layout does not know the frames: a frame may cover a node
+  that is not in it, when that node's layer is placed beside the subgraph's. Links may cross
+  one another and share a stretch where several leave or reach one node, a label may lie on the
+  line of another link that crosses the same room, which its background hides, and the labels
+  of two links that cross one room side by side may touch when they are wide; no link goes
+  through a node and no label lies on a node. A dotted link is dashed in the picture.
+- Sequence diagrams: at most 64 participants, 4096 messages and other events, and blocks nested
+  32 deep. `link`, `links`, `properties` and `details` lines are passed over; the half arrows
+  and the central connections of Mermaid 11.12 are refused.
+- User journeys: at most 200 tasks, 64 sections and 32 actors. A score outside 1 to 5 is held
+  to the scale, where Mermaid draws it off its scale.
+- Timelines: at most 100 periods, 50 events in a period and 32 sections. `disableMulticolor`
+  is not read.
+- Git graphs: at most 300 commits, 32 branches and 8 tags on a commit. Their configuration is
+  not read: the first branch is always `main`, branches and commit labels are always shown,
+  labels are level, not tilted, and commits are not drawn in parallel. A commit's `msg` is read
+  but not shown, as in Mermaid. Ids Wye makes up for commits are the same at every drawing.
+- C4 diagrams: sprites, tags and links are read but not shown, and there is no legend;
+  `LAYOUT_*`, `SHOW_LEGEND`, `HIDE_*` and the `Add*Tag` lines are passed over. `Rel_U`, `Rel_D`,
+  `Rel_L` and `Rel_R` are drawn as `Rel`, as Mermaid does. The number of a `RelIndex` is not
+  shown. Relations are straight, from edge to edge; elements are laid out in rows, then the
+  boundaries.
+- Mind maps: `::icon()` and `:::class` are read but not drawn. The tree is laid out on both
+  sides of its root, not by Mermaid's forces. A node's text is cut after 8 lines.
+- Kanban boards: `ticketBaseUrl` makes no links, cards written under cards become cards of the
+  column, and classes are not read. A card's text is cut after 12 lines.
+- Block diagrams: links are straight, from edge to edge; a composite block has no label, and a
+  `space` only keeps room.
+- Architecture diagrams: services are placed on a grid from the sides their edges name, not by
+  Mermaid's forces, so a group's frame may overlap a service of another group. Only the
+  `cloud`, `database`, `disk`, `internet` and `server` pictograms are drawn; any other icon is a
+  question mark. A group's head shows the first line of its title, and an empty group is not
+  drawn.
+- Class diagrams: at most 128 classes and notes and 256 relations. Namespaces inside
+  namespaces and notes without quotes are refused. `click`, `link` and `callback` lines are
+  passed over. A link from outside a namespace to a class in it goes to the frame, then
+  straight in, and may cross a class on the way.
+- State diagrams: at most 256 states and 256 transitions, and composite states 10 deep. Notes
+  over a state and floating notes are refused. A state belongs to the composite state where it
+  is first named. A transition from outside to a state inside a composite state goes to the
+  frame, then straight in, and may cross what is on the way.
+- Entity relationship diagrams: at most 128 entities and 256 relationships; keys other than
+  `PK`, `FK` and `UK` are refused.
+- Requirement diagrams: at most 128 requirements and elements and 256 relations; fields,
+  risks, verification methods and relations other than Mermaid's are refused.
+- Pie charts: at most 200 slices. A slice under 1% is left out of the disc but stays in the
+  legend, as in Mermaid.
+- Gantt charts: at most 300 tasks. Everything is in UTC. `todayMarker` is read and never drawn,
+  since a picture does not depend on the day; a task that names a task that does not exist, a
+  first task without a start and dates outside the years 0 to 9999 are refused. Fields a date
+  format leaves out are taken from 1970-01-01, not from today. The compact display mode,
+  which only configuration sets, is not drawn.
+- XY charts: at most 32 series of 500 values. Bars of several series stand side by side, not
+  over one another, and rise from 0. Labels written after values are read but not shown.
+- Quadrant charts: at most 500 points. The y axis's labels are written across, not turned.
+- Sankey diagrams: at most 200 nodes and 600 flows. Flows that go round in a circle are
+  refused. A flow takes its source's color; Mermaid's default blends the two ends.
+- Radar charts: at most 64 axes, 64 curves and 32 rings.
+- Treemaps: at most 500 boxes, 32 levels deep. A name that does not fit is cut with an
+  ellipsis, where Mermaid makes its font smaller.
+- Packet diagrams: at most 512 fields.
 - A footnote's text is one paragraph: it holds no lists or code blocks. The page does not
   link back from a note to its mark.
-- The reading of footnotes, formulas and flowcharts and the layout of flowcharts
-  (`src/text/markdown.c`, `md_math.c`, `mermaid.c`) have unit, property and fuzz tests and
-  were mutation tested; the drawing of a flowchart in the preview is covered by an
-  application test through the text of the page and was looked at in a screenshot with the
-  Metal renderer.
+- The reading of footnotes, formulas and Mermaid diagrams and the layout of every kind of
+  diagram (`src/text/markdown.c`, `md_math.c`, `mermaid*.c`) have unit, property and fuzz
+  tests and were mutation tested; the mutants left are mostly sizes of drawing (offsets,
+  strokes, margins) that no test pins. The drawing of diagrams in the preview is covered by
+  application tests through the text of the page and was looked at in screenshots with the
+  Metal renderer, and in some with the OpenGL one on macOS, where they look the same.
 - Text in a Markdown preview cannot be searched. Its selection has no keyboard movement and is
   dropped when the page is laid out again (the text changed, the pane was resized, an image
   arrived). Checkboxes and images are left out of a copy.

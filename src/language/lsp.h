@@ -41,10 +41,36 @@ typedef struct LspFileEdit {
     u32 count;
 } LspFileEdit;
 
+// A file created, renamed or deleted by a workspace edit (documentChanges' resource
+// operations). Paths are absolute.
+typedef enum LspFileOpKind {
+    LSP_OP_CREATE = 1,
+    LSP_OP_RENAME,
+    LSP_OP_DELETE,
+} LspFileOpKind;
+typedef struct LspFileOp {
+    LspFileOpKind kind;
+    Str path, to;           // to: a rename's new name
+    bool overwrite;         // create, rename: replace what is there
+    bool ignore_if_exists;  // create, rename: leave what is there, and skip the step
+    bool recursive;         // delete: a folder with what it holds
+    bool ignore_if_missing; // delete: nothing there is not a failure
+} LspFileOp;
+
+// One step of a workspace edit, in the order the server gave: the text edits of files[index],
+// or ops[index]. The text edits of one file are gathered at the first step that names it.
+typedef struct LspEditStep {
+    bool is_op;
+    u32 index;
+} LspEditStep;
+
 typedef struct LspWorkspaceEdit {
     LspFileEdit *files; // one entry per file
     u32 count;
-    bool unsupported; // also asks to create, rename or delete files
+    LspFileOp *ops;
+    u32 op_count;
+    LspEditStep *steps; // every entry of files and ops, once, in order
+    u32 step_count;
 } LspWorkspaceEdit;
 
 typedef struct LspHost {
@@ -188,8 +214,17 @@ u64 lsp_request_value(LspDoc *doc, const char *method, const JsonValue *params, 
 // FormattingOptions as JSON.
 u64 lsp_request_on_type(LspDoc *doc, u32 offset, char ch, Str options, LspCallback fn, void *user,
                         u64 tag);
-// Code actions for a range, with the diagnostics it touches as context.
-u64 lsp_request_code_actions(LspDoc *doc, u32 start, u32 end, LspCallback fn, void *user, u64 tag);
+// Code actions for a range, from every server of the file that offers them, each with the
+// diagnostics it reported that the range touches. Returns how many requests were sent. Each
+// reply's doc is its server's document, and its tag is tag + k, k the server's place: 0 for
+// the file's own server, then its additional servers in order (fewer than 256).
+u32 lsp_request_code_actions(LspDoc *doc, u32 start, u32 end, LspCallback fn, void *user, u64 tag);
+// The same as lsp_request_value, to this document's own server rather than to the one that
+// would answer for the method: a code action goes back to the server that offered it.
+u64 lsp_request_to(LspDoc *doc, const char *method, const JsonValue *params, LspCallback fn,
+                   void *user, u64 tag);
+// The name of the server behind a document ("ruff").
+const char *lsp_doc_server_name(const LspDoc *doc);
 void lsp_cancel(LspDoc *doc, u64 id);
 
 // --- the files of the project ---
@@ -274,6 +309,25 @@ u32 lsp_parse_tokens(const LspReply *reply, Arena *arena, LspToken **out);
 void lsp_paint_tokens(const LspToken *tokens, u32 count, u32 start, u32 end, u8 *styles);
 
 bool lsp_parse_workspace_edit(const JsonValue *v, bool utf8, Arena *arena, LspWorkspaceEdit *out);
+
+// What is at a path on disk, for lsp_plan_workspace_edit.
+typedef struct LspPathState {
+    bool exists, is_dir;
+} LspPathState;
+typedef LspPathState (*LspDiskFn)(void *user, Str path);
+
+// How the steps of a workspace edit play out, checked before any is made.
+typedef struct LspEditPlan {
+    bool *skip;  // per step: an operation left out by its ignoreIfExists or ignoreIfNotExists
+    Str *origin; // per file: the path on disk whose text the file has when its edits come
+                 // (moved by earlier renames), or empty for a file the edit creates
+} LspEditPlan;
+// Plays the steps in order over what `disk` says is there: a file created where one exists
+// without overwrite, a rename of nothing or onto something, a deletion of nothing or of a
+// folder without recursive, text edits for a file that is not there at that point: false,
+// with the reason in *error.
+bool lsp_plan_workspace_edit(const LspWorkspaceEdit *we, LspDiskFn disk, void *user, Arena *arena,
+                             LspEditPlan *out, Str *error);
 // A TextEdit[]; false when it is malformed.
 bool lsp_parse_text_edits(const JsonValue *v, bool utf8, Arena *arena, LspTextEdit **out,
                           u32 *count);

@@ -46,6 +46,16 @@ typedef enum TlsStatus { TLS_OK, TLS_WANT_READ, TLS_WANT_WRITE, TLS_CLOSED, TLS_
 Tls *tls_client(int fd, const TlsClientOptions *options, char *error, usize error_cap);
 // The other side, for the test servers (tests/fake_pg.c): a certificate chain and its key, PEM.
 Tls *tls_server(int fd, const char *cert_path, const char *key_path, char *error, usize error_cap);
+// TLS whose handshake travels inside another protocol's messages (SQL Server's TDS carries it in
+// PRELOGIN packets): the caller carries the handshake's bytes, those for the peer out of
+// tls_mem_take and the peer's into tls_mem_put, calling tls_handshake after each, until it
+// says TLS_OK (TLS_WANT_READ means: put more). tls_mem_attach then moves the connection onto
+// the descriptor, where it goes on as any other; it fails when bytes are left on either side.
+Tls *tls_client_mem(const TlsClientOptions *options, char *error, usize error_cap);
+Tls *tls_server_mem(const char *cert_path, const char *key_path, char *error, usize error_cap);
+void tls_mem_put(Tls *t, const void *data, usize len);
+usize tls_mem_take(Tls *t, void *buf, usize cap);
+bool tls_mem_attach(Tls *t, int fd);
 // Advances the handshake: TLS_OK once it is done; TLS_WANT_READ or TLS_WANT_WRITE: poll the
 // descriptor for that and call again; TLS_FAILED: tls_error says why, certificate checks
 // included ("certificate has expired", "host name mismatch"...), in words a person can act on.

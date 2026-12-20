@@ -44,6 +44,10 @@ static void sample(ThreadRecord *r) {
     snprintf(r->mode, sizeof r->mode, "ask");
     snprintf(r->review, sizeof r->review, "main");
     snprintf(r->proposals, sizeof r->proposals, "1:accepted,2:dismissed");
+    thread_new_id(r->parent, sizeof r->parent);
+    const char *why;
+    agent_plan_write(&r->plan, S("1. Fix it\n2. Test it\n"), S("call_0"), &why);
+    agent_plan_comment(&r->plan, 1, S("with a failing case first"), &why);
     r->created = 1700000000;
     r->updated = 1700000100;
     r->unseen = true;
@@ -84,6 +88,10 @@ TEST(threads_round_trip) {
     CHECK_STR(str_from_cstr(back.mode), S("ask"));
     CHECK_STR(str_from_cstr(back.review), S("main"));
     CHECK_STR(str_from_cstr(back.proposals), S("1:accepted,2:dismissed"));
+    // The thread that delegated it, and its plan with the comments not sent yet.
+    CHECK_STR(str_from_cstr(back.parent), str_from_cstr(r.parent));
+    CHECK_STR(str_from_cstr(back.plan.text ? back.plan.text : ""), S("1. Fix it\n2. Test it\n"));
+    CHECK_EQ(back.plan.comments.len, 1);
     CHECK_EQ(back.updated, 1700000100);
     CHECK(back.unseen && back.shown && !back.archived);
     CHECK_EQ(back.order, 2);
@@ -247,6 +255,8 @@ TEST(threads_refuse_what_is_not_one) {
         "{\"version\":1,\"id\":\"a\",\"messages\":[{\"blocks\":[{\"kind\":\"x\"}]}]}",
         "{\"version\":1,\"id\":\"a\",\"branch\":7}",
         "{\"version\":1,\"id\":\"a\",\"notes\":[{\"kind\":\"user\",\"text\":\"ok\"}],\"root\":[1]}",
+        "{\"version\":1,\"id\":\"a\",\"parent\":\"../x\"}",
+        "{\"version\":1,\"id\":\"a\",\"plan\":{\"version\":1}}",
     };
     for (usize i = 0; i < ARRAY_LEN(bad); i++) {
         ThreadRecord r;

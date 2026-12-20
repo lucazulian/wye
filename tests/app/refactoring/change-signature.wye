@@ -1,0 +1,26 @@
+# Change Signature reorders the parameters, shows every edit, and changes the calls in other
+# files too.
+project refactoring
+open geometry.py
+---
+click text 1:6
+action change-signature
+expect picker Change Signature
+expect picker.item 1 Review the change: area(w, h)
+text Move h left
+key enter
+expect picker.item 1 Review the change: area(h, w)
+key enter
+expect-match picker ^Change Signature: Enter makes every change
+expect-match picker.item 1 ^Make the change: 2 edits in 2 files
+key enter
+expect tab Changes
+click tab "geometry.py"
+expect line 1 def area(h, w):
+action save-all
+expect file main.py <<
+from geometry import area
+
+print(area(3, 2))
+>>
+quit

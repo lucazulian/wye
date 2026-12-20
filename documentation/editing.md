@@ -26,6 +26,10 @@ In the tables, "Cmd" is Command on macOS and Control on Linux. "Alt" is the Opti
 | `select-all` | Cmd+A | Selection > Select All | Select the whole file |
 | `select-larger-syntax-node` | Alt+Up | Selection > Expand Selection | Grow the selection to the enclosing syntax node |
 | `select-smaller-syntax-node` | Alt+Down | Selection > Shrink Selection | Go back to the previous, smaller selection |
+| `expand-selection-to-line` | Cmd+L | Selection > Expand Selection To > Line | Select the whole line with its line break; again, the next line too |
+| `expand-selection-to-brackets` | Ctrl+Shift+M (macOS only) | Selection > Expand Selection To > Brackets | Select what is between the brackets around the selection; again, the brackets too; then the next ones out |
+| `expand-selection-to-indentation` | | Selection > Expand Selection To > Indentation | Select the lines around the cursor indented at least as much as its own; again, the level outside |
+| `expand-selection-to-tag` | | Selection > Expand Selection To > Tag | In HTML, XML and JSX, select the content of the element around the selection; again, the element; then the content of the one outside |
 | `jump-to-bracket` | Cmd+M | Go > Go to Matching Bracket | Jump to the bracket that pairs with the one at the cursor |
 | `go-to-line` | Ctrl+G | Go > Go to Line… | Ask for a line number and go there |
 | `go-back`, `go-forward` | see below | Go > Back, Go > Forward | Return to where you were before a jump |
@@ -57,6 +61,7 @@ primary selection: the view follows it, and the status bar shows how many cursor
 | --- | --- | --- | --- |
 | `add-cursor-above`, `add-cursor-below` | Alt+Cmd+Up, Alt+Cmd+Down | Selection > Add Cursor Above / Below | Add a cursor on the row above or below |
 | `select-next-occurrence` | Cmd+D | Selection > Select Next Occurrence | Select the word at the cursor, then each next occurrence of it |
+| `skip-occurrence` | Cmd+K Cmd+D | Selection > Skip Occurrence | Select the next occurrence and let go of the one selected last |
 | `select-all-occurrences` | Cmd+Shift+L | Selection > Select All Occurrences; editor context menu | A selection on every occurrence of the selected text. With only a cursor, the word under it, matched as a whole word |
 | `find-select-all` | Alt+Enter in the find bar | | A selection on every match of the find bar, then back to the text |
 | `select-column-up`, `-down`, `-left`, `-right` | Alt+Shift+Cmd+arrows | Selection > Column Selection | Grow a column selection by one row or column |
@@ -68,15 +73,27 @@ gets a cursor.
 
 Escape with several cursors goes back to the primary one.
 
+The expansions to brackets skip brackets inside strings and comments when the language has a
+syntax tree, and pair only brackets of the same kind. The expansion to indentation counts a
+tab as `tab_width` columns, and skips blank lines. The expansion to a tag reads the text, not
+the syntax tree: `<br>` and the other void elements of HTML have no closing tag, and in JSX
+and XML a tag that ends with `/>` has none either.
+
 ### Typing
 
-- **Brackets and quotes.** Typing `(`, `[`, `{` or `"` inserts the closing character too, when
-  the cursor is followed by a blank, a closing bracket or the end of the text. A `"` right after
-  a letter or digit is not paired. Typing a closer that is already there steps over it. Typing
-  an opener with text selected wraps the selection. Backspace between an empty pair deletes both.
+- **Brackets and quotes.** Typing `(`, `[` or `{`, or a quote the language pairs, inserts the
+  closing character too, when the cursor is followed by a blank, a closing bracket or the end of
+  the text. Most languages pair `"` and `'`. The backtick is paired too in Markdown,
+  JavaScript, TypeScript, shell, Go, Kotlin, Scala, SQL, R, Perl, Ruby, PHP, Julia and Nim.
+  Haskell and F# pair `"` and the backtick but not `'`, which is part of names there. Rust,
+  OCaml and the Lisps pair only `"`, and LaTeX no quote. A quote right after a letter or
+  digit is not paired, so `don't` stays as typed. Typing a closer that is already there steps
+  over it. Typing an opener with text selected wraps the selection. Backspace between an empty
+  pair deletes both. `"auto_close_brackets": false` turns all of this off.
 - **New lines** keep the indentation of the line. After `{`, `[`, `(` or `:` the new line is
   indented one level more. When the language has an indentation query, the syntax tree decides
-  instead. Enter between a pair of brackets puts the closer on a line of its own.
+  instead. Enter between a pair of brackets puts the closer on a line of its own; between a
+  pair of quotes it does not.
 - **Tab** inserts spaces up to the next indentation stop, or a tab character when `use_tabs` is
   on. With a selection over several lines, Tab and Shift+Tab indent and outdent those lines.
 - **Snippets.** Completions from a language server, and the snippets you write (see
@@ -98,14 +115,17 @@ Escape with several cursors goes back to the primary one.
 | `duplicate-line-up`, `duplicate-line-down` | Alt+Shift+Up, Alt+Shift+Down | Edit > Lines | Copy the lines below themselves; Down puts the cursor on the lower copy |
 | `delete-line` | Cmd+Shift+K | Edit > Lines > Delete Line | Delete the lines; cursors keep their column |
 | `join-lines` | Ctrl+J | Edit > Lines > Join Lines | Join the selected lines, or the cursor's line with the next |
+| `wrap-paragraph` | Alt+Q | Edit > Lines > Wrap Paragraph | Fill the selected lines, or the paragraph at the cursor, up to `paragraph_width` columns (see below) |
 | `insert-line-above`, `insert-line-below` | Cmd+Shift+Enter, Cmd+Enter | Edit > Lines | Open a new line with the same indentation |
 | `sort-lines` | | Edit > Lines > Sort Lines | Sort the selected lines (stable) |
 | `sort-lines-case-insensitive` | | Edit > Lines > Sort Lines, Ignoring Case | The same, ignoring case |
 | `reverse-lines` | | Edit > Lines > Reverse Lines | Reverse the order of the selected lines |
 | `unique-lines` | | Edit > Lines > Remove Duplicate Lines | Remove repeated lines: the first of equal lines stays, in place |
 | `trim-trailing-whitespace` | | Edit > Lines > Trim Trailing Whitespace | Remove blanks at line ends: the selected lines, or every line when nothing is selected |
-| `convert-to-uppercase`, `convert-to-lowercase` | | Edit > Transform; editor context menu | Change case of the selection, or of the word at the cursor |
+| `convert-to-uppercase`, `convert-to-lowercase` | Cmd+K Cmd+U, Cmd+K Cmd+L | Edit > Transform; editor context menu | Change case of the selection, or of the word at the cursor |
+| `swap-case` | | Edit > Transform > sWAP cASE | Capitals become small letters and small letters capitals, in the selection or the word at the cursor |
 | `convert-to-title-case`, `convert-to-snake-case`, `convert-to-camel-case`, `convert-to-kebab-case` | | Edit > Transform | Title Case, snake_case, camelCase, kebab-case |
+| `transpose` | Ctrl+T (macOS only) | Edit > Transform > Transpose | Swap the characters on each side of each cursor (at the end of a line, the two before it); with two selections or more, all with text, move each text to the next selection, the last to the first |
 | `toggle-fold` | Alt+Cmd+[ | View > Toggle Fold | Fold or unfold the block that starts on the cursor's line (see [Display](display.md)) |
 
 Notes on the line commands:
@@ -123,8 +143,19 @@ Notes on the line commands:
 - Case changes cover ASCII, Latin-1, Latin Extended-A, Greek and Cyrillic, one character to one
   character. For the identifier cases, words are split at `_`, `-`, blanks, and where a small
   letter or digit meets a capital (`HTTPServer` becomes `http_server`).
-- In a tab of excerpts (search results, references) the line and comment commands are refused,
-  because the lines come from different files. Open the file first.
+- Transpose swaps whole characters, so an accented letter or an emoji moves as one. It does
+  nothing on an empty line or at the start of the file, and with selections where some are
+  empty and some are not.
+- Wrap Paragraph works on paragraphs: lines with text, between blank lines. It keeps what
+  starts each line: the indentation, the line comment of the language at the cursor (`//`,
+  `#`, `--`...), the `*` of a block comment that starts with `/*`, and the `>` of a Markdown
+  quote. A list item (`-`, `*`, `+`, `1.`, `1)`) starts a paragraph of its own, and the lines
+  after its first are indented under its text. The width is counted in columns: a wide
+  character counts two, a tab up to the next stop. A word longer than the width stays whole
+  on a line of its own. `max_line_length` in `.editorconfig` wins over `paragraph_width`. The
+  whole wrap is one undo step, and the cursors end at the end of each paragraph.
+- In a tab of excerpts (search results, references) the line and comment commands and Wrap
+  Paragraph are refused, because the lines come from different files. Open the file first.
 
 ### Undo and redo
 
@@ -132,6 +163,8 @@ Notes on the line commands:
 | --- | --- | --- | --- |
 | `undo` | Cmd+Z | Edit > Undo | Undo the last step |
 | `redo` | Cmd+Shift+Z | Edit > Redo | Redo it |
+| `soft-undo` | Cmd+U | Edit > Soft Undo | Undo the last step, where a move of the selections is a step as well as an edit |
+| `soft-redo` | Cmd+Shift+U | Edit > Soft Redo | Redo what Soft Undo took back |
 
 - Typing within one second of the previous keystroke, without moving the cursor in between, is
   one undo step. Each command is one step.
@@ -141,6 +174,9 @@ Notes on the line commands:
   [Collaboration](collaboration.md)), their edits stay. As a guest with read-only access, undo is
   refused.
 - In a tab of excerpts, undo takes back the last change there in every file it touched.
+- Soft undo first puts the selections back where they were, one move at a time, and undoes an
+  edit only when it reaches it. Each move is a step; the last 512 steps are kept per tab. An edit made after a soft undo forgets what Soft Redo
+  could bring back, as with redo. Undo and redo themselves still skip the moves.
 - The undo history of a file in the project is kept when it is closed or Wye quits (see
   [Local history](local-history.md)); that of an untitled tab is not.
 
@@ -181,7 +217,9 @@ In the find bar:
   case), `W` (whole word) and `.*` (regular expression). One that is on is lit; a click turns it on or off.
 - Selected text of one line (under 200 bytes) fills the find field when the bar opens.
 - Matches update while you type, and when the text changes. Up to 200,000 matches are found.
-- Without "match case", letters match in either case (ASCII letters only).
+- Without "match case", letters match in either case, in every script: Unicode's simple case
+  folding, so `Σ`, `σ` and `ς` find each other, and so do `K` and the Kelvin sign. A letter
+  that folds to several (`ß` to `ss`) is matched only by itself.
 - "Whole word" requires no letter, digit, `_` or non-ASCII character just before and after.
 
 **Regular expressions** (Wye's own engine, which never backtracks, so no pattern can hang):
@@ -287,6 +325,9 @@ can also be set per language under `"languages"`, see [Languages](languages.md).
     // { "after_delay": { "milliseconds": 50..600000 } }
     "autosave": "off",
     "editorconfig": true,       // .editorconfig rules win over these; default: true
+    // Typing (, [, { or a quote the language pairs writes its closer; default: true
+    "auto_close_brackets": true,
+    "paragraph_width": 80,      // the column Wrap Paragraph fills to, 10..1000; default: 80
     "auto_close_tags": true,    // HTML, XML, JSX: '>' writes the closing tag; default: true
     "linked_edits": true,       // a tag renamed renames its pair; default: true
     "emmet": { "expand_with_tab": true }, // Tab expands Emmet abbreviations; default: true
@@ -305,13 +346,18 @@ Closing and renaming HTML tags and Emmet are in [HTML tags and Emmet](html-tags-
 
 ## Limits
 
-- Bracket pairing knows only `()`, `[]`, `{}` and `"`. Single quotes and backticks are not paired.
+- Which quotes a language pairs is a table in Wye, not a setting, and `auto_close_brackets`
+  turns pairing off in every language at once: it cannot be set for one language.
+- Soft undo keeps its steps in the tab: another view of the same file has steps of its own,
+  and they are not kept when the tab closes.
 - Folds are not part of undo: undoing a line move restores the text, and a fold it carried opens.
 - Case mapping is one character to one character: no "ß" to "SS", no Turkish dotted i.
 - Autosave is checked by application tests with the test's clock (after a delay, on another tab
   chosen, on the window losing the keyboard as a test says it does); the window really losing
   the focus to another program was tried by hand only.
-- Case-insensitive search folds ASCII letters only.
+- Case-insensitive search uses simple case folding, one character to one: `ß` does not find
+  `ss`, and there is no Turkish dotless i. `\w`, `\d` and `\b` in a regular expression are
+  ASCII only.
 - On Linux, where Cmd is Control, a few default keys fall on the same key and the first binding
   wins. For example Ctrl+G is Go to Line (so Find Next has no key there) and Ctrl+Up goes to the
   start of the file (so Move Line Up has no key). Bind them in `keymap.json` if you use them.

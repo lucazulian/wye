@@ -1,0 +1,15 @@
+# The picture of the Kubernetes tab in the README and documentation/kubernetes.md:
+# `make screenshots`. The scripted cluster, the failing backend selected, its pods in the dock.
+project basic
+tags screenshot
+kube demo
+window 1440 900
+settings {"kubernetes": {"kubectl": "@BIN@/fake_kube"}}
+---
+action kube-show
+action kube-select:Deployment/shop/backend
+action kube-pods
+action kube-fit
+expect-match kube ^detail Deployment/shop/backend view=Pods$
+shot build/screenshots/kubernetes.bmp
+quit

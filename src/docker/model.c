@@ -2,6 +2,7 @@
 
 #include "base/json.h"
 #include "base/sha256.h"
+#include "base/utf8.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -30,28 +31,7 @@ bool docker_state_stopped(DockerState s) {
 }
 
 Str docker_clean(Arena *arena, Str text, usize max) {
-    if (max == 0) max = DOCKER_MAX_TEXT;
-    usize n = MIN(text.len, max);
-    // Cut on a character boundary: back off over continuation bytes.
-    if (n < text.len)
-        while (n > 0 && ((u8)text.ptr[n] & 0xC0) == 0x80) n--;
-    char *out = arena_push(arena, n + 1, 1);
-    usize o = 0;
-    for (usize i = 0; i < n; i++) {
-        u8 c = (u8)text.ptr[i];
-        if (c == '\t' || c == '\n' || c == '\r') {
-            out[o++] = ' ';
-        } else if (c < 0x20 || c == 0x7f) {
-            continue;
-        } else if (c == 0xC2 && i + 1 < n && (u8)text.ptr[i + 1] >= 0x80 &&
-                   (u8)text.ptr[i + 1] <= 0x9f) {
-            i++; // a C1 control, U+0080 to U+009F
-        } else {
-            out[o++] = (char)c;
-        }
-    }
-    out[o] = 0;
-    return (Str){out, o};
+    return utf8_clean_line(arena, text, max ? max : DOCKER_MAX_TEXT);
 }
 
 static void set_error(Arena *arena, Str *error, const char *fmt, ...) WYE_PRINTF(3, 4);
@@ -222,6 +202,52 @@ bool docker_decode_list(Arena *arena, Str json, DockerContainer **out, u32 *coun
             ok = decode_container(arena, root->items[i], &list[i], error, i);
         if (ok) {
             *out = list;
+            *count = n;
+        }
+    }
+    scratch_end(scratch);
+    return ok;
+}
+
+static bool decode_pod(Arena *arena, const JsonValue *v, DockerPod *out, Str *error, u32 index) {
+    memset(out, 0, sizeof *out);
+    if (!v || v->type != JSON_OBJECT) {
+        set_error(arena, error, "pod %u is not an object", index);
+        return false;
+    }
+    out->id = text_of(arena, json_get(v, "Id"), DOCKER_MAX_TEXT);
+    out->name = text_of(arena, json_get(v, "Name"), DOCKER_POD_NAME - 1);
+    out->infra_id = text_of(arena, json_get(v, "InfraId"), DOCKER_MAX_TEXT);
+    const JsonValue *list = json_get(v, "Containers");
+    if (!list || list->type != JSON_ARRAY) return true;
+    u32 n = MIN(list->item_count, DOCKER_MAX_CONTAINERS);
+    out->containers = n ? arena_alloc_n(arena, Str, n) : NULL;
+    for (u32 i = 0; i < n; i++) {
+        Str id = text_of(arena, json_get(list->items[i], "Id"), DOCKER_MAX_TEXT);
+        if (id.len) out->containers[out->container_count++] = id;
+    }
+    return true;
+}
+
+bool docker_decode_pods(Arena *arena, Str json, DockerPod **out, u32 *count, Str *error) {
+    *out = NULL;
+    *count = 0;
+    ArenaMark scratch = scratch_begin(arena);
+    Str perr = {0};
+    JsonValue *root = json_parse(scratch.arena, json, &perr);
+    bool ok = false;
+    if (!root) {
+        set_error(arena, error, "the pods are not JSON: %.*s", (int)MIN(perr.len, 160), perr.ptr);
+    } else if (root->type != JSON_ARRAY) {
+        set_error(arena, error, "the pods are not an array");
+    } else {
+        u32 n = MIN(root->item_count, DOCKER_MAX_PODS);
+        DockerPod *pods = n ? arena_alloc_n(arena, DockerPod, n) : NULL;
+        ok = true;
+        for (u32 i = 0; i < n && ok; i++)
+            ok = decode_pod(arena, root->items[i], &pods[i], error, i);
+        if (ok) {
+            *out = pods;
             *count = n;
         }
     }
@@ -611,6 +637,7 @@ static void entry_free(DockerEntry *e) {
 void docker_machine_free(DockerMachine *m) {
     for (usize i = 0; i < m->entries.len; i++) entry_free(m->entries.items[i]);
     array_free(&m->entries);
+    array_free(&m->pods);
     m->generation = m->stats_generation = 0;
 }
 
@@ -652,6 +679,44 @@ static DockerEntry *entry_new(const DockerContainer *c, u64 now_ns) {
     return e;
 }
 
+static int member_by_id(const void *a, const void *b) {
+    return strcmp(((const DockerPodMember *)a)->id, ((const DockerPodMember *)b)->id);
+}
+
+// The entry's pod from the machine's pods. True when it changed.
+static bool apply_pod(const DockerMachine *m, DockerEntry *e) {
+    DockerPodMember key = {0};
+    snprintf(key.id, sizeof key.id, "%.*s", STR_ARG(e->c.id));
+    const DockerPodMember *found =
+        m->pods.len && e->c.id.len < sizeof key.id
+            ? bsearch(&key, m->pods.items, m->pods.len, sizeof key, member_by_id)
+            : NULL;
+    const char *pod = found ? found->pod : "";
+    bool infra = found && found->infra;
+    if (!strcmp(e->pod, pod) && e->infra == infra) return false;
+    snprintf(e->pod, sizeof e->pod, "%s", pod);
+    e->infra = infra;
+    return true;
+}
+
+void docker_machine_set_pods(DockerMachine *m, const DockerPod *pods, u32 count) {
+    array_clear(&m->pods);
+    for (u32 p = 0; p < count; p++) {
+        for (u32 k = 0; k < pods[p].container_count; k++) {
+            Str id = pods[p].containers[k];
+            DockerPodMember member = {.infra = str_eq(id, pods[p].infra_id)};
+            if (id.len >= sizeof member.id) continue;
+            snprintf(member.id, sizeof member.id, "%.*s", STR_ARG(id));
+            snprintf(member.pod, sizeof member.pod, "%.*s", STR_ARG(pods[p].name));
+            array_push(&m->pods, member);
+        }
+    }
+    if (m->pods.len) qsort(m->pods.items, m->pods.len, sizeof *m->pods.items, member_by_id);
+    bool changed = false;
+    for (usize i = 0; i < m->entries.len; i++) changed |= apply_pod(m, m->entries.items[i]);
+    if (changed) m->generation++;
+}
+
 void docker_machine_merge(DockerMachine *m, const DockerContainer *list, u32 count, u64 now_ns) {
     usize old_n = m->entries.len;
     DockerEntry **sorted = old_n ? malloc(old_n * sizeof *sorted) : NULL;
@@ -670,6 +735,7 @@ void docker_machine_merge(DockerMachine *m, const DockerContainer *list, u32 cou
         if (e && e->seen) continue; // the same id twice in one list: the first wins
         if (!e) {
             e = entry_new(c, now_ns);
+            apply_pod(m, e);
             changed = true;
         } else if (!container_equal(&e->c, c)) {
             DockerState was = e->c.state;
@@ -751,6 +817,35 @@ void docker_machine_add_stats(DockerMachine *m, Str id, const DockerStats *s, u6
     if (e->ring_count < DOCKER_STATS_RING) e->ring_count++;
 }
 
+void docker_stats_columns(const DockerEntry *e, u64 now_ns, u64 slot_ns, u32 slots, f32 *cpu,
+                          f32 *memory) {
+    for (u32 i = 0; i < slots; i++) cpu[i] = memory[i] = -1;
+    if (!slots || !slot_ns) return;
+    // Both read only once have_prev is set.
+    i64 prev_col = -1; // mutate: ignore (read only after a reading)
+    u64 prev_ns = 0;   // mutate: ignore (read only after a reading)
+    bool have_prev = false;
+    for (u32 k = 0; k < e->ring_count; k++) {
+        u32 at = (e->ring_head + DOCKER_STATS_RING - e->ring_count + k) % DOCKER_STATS_RING;
+        u64 t = e->sample_ns[at];
+        if (t > now_ns) break; // from a later clock reading than the chart's: not yet
+        u64 age = (now_ns - t) / slot_ns;
+        // At age == slots the column is -1 either way.
+        i64 col = age < slots ? (i64)slots - 1 - (i64)age : -1; // mutate: ignore (see above)
+        if (col >= 0) {
+            // t == prev_ns is the same column: `>` there changes nothing.
+            bool close = have_prev && t >= prev_ns && t - prev_ns <= slot_ns + slot_ns / 2;
+            for (i64 c = close ? MIN(prev_col + 1, col) : col; c <= col; c++) {
+                cpu[c] = e->cpu_ring[at];
+                memory[c] = e->memory_ring[at];
+            }
+        }
+        prev_col = col;
+        prev_ns = t;
+        have_prev = true;
+    }
+}
+
 static void note_event(DockerEntry *e, const DockerEvent *ev) {
     if (e->event_count == DOCKER_EVENT_LOG) {
         memmove(e->events, e->events + 1, (DOCKER_EVENT_LOG - 1) * sizeof e->events[0]);
@@ -826,10 +921,15 @@ bool docker_machine_event(DockerMachine *m, const DockerEvent *ev, u64 now_ns) {
 }
 
 void docker_machine_counts(const DockerMachine *m, u32 *running, u32 *total) {
-    u32 r = 0;
-    for (usize i = 0; i < m->entries.len; i++) r += m->entries.items[i]->c.state == DOCKER_RUNNING;
+    u32 r = 0, n = 0;
+    for (usize i = 0; i < m->entries.len; i++) {
+        const DockerEntry *e = m->entries.items[i];
+        if (e->infra) continue;
+        n++;
+        r += e->c.state == DOCKER_RUNNING;
+    }
     if (running) *running = r;
-    if (total) *total = (u32)m->entries.len;
+    if (total) *total = n;
 }
 
 void docker_machine_totals(const DockerMachine *m, f64 *cpu, u64 *memory) {

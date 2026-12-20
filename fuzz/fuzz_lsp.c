@@ -12,6 +12,12 @@
 #include "language/snippet.h"
 #include "text/patch.h"
 
+// A disk where a path exists when its length is odd, and is a folder when it ends in '/x'.
+static LspPathState fuzz_disk(void *user, Str path) {
+    UNUSED(user);
+    return (LspPathState){path.len % 2 == 1, str_ends_with(path, S("/x"))};
+}
+
 static void check_framing(Str s) {
     ByteBuf in = {0};
     array_append(&in, (const u8 *)s.ptr, s.len);
@@ -27,7 +33,7 @@ static void check_framing(Str s) {
 }
 
 static void check_snippet(Arena *a, Str s) {
-    Snippet sn = snippet_parse(a, s, S("  "), S("    "));
+    Snippet sn = snippet_parse(a, s, S("  "), S("    "), NULL);
     ASSERT(sn.count >= 1 && sn.stops[sn.count - 1].number == 0);
     for (u32 i = 0; i < sn.count; i++)
         ASSERT(sn.stops[i].start <= sn.stops[i].end && sn.stops[i].end <= sn.text.len);
@@ -90,7 +96,13 @@ static void check_parsers(Arena *a, Str s) {
     }
     for (int utf8 = 0; utf8 < 2; utf8++) {
         LspWorkspaceEdit we;
-        lsp_parse_workspace_edit(v, utf8, a, &we);
+        if (lsp_parse_workspace_edit(v, utf8, a, &we)) {
+            // Every step is counted once, and a plan says something about each.
+            ASSERT(we.step_count == we.count + we.op_count);
+            LspEditPlan plan;
+            Str error = {0};
+            if (!lsp_plan_workspace_edit(&we, fuzz_disk, NULL, a, &plan, &error)) ASSERT(error.len);
+        }
         LspTextEdit *edits;
         u32 count;
         Replacement *r;

@@ -1275,6 +1275,51 @@ BracketResult syntax_bracket_pair(const Syntax *syn, u32 offset, u32 *open, u32 
     return BRACKET_UNKNOWN;
 }
 
+#define QUOTE_PREFIX_MAX 3 // the letters before a string's quote: f'', rb'', u8"", @""
+#define QUOTE_NONE UINT32_MAX
+
+// The opening quote of a node that reads [letters]q...q, or QUOTE_NONE: a string with its
+// prefix. Anything else that happens to end in a quote (an assignment, a comment) is not.
+static u32 quoted_open(const Rope *rope, TSNode node, char q) {
+    u32 start = ts_node_start_byte(node), end = ts_node_end_byte(node);
+    char head[QUOTE_PREFIX_MAX + 6], last;
+    u32 n = rope_read(rope, start, MIN(end, start + (u32)sizeof head), head);
+    if (end - start < 2 || rope_read(rope, end - 1, end, &last) != 1 || last != q)
+        return QUOTE_NONE;
+    for (u32 i = 0; i < n && i <= QUOTE_PREFIX_MAX; i++) {
+        if (head[i] == q) {
+            // Nothing but quotes, such as the three that open a Python string: a delimiter,
+            // not a string. Two quotes are an empty string.
+            u32 quotes = 0;
+            while (i + quotes < n && head[i + quotes] == q) quotes++;
+            bool delimiter = start + n == end && i + quotes == n && quotes != 2;
+            return delimiter ? QUOTE_NONE : start + i;
+        }
+        bool letter = (head[i] | 0x20) >= 'a' && (head[i] | 0x20) <= 'z';
+        if (!letter && head[i] != '@' && (head[i] < '0' || head[i] > '9')) return QUOTE_NONE;
+    }
+    return QUOTE_NONE;
+}
+
+BracketResult syntax_quote_pair(const Syntax *syn, u32 offset, u32 *open, u32 *close) {
+    if (!syn->lang || !syn->has_tree || syntax_is_stale(syn)) return BRACKET_UNKNOWN;
+    const Rope *rope = buf_text(syn->buf);
+    char q;
+    if (rope_read(rope, offset, offset + 1, &q) != 1) return BRACKET_NONE;
+    const TSTree *tree = tree_at(syn, offset);
+    TSNode node = ts_node_descendant_for_byte_range(ts_tree_root_node(tree), offset, offset + 1);
+    // The innermost node that is quoted by this character, at either end.
+    for (; !ts_node_is_null(node); node = ts_node_parent(node)) {
+        if (ts_node_is_error(node)) return BRACKET_UNKNOWN;
+        u32 at = quoted_open(rope, node, q), last = ts_node_end_byte(node) - 1;
+        if (at == QUOTE_NONE || (offset != at && offset != last)) continue;
+        *open = at;
+        *close = last;
+        return BRACKET_FOUND;
+    }
+    return BRACKET_NONE;
+}
+
 // 1 for an opening bracket token, 2 for a closing one, 0 for anything else. A bracket of
 // the language is a one-byte anonymous token.
 static int bracket_token(TSNode node) {

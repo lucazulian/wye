@@ -11,6 +11,13 @@
 //      macOS), /var/run/docker.sock, $XDG_RUNTIME_DIR/docker.sock (rootless),
 //      ~/.colima/default/docker.sock, ~/.orbstack/run/docker.sock
 //
+// Podman's rules, for the Podman tab (podman_endpoint_find):
+//   1. "podman": {"host": "unix:///path"} in the settings
+//   2. CONTAINER_HOST, when it is unix://
+//   3. the first of the known sockets that exists: $XDG_RUNTIME_DIR/podman/podman.sock (rootless),
+//      /run/podman/podman.sock
+// When none applies the podman program is asked (docker/podman.h): that is the fourth rule.
+//
 // tcp:// and ssh:// hosts are refused with a message, wherever they come from. Nothing here
 // connects: the engine does, and says why it failed.
 #ifndef WYE_DOCKER_ENDPOINT_H
@@ -25,6 +32,7 @@ typedef enum DockerRule {
     DOCKER_RULE_ENV,
     DOCKER_RULE_CONTEXT,
     DOCKER_RULE_SOCKET,
+    DOCKER_RULE_PROGRAM, // Podman: the socket the podman program gave or serves
 } DockerRule;
 
 // What the rules look at, so that the tests can give a fake home folder and environment.
@@ -32,6 +40,7 @@ typedef enum DockerRule {
 typedef struct DockerLookup {
     const char *setting;         // "containers.host"
     const char *docker_host;     // DOCKER_HOST
+    const char *container_host;  // CONTAINER_HOST, Podman's
     const char *docker_config;   // DOCKER_CONFIG
     const char *docker_context;  // DOCKER_CONTEXT, which overrides currentContext
     const char *home;            // HOME
@@ -57,5 +66,9 @@ bool docker_endpoint_find(const DockerLookup *lookup, DockerEndpoint *out);
 // "unix:///path" into the path. False, with a message, for anything else.
 bool docker_host_path(Str host, char *path, usize cap, const char **error);
 const char *docker_rule_name(DockerRule rule);
+// Podman's rules 1 to 3, with lookup->setting as "podman.host". False with out->rule
+// DOCKER_RULE_NONE and no error when none applies: the podman program is then asked. False with
+// an error when the one that applies is refused.
+bool podman_endpoint_find(const DockerLookup *lookup, DockerEndpoint *out);
 
 #endif

@@ -1,5 +1,9 @@
 // term: the headless core of a terminal emulator. Bytes from the child process
 // go in, a grid of cells with scrollback comes out. No pty and no drawing here.
+//
+// Pictures, sent as sixel (DCS q) or with the kitty graphics protocol (APC G), are decoded
+// here and laid over cells: each cell they cover names the picture and which of its tiles it
+// shows, and moves, scrolls and is overwritten as any cell is. The front end draws them.
 #ifndef WYE_TERM_H
 #define WYE_TERM_H
 
@@ -29,9 +33,20 @@ typedef struct TermCell {
     u32 combining[2]; // up to two combining marks, 0 if none
     TermColor fg, bg;
     u8 attrs;
+    u16 image;                // a picture (term_image), 0 for none; then cp is 0
+    u16 image_col, image_row; // the tile of it the cell shows, from its top left
 } TermCell;
 
 typedef struct Term Term;
+
+// A picture as the front end draws it: the pixels, and how many cells it covers from the top
+// left of its tile (0, 0), which may be a fraction of a cell at its right and bottom.
+typedef struct TermImage {
+    const u8 *rgba; // premultiplied alpha, top row first
+    u32 width, height;
+    u64 serial; // the same pixels keep their serial: a texture made of them can be kept
+    f32 cols, rows;
+} TermImage;
 
 // Any callback may be NULL.
 typedef struct TermCallbacks {
@@ -67,6 +82,11 @@ u32 term_scrollback_count(const Term *t);
 // present width (a line scrolled off a wider screen keeps its own).
 usize term_memory(const Term *t);
 void term_cursor(const Term *t, u32 *col, u32 *row, bool *visible);
+// The size of a cell in pixels, as drawn: pictures are cut into cells of this size, and
+// programs that ask for it are told (CSI 14 t, CSI 16 t, XTSMGRAPHICS). 10 by 20 until set.
+void term_set_cell_size(Term *t, u32 width, u32 height);
+// The picture a cell names; false for an id that names none (any more).
+bool term_image(const Term *t, u16 id, TermImage *out);
 // DECSCUSR value: 0/1 blinking block, 2 block, 3/4 underline, 5/6 bar.
 u32 term_cursor_shape(const Term *t);
 

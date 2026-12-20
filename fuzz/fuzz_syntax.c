@@ -1,6 +1,7 @@
 // Random edits to buffers of the languages whose grammars have external scanners of their own,
 // which are fed hostile text here, and of a few without: the incrementally maintained tree must
-// equal a fresh parse, and highlighting must stay inside its buffer.
+// equal a fresh parse, and highlighting must stay inside its buffer. And what the first and
+// last lines of any bytes say of their language.
 #include "language/language.h"
 
 #include <stdlib.h>
@@ -133,6 +134,9 @@ int LLVMFuzzerTestOneInput(const u8 *data, usize size);
 int LLVMFuzzerTestOneInput(const u8 *data, usize size) {
     static LanguageRegistry *reg;
     if (!reg) reg = registry_new(true);
+    // What a file's text says of its language, read from bytes that may be anything.
+    Str raw = {(const char *)data, size};
+    registry_for_content(reg, raw, str_sub(raw, size / 2, size));
     if (size < 2) return 0;
     usize pick = data[0] % (ARRAY_LEN(k_languages) + ARRAY_LEN(k_more_languages));
     const char *name = pick < ARRAY_LEN(k_languages)

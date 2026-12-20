@@ -4,7 +4,7 @@
 //    responses assembled from the parts of the grammar;
 //  - bytes sent in chunks come back as they were;
 //  - server-sent events are the same however the stream is cut;
-//  - any event goes through both providers' parsers, and whatever answer they
+//  - any event goes through the three providers' parsers, and whatever answer they
 //    built can be sent back as well-formed JSON;
 //  - lines, tool lists and tool results of MCP never crash;
 //  - what an external agent's blocks and tool calls show as is valid UTF-8.
@@ -151,6 +151,8 @@ static void check_answer(Arena *a, ModelStream *s, AiProvider provider) {
         ASSERT(b->text && b->id && b->name);
         ai_add_block(m, b->kind, str_from_cstr(b->text), str_from_cstr(b->id),
                      str_from_cstr(b->name), b->is_error);
+        if (b->signature)
+            ai_block_set_signature(&array_last(&m->blocks), str_from_cstr(b->signature));
     }
     m = ai_add_message(&conv, false);
     for (usize i = 0; i < s->message.blocks.len; i++) {
@@ -173,10 +175,11 @@ static void check_answer(Arena *a, ModelStream *s, AiProvider provider) {
 }
 
 static void check_stream(Arena *a, const Str *events, usize count) {
-    for (int provider = 0; provider < 2; provider++) {
+    static const AiProvider k_providers[] = {AI_ANTHROPIC, AI_OPENAI, AI_GEMINI};
+    for (usize provider = 0; provider < ARRAY_LEN(k_providers); provider++) {
         ModelStream s;
         usize seen = 0;
-        model_stream_init(&s, provider ? AI_OPENAI : AI_ANTHROPIC);
+        model_stream_init(&s, k_providers[provider]);
         s.on_text = on_text;
         s.on_tool = on_tool;
         s.user = &seen;
@@ -187,6 +190,7 @@ static void check_stream(Arena *a, const Str *events, usize count) {
             // Nothing is added to an answer that is over.
             if (was_done) ASSERT(s.done && s.message.blocks.len == blocks);
         }
+        model_stream_end(&s);
         ASSERT(memchr(s.error, 0, sizeof s.error) &&
                memchr(s.stop_reason, 0, sizeof s.stop_reason));
         ASSERT(s.message.blocks.len <= 4096);

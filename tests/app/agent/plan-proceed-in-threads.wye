@@ -1,0 +1,11 @@
+# With delegation on, Proceed in Threads says so to the agent.
+project lines
+model
+---
+action agent-panel
+action agent-toggle-plan-mode
+text write a plan\n
+click agent link:wye-plan:delegate
+expect agent.last carrying out with edit_file, in threads
+expect agent.mode ask
+quit

@@ -1,0 +1,12 @@
+# Alt+Q wraps the paragraph at the cursor to "paragraph_width" columns, and leaves the others.
+project kinds
+open para.txt
+settings {"paragraph_width": 20}
+---
+key alt-q
+expect line 1 An old line that is
+expect line 2 far too long to stay
+expect line 3 on one line here.
+expect line 4 
+expect line 5 Next.
+quit

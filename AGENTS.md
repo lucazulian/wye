@@ -112,7 +112,7 @@ Everything goes through the Makefile, a thin wrapper around CMake presets.
 | `make check` | `format-check`, `werror`, `test`, `app-test` and every `smoke-*`, in turn, stopping at the first failure. Needs a display |
 | `build/debug/wye_tests [filter]` | Only the tests whose name contains `filter` (fastest loop) |
 | `make app-test` | The application tests `tests/app/<area>/*.wye`, in parallel, under ASan/UBSan; `TESTS="undo find"` filters, `TAGS=slow`, `JOBS=n`, `ALL=1`. Needs a display |
-| `make screenshots` | macOS: the README's pictures of the review, of agent threads, of an agent followed, of a notebook, of Python, of a value viewed as a table, of the Settings tab, of an update's card and of the list of themes again, from `tests/app/screenshots/*.wye` (tagged `screenshot`, so `make app-test` skips them) into `documentation/screenshots/review-*.png`, `agent-threads*.png`, `agent-follow.png`, `markdown-preview.png`, `notebook.png`, `python.png`, `data-table.png`, `settings-editor.png`, `update.png` and `theme-picker.png`; then `editor.png`, `search.png` and `preview.png` from `tests/app/readme/*.wye`, on a copy of Wye's sources in `build/readme-shots` |
+| `make screenshots` | macOS: the README's pictures of the review, of agent threads, of a plan to review, of delegated threads, of an agent followed, of Mermaid diagrams, of a notebook, of Python, of a value viewed as a table, of the Settings tab, of an update's card, of the list of themes, of the Containers tab, of the Podman tab and of the Kubernetes tab again, from `tests/app/screenshots/*.wye` (tagged `screenshot`, so `make app-test` skips them) into `documentation/screenshots/review-*.png`, `agent-threads*.png`, `agent-plan.png`, `agent-delegate.png`, `agent-follow.png`, `markdown-preview.png`, `mermaid.png`, `notebook.png`, `python.png`, `data-table.png`, `settings-editor.png`, `update.png`, `theme-picker.png`, `containers.png`, `podman.png` and `kubernetes.png`; then `editor.png`, `search.png` and `preview.png` from `tests/app/readme/*.wye`, on a copy of Wye's sources in `build/readme-shots` |
 | `cmake --build build/debug --target wye_tests` | Build one target |
 | `make fuzz` | Every fuzz target for `FUZZ_SECONDS` (default 30) on `build/sanopt` |
 | `make converge DURATION=3600` | The long CRDT convergence run, 5 replicas |
@@ -155,8 +155,9 @@ Smoke checks, each driving the real editor hidden, with a scripted input file fr
 | `make smoke-voice` | Dictation and spoken commands, against `tests/fake_whisper.c` started as `whisper-server`, with a WAV file for the microphone |
 | `make smoke-record` | Screen recording with the system's encoder: the window with a WAV file as sound and a pause, a tab; both videos read back by `record_check`, and 10 minutes encoded in step |
 | `make smoke-ext` | An extension brings a language, a theme and commands |
-| `make smoke-db` | Database panel, table grid, SQL console and its safety rules, query plans and their comparison, against `tests/fake_pg.c` |
+| `make smoke-db` | Database panel, table grid, SQL console and its safety rules, query plans and their comparison, against `tests/fake_pg.c`; then a source of each other engine: SQLite in the real `sqlite3`, MySQL and SQL Server against `tests/fake_mysql.c` and `tests/fake_mssql.c` |
 | `make smoke-containers` | Containers tab: graph of 34 containers, a stop from the context menu, detail, logs, a removal declined, against `tests/fake_docker.c` |
+| `make smoke-kube` | Kubernetes tab: graph by namespace, a change from a watch, detail and pods, logs and describe in a terminal, another context, against `tests/fake_kube.c` as `kubectl` |
 
 Checks that need something outside the repository:
 
@@ -168,6 +169,7 @@ Checks that need something outside the repository:
 | `make servers` | Network; downloads every language server into `build/servers` (about 600 MB) |
 | `make collab-soak DURATION=600` | Nothing; five processes typing at each other |
 | `make pg` | `initdb`, `pg_ctl` and `postgres` on the PATH; a throwaway cluster in `build/pg/cluster`, about 70 s |
+| `make sqlite` | `sqlite3` 3.37 or later on the PATH (macOS has it); a database made in `build/sqlite`. Runs `sqlite_check`: the catalog, table pages, values, an atomic rollback, a cancel and read-only and safe mode, through the real program |
 | `make jupyter` | An interpreter that has `ipykernel`, named by `JUPYTER_PYTHON`; without it, `python3` and the network, to make one in `build/jupyter/venv`. Runs `jupyter_check`: the kernel client against the real kernel, and tables of NumPy, pandas and polars values where they are installed |
 | `make docker` | Docker running and the `docker` program; brings up the throwaway Compose project `wye-docker-check` (`tests/docker/compose.yml`), checks it with `docker_check`, takes it down |
 | `make ci-linux` | Docker running; the Linux jobs of CI in a container of Ubuntu 24.04 (`packaging/ci/Dockerfile`): `make test` with clang and `-Werror`, then with gcc, each in `build/ci-linux/<compiler>`. `CI_CC=gcc` runs one; `make ci-linux-shell` opens a shell there |
@@ -208,9 +210,13 @@ formatted with it (`brew install clang-format`; `clang-format` on Debian and Ubu
    (`make sanopt` first if `build/sanopt` does not exist).
 6. For anything in `src/text/buffer.c`, `op_codec.c` or `src/collab`: `make converge DURATION=60`
    at the very least.
-7. For `src/db`: `make smoke-db`, and `make pg` when a PostgreSQL is installed.
+7. For `src/db`: `make smoke-db`, the fuzz targets of the drivers you touched (`fuzz_pg`,
+   `fuzz_mysql`, `fuzz_tds`, `fuzz_sqlite`, `fuzz_sql`), and `make pg` when a PostgreSQL is
+   installed, `make sqlite` when sqlite3 is.
    For `src/docker`: `make smoke-containers`, `build/sanopt/fuzz_docker --seconds 60`, and
    `make docker` when Docker is running.
+   For `src/kube` or `src/app/kube.c`: `make smoke-kube`, `make app-test TESTS=kubernetes/`
+   and `build/sanopt/fuzz_kube --seconds 60`.
    For `src/voice` or `src/app/voice.c`: `make smoke-voice` and `fuzz_voice`.
    For `src/record`, `src/platform/record*`, `src/app/record.c` or `src/app/mic.c`:
    `make smoke-record`, `make app-test TESTS=record/`, and `make smoke-voice` (the microphone
@@ -224,6 +230,8 @@ formatted with it (`brew install clang-format`; `clang-format` on Debian and Ubu
    `fuzz_gdbmi` and `fuzz_svd`.
    For `src/workspace/python_env.c`, `python_packages.c`, `src/language/cells.c` or
    `src/app/python.c`: `fuzz_python_env`, `fuzz_pip_list` and `make app-test TESTS=python/`.
+   For `src/language/python_*.c`, `src/workspace/user_snippets.c` or `src/app/refactor.c`:
+   `fuzz_python_code`, `build/debug/wye_tests _prop_` and `make app-test TESTS="refactoring/ snippets/"`.
    For `src/text/notebook.c`, `src/net/zmtp.c`, `src/net/jupyter.c`, `src/app/notebook*.c`,
    `src/app/data_view.c` or `src/workspace/python_data.c`: `fuzz_notebook`, `fuzz_zmtp`,
    `fuzz_jupyter_msg`, `fuzz_python_data`, `make smoke-notebook`,
@@ -231,6 +239,8 @@ formatted with it (`brew install clang-format`; `clang-format` on Debian and Ubu
    installed.
    For `src/net/update.c` or `src/app/update.c`: `fuzz_update` and
    `make app-test TESTS=updates/`.
+   For `src/base/inflate.c`, `zip.c` or `src/ai/office*.c`: `fuzz_zip`, `fuzz_office`,
+   `build/debug/wye_tests zip`, `office` and `png`, and `make app-test TESTS=agent/`.
 8. The feature's file in `documentation/` says what the code now does (see Documentation).
    A change to what the interface looks like also takes the pictures again: `make screenshots`
    (see Documentation).
@@ -248,7 +258,7 @@ is no display is a fact to state, not to hide.
 ```
 src/base       arenas, strings, arrays, hash maps, UTF-8, graphemes, thread pool, regex,
                fuzzy matching, JSON, SHA-256, PNG, SVG, a small XML reader (xml.c), the colors
-               written in a stylesheet (css_color.c)
+               written in a stylesheet (css_color.c), DEFLATE (inflate.c), ZIP archives (zip.c)
 src/platform   os.c files/clock, process.c, pty.c, socket.c, watch.c, channel.c, serial.c
                (serial ports) (headless),
                command.c (an agent's command, in the sandbox: sandbox-exec, Landlock)
@@ -260,10 +270,13 @@ src/platform   os.c files/clock, process.c, pty.c, socket.c, watch.c, channel.c,
 src/text       metric tree, rope, CRDT buffer, operation codec, documents, the encodings
                files are read and written in (encoding.c), diff, patch,
                three-way merge (merge3.c), multibuffer, search, Markdown parsing, formulas as
-               text (md_math.c), Mermaid flowcharts read and laid out (mermaid.c), Jupyter
+               text (md_math.c), Mermaid diagrams read and laid out as pictures (mermaid*.c), Jupyter
                notebooks read and edited as JSON text (notebook.c)
 src/language   tree-sitter registry and syntax, JSON-RPC, LSP client, snippets,
-               language server download (install.c), code cells such as `# %%` (cells.c)
+               language server download (install.c), code cells such as `# %%` (cells.c),
+               Wye's own Python analysis: names and scopes (python_syntax.c), inspections
+               (python_inspect.c), refactorings (python_refactor.c), postfix templates
+               (python_postfix.c)
 src/display    display map: folds, inlays, tabs, soft wrap; the arithmetic of indent guides
                and of the minimap
 src/editor     selections, movement, editing commands, find and replace
@@ -287,16 +300,24 @@ src/device     boards on USB: UF2 files and bootloader drives (uf2.c), the flash
 src/collab     share.c (one buffer over a socket), net, crypto, relay, session, hosting;
                relay_main.c -> wye-relay, host_main.c -> wye-host,
                remote.c: remote projects over ssh and docker exec
-src/net        HTTP client (http.c), child processes with pipes (spawn.c),
+src/net        HTTP client (http.c), child processes with pipes (spawn.c), a small HTTP
+               server on 127.0.0.1 for pages the browser opens (http_serve.c), OAuth sign-ins
+               (oauth.c),
                the control socket's protocol and client (control.c),
                request files .http/.rest (http_file.c),
-               the hosting service's API: pull requests, threads, checks (hosting_github.c),
+               the hosting services' API: pull requests, threads, checks (hosting.c, and
+               hosting_github.c, hosting_gitlab.c, hosting_bitbucket.c),
                ZMTP 3.0 framing (zmtp.c) and the Jupyter kernel protocol (jupyter.c),
                what a second `wye` hands to the one that runs (instance.c),
                whether a newer Wye exists: releases and commits asked and read (update.c)
-src/ai         model providers, tools, MCP, agent loop, ACP,
+src/ai         model providers, tools, MCP, agent loop, ACP, Gemini (gemini.c), pictures from
+               a description (image_gen.c), MCP at an address (mcp_http.c) and the views of
+               MCP Apps served to the browser (mcp_apps.c),
                threads kept on disk (thread_file.c), what following an agent through the
-               files needs (follow.c)
+               files needs (follow.c), the plan written in plan mode for review (agent_plan.c),
+               documents and archives made into Markdown for the agent (office.c; Office Open
+               XML in office_ooxml.c, OpenDocument in office_odf.c, Office 97-2003 and RTF in
+               office_legacy.c)
 src/ext        WebAssembly interpreter, extension loader
 src/predict    edit predictions: history, prompt, engine, models, llama-server
 src/voice      voice input: settings and models, WAV and the speech listener, transcription
@@ -304,10 +325,16 @@ src/voice      voice input: settings and models, WAV and the speech listener, tr
 src/record     screen recording: the clock that places frames and sound (record.c), frames
                fitted and the pointer drawn, the encoder's thread (writer.c), ffmpeg fed a
                Matroska stream (ffmpeg.c, mkv.c)
-src/db         PostgreSQL protocol, connections, catalog, SQL tokenizer, data sources,
+src/db         the protocols of PostgreSQL (pg.c), MySQL (mysql.c) and SQL Server (tds.c), the
+               sqlite3 program as a session (sqlite.c), what the sessions share (session.c),
+               connections, catalog, SQL tokenizer, data sources,
                changed cells turned into UPDATEs (edit.c)
-src/docker     Docker: endpoint, Engine API engine, decoders and the machine, Compose topology,
-               graph layout (pure geometry)
+src/docker     Docker and Podman: endpoint, Engine API engine, decoders and the machine, Compose
+               topology and pods, graph layout (pure geometry), the podman program asked for a
+               socket (podman.c)
+src/kube       Kubernetes, read only: objects and their decoders, the cluster as lists kept by
+               watches (model.c), cards, health and links (topology.c), `kubectl proxy` on a
+               Unix socket and the lists and watches through it (engine.c)
 src/pcb        circuit boards: the board as layers of shapes (pcb.c), the Gerber, Excellon and
                KiCad readers, the renderer that draws a board into pixels (render.c)
 src/gfx        gfx.h and its two backends: renderer_metal.m (Metal, macOS) and renderer.c
@@ -321,7 +348,8 @@ fuzz           one file per fuzz target, fuzz_main.c is the bundled driver
 queries        Wye's own tree-sitter queries, one folder per language
 extensions     wye.h (the extension API for C compiled to WASM) and an example
 icons          Wye's own SVG icons, embedded at build time
-tools          fetch_grammars.py, gen_unicode.py (generators), mutate.py (mutation testing),
+tools          fetch_grammars.py, gen_unicode.py, gen_case_fold.py (generators),
+               mutate.py (mutation testing),
                check_app_globals.py (no state of src/app outside App, AppWindow and Wye)
 third_party    vendored tree-sitter and grammars, at pinned commits
 cmake          embed.cmake (files into C arrays), version.cmake
@@ -345,11 +373,12 @@ wye_os <- wye_net
 wye_net + wye_language + wye_workspace <- wye_ai
 wye_ai <- wye_predict <- wye_voice (which reuses predict_fetch for its downloads)
 wye_net <- wye_docker
+wye_net <- wye_kube
 wye_base <- wye_pcb
 wye_os <- wye_device
 wye_os <- wye_record (the system's encoder is in wye_os: src/platform/record_avf.m)
 wye_language <- wye_debug
-wye_os <- wye_db
+wye_net <- wye_db (which runs the sqlite3 program through net/spawn)
 wye_os + SDL3 <- wye_window        wye_base + FreeType/HarfBuzz/Metal or GL <- wye_gfx
 everything <- wye (src/app)
 ```
@@ -476,11 +505,12 @@ TEST(rope_insert_at_end) {
 
 - A test registers itself; the name is what the runner's filter matches, so start it with the
   area (`buffer_`, `lsp_`, `wasm_`, `relay_`...). Checks record a failure and carry on.
-- One runner, `wye_tests`, capped at 2048 tests (`g_tests` in `tests/test_main.c`).
+- One runner, `wye_tests`, capped at 4096 tests (`g_tests` in `tests/test_main.c`).
 - Tests are hermetic: temporary files through `os_temp_file`, no network, no dependence on the
   person's configuration. Protocols are tested against the scripted stand-ins in `tests/`
-  (`fake_lsp`, `fake_dap`, `fake_gdb`, `fake_board`, `fake_model`, `fake_mcp`, `fake_acp`,
-  `fake_pg`, `fake_docker`, `fake_whisper`, `fake_remote`, `fake_github`, `fake_kernel`,
+  (`fake_lsp`, `fake_dap`, `fake_gdb`, `fake_board`, `fake_model`, `fake_mcp`, `fake_mcp_http`, `fake_acp`,
+  `fake_pg`, `fake_docker`, `fake_kube`, `fake_whisper`, `fake_remote`, `fake_github`,
+  `fake_gitlab`, `fake_bitbucket`, `fake_kernel`,
   `fake_ffmpeg`), which
   run as real
   child processes; their paths reach the tests as compile
@@ -508,7 +538,7 @@ TEST(rope_insert_at_end) {
 
 One behaviour per file: a header (`project FIXTURE`, `open PATH`, `settings JSON`, `keymap
 JSON`, `window W H`, `tags ...`, `watcher`, `exits N`, `model` for the scripted model, `git` for
-a project that is a repository, `github` for one with a scripted GitHub of its own, `stash FILE` for one with a stashed change to `FILE`), a line `---`, then script commands, ending
+a project that is a repository, `github` (`gitlab`, `bitbucket`) for one with a scripted GitHub (GitLab, Bitbucket Cloud) of its own, `stash FILE` for one with a stashed change to `FILE`, `docker NAME` and `kube NAME` for a scripted Docker or kubectl playing `tests/data/docker/NAME.json` or `tests/data/kube/NAME.json`, `podman NAME` for a scripted podman program that serves `tests/data/docker/NAME.json`), a line `---`, then script commands, ending
 with `quit`. `make app-test` runs them (`build/debug/wye_app_test`), each as
 `wye --test FILE --no-lsp PROJECT` with its own copy of `tests/app/fixtures/FIXTURE` and its own
 `WYE_CONFIG_DIR` under `build/app-test/`. In a test the clock moves only with `advance MS`, the
@@ -540,6 +570,8 @@ too, plus those of the previous section):
 | `wait-debug TEXT` | The same on the debugger's state text |
 | `wait-db TEXT` | The same on the data sources' state text (panel, grids, Output tab) |
 | `wait-docker TEXT` | The same on the Containers tab's state text (boxes, cards, links, detail) |
+| `wait-podman TEXT` | The same on the Podman tab's state text |
+| `wait-kube TEXT` | The same on the Kubernetes tab's state text (engine, boxes, cards, links, detail) |
 | `wait-voice TEXT` | The same on voice input's state text |
 | `wait-tests TEXT` | The same on the last test run's summary (`running`, `N passed, N failed, N skipped`) |
 | `wait-python TEXT` | The same on what the Python Console's terminal holds |
@@ -549,7 +581,7 @@ too, plus those of the previous section):
 | `clipboard-image PATH` | A picture of the project on the hidden window's private clipboard, as if copied |
 | `voice-audio PATH` | A WAV file voice input and screen recording hear instead of the microphone (a hidden window never opens the microphone) |
 | `wait-record TEXT` | The same on screen recording's state text (`state`, `finished`, `file`, `frames`, `dropped`, `error`) |
-| `debug-state PATH`, `db-state PATH`, `docker-state PATH`, `voice-state PATH`, `record-state PATH`, `keycast-state PATH`, `dump-syntax PATH` | Write state to a file for the Makefile to check |
+| `debug-state PATH`, `db-state PATH`, `docker-state PATH`, `podman-state PATH`, `kube-state PATH`, `voice-state PATH`, `record-state PATH`, `keycast-state PATH`, `dump-syntax PATH` | Write state to a file for the Makefile to check |
 | `shot PATH` | Screenshot (BMP) |
 | `expect QUERY VALUE`, `expect-not`, `expect-match`, `expect-no-match`, `expect-visible TARGET`, `expect-hidden`, `dump [PATH]` | Checks and the state (see above); a failure exits with 1 |
 | `click TARGET [mods]`, `double-click`, `triple-click`, `middle-click`, `rclick`, `hover`, `drag T to T`, `drag T by DX DY`, `scroll T by DX DY` | Mouse on named targets: `tab "a.c"`, `tab-close`, `tree "src"`, `picker N`, `pane N`, `divider N`, `sidebar-edge`, `status`, `text ROW:COL [in pane N]`, `gutter N`, `run N` (the ▶ beside line N), `cell N` and `cell-prompt N` (a notebook's), `grid-column NAME` |
@@ -734,6 +766,8 @@ Then `build/debug/wye_tests language` and `syntax` (every query must still compi
   searches (`grep -r ... src tests fuzz`), it will drown every result.
 - `src/base/grapheme_table.inc`, `src/base/width_table.inc`, `tests/data/grapheme_cases.txt`:
   generated by `tools/gen_unicode.py` (needs Python 3.15+).
+- `src/base/case_fold_table.inc`: generated by `tools/gen_case_fold.py` from Unicode's
+  `CaseFolding.txt`.
 - Anything under `build/`: generated (`embedded_queries.c`, `embedded_icons.c`,
   `generated/version.h`, `generated/file_icons.h`), git-ignored, and also used as scratch space
   by earlier work. `compile_commands.json` at the root is a symlink into it.

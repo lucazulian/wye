@@ -207,11 +207,17 @@ static bool list_names(Str list, Str service) {
 
 typedef struct ProjectKey {
     Str name;
+    bool pod; // a pod and a Compose project of the same name are two boxes
     u32 node;
 } ProjectKey;
 
+static bool same_project(const ProjectKey *x, const ProjectKey *y) {
+    return x->pod == y->pod && str_eq(x->name, y->name);
+}
+
 static int by_project(const void *a, const void *b) {
     const ProjectKey *x = a, *y = b;
+    if (x->pod != y->pod) return x->pod ? 1 : -1;
     int c = str_cmp(x->name, y->name);
     return c ? c : (x->node < y->node ? -1 : x->node > y->node);
 }
@@ -335,21 +341,25 @@ void docker_topology_build(Arena *arena, const DockerNode *nodes, u32 count, Doc
 
     // Projects: group by the project label.
     ProjectKey *keys = arena_alloc_n(s, ProjectKey, count);
-    for (u32 i = 0; i < count; i++)
-        keys[i] = (ProjectKey){label_of(nodes[i].c, "com.docker.compose.project"), i};
+    for (u32 i = 0; i < count; i++) {
+        Str project = label_of(nodes[i].c, "com.docker.compose.project");
+        bool pod = !project.len && nodes[i].pod.len;
+        keys[i] = (ProjectKey){pod ? nodes[i].pod : project, pod, i};
+    }
     qsort(keys, count, sizeof *keys, by_project);
     u32 groups = 0;
     for (u32 i = 0; i < count; i++)
-        if (i == 0 || !str_eq(keys[i].name, keys[i - 1].name)) groups++;
+        if (i == 0 || !same_project(&keys[i], &keys[i - 1])) groups++;
     out->projects = arena_alloc_n(arena, DockerProject, groups);
     out->project_count = groups;
     MemberKey *members = arena_alloc_n(s, MemberKey, count);
     for (u32 i = 0, g = 0; i < count; g++) {
         u32 end = i;
-        while (end < count && str_eq(keys[end].name, keys[i].name)) end++;
+        while (end < count && same_project(&keys[end], &keys[i])) end++;
         DockerProject *p = &out->projects[g];
         const DockerContainer *first = nodes[keys[i].node].c;
         p->name = keys[i].name;
+        p->pod = keys[i].pod;
         p->standalone = p->name.len == 0;
         p->member_count = end - i;
         p->members = arena_alloc_n(arena, u32, p->member_count);
@@ -361,6 +371,8 @@ void docker_topology_build(Arena *arena, const DockerNode *nodes, u32 count, Doc
         for (u32 k = 0; k < p->member_count; k++) p->members[k] = members[k].node;
         if (p->standalone) {
             p->title = S("Standalone");
+        } else if (p->pod) {
+            p->title = str_fmt(arena, "pod %.*s", STR_ARG(p->name));
         } else {
             p->config_files = label_of(first, "com.docker.compose.project.config_files");
             p->working_dir = label_of(first, "com.docker.compose.project.working_dir");

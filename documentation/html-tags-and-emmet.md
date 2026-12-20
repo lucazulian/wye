@@ -24,6 +24,12 @@ after the name (the start of an attribute) ends it, and the pair is left alone. 
 found by counting the tags of the same name around it, skipping comments, quoted values, JSX
 expressions and the contents of `<script>` and `<style>`.
 
+**Selecting an element.** Selection > Expand Selection To > Tag (`expand-selection-to-tag`)
+selects the content of the element around the selection, then the whole element with its
+tags, then the content of the element outside, and so on. It skips the same things as the
+renaming of tags. With no element around, the status bar says so; in a language without tags,
+it says that too.
+
 **Emmet.** An abbreviation before the cursor becomes the markup it stands for, with tab stops
 to fill in: Tab and Shift+Tab go from one to the next, as in a snippet.
 
@@ -89,6 +95,8 @@ of the [keymap](keymap.md): bind another key there, or unbind it.
 - A tag's pair is looked for in the first megabyte around the cursor; a file larger than a
   megabyte is not watched for renames. Only the cursor's tag is renamed with one cursor; with
   several cursors nothing is closed or renamed.
+- Expand Selection To > Tag looks at the half megabyte on each side of the selection: an
+  element that opens or closes farther away is not found.
 - Emmet: no wrapping a selection with an abbreviation, no lorem ipsum, no filters (`|c`, `|bem`)
   and no XSL, Pug or Slim; only the aliases of its table. An expansion bigger than 64 KB or of
   more than 1000 elements is refused.

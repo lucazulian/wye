@@ -451,3 +451,56 @@ TEST(tls_connections_on_threads) {
     }
     certs_remove(dir);
 }
+
+// A handshake carried by the caller, as TDS carries it in PRELOGIN packets, then the two ends
+// moved onto a socket pair, where data flows as on any other connection.
+TEST(tls_memory_handshake_then_socket) {
+    char dir[64];
+    if (!certs_make(dir)) return;
+    char ca[128], cert[128], key[128], err[256];
+    TlsClientOptions o = {TLS_VERIFY_FULL, "localhost", cert_path(ca, dir, "ca.pem")};
+    Tls *client = tls_client_mem(&o, err, sizeof err);
+    Tls *server = tls_server_mem(cert_path(cert, dir, "server.pem"),
+                                 cert_path(key, dir, "server.key"), err, sizeof err);
+    CHECK(client && server);
+    int fds[2];
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+    for (int i = 0; i < 2; i++) fcntl(fds[i], F_SETFL, fcntl(fds[i], F_GETFL) | O_NONBLOCK);
+    TlsStatus cs = TLS_WANT_READ, ss = TLS_WANT_READ;
+    u8 buf[KB(16)];
+    for (int round = 0; client && server && round < 20 && (cs != TLS_OK || ss != TLS_OK); round++) {
+        cs = tls_handshake(client);
+        usize n;
+        while ((n = tls_mem_take(client, buf, sizeof buf)) > 0) tls_mem_put(server, buf, n);
+        ss = tls_handshake(server);
+        while ((n = tls_mem_take(server, buf, sizeof buf)) > 0) tls_mem_put(client, buf, n);
+    }
+    CHECK_EQ(cs, TLS_OK);
+    CHECK_EQ(ss, TLS_OK);
+    if (cs == TLS_OK && ss == TLS_OK) {
+        CHECK(tls_mem_attach(client, fds[0]));
+        CHECK(tls_mem_attach(server, fds[1]));
+        static const u8 hello[] = "after the handshake";
+        usize n = 0;
+        CHECK_EQ(tls_write(client, hello, sizeof hello, &n), TLS_OK);
+        TlsStatus s = TLS_WANT_READ;
+        for (int i = 0; i < 100 && s == TLS_WANT_READ; i++) {
+            struct pollfd fd = {fds[1], POLLIN, 0};
+            poll(&fd, 1, 100);
+            s = tls_read(server, buf, sizeof buf, &n);
+        }
+        CHECK_EQ(s, TLS_OK);
+        CHECK_EQ(n, sizeof hello);
+        CHECK(memcmp(buf, hello, sizeof hello) == 0);
+    }
+    // A connection whose handshake left bytes unread cannot move.
+    Tls *half = tls_client_mem(&o, err, sizeof err);
+    tls_mem_put(half, "x", 1);
+    CHECK(!tls_mem_attach(half, fds[0]));
+    tls_free(half);
+    tls_free(client);
+    tls_free(server);
+    close(fds[0]);
+    close(fds[1]);
+    certs_remove(dir);
+}

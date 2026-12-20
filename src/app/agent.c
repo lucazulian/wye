@@ -17,6 +17,7 @@
 #include "ai/checkpoint.h"
 #include "ai/command_rules.h"
 #include "ai/follow.h"
+#include "ai/office.h"
 #include "ai/rules.h"
 #include "ai/thread_file.h"
 #include "base/base64.h"
@@ -36,7 +37,6 @@
 #include <stdlib.h>
 #include <time.h>
 
-#define MAX_SERVERS 8
 #define GHOST_REST_NS 350000000ull    // typing pauses this long before a completion is asked for
 #define GHOST_QUIET_NS 60000000000ull // after a failure, nothing is asked for this long
 #define GHOST_BEFORE KB(6)            // text sent from before the cursor
@@ -186,6 +186,9 @@ typedef struct ThreadMeta {
     char review[256];     // the review it talks about (its base); empty for none
     char proposals[1024]; // what became of the comments it proposed (review_agent.c)
     char session[256];    // an external agent's session from an earlier run, to load
+    char parent[40];      // the thread that delegated it (a delegate call); empty for none
+    AgentPlan plan;       // the plan it wrote in plan mode, with the person's comments
+    u64 plan_revision;    // changes with every change of the plan or of its comments
     i64 created;
     i64 active;  // when something last changed in it, seconds since 1970
     bool unseen; // finished or failed since the person last looked at it
@@ -237,6 +240,26 @@ typedef struct Slot {
     ThreadMeta meta;
 } Slot;
 
+// A delegate call of a thread's agent (ai/tools.h), and the thread made for it. The call only
+// asks: the thread is made by agent_tick, never while an agent is being polled, since making
+// one grows the array of slots.
+typedef enum DelegationPhase {
+    DELEGATION_ASKED,     // the thread is to be made
+    DELEGATION_RUNNING,   // it was made and given its task
+    DELEGATION_CANCELLED, // the call was given up: its turn is to be stopped
+} DelegationPhase;
+
+typedef struct Delegation {
+    u64 handle;
+    char parent[40], child[40];
+    char title[TOOL_DELEGATE_TITLE_MAX + 1];
+    char worktree[64];
+    char *task;
+    u8 mode; // a ToolMode
+    u8 phase;
+    char error[200]; // why the thread could not be made or given its task
+} Delegation;
+
 typedef struct Agent Agent;
 // What the list of threads offered, by the items' ref.
 typedef struct Listed {
@@ -250,7 +273,7 @@ struct Agent {
     char model[128]; // chosen in the panel for this run; empty: the settings'
     bool completions;
     ToolEnv env;
-    McpServer *servers[MAX_SERVERS];
+    McpServer **servers; // as many as the settings name
     u32 server_count;
     char *server_config;       // the settings they were started from
     Array(External) externals; // from the settings, then Claude Agent
@@ -408,11 +431,42 @@ struct Agent {
     // empty when there is none.
     char common[1024];
     bool common_read;
+    // Delegation: ai.max_delegates, the threads one thread may have at work at once (0: no
+    // delegate tool), and the calls under way.
+    u32 max_delegates;
+    Array(Delegation) delegations;
+    u64 delegation_handles;
+    // The plan of the thread shown: the step a comment is being written on (AGENT_PLAN_WHOLE
+    // for the whole plan), and what its card was laid out from.
+    u32 plan_step;
+    u64 rows_plan;
+    // MCP: where the views of MCP Apps open, what ai.mcp_apps says of them, the sign-in page
+    // each server last sent the browser to (a hash, so that it opens once), and the question
+    // of a view's tool call on screen.
+    McpAppHost *apps;
+    bool open_apps;
+    u64 *signin_opened;
+    u64 asked_app;
+    bool asking_app;
 };
 
 static void meta_new(ThreadMeta *m);
 static void where_seen(App *app, const char *id, const char *abs);
 static void save_slot(App *app, u32 k, bool archived);
+static i32 slot_of(Agent *a, Str id);
+static const char *plan_write(void *user, Str plan);
+static u64 delegate_start(void *user, const ToolDelegation *d, const char **error);
+static bool delegate_poll(void *user, u64 handle, Arena *arena, Str *result, bool *is_error);
+static void delegate_cancel(void *user, u64 handle);
+static void delegations_tick(App *app);
+static void plan_link(App *app, Str what);
+static bool plan_open_now(App *app, bool working);
+static bool delegation_offered(App *app, const ThreadMeta *m);
+static void plan_verdict(App *app, AgentPlanVerdict verdict);
+static void plan_comment_choose(App *app);
+static void plan_open(App *app);
+static u32 slot_add(Agent *a, const Slot *like);
+static void delegation_remove(Agent *a, usize i);
 
 static void wake(void *user) {
     platform_wake();
@@ -904,8 +958,86 @@ static void stop_servers(App *app) {
         ai_agent_stop(a->slots.items[i].thread);
         ai_agent_set_mcp(a->slots.items[i].thread, a->servers, 0);
     }
-    for (u32 i = 0; i < a->server_count; i++) mcp_stop(a->servers[i]);
+    for (u32 i = 0; i < a->server_count; i++) {
+        if (a->apps) mcp_apps_forget_server(a->apps, a->servers[i]);
+        mcp_stop(a->servers[i]);
+    }
     a->server_count = 0;
+    free(a->servers);
+    a->servers = NULL;
+    free(a->signin_opened);
+    a->signin_opened = NULL;
+}
+
+// A value of the settings that may be "$NAME", read from Wye's own environment; NULL when that
+// variable is not set (in arena).
+static const char *setting_secret(Arena *arena, const JsonValue *v) {
+    Str s = json_str(v, S(""));
+    if (!s.len || memchr(s.ptr, 0, s.len)) return NULL;
+    const char *text = str_cstr(arena, s);
+    return text[0] == '$' ? getenv(text + 1) : text;
+}
+
+// One server of "mcp_servers": a program ("command") or an address ("url").
+static McpServer *start_server(App *app, Str key, const JsonValue *v, bool apps, Arena *arena) {
+    McpConfig cfg = {.name = str_cstr(arena, key),
+                     .apps = apps && json_bool(json_get(v, "apps"), true)};
+    bool ok;
+    cfg.permission = mcp_permission_parse(json_str(json_get(v, "permission"), S("ask")), &ok);
+    if (!ok)
+        app_set_status(app, "mcp_servers.%s.permission: \"ask\", \"allow\" or \"deny\"", cfg.name);
+    const JsonValue *tools = json_get(v, "tools");
+    u32 rules = tools && tools->type == JSON_OBJECT ? MIN(tools->member_count, 512) : 0;
+    McpToolRule *rule = arena_alloc_n(arena, McpToolRule, rules + 1);
+    for (u32 i = 0; i < rules; i++) {
+        McpPermission perm = mcp_permission_parse(json_str(tools->members[i].value, S("")), &ok);
+        if (!ok) {
+            app_set_status(app, "mcp_servers.%s.tools.%.*s: \"ask\", \"allow\" or \"deny\"",
+                           cfg.name, STR_ARG(tools->members[i].key));
+            continue;
+        }
+        rule[cfg.rule_count++] = (McpToolRule){str_cstr(arena, tools->members[i].key), perm};
+    }
+    cfg.rules = rule;
+    Str url = json_str(json_get(v, "url"), S(""));
+    if (url.len) {
+        cfg.url = str_cstr(arena, url);
+        const JsonValue *headers = json_get(v, "headers");
+        u32 count = headers && headers->type == JSON_OBJECT ? MIN(headers->member_count, 32) : 0;
+        HttpHeader *h = arena_alloc_n(arena, HttpHeader, count + 1);
+        for (u32 i = 0; i < count; i++) {
+            const char *value = setting_secret(arena, headers->members[i].value);
+            if (value)
+                h[cfg.header_count++] = (HttpHeader){headers->members[i].key, str_from_cstr(value)};
+        }
+        cfg.headers = h;
+        const JsonValue *oauth = json_get(v, "oauth");
+        const char *client_id = setting_secret(arena, json_get(oauth, "client_id"));
+        const char *secret = setting_secret(arena, json_get(oauth, "client_secret"));
+        cfg.client_id = client_id ? client_id : "";
+        cfg.client_secret = secret ? secret : "";
+        cfg.scope = str_cstr(arena, json_str(json_get(oauth, "scope"), S("")));
+        i64 port = json_int(json_get(oauth, "callback_port"), 0);
+        cfg.callback_port = port > 0 && port < 65536 ? (u16)port : 0;
+        cfg.auth_dir =
+            str_cstr(arena, str_fmt(arena, "%.*s/mcp-auth", STR_ARG(config_data_dir(arena))));
+        return mcp_open(&cfg, wake, app);
+    }
+    char **argv = words_of(json_get(v, "command")), **env = env_of(json_get(v, "env"));
+    if (!argv) {
+        app_set_status(app,
+                       "mcp_servers.%s: \"command\" must be a list of words, or \"url\" an address",
+                       cfg.name);
+        free_words(env);
+        return NULL;
+    }
+    cfg.argv = argv;
+    cfg.env = env;
+    cfg.cwd = app->no_project ? NULL : app->root;
+    McpServer *server = mcp_open(&cfg, wake, app);
+    free_words(argv);
+    free_words(env);
+    return server;
 }
 
 static void free_externals(Agent *a) {
@@ -960,6 +1092,8 @@ void agent_configure(App *app, const JsonValue *settings) {
         app_set_status(app, "ai.permission_mode is \"ask\", \"auto\" or \"plan\"");
     a->default_mode = (u8)mode;
     a->command_network = json_bool(json_path(settings, "ai.command_network"), false);
+    a->max_delegates = (u32)CLAMP(
+        json_int(json_path(settings, "ai.max_delegates"), AGENT_DELEGATES), 0, AGENT_DELEGATES_MAX);
     a->command_timeout =
         (u32)CLAMP(json_int(json_path(settings, "ai.command_timeout"), TOOL_COMMAND_TIMEOUT), 1,
                    TOOL_COMMAND_TIMEOUT);
@@ -986,26 +1120,36 @@ void agent_configure(App *app, const JsonValue *settings) {
     a->notify_command = words_of(json_path(settings, "ai.notify_command"));
     a->completions = json_bool(json_get(settings, "inline_completions"), true);
 
-    // MCP servers: programs of the person's choosing, from their own settings.
+    // MCP servers: programs and addresses of the person's choosing, from their own settings.
+    a->env.images = &a->config;
+    if (!a->apps) a->apps = mcp_apps_new(wake, app);
     const JsonValue *servers = json_get(settings, "mcp_servers");
-    char *config = written(servers);
+    // The setting of the views is part of what the servers are started with.
+    a->open_apps = a->config.mcp_apps == AI_MCP_APPS_OPEN;
+    char *config;
+    {
+        ByteBuf both = {0};
+        JsonWriter w = json_writer(&both);
+        json_begin_array(&w);
+        json_write_int(&w, a->config.mcp_apps);
+        if (servers) json_write_value(&w, servers);
+        json_end_array(&w);
+        array_push(&both, 0);
+        config = (char *)both.items;
+    }
     if (!a->server_config || strcmp(config, a->server_config) != 0) {
         stop_servers(app);
-        for (u32 i = 0; servers && servers->type == JSON_OBJECT && i < servers->member_count &&
-                        a->server_count < MAX_SERVERS;
-             i++) {
-            const JsonValue *v = servers->members[i].value;
-            char **argv = words_of(json_get(v, "command")), **env = env_of(json_get(v, "env"));
+        u32 count = servers && servers->type == JSON_OBJECT ? servers->member_count : 0;
+        a->servers = calloc(count + 1, sizeof *a->servers);
+        a->signin_opened = calloc(count + 1, sizeof *a->signin_opened);
+        ASSERT(a->servers && a->signin_opened);
+        for (u32 i = 0; i < count; i++) {
             ArenaMark scratch = scratch_begin(NULL);
-            const char *name = str_cstr(scratch.arena, servers->members[i].key);
-            if (argv)
-                a->servers[a->server_count++] =
-                    mcp_start(name, argv, env, app->no_project ? NULL : app->root, NULL, wake, app);
-            else
-                app_set_status(app, "mcp_servers.%s: \"command\" must be a list of words", name);
+            McpServer *server =
+                start_server(app, servers->members[i].key, servers->members[i].value,
+                             a->config.mcp_apps != AI_MCP_APPS_OFF, scratch.arena);
+            if (server) a->servers[a->server_count++] = server;
             scratch_end(scratch);
-            free_words(argv);
-            free_words(env);
         }
         if (a->thread) ai_agent_set_mcp(a->thread, a->servers, a->server_count);
         for (u32 i = 0; i < a->slots.len; i++)
@@ -1089,6 +1233,7 @@ void agent_init(App *app) {
     a->keep_threads = true;
     a->project_rules = true;
     a->command_timeout = TOOL_COMMAND_TIMEOUT;
+    a->max_delegates = AGENT_DELEGATES;
     a->sandbox = command_sandbox_available();
     a->trusted = !app->no_project && config_is_trusted(str_from_cstr(app->root));
     if (!app->no_project) {
@@ -1187,6 +1332,9 @@ void agent_shutdown(App *app) {
     array_free(&a->laid);
     if (a->rows_arena) arena_free(a->rows_arena);
     array_free(&a->slots);
+    // After the threads, whose calls under way give their delegations up as they go.
+    while (a->delegations.len) delegation_remove(a, a->delegations.len - 1);
+    array_free(&a->delegations);
     array_free(&a->watch);
     array_free(&a->watched);
     array_free(&a->slot_tabs);
@@ -1196,6 +1344,7 @@ void agent_shutdown(App *app) {
     copied_forget(a);
     editor_free(a->input);
     buf_free(a->input_buf);
+    mcp_apps_free(a->apps); // after the threads, which forget their apps
     ai_config_free(&a->config);
     free(a);
     app->agent = NULL;
@@ -1321,6 +1470,7 @@ static void meta_new(ThreadMeta *m) {
 }
 
 static void meta_free(ThreadMeta *m) {
+    agent_plan_free(&m->plan);
     free(m->start_prompt);
     m->start_prompt = NULL;
     transcript_clear(&m->history);
@@ -1516,6 +1666,12 @@ static void env_apply(App *app, ThreadMeta *m) {
     m->env->timeout_ms = a->command_timeout * 1000;
     m->env->rules = a->project_rules;
     m->env->command_rules = &a->command_rules;
+    m->env->plan_write = plan_write;
+    // A thread that was itself delegated delegates nothing: one level, no chains.
+    bool delegates = delegation_offered(app, m);
+    m->env->delegate_start = delegates ? delegate_start : NULL;
+    m->env->delegate_poll = delegates ? delegate_poll : NULL;
+    m->env->delegate_cancel = delegate_cancel; // a call under way can still be given up
     agent_profile_apply(app, m->env);
     // In a worktree its commands may commit on its branch.
     if (strcmp(m->git_for, m->worktree) != 0) {
@@ -1578,6 +1734,7 @@ static u64 slot_signature(const Agent *a, u32 k, Arena *arena) {
     h ^= hash_u64(str_hash(str_from_cstr(s.meta.review)) * 3 +
                   str_hash(str_from_cstr(s.meta.proposals)));
     h ^= str_hash(str_from_cstr(s.config_model));
+    h ^= hash_u64(s.meta.plan_revision * 13 + str_hash(str_from_cstr(s.meta.parent)));
     return h | 1; // never 0, which stands for never written
 }
 
@@ -1611,6 +1768,8 @@ static void save_slot(App *app, u32 k, bool archived) {
         memcpy(r.mode, meta->mode, sizeof r.mode);
         memcpy(r.review, meta->review, sizeof r.review);
         memcpy(r.proposals, meta->proposals, sizeof r.proposals);
+        memcpy(r.parent, meta->parent, sizeof r.parent);
+        r.plan = meta->plan;
         r.created = meta->created;
         r.updated = (i64)time(NULL);
         r.archived = archived;
@@ -1655,9 +1814,11 @@ static AiAgent *new_ai_thread(App *app, AiConfig **config, const char *model, To
     ASSERT(*config);
     **config = a->config;
     (*config)->api_key = a->config.api_key ? strdup(a->config.api_key) : NULL;
+    (*config)->image_api_key = a->config.image_api_key ? strdup(a->config.image_api_key) : NULL;
     if (model && model[0]) snprintf((*config)->model, sizeof(*config)->model, "%s", model);
     AiAgent *t = ai_agent_new(*config, env, wake, app);
     ai_agent_set_mcp(t, a->servers, a->server_count);
+    ai_agent_set_mcp_apps(t, a->apps);
     return t;
 }
 
@@ -1695,6 +1856,9 @@ static Slot slot_from_record(App *app, ThreadRecord *r) {
     memcpy(m->review, r->review, sizeof m->review);
     memcpy(m->proposals, r->proposals, sizeof m->proposals);
     memcpy(m->session, r->session, sizeof m->session);
+    memcpy(m->parent, r->parent, sizeof m->parent);
+    m->plan = r->plan; // taken over
+    r->plan = (AgentPlan){0};
     m->created = r->created ? r->created : (i64)time(NULL);
     m->active = r->updated ? r->updated : m->created;
     m->unseen = r->unseen;
@@ -2234,20 +2398,12 @@ static void worktree_made(void *arg) {
     app->dirty = true;
 }
 
-static void worktree_named(App *app, const PickItem *item, Str text) {
-    UNUSED(item);
+// A new thread, not shown, named `text`, that waits for a worktree of its own: it is made on
+// the thread pool. Grows the array of slots.
+static u32 worktree_slot(App *app, Str text, const Slot *like) {
     Agent *a = app->agent;
-    text = str_trim(text);
-    // A new thread, as agent-new-thread makes, that waits for its folder.
-    Slot keep = live(a);
-    a->slots.items[a->current] = keep;
-    input_stash(a, &a->slots.items[a->current]);
-    u32 k = (u32)a->slots.len;
-    array_push(&a->slots, ((Slot){.chosen = keep.chosen, .follow = true}));
+    u32 k = slot_add(a, like);
     Slot *s = &a->slots.items[k];
-    meta_new(&s->meta);
-    snprintf(s->model, sizeof s->model, "%s", keep.model);
-    snprintf(s->config_model, sizeof s->config_model, "%s", keep.config_model);
     snprintf(s->name, sizeof s->name, "%.*s", (int)MIN(text.len, sizeof s->name - 1), text.ptr);
     while (s->name[0] && !utf8_valid(str_from_cstr(s->name))) s->name[strlen(s->name) - 1] = 0;
     s->meta.making = true;
@@ -2262,8 +2418,19 @@ static void worktree_named(App *app, const PickItem *item, Str text) {
     j->slug = strdup(str_cstr(scratch.arena, worktree_slug(scratch.arena, text)));
     scratch_end(scratch);
     j->trusted = config_is_trusted(str_from_cstr(app->root));
-    slot_load(app, k);
     pool_submit_named(app->pool, "Agent", worktree_work, j);
+    return k;
+}
+
+static void worktree_named(App *app, const PickItem *item, Str text) {
+    UNUSED(item);
+    Agent *a = app->agent;
+    text = str_trim(text);
+    // A new thread, as agent-new-thread makes, that waits for its folder.
+    Slot keep = live(a);
+    a->slots.items[a->current] = keep;
+    input_stash(a, &a->slots.items[a->current]);
+    slot_load(app, worktree_slot(app, text, &keep));
     app_show_side(app, SIDE_AGENT);
     app->win->focus = FOCUS_AGENT;
     app_set_status(app, "making a worktree for the thread...");
@@ -2555,9 +2722,12 @@ static void draw_asking(App *app, f32 cx, f32 cy, f32 size, Color under) {
 
 // A tab's text: the thread's title. Its mark, when it works or asks, is drawn
 // before it.
+// A thread given its task by another one's delegate call begins with an arrow.
 static void tab_label(const Agent *a, u32 k, char *out, usize cap) {
     Slot s = slot_at(a, k);
-    slot_title(&s, out, cap);
+    char title[96];
+    slot_title(&s, title, sizeof title);
+    snprintf(out, cap, "%s%s", s.meta.parent[0] ? "\xe2\x86\xb3 " : "", title);
 }
 
 static f32 tab_mark_width(App *app, const Agent *a, u32 k) {
@@ -2678,19 +2848,24 @@ static void slot_switch(App *app, u32 k) {
 static void start_external(App *app);
 static void clear_input(Agent *a);
 
+// A new thread, not shown, that talks to what `like` talks to. Grows the array of slots.
+static u32 slot_add(Agent *a, const Slot *like) {
+    u32 k = (u32)a->slots.len;
+    array_push(&a->slots, ((Slot){.chosen = like->chosen, .follow = true}));
+    Slot *s = &a->slots.items[k];
+    meta_new(&s->meta);
+    snprintf(s->model, sizeof s->model, "%s", like->model);
+    snprintf(s->config_model, sizeof s->config_model, "%s", like->config_model);
+    return k;
+}
+
 // A new thread with what the one shown talks to; the others go on.
 static void slot_new(App *app) {
     Agent *a = app->agent;
     Slot s = live(a);
     a->slots.items[a->current] = s;
     input_stash(a, &a->slots.items[a->current]);
-    u32 k = (u32)a->slots.len;
-    array_push(&a->slots, ((Slot){.chosen = s.chosen, .follow = true}));
-    meta_new(&a->slots.items[k].meta);
-    snprintf(a->slots.items[k].model, sizeof a->slots.items[k].model, "%s", s.model);
-    snprintf(a->slots.items[k].config_model, sizeof a->slots.items[k].config_model, "%s",
-             s.config_model);
-    slot_load(app, k);
+    slot_load(app, slot_add(a, &s));
     if (a->chosen >= 0) start_external(app);
 }
 
@@ -3074,7 +3249,7 @@ static void send(App *app) {
                     refused = files[i].mime;
             if (refused) {
                 app_set_status(app, "%s",
-                               a->thread_config->provider == AI_ANTHROPIC
+                               a->thread_config->provider != AI_OPENAI
                                    ? "the model takes images and PDF files only: "
                                      "take the others out to send"
                                    : "local models get no files but text: take "
@@ -3487,6 +3662,114 @@ static void choose_option(App *app, u32 which) {
     picker_open_list(app, title, chosen);
 }
 
+static void reasoning_chosen(App *app, const PickItem *item, Str text) {
+    UNUSED(text);
+    Agent *a = app->agent;
+    static const char *const levels[] = {"", AI_EFFORT_LEVELS};
+    if (item->ref >= ARRAY_LEN(levels)) return;
+    const char *level = levels[item->ref];
+    snprintf(a->config.effort, sizeof a->config.effort, "%s", level);
+    if (a->thread_config)
+        snprintf(a->thread_config->effort, sizeof a->thread_config->effort, "%s", level);
+    app_set_status(app,
+                   level[0] ? "the agent now thinks with %s effort"
+                            : "the agent now thinks as its model does by default",
+                   level);
+    app->dirty = true;
+}
+
+// How hard Wye's agent thinks, from the thread's next request: the model's own default or a
+// level, each provider sent its own form of it. Until the settings change.
+void act_agent_reasoning(App *app, int unused_a, int unused_b) {
+    UNUSED(unused_a);
+    UNUSED(unused_b);
+    Agent *a = app->agent;
+    if (a->chosen >= 0) {
+        app_set_status(app, "%s chooses how hard it thinks by itself", agent_name(a));
+        return;
+    }
+    static const char *const levels[] = {"", AI_EFFORT_LEVELS};
+    static const char *const details[] = {
+        "what the model does by default",         "the least thinking",       "", "",
+        "more than high, where the model has it", "the most the model allows"};
+    const char *now = a->thread_config ? a->thread_config->effort : a->config.effort;
+    array_clear(&app->win->picker.all);
+    for (u32 k = 0; k < ARRAY_LEN(levels); k++) {
+        PickItem item = {.ref = k};
+        snprintf(item.label, sizeof item.label, "%s", k ? levels[k] : "Default");
+        snprintf(item.detail, sizeof item.detail, "%s%s",
+                 !strcmp(now, levels[k]) ? "\xe2\x9c\x93 " : "", details[k]);
+        array_push(&app->win->picker.all, item);
+    }
+    picker_open_list(app, "Reasoning effort", reasoning_chosen);
+}
+
+static const char *mcp_state_text(McpState st) {
+    switch (st) {
+    case MCP_STARTING:
+        return "starting";
+    case MCP_READY:
+        return "ready";
+    case MCP_FAILED:
+        return "failed";
+    case MCP_SIGN_IN:
+        return "needs a sign-in: choose it to sign in";
+    case MCP_SIGNING_IN:
+        return "signing in, in the browser";
+    }
+    return "";
+}
+
+static void mcp_server_chosen(App *app, const PickItem *item, Str text) {
+    UNUSED(text);
+    Agent *a = app->agent;
+    bool sign_out = item->ref >= 1000;
+    u32 i = sign_out ? item->ref - 1000 : item->ref;
+    if (i >= a->server_count) return;
+    McpServer *server = a->servers[i];
+    if (sign_out) {
+        mcp_sign_out(server);
+        a->signin_opened[i] = 0;
+        app_set_status(app, "%s: signed out", mcp_name(server));
+        return;
+    }
+    if (mcp_state(server) == MCP_SIGN_IN) {
+        mcp_sign_in(server);
+        app_set_status(app, "%s: signing in", mcp_name(server));
+    }
+}
+
+// The MCP servers of the settings, what each is doing and how many tools it gave; choosing one
+// that waits for a sign-in starts it. With `sign_out`, choosing a remote server forgets its
+// tokens instead.
+static void mcp_servers_list(App *app, bool sign_out) {
+    Agent *a = app->agent;
+    array_clear(&app->win->picker.all);
+    for (u32 i = 0; i < a->server_count; i++) {
+        McpServer *server = a->servers[i];
+        if (sign_out && !mcp_is_remote(server)) continue;
+        PickItem item = {.ref = sign_out ? 1000 + i : i};
+        const char *why = mcp_error(server);
+        snprintf(item.label, sizeof item.label, "%s: %s%s%s", mcp_name(server),
+                 mcp_state_text(mcp_state(server)), why && why[0] ? " - " : "", why ? why : "");
+        snprintf(item.detail, sizeof item.detail, "%s, %u tools",
+                 mcp_is_remote(server) ? "remote" : "program", mcp_tool_count(server));
+        array_push(&app->win->picker.all, item);
+    }
+    if (!app->win->picker.all.len) {
+        app_set_status(app, sign_out ? "no remote MCP server in the settings"
+                                     : "no MCP server in the settings (mcp_servers)");
+        return;
+    }
+    picker_open_list(app, sign_out ? "Sign out of an MCP server" : "MCP servers",
+                     mcp_server_chosen);
+}
+
+void act_mcp_servers(App *app, int sign_out, int unused) {
+    UNUSED(unused);
+    mcp_servers_list(app, sign_out != 0);
+}
+
 // One of the agent's own options is used: "on" and "off" flip at once, and
 // the others open their list.
 static void use_option(App *app, u32 which) {
@@ -3564,7 +3847,9 @@ static void choose_what(App *app, int what) {
         bool now = a->chosen < 0 && !strcmp(models[i], a->config.model);
         snprintf(item.label, sizeof item.label, "%s%s", models[i], now ? "  \xe2\x9c\x93" : "");
         snprintf(item.detail, sizeof item.detail, "%s, new thread",
-                 a->config.provider == AI_ANTHROPIC ? "Anthropic API" : "local model");
+                 a->config.provider == AI_ANTHROPIC ? "Anthropic API"
+                 : a->config.provider == AI_GEMINI  ? "Gemini API"
+                                                    : "local model");
         if (now) current = (u32)app->win->picker.all.len;
         array_push(&app->win->picker.all, item);
     }
@@ -3625,6 +3910,57 @@ static void ai_permission_answer(App *app, const PickItem *item, Str text) {
     ai_agent_answer(a->thread, q->request, item->ref >= 1);
 }
 
+static void mcp_permission_answer(App *app, const PickItem *item, Str text) {
+    UNUSED(text);
+    Agent *a = app->agent;
+    a->asking = false;
+    const AiQuestion *q = a->thread ? ai_agent_question(a->thread) : NULL;
+    if (!q || !q->request || q->request != a->asked_ai) return;
+    if (item->ref == 2) {
+        for (u32 i = 0; i < a->server_count; i++)
+            if (!strcmp(mcp_name(a->servers[i]), q->server))
+                mcp_set_permission(a->servers[i], str_from_cstr(q->tool), MCP_ALLOW);
+        app_set_status(app, "%s's %s now runs without asking, until the settings change", q->server,
+                       q->tool);
+    }
+    ai_agent_answer(a->thread, q->request, item->ref >= 1);
+}
+
+// The question of a thread, with the choices its kind has. "Refuse" comes first: an Enter
+// meant for something else must not say yes.
+static void ask_ai_question(App *app, const AiQuestion *q) {
+    Agent *a = app->agent;
+    a->asked_ai = q->request;
+    a->asking = true;
+    if (q->kind == AI_ASK_IMAGE) {
+        const char *choices[] = {"Refuse", "Generate"};
+        app_ask(app, q->title, choices, 2, ai_permission_answer);
+        return;
+    }
+    ArenaMark scratch = scratch_begin(NULL);
+    if (q->kind == AI_ASK_MCP) {
+        const char *always =
+            str_cstr(scratch.arena, str_fmt(scratch.arena,
+                                            "Allow, and run %s without asking until the "
+                                            "settings change",
+                                            q->tool));
+        const char *choices[] = {"Refuse", "Allow", always};
+        app_ask(app, q->title, choices, 3, mcp_permission_answer);
+        scratch_end(scratch);
+        return;
+    }
+    Str rule = cmdrules_suggest(scratch.arena, str_from_cstr(q->command));
+    const char *always = str_cstr(scratch.arena, str_fmt(scratch.arena,
+                                                         "Run, and always run \"%.*s\" in "
+                                                         "this project without asking",
+                                                         STR_ARG(rule)));
+    const char *choices[] = {"Refuse",
+                             q->unconfined ? "Run (not confined: no sandbox here)" : "Run",
+                             "Run, and run this thread's commands without asking", always};
+    app_ask(app, q->title, choices, q->unconfined ? 2 : rule.len ? 4 : 3, ai_permission_answer);
+    scratch_end(scratch);
+}
+
 static void ai_permission_tick(App *app) {
     Agent *a = app->agent;
     const AiQuestion *q = a->thread ? ai_agent_question(a->thread) : NULL;
@@ -3637,20 +3973,60 @@ static void ai_permission_tick(App *app) {
         a->asking = false;
         ai_agent_answer(a->thread, q->request, false);
     } else if (q->request != a->asked_ai && !app->win->picker.open) {
-        // "Refuse" first: an Enter meant for something else must not say yes.
+        ask_ai_question(app, q);
+    }
+}
+
+static void app_call_answer(App *app, const PickItem *item, Str text) {
+    UNUSED(text);
+    Agent *a = app->agent;
+    a->asking_app = false;
+    mcp_apps_answer(a->apps, a->asked_app, item->ref == 1);
+}
+
+// What the views of MCP Apps and the servers' sign-ins ask of the editor.
+static void mcp_tick(App *app) {
+    Agent *a = app->agent;
+    if (!a->apps) return;
+    mcp_apps_set_theme(a->apps, theme_is_dark(&g_theme_spec) ? "dark" : "light");
+    mcp_apps_poll(a->apps);
+    char url[2048];
+    while (mcp_apps_next_link(a->apps, url, sizeof url)) window_open_url(app->win->window, url);
+    while (mcp_apps_next_opened(a->apps, url, sizeof url))
+        if (a->open_apps) window_open_url(app->win->window, url);
+    if (a->thread) ai_agent_app_messages(a->thread);
+    for (u32 i = 0; i < a->slots.len; i++)
+        if (i != a->current && a->slots.items[i].thread)
+            ai_agent_app_messages(a->slots.items[i].thread);
+
+    McpAppAsk ask;
+    bool has_ask = mcp_apps_next_ask(a->apps, &ask);
+    if (a->asking_app && (!has_ask || ask.id != a->asked_app || !app->win->picker.open)) {
+        // Closed without an answer, or the view went: a no.
+        a->asking_app = false;
+        if (has_ask && ask.id == a->asked_app) mcp_apps_answer(a->apps, ask.id, false);
+        has_ask = mcp_apps_next_ask(a->apps, &ask);
+    }
+    if (has_ask && !a->asking_app && !app->win->picker.open) {
         ArenaMark scratch = scratch_begin(NULL);
-        Str rule = cmdrules_suggest(scratch.arena, str_from_cstr(q->command));
-        const char *always = str_cstr(scratch.arena, str_fmt(scratch.arena,
-                                                             "Run, and always run \"%.*s\" in "
-                                                             "this project without asking",
-                                                             STR_ARG(rule)));
-        const char *choices[] = {"Refuse",
-                                 q->unconfined ? "Run (not confined: no sandbox here)" : "Run",
-                                 "Run, and run this thread's commands without asking", always};
-        a->asked_ai = q->request;
-        a->asking = true;
-        app_ask(app, q->title, choices, q->unconfined ? 2 : rule.len ? 4 : 3, ai_permission_answer);
+        const char *title =
+            str_cstr(scratch.arena, str_fmt(scratch.arena, "An app of %s calls %s: %s", ask.server,
+                                            ask.tool, ask.arguments));
+        const char *choices[] = {"Refuse", "Allow"};
+        a->asked_app = ask.id;
+        a->asking_app = true;
+        app_ask(app, title, choices, 2, app_call_answer);
         scratch_end(scratch);
+    }
+
+    for (u32 i = 0; i < a->server_count; i++) {
+        const char *page = mcp_sign_in_url(a->servers[i]);
+        u64 hash = page && page[0] ? str_hash(str_from_cstr(page)) : 0;
+        if (!hash || hash == a->signin_opened[i]) continue;
+        a->signin_opened[i] = hash;
+        window_open_url(app->win->window, page);
+        app_set_status(app, "%s: sign in on the page opened in the browser",
+                       mcp_name(a->servers[i]));
     }
 }
 
@@ -4357,8 +4733,10 @@ void agent_tick(App *app) {
     }
     if (a->acp) acp_poll(a->acp);
     slots_tick(app);
+    delegations_tick(app);
     logins_tick(app);
     permission_tick(app);
+    mcp_tick(app);
     notify_tick(app);
     // Threads in the project's folder see its files as they are now; one in a worktree takes
     // its new scan when idle, its tools reading the old one until then.
@@ -4706,10 +5084,11 @@ static void layout_rows(App *app, u32 cols) {
     }
     scratch_end(scratch);
     u64 proposals = a->meta.review[0] ? review_agent_revision(app) : 0;
+    u64 plan = a->meta.plan_revision * 2 + plan_open_now(app, is_busy);
     i64 today = local_day(os_wall_ms());
     bool same = a->rows_arena && t == a->rows_of && cols == a->rows_cols && hint == a->rows_hint &&
                 app->image_revision == a->rows_images && proposals == a->rows_proposals &&
-                today == a->rows_day;
+                today == a->rows_day && plan == a->rows_plan;
     if (same && (!t || t->revision == a->rows_revision) && is_busy == a->rows_busy && a->rows.len)
         return;
     a->rows_of = t;
@@ -4719,6 +5098,7 @@ static void layout_rows(App *app, u32 cols) {
     a->rows_busy = is_busy;
     a->rows_images = app->image_revision;
     a->rows_proposals = proposals;
+    a->rows_plan = plan;
     a->rows_day = today;
     if (!a->rows_arena) a->rows_arena = arena_new(0);
     if (!same) {
@@ -4818,6 +5198,12 @@ static void layout_rows(App *app, u32 cols) {
         if (tool && n->detail.len)
             rich_rows(app, (Str){(const char *)n->detail.items, n->detail.len}, width, &row,
                       &offset);
+        // The plan the call wrote, as a card the person comments on.
+        if (tool && n->id[0] && a->meta.plan.text && !strcmp(n->id, a->meta.plan.call))
+            rich_rows(app,
+                      agent_plan_card(&a->meta.plan, a->rows_arena, plan_open_now(app, is_busy),
+                                      delegation_offered(app, &a->meta)),
+                      width, &row, &offset);
     }
     a->note_rows = a->rows.len;
     if (!is_busy && t && last_user != NO_NOTE) turn_row(a, t, last_user);
@@ -4965,6 +5351,10 @@ static const Row *row_of_point(const Agent *a, TranscriptPoint p) {
 // Where a link of the conversation leads: a page, or a file of the project.
 static void follow_link(App *app, const char *href) {
     Str h = str_from_cstr(href);
+    if (str_starts_with(h, S("wye-plan:"))) {
+        plan_link(app, str_sub(h, 9, h.len));
+        return;
+    }
     if (str_starts_with(h, S("wye-proposal:"))) {
         if (app->agent->meta.review[0])
             review_agent_link(app, app->agent->meta.review, app->agent->meta.id, h);
@@ -6556,6 +6946,9 @@ void agent_panel_context(App *app, const Event *ev) {
         {"Slash Command...", "agent-slash-command"},
         {"Rules Library...", "agent-rules-library"},
         {"Plan Mode On/Off", "agent-toggle-plan-mode"},
+        {"Comment on Plan...", "agent-plan-comment"},
+        {"Proceed with Plan", "agent-plan-proceed"},
+        {"Open Plan", "agent-plan-open"},
         {"Follow Agent On/Off", "agent-follow"},
         {"Undo Agent Change", "agent-undo-change"},
         {"-", ""},
@@ -6592,6 +6985,29 @@ static void stamps_in_order(const Agent *a, u32 order[STAMPS_SHOWN]) {
 
 bool agent_target(App *app, Str name, RectF *out) {
     Agent *a = app->agent;
+    // "link:HREF": the first link to HREF on screen, as a plan's card has them.
+    if (str_starts_with(name, S("link:"))) {
+        Str href = str_sub(name, 5, name.len);
+        *out = (RectF){0};
+        for (usize i = 0; i < a->rows.len && !out->w; i++) {
+            const Row *row = &a->rows.items[i];
+            f32 y = a->list.y + (f32)i * a->row_h - (f32)floor(a->scroll);
+            if (y < a->list.y || y + a->row_h > a->list.y + a->list.h) continue;
+            for (u32 k = 0; k < row->run_count; k++) {
+                const MdCellRun *run = &row->runs[k];
+                if (!(run->flags & MDC_LINK) || !str_eq(run->href, href)) continue;
+                Str text = row_text(a, row);
+                f32 left = a->rows_x + (row->kind == NOTE_TOOL   ? a->rows_indent
+                                        : row->kind == NOTE_USER ? a->user_indent
+                                                                 : 0);
+                f32 x0 = text_width(app->win->fonts, str_sub(text, 0, MIN(run->from, text.len)));
+                f32 x1 = text_width(app->win->fonts, str_sub(text, 0, MIN(run->to, text.len)));
+                *out = (RectF){left + x0, y, MAX(x1 - x0, 1), a->row_h};
+                break;
+            }
+        }
+        return out->w > 0;
+    }
     // "code-N": the N-th code block on screen; "copy": the Copy button over the one pointed at.
     if (str_starts_with(name, S("code-"))) {
         u32 n = 0;
@@ -6673,6 +7089,12 @@ Editor *agent_editor(App *app) {
 
 bool agent_enabled(App *app, const char *action) {
     Agent *a = app->agent;
+    if (!strcmp(action, "agent-plan-open")) return a->meta.plan.text && a->chosen < 0;
+    if (!strcmp(action, "agent-plan-revise"))
+        return plan_open_now(app, busy(a)) && a->meta.plan.comments.len > 0;
+    if (!strcmp(action, "agent-plan-proceed-in-threads"))
+        return plan_open_now(app, busy(a)) && delegation_offered(app, &a->meta);
+    if (!strncmp(action, "agent-plan-", 11)) return plan_open_now(app, busy(a));
     if (!strcmp(action, "agent-send"))
         return buf_len(a->input_buf) > 0 || a->attached.len > 0 ||
                (waiting_count(a) > 0 && !busy(a));
@@ -6794,6 +7216,21 @@ void act_agent(App *app, int what, int b) {
         break;
     case AGENT_UNDO_CHANGE:
         undo_change(app);
+        break;
+    case AGENT_PLAN_PROCEED:
+        plan_verdict(app, PLAN_VERDICT_PROCEED);
+        break;
+    case AGENT_PLAN_PROCEED_IN_THREADS:
+        plan_verdict(app, PLAN_VERDICT_DELEGATE);
+        break;
+    case AGENT_PLAN_REVISE:
+        plan_verdict(app, PLAN_VERDICT_REVISE);
+        break;
+    case AGENT_PLAN_COMMENT:
+        plan_comment_choose(app);
+        break;
+    case AGENT_PLAN_OPEN:
+        plan_open(app);
         break;
     case AGENT_TOGGLE_PLAN_MODE: {
         ToolMode now = thread_mode(app, &a->meta);
@@ -6947,9 +7384,9 @@ void act_agent(App *app, int what, int b) {
 
 // A whole file joins what the next message carries, as a selection does
 // (add_selection): dropped on the panel, dragged there from the file tree, or
-// chosen from the list of files. Text goes as text; a picture, a PDF or any file that is not
-// text goes as itself (add_binary), a picture the same way as one pasted from the clipboard
-// (agent_paste_image).
+// chosen from the list of files. Text goes as text; a document or an archive as its text
+// (add_document); a picture, a PDF or any other file that is not text goes as itself
+// (add_binary), a picture the same way as one pasted from the clipboard (agent_paste_image).
 
 // PNG, JPEG, GIF or WebP, told by their first bytes, as the models take them; or NULL.
 static const char *image_type(Str d) {
@@ -6969,11 +7406,11 @@ static bool file_refused(App *app, Str shown, Str bytes, const char *mime) {
         else
             app_set_status(app, "%s takes no files but text and pictures: %.*s is %s",
                            agent_name(a), STR_ARG(shown), mime);
-    } else if (a->chosen < 0 && a->config.provider != AI_ANTHROPIC) {
-        app_set_status(app, image ? "local models get no images: choose Claude Agent or an "
-                                    "Anthropic model"
-                                  : "local models get no files but text: choose Claude Agent "
-                                    "or an Anthropic model");
+    } else if (a->chosen < 0 && a->config.provider == AI_OPENAI) {
+        app_set_status(app, image ? "local models get no images: choose Claude Agent, or an "
+                                    "Anthropic or Gemini model"
+                                  : "local models get no files but text: choose Claude Agent, "
+                                    "or an Anthropic or Gemini model");
     } else if (a->chosen < 0 && !ai_provider_takes(a->config.provider, mime)) {
         app_set_status(app,
                        "%.*s is %s: the model takes text, images and PDF files; an external "
@@ -7035,6 +7472,45 @@ bool agent_paste_image(App *app, Str bytes) {
     return added;
 }
 
+// A document (Word, Excel, PowerPoint, OpenDocument, EPUB, RTF) or a ZIP archive goes as its
+// text (ai/office.h), to every agent alike: the model reads it whoever runs it, and a local
+// model or an external agent that takes no such file still gets it. Too long, it goes by path,
+// as a long text file does: read_file gives a document's text too.
+static bool add_document(App *app, Str shown, const char *path, Str bytes, bool in_project) {
+    Agent *a = app->agent;
+    ArenaMark scratch = scratch_begin(NULL);
+    const char *kind = office_kind_name(office_kind(bytes));
+    Str text, why;
+    bool added = false;
+    if (!office_text(scratch.arena, bytes, &text, &why)) {
+        app_set_status(app, "cannot read %.*s (%s): %.*s", STR_ARG(shown), kind, STR_ARG(why));
+    } else if (a->attached_bytes + text.len <= MAX_ATTACHED) {
+        Str fence = office_fence(scratch.arena, text);
+        Str block = str_fmt(scratch.arena, "From %.*s (%s, as text):\n%.*smarkdown\n%.*s\n%.*s\n\n",
+                            STR_ARG(shown), kind, STR_ARG(fence), STR_ARG(text), STR_ARG(fence));
+        attached_add(a, shown, block);
+        attached_place(a, path, 0, 0);
+        added = true;
+    } else if (in_project || a->chosen >= 0) {
+        u32 lines = 1;
+        for (usize i = 0; i < text.len; i++) lines += text.ptr[i] == '\n';
+        Str block = str_fmt(scratch.arena,
+                            "The file %.*s (%s, %u lines as text) goes with this message: it is "
+                            "too long to include, read it with your tools.\n\n",
+                            STR_ARG(shown), kind, lines);
+        attached_add(a, str_fmt(scratch.arena, "%.*s (by path)", STR_ARG(shown)), block);
+        attached_place(a, path, 0, 0);
+        added = true;
+    } else {
+        app_set_status(app,
+                       "%.*s is more than 64 KB as text and outside the project: Wye Agent cannot "
+                       "read it",
+                       STR_ARG(shown));
+    }
+    scratch_end(scratch);
+    return added;
+}
+
 bool agent_add_file(App *app, const char *path) {
     Agent *a = app->agent;
     ArenaMark scratch = scratch_begin(NULL);
@@ -7056,6 +7532,8 @@ bool agent_add_file(App *app, const char *path) {
         app_set_status(app, "%.*s is a folder: add the files in it", STR_ARG(shown));
     } else if (!os_read_file(scratch.arena, path, &text)) {
         app_set_status(app, "cannot read %.*s", STR_ARG(shown));
+    } else if (office_kind(text) != OFFICE_NONE) {
+        added = add_document(app, shown, path, text, in_project);
     } else if (strcmp(ai_file_mime(S(""), text), "application/octet-stream") || !utf8_valid(text) ||
                str_find_char(text, 0) != STR_NPOS) {
         // Told by its first bytes (a picture, a PDF, a sound), or not text: it goes as itself.
@@ -7102,6 +7580,13 @@ bool agent_starting(App *app) {
     // One that waits for the person to say how to sign in is not on its way anywhere.
     if (acp_auth_busy(a->acp)) return true;
     return acp_state(a->acp) == ACP_STARTING && !acp_needs_auth(a->acp);
+}
+
+bool agent_mcp_starting(App *app) {
+    Agent *a = app->agent;
+    for (u32 i = 0; a && i < a->server_count; i++)
+        if (mcp_state(a->servers[i]) == MCP_STARTING) return true;
+    return false;
 }
 
 bool agent_changing(App *app) {
@@ -7316,6 +7801,42 @@ bool agent_query(App *app, Str name, Str arg, Arena *arena, Str *out, Str *error
                         to ? to : "");
         }
         *out = list;
+    } else if (IS("agent.plan")) {
+        *out = str_dup(arena, str_from_cstr(s.meta.plan.text ? s.meta.plan.text : ""));
+    } else if (IS("agent.plan_version")) {
+        *out = str_fmt(arena, "%u", s.meta.plan.version);
+    } else if (IS("agent.plan_approved")) {
+        *out = str_fmt(arena, "%u", s.meta.plan.approved);
+    } else if (IS("agent.plan_comments")) {
+        // Each comment as "STEP:TEXT", STEP from 1, "all" for the whole plan, "earlier" for a
+        // step of an earlier version; one per line.
+        Str list = S("");
+        for (u32 i = 0; i < s.meta.plan.comments.len; i++) {
+            i64 step = agent_plan_comment_step(&s.meta.plan, i);
+            char where[24];
+            if (step == AGENT_PLAN_WHOLE)
+                snprintf(where, sizeof where, "all");
+            else if (step < 0)
+                snprintf(where, sizeof where, "earlier");
+            else
+                snprintf(where, sizeof where, "%lld", (long long)step + 1);
+            list = str_fmt(arena, "%.*s%s%s:%s", STR_ARG(list), i ? "\n" : "", where,
+                           s.meta.plan.comments.items[i].text);
+        }
+        *out = list;
+    } else if (IS("agent.parent")) {
+        // The title of the thread that delegated this one; "" for none.
+        i32 parent = slot_of(a, str_from_cstr(s.meta.parent));
+        char title[96] = "";
+        if (parent >= 0) {
+            Slot p = slot_at(a, (u32)parent);
+            slot_title(&p, title, sizeof title);
+        } else if (s.meta.parent[0]) {
+            snprintf(title, sizeof title, "(closed)");
+        }
+        *out = str_dup(arena, str_from_cstr(title));
+    } else if (IS("agent.delegations")) {
+        *out = str_fmt(arena, "%zu", a->delegations.len);
     } else if (IS("agent.queued")) {
         const MessageQueue *q = slot_queue(&s);
         *out = str_fmt(arena, "%zu", q ? q->items.len : 0);
@@ -7725,6 +8246,414 @@ char *agent_thread_proposals(App *app, Str id, usize *cap) {
     ThreadMeta *m = meta_at(a, (u32)k);
     *cap = sizeof m->proposals;
     return m->proposals;
+}
+
+// --- the plan written in plan mode (ai/agent_plan.h) ------------------------------------------
+
+// write_plan of the thread whose tools these are: the plan is kept with it, shown under the
+// call that wrote it.
+static const char *plan_write(void *user, Str plan) {
+    ThreadCtx *ctx = user;
+    App *app = ctx->app;
+    Agent *a = app->agent;
+    i32 k = slot_of(a, str_from_cstr(ctx->id));
+    if (k < 0) return "the thread is gone";
+    Slot s = slot_at(a, (u32)k);
+    const Transcript *t = slot_transcript(&s);
+    // The call's note was added just before it started: the last one of write_plan.
+    Str call = S("");
+    for (usize i = t ? t->notes.len : 0; i-- > 0 && !call.len;) {
+        const Note *n = &t->notes.items[i];
+        if (n->kind == NOTE_TOOL && n->text.len >= 10 && !memcmp(n->text.items, "write_plan", 10))
+            call = str_from_cstr(n->id);
+    }
+    ThreadMeta *m = meta_at(a, (u32)k);
+    const char *why = NULL;
+    if (!agent_plan_write(&m->plan, plan, call, &why)) return why;
+    m->plan_revision++;
+    app->dirty = true;
+    return NULL;
+}
+
+// Whether the plan of the thread shown takes comments and a verdict now: the newest version,
+// not carried out yet, and nothing under way.
+static bool plan_open_now(App *app, bool working) {
+    Agent *a = app->agent;
+    const AgentPlan *p = &a->meta.plan;
+    return p->text && p->approved != p->version && !working && a->chosen < 0;
+}
+
+// Why the plan of the thread shown cannot take a comment or a verdict now; NULL when it can.
+static const char *plan_closed(App *app) {
+    Agent *a = app->agent;
+    const AgentPlan *p = &a->meta.plan;
+    if (!p->text || a->chosen >= 0)
+        return "this thread has no plan: Wye Agent writes one in plan mode";
+    if (p->approved == p->version) return "this plan was approved already";
+    if (busy(a)) return "the agent is at work: wait for it, or stop it";
+    return NULL;
+}
+
+static void plan_verdict(App *app, AgentPlanVerdict verdict) {
+    Agent *a = app->agent;
+    AgentPlan *p = &a->meta.plan;
+    const char *closed = plan_closed(app);
+    if (closed) {
+        app_set_status(app, "%s", closed);
+        return;
+    }
+    if (verdict == PLAN_VERDICT_REVISE && !p->comments.len) {
+        app_set_status(app, "comment on the plan first: Revise sends the comments");
+        return;
+    }
+    if (verdict == PLAN_VERDICT_DELEGATE && !delegation_offered(app, &a->meta)) {
+        app_set_status(app, "this thread cannot delegate (ai.max_delegates, or it was delegated)");
+        return;
+    }
+    // Carried out: the thread leaves plan mode for the default, as Plan Mode On/Off does.
+    if (verdict != PLAN_VERDICT_REVISE && thread_mode(app, &a->meta) == TOOL_MODE_PLAN)
+        mode_set(app,
+                 (ToolMode)(a->default_mode == TOOL_MODE_PLAN ? TOOL_MODE_ASK : a->default_mode));
+    ArenaMark scratch = scratch_begin(NULL);
+    Str message = agent_plan_feedback(p, scratch.arena, verdict);
+    Str why = S("");
+    if (agent_thread_send(app, str_from_cstr(a->meta.id), message, scratch.arena, &why)) {
+        agent_plan_sent(p, verdict);
+        a->meta.plan_revision++;
+        app_set_status(app, "%s",
+                       verdict == PLAN_VERDICT_REVISE ? "the plan goes back with your comments"
+                       : verdict == PLAN_VERDICT_DELEGATE
+                           ? "the plan is carried out, its independent steps in threads"
+                           : "the plan is carried out");
+    } else {
+        app_set_status(app, "%.*s", STR_ARG(why));
+    }
+    scratch_end(scratch);
+    app->dirty = true;
+}
+
+static void plan_commented(App *app, const PickItem *item, Str text) {
+    UNUSED(item);
+    Agent *a = app->agent;
+    const char *closed = plan_closed(app), *why = NULL;
+    if (closed) {
+        app_set_status(app, "%s", closed);
+        return;
+    }
+    if (!agent_plan_comment(&a->meta.plan, a->plan_step, text, &why)) {
+        app_set_status(app, "%s", why);
+        return;
+    }
+    a->meta.plan_revision++;
+    app->dirty = true;
+}
+
+// A comment on step `step` (from 0) or on AGENT_PLAN_WHOLE, asked for in the picker's field.
+static void plan_comment_on(App *app, u32 step) {
+    Agent *a = app->agent;
+    const char *closed = plan_closed(app);
+    if (closed) {
+        app_set_status(app, "%s", closed);
+        return;
+    }
+    Str plan = str_from_cstr(a->meta.plan.text);
+    AgentPlanStep steps[AGENT_PLAN_STEPS_MAX];
+    u32 n = agent_plan_steps(plan, steps, AGENT_PLAN_STEPS_MAX);
+    if (step != AGENT_PLAN_WHOLE && step >= n) {
+        app_set_status(app, "the plan has no step %u", step + 1);
+        return;
+    }
+    char title[300];
+    if (step == AGENT_PLAN_WHOLE)
+        snprintf(title, sizeof title, "Comment on the whole plan");
+    else
+        snprintf(title, sizeof title, "Comment on step %u: %.*s", step + 1,
+                 STR_ARG(agent_plan_step_title(plan, steps[step])));
+    a->plan_step = step;
+    picker_open(app, PICK_INPUT, title, plan_commented);
+}
+
+static void plan_step_chosen(App *app, const PickItem *item, Str text) {
+    UNUSED(text);
+    plan_comment_on(app, (u32)item->ref);
+}
+
+// agent-plan-comment: the step first, from a list, then the comment.
+static void plan_comment_choose(App *app) {
+    Agent *a = app->agent;
+    const char *closed = plan_closed(app);
+    if (closed) {
+        app_set_status(app, "%s", closed);
+        return;
+    }
+    Str plan = str_from_cstr(a->meta.plan.text);
+    AgentPlanStep steps[AGENT_PLAN_STEPS_MAX];
+    u32 n = agent_plan_steps(plan, steps, AGENT_PLAN_STEPS_MAX);
+    array_clear(&app->win->picker.all);
+    for (u32 i = 0; i < n; i++) {
+        PickItem item = {.ref = i};
+        snprintf(item.label, sizeof item.label, "%u. %.*s", i + 1,
+                 STR_ARG(agent_plan_step_title(plan, steps[i])));
+        array_push(&app->win->picker.all, item);
+    }
+    PickItem whole = {.ref = AGENT_PLAN_WHOLE};
+    snprintf(whole.label, sizeof whole.label, "The whole plan");
+    array_push(&app->win->picker.all, whole);
+    picker_open_list(app, "Comment on which step of the plan...", plan_step_chosen);
+}
+
+static bool refuse_plan_edit(void *user, u32 start, u32 end, Str text) {
+    UNUSED(start);
+    UNUSED(end);
+    UNUSED(text);
+    app_set_status(user, "a plan is commented on in the agent panel, not edited");
+    return false;
+}
+
+// The plan of the thread shown as a document of its own, read as Markdown (its diagrams drawn).
+// A tab of the same version already open is shown again.
+static void plan_open(App *app) {
+    Agent *a = app->agent;
+    const AgentPlan *p = &a->meta.plan;
+    if (!p->text || a->chosen >= 0) {
+        app_set_status(app, "this thread has no plan: Wye Agent writes one in plan mode");
+        return;
+    }
+    char name[96], title[160];
+    Slot s = live(a);
+    slot_title(&s, name, sizeof name);
+    snprintf(title, sizeof title, "Plan %u: %s", p->version, name);
+    for (usize i = 0; i < app->docs.len; i++) {
+        OpenDoc *od = app->docs.items[i];
+        if (od->path || !od->title || strcmp(od->title, title) != 0 || !od->views) continue;
+        Tab *shown = app_doc_tab(app, od, false, false);
+        if (shown) {
+            app_reveal_tab(app, shown);
+            app->win->focus = FOCUS_EDITOR;
+            return;
+        }
+    }
+    OpenDoc *od = app_add_revision(app, str_from_cstr(p->text), title, "plan.md");
+    buf_set_edit_filter(od->doc->buf, refuse_plan_edit, app);
+    Tab *t = app_show_doc(app, od);
+    if (t && t->kind == TAB_TEXT) markdown_toggle(app, t);
+    app->win->focus = FOCUS_EDITOR;
+}
+
+// A link of the plan's card: "comment:N", "comment:all", "remove:K", "revise", "proceed",
+// "delegate" or "open".
+static void plan_link(App *app, Str what) {
+    Agent *a = app->agent;
+    if (str_eq(what, S("open"))) {
+        plan_open(app);
+    } else if (str_eq(what, S("proceed"))) {
+        plan_verdict(app, PLAN_VERDICT_PROCEED);
+    } else if (str_eq(what, S("delegate"))) {
+        plan_verdict(app, PLAN_VERDICT_DELEGATE);
+    } else if (str_eq(what, S("revise"))) {
+        plan_verdict(app, PLAN_VERDICT_REVISE);
+    } else if (str_eq(what, S("comment:all"))) {
+        plan_comment_on(app, AGENT_PLAN_WHOLE);
+    } else if (str_starts_with(what, S("comment:")) || str_starts_with(what, S("remove:"))) {
+        bool remove = what.ptr[0] == 'r';
+        Str number = str_sub(what, remove ? 7 : 8, what.len);
+        u32 n = 0;
+        for (usize i = 0; i < number.len && i < 6 && number.ptr[i] >= '0' && number.ptr[i] <= '9';
+             i++)
+            n = n * 10 + (u32)(number.ptr[i] - '0');
+        if (!n) return;
+        if (!remove) {
+            plan_comment_on(app, n - 1);
+        } else if (!plan_closed(app) && agent_plan_uncomment(&a->meta.plan, n - 1)) {
+            a->meta.plan_revision++;
+            app->dirty = true;
+        }
+    }
+}
+
+// --- delegation (the delegate tool) -----------------------------------------------------------
+
+static bool delegation_offered(App *app, const ThreadMeta *m) {
+    return app->agent->max_delegates > 0 && !m->parent[0];
+}
+
+static Delegation *delegation_of(Agent *a, u64 handle, usize *index) {
+    for (usize i = 0; a && i < a->delegations.len; i++)
+        if (a->delegations.items[i].handle == handle) {
+            if (index) *index = i;
+            return &a->delegations.items[i];
+        }
+    return NULL;
+}
+
+static void delegation_remove(Agent *a, usize i) {
+    free(a->delegations.items[i].task);
+    array_remove(&a->delegations, i);
+}
+
+static u64 delegate_start(void *user, const ToolDelegation *d, const char **error) {
+    ThreadCtx *ctx = user;
+    App *app = ctx->app;
+    Agent *a = app->agent;
+    u32 at_work = 0;
+    for (usize i = 0; i < a->delegations.len; i++)
+        at_work += !strcmp(a->delegations.items[i].parent, ctx->id) &&
+                   a->delegations.items[i].phase != DELEGATION_CANCELLED;
+    if (at_work >= a->max_delegates) {
+        *error = "as many delegated threads as ai.max_delegates allows are at work: wait for their "
+                 "results, then delegate again or do it yourself";
+        return 0;
+    }
+    if (d->worktree.len && app->no_project) {
+        *error = "no project is open: a worktree is made from its repository";
+        return 0;
+    }
+    Delegation dl = {.handle = ++a->delegation_handles, .mode = d->mode};
+    memcpy(dl.parent, ctx->id, sizeof dl.parent);
+    snprintf(dl.title, sizeof dl.title, "%.*s", STR_ARG(d->title));
+    snprintf(dl.worktree, sizeof dl.worktree, "%.*s", STR_ARG(d->worktree));
+    dl.task = strndup(d->task.ptr, d->task.len);
+    ASSERT(dl.task);
+    array_push(&a->delegations, dl);
+    app->dirty = true;
+    return dl.handle;
+}
+
+// What the delegated thread said last, for the model of the thread that asked.
+static Str delegation_result(App *app, const Delegation *dl, const Slot *s, Arena *arena,
+                             bool *is_error) {
+    Agent *a = app->agent;
+    const Transcript *t = slot_transcript(s);
+    const Note *last = t && t->notes.len ? &array_last(&t->notes) : NULL;
+    Str said = S("");
+    for (usize i = t ? t->notes.len : 0; i-- > 0 && !said.len;)
+        if (t->notes.items[i].kind == NOTE_ASSISTANT)
+            said = (Str){(const char *)t->notes.items[i].text.items, t->notes.items[i].text.len};
+    *is_error = true;
+    if (!last)
+        return str_fmt(arena,
+                       "The thread \"%s\" did not start: its worktree could not be made, or its "
+                       "message could not be sent.",
+                       dl->title);
+    Str text = {(const char *)last->text.items, last->text.len};
+    if (last->kind == NOTE_ERROR)
+        return str_fmt(arena, "The thread \"%s\" failed: %.*s", dl->title, STR_ARG(text));
+    if (last->kind == NOTE_INFO && str_eq(text, S("Stopped.")))
+        return str_fmt(arena, "The person stopped the thread \"%s\" before it finished.",
+                       dl->title);
+    *is_error = false;
+    Str out = str_fmt(arena, "The thread \"%s\" finished.", dl->title);
+    if (s->meta.worktree[0])
+        out = str_fmt(arena, "%.*s It worked in its own worktree, %s, on the branch %s.",
+                      STR_ARG(out), s->meta.root, s->meta.branch);
+    const char *root = s->meta.root[0] ? s->meta.root : app->root;
+    usize n = strlen(root);
+    Str files = S("");
+    for (usize i = 0; i < a->changes.len; i++) {
+        const Change *c = &a->changes.items[i];
+        if (strcmp(c->thread, s->meta.id) != 0) continue;
+        const char *path =
+            !strncmp(c->path, root, n) && c->path[n] == '/' ? c->path + n + 1 : c->path;
+        files = str_fmt(arena, "%.*s%s%s", STR_ARG(files), files.len ? ", " : "", path);
+    }
+    if (files.len)
+        out = str_fmt(arena,
+                      "%.*s It proposed changes to %.*s, which the person reviews: they are not "
+                      "saved yet.",
+                      STR_ARG(out), STR_ARG(files));
+    return str_fmt(arena, "%.*s\n\nIts last answer:\n\n%.*s", STR_ARG(out),
+                   STR_ARG(said.len ? said : S("(none)")));
+}
+
+static bool delegate_poll(void *user, u64 handle, Arena *arena, Str *result, bool *is_error) {
+    ThreadCtx *ctx = user;
+    App *app = ctx->app;
+    Agent *a = app->agent;
+    usize index;
+    Delegation *dl = delegation_of(a, handle, &index);
+    if (!dl) {
+        *result = S("The delegated thread was lost.");
+        *is_error = true;
+        return true;
+    }
+    if (dl->phase == DELEGATION_ASKED) return false;
+    if (dl->error[0]) {
+        *result =
+            str_fmt(arena, "The thread \"%s\" could not be started: %s", dl->title, dl->error);
+        *is_error = true;
+        delegation_remove(a, index);
+        return true;
+    }
+    i32 k = slot_of(a, str_from_cstr(dl->child));
+    if (k < 0) {
+        *result =
+            str_fmt(arena, "The person closed the thread \"%s\" before it finished.", dl->title);
+        *is_error = true;
+        delegation_remove(a, index);
+        return true;
+    }
+    Slot s = slot_at(a, (u32)k);
+    if (s.meta.making || slot_busy(&s) || slot_asking(&s)) return false;
+    *result = delegation_result(app, dl, &s, arena, is_error);
+    delegation_remove(a, index);
+    return true;
+}
+
+static void delegate_cancel(void *user, u64 handle) {
+    ThreadCtx *ctx = user;
+    Agent *a = ctx->app->agent;
+    usize index;
+    Delegation *dl = delegation_of(a, handle, &index);
+    if (!dl) return;
+    if (dl->phase == DELEGATION_ASKED)
+        delegation_remove(a, index); // never made
+    else
+        dl->phase = DELEGATION_CANCELLED; // its turn stops at the next tick
+}
+
+// Makes the threads asked for and stops those given up, outside any agent's poll.
+static void delegations_tick(App *app) {
+    Agent *a = app->agent;
+    for (usize i = 0; i < a->delegations.len;) {
+        Delegation *dl = &a->delegations.items[i];
+        if (dl->phase == DELEGATION_CANCELLED) {
+            if (dl->child[0]) agent_thread_stop(app, str_from_cstr(dl->child));
+            delegation_remove(a, i);
+            continue;
+        }
+        if (dl->phase == DELEGATION_ASKED) {
+            dl->phase = DELEGATION_RUNNING;
+            i32 parent = slot_of(a, str_from_cstr(dl->parent));
+            if (parent < 0) {
+                snprintf(dl->error, sizeof dl->error, "the thread that asked is gone");
+                i++;
+                continue;
+            }
+            Slot like = slot_at(a, (u32)parent);
+            like.chosen = -1; // Wye Agent, with the model of the thread that asked
+            u32 k = dl->worktree[0] ? worktree_slot(app, str_from_cstr(dl->worktree), &like)
+                                    : slot_add(a, &like);
+            dl = &a->delegations.items[i];
+            Slot *s = &a->slots.items[k];
+            snprintf(s->name, sizeof s->name, "%s", dl->title);
+            memcpy(s->meta.parent, dl->parent, sizeof s->meta.parent);
+            snprintf(s->meta.mode, sizeof s->meta.mode, "%s", tool_mode_name((ToolMode)dl->mode));
+            memcpy(dl->child, s->meta.id, sizeof dl->child);
+            if (s->meta.making) {
+                s->meta.start_prompt = strdup(dl->task);
+                ASSERT(s->meta.start_prompt);
+            } else {
+                ArenaMark scratch = scratch_begin(NULL);
+                Str why = S("");
+                if (!agent_thread_send(app, str_from_cstr(dl->child), str_from_cstr(dl->task),
+                                       scratch.arena, &why))
+                    snprintf(dl->error, sizeof dl->error, "%.*s", STR_ARG(why));
+                scratch_end(scratch);
+            }
+            app->dirty = true;
+        }
+        i++;
+    }
 }
 
 void agent_focus_field(App *app) {

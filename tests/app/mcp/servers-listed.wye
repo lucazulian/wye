@@ -1,0 +1,18 @@
+# MCP Servers… lists the servers of the settings, what each is doing and its tools.
+project lines
+settings <<
+{"mcp_servers": {"fake": {"command": ["@BIN@/fake_mcp"]},
+                 "far": {"url": "http://mcp.example.com/mcp"}}}
+>>
+---
+menu Agent > MCP Servers…
+expect picker MCP servers
+expect-match picker.item 1 ^fake: ready
+expect picker.detail 1 program, 6 tools
+expect-match picker.item 2 ^far: failed - the address must be https://
+# Only a server at an address can be signed out of.
+key escape
+menu Agent > Sign Out of MCP Server…
+expect picker.items 1
+expect-match picker.item 1 ^far
+quit

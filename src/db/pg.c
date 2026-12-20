@@ -1,4 +1,5 @@
 #include "db/pg.h"
+#include "db/session.h"
 
 #include "base/secret.h"
 #include "platform/os.h"
@@ -876,3 +877,79 @@ void pg_conn_feed(PgConn *c, const void *data, usize len) {
         handle(c, m);
     }
 }
+
+// --- as db.c drives a session ----------------------------------------------------------
+
+static void *session_open(const DbSessionOptions *o, char *password, usize password_len) {
+    PgOptions po = {.user = o->user,
+                    .database = o->database,
+                    .application_name = o->application_name,
+                    .read_only = o->read_only,
+                    .encrypted = o->encrypted,
+                    .max_result_bytes = o->max_result_bytes};
+    return pg_conn_new(&po, password, password_len);
+}
+static void session_free(void *s) {
+    pg_conn_free(s);
+}
+static void session_start(void *s) {
+    pg_conn_start(s);
+}
+static void session_feed(void *s, const void *data, usize len) {
+    pg_conn_feed(s, data, len);
+}
+static Str session_out(void *s) {
+    return pg_conn_out(s);
+}
+static void session_sent(void *s, usize n) {
+    pg_conn_sent(s, n);
+}
+static void session_eof(void *s, const char *why) {
+    pg_conn_eof(s, why);
+}
+static PgState session_state(const void *s) {
+    return pg_conn_state(s);
+}
+static bool session_next_event(void *s, PgEvent *out) {
+    return pg_conn_next_event(s, out);
+}
+static void session_run(void *s, u64 id, const PgQuery *q) {
+    pg_conn_run(s, id, q);
+}
+static void session_fetch(void *s, u64 id) {
+    pg_conn_fetch(s, id);
+}
+static void session_finish(void *s, u64 id) {
+    pg_conn_finish(s, id);
+}
+static void session_tick(void *s, u64 now_ns) {
+    pg_conn_tick(s, now_ns);
+}
+static u64 session_deadline(const void *s) {
+    return pg_conn_deadline(s);
+}
+static Str session_parameter(const void *s, const char *name) {
+    return pg_conn_parameter(s, name);
+}
+static void session_terminate(void *s) {
+    pg_conn_terminate(s);
+}
+
+const DbSessionOps k_pg_session = {
+    .open = session_open,
+    .free = session_free,
+    .start = session_start,
+    .feed = session_feed,
+    .out = session_out,
+    .sent = session_sent,
+    .eof = session_eof,
+    .state = session_state,
+    .next_event = session_next_event,
+    .run = session_run,
+    .fetch = session_fetch,
+    .finish = session_finish,
+    .tick = session_tick,
+    .deadline = session_deadline,
+    .parameter = session_parameter,
+    .terminate = session_terminate,
+};

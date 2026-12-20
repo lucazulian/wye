@@ -1,0 +1,14 @@
+# Typing in the graph filters its cards; Escape clears the filter.
+project basic
+kube demo
+settings {"kubernetes": {"kubectl": "@BIN@/fake_kube"}}
+---
+action kube-show
+text graf
+expect-match kube ^filter graf$
+expect-match kube ^card Deployment/monitoring/grafana ok[^\n]*pods=1 restarts=0$
+expect-match kube ^card Deployment/shop/backend .* dimmed$
+key escape
+expect-no-match kube ^filter
+expect-no-match kube dimmed
+quit

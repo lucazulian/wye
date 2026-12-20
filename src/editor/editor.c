@@ -4,8 +4,10 @@
 #include "base/grapheme.h"
 #include "base/map.h"
 #include "base/utf8.h"
+#include "editor/html_tags.h"
 
 #include <stdlib.h>
+#include <string.h>
 
 typedef struct Sel {
     Anchor start, end;
@@ -25,10 +27,31 @@ typedef struct SelState {
 // A snippet's tab stop. The anchors lean outwards, so typing fills it.
 typedef struct Stop {
     u32 number;
+    u32 copy; // which cursor's copy of the snippet
     Anchor start, end;
 } Stop;
 
+// A transformation of a stop's text, written again as the stop is left. Its anchors lean
+// inwards, so what is typed in a stop right before or after it stays out of it.
+typedef struct Mirror {
+    u32 number, copy;
+    Anchor start, end;
+    char *regex, *format, *options; // owned
+} Mirror;
+
 typedef enum EditKind { EDIT_OTHER, EDIT_TYPE, EDIT_DELETE } EditKind;
+
+// One step of soft undo: selections to go back to, or (edit) an undo step of the buffer.
+typedef struct SoftStep {
+    bool edit;
+    Sels sels;
+    u32 primary;
+} SoftStep;
+typedef Array(SoftStep) SoftSteps;
+
+// Soft undo keeps at most this many steps, and this many selections in them all.
+#define SOFT_MAX_STEPS 512
+#define SOFT_MAX_SELECTIONS 100000
 
 #define FIND_MAX_MATCHES 200000
 #define UNDO_GROUP_MS 1000
@@ -63,6 +86,7 @@ struct Editor {
     SelRange drag_origin;
 
     Array(Stop) stops; // of the snippet being filled in, in visiting order
+    Array(Mirror) mirrors;
     usize stop;        // the first one of the group being edited
 
     Syntax *syntax;
@@ -73,6 +97,16 @@ struct Editor {
     DisplayPoint col_tail, col_head;
     u64 col_revision;
     bool col_valid;
+
+    char pairs[8]; // the openers typing closes (editor_set_pairs), NUL-terminated
+
+    // Soft undo: the steps back through selection changes and edits, newest last, and the
+    // steps undone that soft redo takes again. `shown` is the selections after the last change.
+    SoftSteps soft_undo, soft_redo;
+    usize soft_sels; // selections kept in both lists together
+    SoftStep shown;
+    bool in_edit;     // between begin_edit and end_edit: changes of selection are the edit's
+    bool soft_moving; // soft undo or redo is changing the selections itself
 };
 
 // --- small text helpers -------------------------------------------------------
@@ -120,7 +154,7 @@ static u32 leading_space(Str line) {
     return i;
 }
 
-static char closer_of(char c) {
+static char bracket_closer(char c) {
     switch (c) {
     case '(':
         return ')';
@@ -128,14 +162,36 @@ static char closer_of(char c) {
         return ']';
     case '{':
         return '}';
-    case '"':
-        return '"';
     default:
         return 0;
     }
 }
 
+static bool is_quote(char c) {
+    return c == '"' || c == '\'' || c == '`';
+}
+
+// The closer typing `c` writes after it: of a bracket or a quote that pairs here.
+static char closer_of(const Editor *ed, char c) {
+    if (!c || !strchr(ed->pairs, c)) return 0;
+    return is_quote(c) ? c : bracket_closer(c);
+}
+
+// Whether typing `c` steps over the same character after the cursor.
+static bool closes_pair(const Editor *ed, char c) {
+    static const char openers[] = "([{";
+    static const char closers[] = ")]}";
+    const char *at = c ? strchr(closers, c) : NULL;
+    if (at) return strchr(ed->pairs, openers[at - closers]) != NULL;
+    return is_quote(c) && strchr(ed->pairs, c);
+}
+
 // --- selections ---------------------------------------------------------------
+
+static void sels_copy(Sels *dst, const Sels *src) {
+    array_clear(dst);
+    array_append(dst, src->items, src->len);
+}
 
 static Sel make_sel(const Editor *ed, SelRange r, i32 goal) {
     Sel s;
@@ -222,6 +278,8 @@ static void normalize(Editor *ed) {
     array_free(&merged);
 }
 
+static void soft_note_selection(Editor *ed);
+
 // Called after every change of selections or text.
 static void touched(Editor *ed) {
     normalize(ed);
@@ -234,6 +292,7 @@ static void touched(Editor *ed) {
     }
     ed->revision++;
     publish(ed);
+    if (!ed->in_edit && !ed->soft_moving) soft_note_selection(ed);
 }
 
 static void set_ranges(Editor *ed, const SelRange *r, u32 n, u32 primary) {
@@ -261,9 +320,11 @@ Editor *editor_new(Buffer *buf) {
     ed->indent_width = 4;
     ed->page_rows = 20;
     ed->open_state = -1;
+    memcpy(ed->pairs, EDITOR_DEFAULT_PAIRS, sizeof EDITOR_DEFAULT_PAIRS);
     SelState none = {0};
     array_push(&ed->state_list, none); // index 0 means "no state"
     array_push(&ed->sels, make_sel(ed, (SelRange){0, 0, false}, -1));
+    sels_copy(&ed->shown.sels, &ed->sels);
     return ed;
 }
 
@@ -281,7 +342,17 @@ void editor_free(Editor *ed) {
     search_free(ed->search);
     array_free(&ed->matches);
     array_free(&ed->grow_stack);
+    // Leaks are not seen by LeakSanitizer on macOS: the frees below are not mutated.
+    editor_snippet_end(ed); // mutate: ignore
     array_free(&ed->stops);
+    array_free(&ed->mirrors);                     // mutate: ignore
+    for (usize i = 0; i < ed->soft_undo.len; i++) // mutate: ignore
+        array_free(&ed->soft_undo.items[i].sels);
+    for (usize i = 0; i < ed->soft_redo.len; i++) // mutate: ignore
+        array_free(&ed->soft_redo.items[i].sels);
+    array_free(&ed->soft_undo);  // mutate: ignore
+    array_free(&ed->soft_redo);  // mutate: ignore
+    array_free(&ed->shown.sels); // mutate: ignore
     free(ed);
 }
 
@@ -307,6 +378,17 @@ u32 editor_indent_width(const Editor *ed) {
 }
 bool editor_indent_tabs(const Editor *ed) {
     return ed->use_tabs;
+}
+void editor_set_pairs(Editor *ed, Str openers) {
+    usize n = 0;
+    for (usize i = 0; i < openers.len; i++) {
+        char c = openers.ptr[i];
+        if (!(bracket_closer(c) || is_quote(c)) || memchr(ed->pairs, c, n)) continue;
+        // Each opener is kept once, and there are fewer of them than room for.
+        ASSERT(n + 1 < sizeof ed->pairs);
+        ed->pairs[n++] = c;
+    }
+    ed->pairs[n] = 0;
 }
 void editor_set_syntax(Editor *ed, Syntax *syntax) {
     ed->syntax = syntax;
@@ -548,11 +630,6 @@ void editor_add_cursor_vertical(Editor *ed, int direction) {
 
 // --- undo-aware editing --------------------------------------------------------
 
-static void sels_copy(Sels *dst, const Sels *src) {
-    array_clear(dst);
-    array_append(dst, src->items, src->len);
-}
-
 static void begin_edit(Editor *ed, EditKind kind) {
     normalize(ed);
     dmap_sync(ed->dm);
@@ -566,14 +643,19 @@ static void begin_edit(Editor *ed, EditKind kind) {
     sels_copy(&ed->saved, &ed->sels);
     ed->saved_primary = ed->primary;
     ed->ops_before = buf_op_count(ed->buf);
+    ed->in_edit = true;
     buf_transaction_begin(ed->buf);
 }
+
+static void soft_edit_done(Editor *ed, bool new_step);
 
 static void end_edit(Editor *ed, EditKind kind) {
     buf_transaction_end(ed->buf);
     buf_merge_next_transaction(ed->buf, false);
     bool edited = buf_op_count(ed->buf) > ed->ops_before;
     touched(ed);
+    ed->in_edit = false;
+    soft_edit_done(ed, edited && ed->open_state <= 0); // mutate: ignore (open_state is never 0)
     if (!edited) return;
     if (ed->open_state <= 0) {
         // A new undo step: remember the selections it started from, keyed by
@@ -599,6 +681,8 @@ static void edit_at(Editor *ed, usize i, u32 start, u32 end, Str s, u32 caret, u
     ed->sels.items[i] = make_sel(ed, (SelRange){start + caret, start + caret + sel_len, false}, -1);
 }
 
+static void soft_forget(Editor *ed);
+
 static void restore(Editor *ed, const Operation *op, bool redo) {
     ed->open_state = -1;
     ed->last_kind = EDIT_OTHER;
@@ -613,6 +697,7 @@ static void restore(Editor *ed, const Operation *op, bool redo) {
         }
     }
     touched(ed);
+    if (op && !ed->soft_moving) soft_forget(ed);
 }
 
 // The undo step being typed into is closed: the next edit starts one.
@@ -649,8 +734,8 @@ void editor_insert(Editor *ed, Str s) {
 
 void editor_type(Editor *ed, Str s) {
     char typed = s.len == 1 ? s.ptr[0] : 0;
-    char closer = closer_of(typed);
-    bool is_closer = typed == ')' || typed == ']' || typed == '}' || typed == '"';
+    char closer = closer_of(ed, typed);
+    bool is_closer = closes_pair(ed, typed);
     begin_edit(ed, EDIT_TYPE);
     ArenaMark scratch = scratch_begin(NULL);
     for (usize i = ed->sels.len; i-- > 0;) {
@@ -673,7 +758,8 @@ void editor_type(Editor *ed, Str s) {
         }
         bool room = next < 0 || class_of((u8)next) == CLASS_SPACE || next == ')' || next == ']' ||
                     next == '}';
-        if (typed == '"') {
+        if (is_quote(typed)) {
+            // A quote after a letter or a digit is an apostrophe, or closes a string.
             int prev = r.start > 0 ? byte_at(ed, r.start - 1) : -1;
             if (prev >= 0 && class_of((u8)prev) == CLASS_WORD) room = false;
         }
@@ -725,7 +811,7 @@ void editor_newline(Editor *ed) {
                             unit.ptr);
         Str all = first;
         // Between a pair: open a block and put the closer on its own line.
-        if (prev > 0 && prev != ':' && closer_of((char)prev) && next == closer_of((char)prev))
+        if (bracket_closer((char)prev) && next == bracket_closer((char)prev))
             all = str_fmt(scratch.arena, "%.*s\n%.*s", STR_ARG(first), STR_ARG(indent));
         edit_at(ed, i, r.start, r.end, all, (u32)first.len, 0);
     }
@@ -754,11 +840,33 @@ bool editor_snippet_active(const Editor *ed) {
     return ed->stops.len > 0;
 }
 
-Snippet editor_expand_snippet(Editor *ed, Arena *arena, Str source) {
+Snippet editor_expand_snippet(Editor *ed, Arena *arena, Str source, const SnippetContext *ctx) {
+    SelRange p = editor_primary(ed);
     u32 start;
-    Str line = line_at(ed, arena, sel_head(editor_primary(ed)), &start);
+    Str line = line_at(ed, arena, sel_head(p), &start);
+    SnippetContext here = ctx ? *ctx : (SnippetContext){0};
+    if (ctx) {
+        normalize(ed); // mutate: ignore (already normal)
+        here.selected_text = read_range(
+            ed, arena, p.start, MIN(p.end, p.start + (u32)MB(1))); // mutate: ignore (from 1 MB on)
+        here.current_line = line;
+        SelRange w = word_at(ed, sel_head(p));
+        if (w.end > w.start &&
+            class_of((u8)byte_at(ed, w.start)) == CLASS_WORD) // mutate: ignore (an empty word)
+            here.current_word = read_range(ed, arena, w.start, w.end);
+        here.line_index = rope_offset_to_point(text(ed), sel_head(p)).row;
+        here.cursor_index = ed->primary;
+    }
     return snippet_parse(arena, source, str_sub(line, 0, leading_space(line)),
-                         indent_unit(ed, arena));
+                         indent_unit(ed, arena), ctx ? &here : NULL);
+}
+
+static char *dup_text(Str s) {
+    char *p = malloc(s.len + 1);
+    ASSERT(p);
+    memcpy(p, s.ptr, s.len);
+    p[s.len] = 0;
+    return p;
 }
 
 // Selects every range of the group the current stop belongs to.
@@ -814,10 +922,21 @@ void editor_complete(Editor *ed, u32 before, u32 after, const Snippet *sn) {
         edit_at(ed, i, start, end, sn->text, end_stop, 0);
         // Each copy has its own stops; anchors made now follow the edits at the cursors before.
         for (u32 k = 0; stops && k < sn->count; k++) {
-            Stop s = {sn->stops[k].number,
+            Stop s = {sn->stops[k].number, (u32)i,
                       buf_anchor_at(ed->buf, start + sn->stops[k].start, BIAS_LEFT),
                       buf_anchor_at(ed->buf, start + sn->stops[k].end, BIAS_RIGHT)};
             array_push(&ed->stops, s);
+        }
+        for (u32 k = 0; stops && k < sn->mirror_count; k++) {
+            const SnippetMirror *m = &sn->mirrors[k];
+            Mirror mirror = {m->number,
+                             (u32)i,
+                             buf_anchor_at(ed->buf, start + m->start, BIAS_RIGHT),
+                             buf_anchor_at(ed->buf, start + m->end, BIAS_LEFT),
+                             dup_text(m->regex),
+                             dup_text(m->format),
+                             dup_text(m->options)};
+            array_push(&ed->mirrors, mirror);
         }
     }
     end_edit(ed, EDIT_OTHER);
@@ -842,6 +961,45 @@ void editor_complete(Editor *ed, u32 before, u32 after, const Snippet *sn) {
 
 void editor_snippet_end(Editor *ed) {
     array_clear(&ed->stops);
+    for (usize i = 0; i < ed->mirrors.len; i++) {
+        free(ed->mirrors.items[i].regex);   // mutate: ignore (a leak)
+        free(ed->mirrors.items[i].format);  // mutate: ignore (a leak)
+        free(ed->mirrors.items[i].options); // mutate: ignore (a leak)
+    }
+    array_clear(&ed->mirrors);
+}
+
+// The mirrors of the stop being left are written again from what was typed in it, as one edit.
+static void write_mirrors(Editor *ed, u32 number) {
+    bool any = false;
+    for (usize i = 0; i < ed->mirrors.len && !any; i++) any = ed->mirrors.items[i].number == number;
+    if (!any || number == 0) return;
+    begin_edit(ed, EDIT_OTHER);
+    ArenaMark scratch = scratch_begin(NULL);
+    for (usize i = 0; i < ed->mirrors.len; i++) {
+        Mirror *m = &ed->mirrors.items[i];
+        if (m->number != number) continue;
+        Str value = {0};
+        for (usize k = 0; k < ed->stops.len; k++) {
+            const Stop *st = &ed->stops.items[k];
+            if (st->number != number || st->copy != m->copy) continue;
+            u32 a = buf_anchor_offset(ed->buf, st->start), b = buf_anchor_offset(ed->buf, st->end);
+            value = read_range(ed, scratch.arena, a, MAX(a, b));
+            break;
+        }
+        Str with = snippet_transform(scratch.arena, value, str_from_cstr(m->regex),
+                                     str_from_cstr(m->format), str_from_cstr(m->options));
+        // An empty mirror right after a stop has its anchors crossed by what was typed there:
+        // it is after that text.
+        u32 a = buf_anchor_offset(ed->buf, m->start), b = buf_anchor_offset(ed->buf, m->end);
+        b = MAX(a, b);
+        if (str_eq(read_range(ed, scratch.arena, a, b), with)) continue;
+        buf_edit(ed->buf, a, b, with);
+        m->start = buf_anchor_at(ed->buf, a, BIAS_RIGHT);
+        m->end = buf_anchor_at(ed->buf, a + (u32)with.len, BIAS_LEFT);
+    }
+    scratch_end(scratch);
+    end_edit(ed, EDIT_OTHER);
 }
 
 bool editor_snippet_next(Editor *ed, bool backward) {
@@ -857,6 +1015,7 @@ bool editor_snippet_next(Editor *ed, bool backward) {
         return false;
     }
     u32 number = ed->stops.items[ed->stop].number;
+    write_mirrors(ed, number);
     usize i = ed->stop;
     if (backward) {
         if (i == 0) return true;
@@ -1329,7 +1488,7 @@ void editor_delete(Editor *ed, Motion motion) {
                 u32 ls;
                 Str line = line_at(ed, scratch.arena, end, &ls);
                 u32 col = end - ls;
-                if (prev > 0 && closer_of((char)prev) && next == closer_of((char)prev)) {
+                if (prev > 0 && closer_of(ed, (char)prev) && next == closer_of(ed, (char)prev)) {
                     end++; // an empty pair goes away together
                 } else if (prev == ' ' && col > 0 && leading_space(line) >= col) {
                     // In the indentation, backspace goes back one indent stop.
@@ -1865,6 +2024,58 @@ static bool scan_bracket(const Editor *ed, u32 at, char open, char close, bool f
     return false;
 }
 
+#define QUOTE_LINE_MAX KB(64) // a longer line is not searched for the other quote
+
+// Whether the quote at line[i] is one: not escaped by a backslash, and for an apostrophe, not
+// between two letters as in "don't".
+static bool quote_counts(Str line, usize i) {
+    usize slashes = 0;
+    while (slashes < i && line.ptr[i - 1 - slashes] == '\\') slashes++;
+    if (slashes % 2) return false;
+    if (line.ptr[i] != '\'' || i == 0 || i + 1 >= line.len) return true;
+    return !(class_of((u8)line.ptr[i - 1]) == CLASS_WORD &&
+             class_of((u8)line.ptr[i + 1]) == CLASS_WORD);
+}
+
+// Without a syntax tree, quotes pair in turn along their line: the first with the second, the
+// third with the fourth.
+static bool quote_pair_in_line(const Editor *ed, u32 at, u32 *open, u32 *close) {
+    ArenaMark scratch = scratch_begin(NULL);
+    u32 ls;
+    Str line = line_at(ed, scratch.arena, at, &ls);
+    char q = line.ptr[at - ls];
+    bool found = false;
+    if (line.len <= QUOTE_LINE_MAX) {
+        u32 first = UINT32_MAX;
+        for (usize i = 0; i < line.len && !found; i++) {
+            if (line.ptr[i] != q || !quote_counts(line, i)) continue;
+            if (first == UINT32_MAX) {
+                first = ls + (u32)i;
+                continue;
+            }
+            u32 second = ls + (u32)i;
+            found = first == at || second == at;
+            *open = first;
+            *close = second;
+            first = UINT32_MAX;
+            if (second >= at) break;
+        }
+    }
+    scratch_end(scratch);
+    return found;
+}
+
+static bool matching_quote(Editor *ed, u32 at, u32 *open, u32 *close) {
+    // With a syntax tree, a quote pairs with the other end of its string; one in a comment or
+    // inside another string is not a quote.
+    if (ed->syntax) {
+        syntax_update(ed->syntax);
+        BracketResult res = syntax_quote_pair(ed->syntax, at, open, close);
+        if (res != BRACKET_UNKNOWN) return res == BRACKET_FOUND;
+    }
+    return quote_pair_in_line(ed, at, open, close);
+}
+
 bool editor_matching_bracket(Editor *ed, u32 *open, u32 *close) {
     static const char pairs[] = "()[]{}";
     u32 head = sel_head(editor_primary(ed));
@@ -1873,6 +2084,7 @@ bool editor_matching_bracket(Editor *ed, u32 *open, u32 *close) {
         if (side == 1 && head == 0) break;
         u32 at = side == 0 ? head : head - 1;
         int c = byte_at(ed, at);
+        if (c > 0 && is_quote((char)c) && matching_quote(ed, at, open, close)) return true;
         for (int k = 0; k < 6 && c > 0; k++) {
             if (c != pairs[k]) continue;
             // With a syntax tree, a bracket inside a string or a comment is
@@ -1960,4 +2172,418 @@ void editor_toggle_fold(Editor *ed) {
         dmap_fold(ed->dm, row, last);
         touched(ed);
     }
+}
+
+// --- soft undo -----------------------------------------------------------------------------
+
+static void soft_clear(Editor *ed, SoftSteps *list) {
+    for (usize i = 0; i < list->len; i++) {
+        ed->soft_sels -= list->items[i].sels.len;
+        array_free(&list->items[i].sels);
+    }
+    array_clear(list);
+}
+
+static void soft_remember_shown(Editor *ed) {
+    sels_copy(&ed->shown.sels, &ed->sels);
+    ed->shown.primary = ed->primary;
+}
+
+// Forgets every step: after an undo or a redo that was not soft, the steps no longer match
+// the text.
+static void soft_forget(Editor *ed) {
+    soft_clear(ed, &ed->soft_undo);
+    soft_clear(ed, &ed->soft_redo);
+    soft_remember_shown(ed);
+}
+
+static void soft_push(Editor *ed, SoftSteps *list, bool edit, const Sels *sels, u32 primary) {
+    SoftStep step = {.edit = edit, .primary = primary};
+    if (sels) sels_copy(&step.sels, sels);
+    array_push(list, step);
+    ed->soft_sels += step.sels.len;
+    // The oldest steps go first when there are too many.
+    while (list->len > 1 && (list->len > SOFT_MAX_STEPS || ed->soft_sels > SOFT_MAX_SELECTIONS)) {
+        ed->soft_sels -= list->items[0].sels.len;
+        array_free(&list->items[0].sels);
+        memmove(list->items, list->items + 1, (list->len - 1) * sizeof *list->items);
+        list->len--;
+    }
+}
+
+static bool same_selections(const Editor *ed, const Sels *a, u32 a_primary) {
+    if (a->len != ed->sels.len || a_primary != ed->primary) return false;
+    for (usize i = 0; i < a->len; i++) {
+        SelRange x = resolve(ed, &a->items[i]), y = resolve(ed, &ed->sels.items[i]);
+        if (x.start != y.start || x.end != y.end || x.reversed != y.reversed) return false;
+    }
+    return true;
+}
+
+// The selections changed by themselves (a move, a click): soft undo can go back to the ones
+// before.
+static void soft_note_selection(Editor *ed) {
+    if (same_selections(ed, &ed->shown.sels, ed->shown.primary)) return;
+    if (ed->shown.sels.len) {
+        soft_push(ed, &ed->soft_undo, false, &ed->shown.sels, ed->shown.primary);
+        soft_clear(ed, &ed->soft_redo);
+    }
+    soft_remember_shown(ed);
+}
+
+static void soft_edit_done(Editor *ed, bool new_step) {
+    if (!new_step) {
+        // Typing that joins the step being typed, or nothing changed but the selections
+        // (a closer stepped over).
+        if (buf_op_count(ed->buf) > ed->ops_before)
+            soft_remember_shown(ed);
+        else
+            soft_note_selection(ed);
+        return;
+    }
+    soft_push(ed, &ed->soft_undo, true, NULL, 0);
+    soft_clear(ed, &ed->soft_redo);
+    soft_remember_shown(ed);
+}
+
+static void soft_step(Editor *ed, bool redo) {
+    SoftSteps *from = redo ? &ed->soft_redo : &ed->soft_undo;
+    SoftSteps *to = redo ? &ed->soft_undo : &ed->soft_redo;
+    if (!from->len) {
+        // Nothing soft left: an undo or a redo like any other.
+        if (redo)
+            editor_redo(ed);
+        else
+            editor_undo(ed);
+        return;
+    }
+    SoftStep step = array_pop(from);
+    ed->soft_sels -= step.sels.len;
+    ed->soft_moving = true;
+    if (step.edit) {
+        if (redo)
+            editor_redo(ed);
+        else
+            editor_undo(ed);
+        soft_push(ed, to, true, NULL, 0);
+    } else {
+        soft_push(ed, to, false, &ed->sels, ed->primary);
+        sels_copy(&ed->sels, &step.sels);
+        ed->primary = step.primary < ed->sels.len ? step.primary : 0;
+        touched(ed);
+    }
+    array_free(&step.sels);
+    soft_remember_shown(ed);
+    ed->soft_moving = false;
+}
+
+void editor_soft_undo(Editor *ed) {
+    soft_step(ed, false);
+}
+
+void editor_soft_redo(Editor *ed) {
+    soft_step(ed, true);
+}
+
+// --- expanding the selection ---------------------------------------------------------------
+
+void editor_expand_to_line(Editor *ed) {
+    normalize(ed);
+    const Rope *rope = text(ed);
+    u32 len = rope_len(rope);
+    for (usize i = 0; i < ed->sels.len; i++) {
+        SelRange r = resolve(ed, &ed->sels.items[i]);
+        u32 start = rope_line_start(rope, rope_offset_to_point(rope, r.start).row);
+        TextPoint e = rope_offset_to_point(rope, r.end);
+        // A selection that ends at the start of a line has that line's break, not the line.
+        u32 end = r.end > r.start && e.col == 0 ? r.end : MIN(rope_line_end(rope, e.row) + 1, len);
+        // Whole lines already: one more.
+        if (start == r.start && end == r.end && end < len)
+            end = MIN(rope_line_end(rope, rope_offset_to_point(rope, end).row) + 1, len);
+        ed->sels.items[i] = make_sel(ed, (SelRange){start, end, false}, -1);
+    }
+    touched(ed);
+}
+
+// The innermost brackets around [start, end) that are not [start, end) themselves: the offsets
+// of the opener and of its closer. Brackets of the other kinds in between must balance; with a
+// syntax tree, brackets inside strings and comments do not count.
+static bool enclosing_brackets(Editor *ed, u32 start, u32 end, u32 *open, u32 *close) {
+    static const char openers[] = "([{", closers[] = ")]}";
+    const Rope *rope = text(ed);
+    char stack[256];
+    u32 depth = 0, scanned = 0;
+    char block[4096];
+    if (ed->syntax) syntax_update(ed->syntax);
+    for (u32 pos = start; pos > 0 && scanned < BRACKET_SCAN_MAX;) {
+        u32 from = pos > sizeof block ? pos - (u32)sizeof block : 0;
+        u32 n = rope_read(rope, from, pos, block);
+        for (u32 i = n; i-- > 0;) {
+            char c = block[i];
+            const char *cl = strchr(closers, c), *op = strchr(openers, c);
+            if (!c || (!cl && !op)) continue;
+            u32 at = from + i, o = 0, e = 0;
+            if (ed->syntax && syntax_bracket_pair(ed->syntax, at, &o, &e) == BRACKET_NONE)
+                continue; // in a string or a comment
+            if (cl) {
+                if (depth == sizeof stack) return false;
+                stack[depth++] = c;
+                continue;
+            }
+            char want = closers[op - openers];
+            if (depth > 0) {
+                if (stack[depth - 1] != want) return false; // brackets that do not balance
+                depth--;
+                continue;
+            }
+            u32 partner;
+            if (ed->syntax && syntax_bracket_pair(ed->syntax, at, &o, &e) == BRACKET_FOUND &&
+                o == at)
+                partner = e;
+            else if (!scan_bracket(ed, at, c, want, true, &partner))
+                return false;
+            if (partner < end) continue; // closes inside the selection
+            *open = at;
+            *close = partner;
+            return true;
+        }
+        pos = from;
+        scanned += n;
+    }
+    return false;
+}
+
+bool editor_expand_to_brackets(Editor *ed) {
+    normalize(ed);
+    bool any = false;
+    for (usize i = 0; i < ed->sels.len; i++) {
+        SelRange r = resolve(ed, &ed->sels.items[i]);
+        u32 open, close;
+        if (!enclosing_brackets(ed, r.start, r.end, &open, &close)) continue;
+        // The inside of the brackets; the brackets too when that is what is selected.
+        SelRange grown = {open + 1, close, false};
+        if (grown.start == r.start && grown.end == r.end)
+            grown = (SelRange){open, close + 1, false};
+        ed->sels.items[i] = make_sel(ed, grown, -1);
+        any = true;
+    }
+    if (any) touched(ed);
+    return any;
+}
+
+bool editor_expand_to_indentation(Editor *ed) {
+    normalize(ed);
+    const Rope *rope = text(ed);
+    u32 rows = rope_line_count(rope), len = rope_len(rope);
+    ArenaMark scratch = scratch_begin(NULL);
+    bool any = false;
+    for (usize i = 0; i < ed->sels.len; i++) {
+        SelRange r = resolve(ed, &ed->sels.items[i]);
+        u32 first = rope_offset_to_point(rope, r.start).row;
+        TextPoint e = rope_offset_to_point(rope, r.end);
+        u32 last = r.end > r.start && e.col == 0 && e.row > first ? e.row - 1 : e.row;
+        // The smallest indentation of the lines selected that are not blank.
+        i32 level = -1;
+        for (u32 row = first; row <= last; row++) {
+            i32 ind = indent_of(ed, row, scratch.arena);
+            if (ind >= 0 && (level < 0 || ind < level)) level = ind;
+        }
+        if (level < 0) continue;
+        for (int pass = 0; pass < 2; pass++) {
+            u32 a = first, b = last;
+            while (a > 0) {
+                i32 ind = indent_of(ed, a - 1, scratch.arena);
+                if (ind >= 0 && ind < level) break;
+                a--;
+            }
+            while (b + 1 < rows) {
+                i32 ind = indent_of(ed, b + 1, scratch.arena);
+                if (ind >= 0 && ind < level) break;
+                b++;
+            }
+            while (a < b && indent_of(ed, a, scratch.arena) < 0) a++; // blank lines at the edges
+            while (b > a && indent_of(ed, b, scratch.arena) < 0) b--;
+            u32 start = rope_line_start(rope, a), end = MIN(rope_line_end(rope, b) + 1, len);
+            if (start != r.start || end != r.end || pass == 1) {
+                if (start != r.start || end != r.end) {
+                    ed->sels.items[i] = make_sel(ed, (SelRange){start, end, false}, -1);
+                    any = true;
+                }
+                break;
+            }
+            // The block is selected already: the level of the lines around it.
+            i32 outer = -1;
+            if (a > 0) outer = indent_of(ed, a - 1, scratch.arena);
+            if (b + 1 < rows) outer = MAX(outer, indent_of(ed, b + 1, scratch.arena));
+            if (outer < 0) break;
+            level = outer;
+        }
+    }
+    scratch_end(scratch);
+    if (any) touched(ed);
+    return any;
+}
+
+bool editor_expand_to_tag(Editor *ed, bool jsx, bool xml) {
+    normalize(ed);
+    ArenaMark scratch = scratch_begin(NULL);
+    Str all = rope_to_str(text(ed), scratch.arena);
+    bool any = false;
+    for (usize i = 0; i < ed->sels.len; i++) {
+        SelRange r = resolve(ed, &ed->sels.items[i]);
+        HtmlElement el;
+        if (!html_enclosing_element(all, r.start, r.end, jsx, xml, &el)) continue;
+        bool within = el.open_end <= r.start && r.end <= el.close_start;
+        bool content = r.start == el.open_end && r.end == el.close_start;
+        SelRange grown = within && !content ? (SelRange){el.open_end, el.close_start, false}
+                                            : (SelRange){el.open_start, el.close_end, false};
+        ed->sels.items[i] = make_sel(ed, grown, -1);
+        any = true;
+    }
+    scratch_end(scratch);
+    if (any) touched(ed);
+    return any;
+}
+
+// --- occurrences ---------------------------------------------------------------------------
+
+void editor_skip_occurrence(Editor *ed) {
+    normalize(ed);
+    SelRange p = editor_primary(ed);
+    if (p.start == p.end) {
+        editor_select_next_occurrence(ed); // selects the word first
+        return;
+    }
+    u32 before = (u32)ed->sels.len;
+    editor_select_next_occurrence(ed);
+    if (ed->sels.len == before) return; // no other occurrence
+    // The occurrence that was primary goes; the one just added is the primary now.
+    SelRange next = editor_primary(ed);
+    Ranges r = {0};
+    u32 primary = 0;
+    for (usize i = 0; i < ed->sels.len; i++) {
+        SelRange s = resolve(ed, &ed->sels.items[i]);
+        if (s.start == p.start && s.end == p.end) continue;
+        if (s.start == next.start && s.end == next.end) primary = (u32)r.len;
+        array_push(&r, s);
+    }
+    set_ranges(ed, r.items, (u32)r.len, primary);
+    array_free(&r);
+}
+
+// --- transpose -----------------------------------------------------------------------------
+
+// Swaps the characters on either side of each cursor and moves past them; at the end of a line,
+// the two before it. A cursor at the start of a line, or on a line shorter than two
+// characters, changes nothing.
+static void transpose_characters(Editor *ed) {
+    begin_edit(ed, EDIT_OTHER);
+    ArenaMark scratch = scratch_begin(NULL);
+    u32 floor = UINT32_MAX;
+    for (usize i = ed->sels.len; i-- > 0;) {
+        SelRange r = resolve(ed, &ed->sels.items[i]);
+        u32 ls;
+        Str line = line_at(ed, scratch.arena, r.start, &ls);
+        usize col = r.start - ls;
+        if (col == 0 || line.len == 0) continue;
+        if (col >= line.len) col = (usize)grapheme_prev(line, line.len); // at the end of a line
+        if (col == 0) continue;
+        usize a = (usize)grapheme_prev(line, col), b = (usize)grapheme_next(line, col);
+        if (ls + b > floor) continue; // two cursors on one pair
+        Str left = str_sub(line, a, col), right = str_sub(line, col, b);
+        Str swapped = str_concat(scratch.arena, right, left);
+        buf_edit(ed->buf, ls + (u32)a, ls + (u32)b, swapped);
+        ed->sels.items[i] = make_sel(ed, (SelRange){ls + (u32)b, ls + (u32)b, false}, -1);
+        floor = ls + (u32)a;
+    }
+    scratch_end(scratch);
+    end_edit(ed, EDIT_OTHER);
+}
+
+// Each selection takes the text of the one before it; the first takes the last one's.
+static void rotate_selections(Editor *ed) {
+    begin_edit(ed, EDIT_OTHER);
+    ArenaMark scratch = scratch_begin(NULL);
+    usize n = ed->sels.len;
+    Str *texts = arena_alloc_n(scratch.arena, Str, n);
+    SelRange *ranges = arena_alloc_n(scratch.arena, SelRange, n);
+    for (usize i = 0; i < n; i++) {
+        ranges[i] = resolve(ed, &ed->sels.items[i]);
+        texts[i] = read_range(ed, scratch.arena, ranges[i].start, ranges[i].end);
+    }
+    for (usize i = n; i-- > 0;) {
+        Str with = texts[(i + n - 1) % n];
+        edit_at(ed, i, ranges[i].start, ranges[i].end, with, 0, (u32)with.len);
+    }
+    scratch_end(scratch);
+    end_edit(ed, EDIT_OTHER);
+}
+
+bool editor_transpose(Editor *ed) {
+    normalize(ed);
+    u32 empty = 0;
+    for (usize i = 0; i < ed->sels.len; i++) {
+        SelRange r = resolve(ed, &ed->sels.items[i]);
+        empty += r.start == r.end;
+    }
+    if (empty == ed->sels.len) {
+        transpose_characters(ed);
+        return true;
+    }
+    if (empty > 0 || ed->sels.len < 2) return false;
+    rotate_selections(ed);
+    return true;
+}
+
+// --- wrapping paragraphs -------------------------------------------------------------------
+
+static bool blank_row(const Editor *ed, u32 row, Arena *arena) {
+    return indent_of(ed, row, arena) < 0;
+}
+
+void editor_wrap_paragraphs(Editor *ed, WrapOptions options) {
+    normalize(ed);
+    const Rope *rope = text(ed);
+    u32 rows = rope_line_count(rope);
+    ArenaMark scratch = scratch_begin(NULL);
+    // Rows to wrap, as blocks from the bottom up: a cursor's paragraph (the lines around it
+    // that are not blank), a selection's lines.
+    RowBlocks blocks = {0};
+    for (usize i = ed->sels.len; i-- > 0;) {
+        SelRange r = resolve(ed, &ed->sels.items[i]);
+        u32 first = rope_offset_to_point(rope, r.start).row;
+        TextPoint e = rope_offset_to_point(rope, r.end);
+        u32 last = r.end > r.start && e.col == 0 && e.row > first ? e.row - 1 : e.row;
+        if (r.start == r.end) {
+            if (blank_row(ed, first, scratch.arena)) continue;
+            while (first > 0 && !blank_row(ed, first - 1, scratch.arena)) first--;
+            while (last + 1 < rows && !blank_row(ed, last + 1, scratch.arena)) last++;
+        }
+        if (blocks.len && array_last(&blocks).first <= last) { // overlaps the block below
+            array_last(&blocks).first = MIN(array_last(&blocks).first, first);
+            continue;
+        }
+        RowBlock b = {first, last};
+        array_push(&blocks, b);
+    }
+    begin_edit(ed, EDIT_OTHER);
+    for (usize k = 0; k < blocks.len; k++) {
+        RowBlock b = blocks.items[k];
+        u32 bs = rope_line_start(text(ed), b.first), be = rope_line_end(text(ed), b.last);
+        Str old = read_range(ed, scratch.arena, bs, be);
+        Str wrapped = text_wrap_paragraphs(scratch.arena, old, options);
+        if (str_eq(wrapped, old)) continue;
+        dmap_unfold_range(ed->dm, b.first, b.last);
+        buf_edit(ed->buf, bs, be, wrapped);
+        // The selections in the block end up at its end.
+        u32 end = bs + (u32)wrapped.len;
+        for (usize i = 0; i < ed->sels.len; i++) {
+            SelRange r = resolve(ed, &ed->sels.items[i]);
+            if (r.start >= bs && r.start <= end)
+                ed->sels.items[i] = make_sel(ed, (SelRange){end, end, false}, -1);
+        }
+    }
+    array_free(&blocks);
+    scratch_end(scratch);
+    end_edit(ed, EDIT_OTHER);
 }

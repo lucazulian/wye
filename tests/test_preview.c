@@ -456,14 +456,14 @@ TEST(mermaid_flowchart_nodes_and_links) {
     // A node that is only named is a box with its id for a label.
     CHECK_STR(g.nodes[4].label, S("E"));
     CHECK_EQ(g.nodes[4].shape, MERMAID_BOX);
-    CHECK(g.edges[0].from == 0 && g.edges[0].to == 1 && g.edges[0].arrow);
+    CHECK(g.edges[0].from == 0 && g.edges[0].to == 1 && g.edges[0].head == MERMAID_END_ARROW);
     CHECK_STR(g.edges[0].label, S(""));
     CHECK_STR(g.edges[1].label, S("yes"));
     CHECK_STR(g.edges[2].label, S("no"));
-    CHECK(g.edges[2].from == 1 && g.edges[2].to == 3 && g.edges[2].arrow);
+    CHECK(g.edges[2].from == 1 && g.edges[2].to == 3 && g.edges[2].head == MERMAID_END_ARROW);
     CHECK_EQ(g.edges[3].line, MERMAID_DOTTED);
-    CHECK(g.edges[3].arrow);
-    CHECK(g.edges[4].from == 3 && g.edges[4].to == 4 && !g.edges[4].arrow);
+    CHECK_EQ(g.edges[3].head, MERMAID_END_ARROW);
+    CHECK(g.edges[4].from == 3 && g.edges[4].to == 4 && g.edges[4].head == MERMAID_END_NONE);
     CHECK_EQ(g.edges[4].line, MERMAID_SOLID);
     CHECK_EQ(g.edges[5].line, MERMAID_THICK);
     CHECK(g.edges[5].from == 4 && g.edges[5].to == 0);
@@ -488,13 +488,13 @@ TEST(mermaid_flowchart_chains_quotes_and_what_is_passed_over) {
     CHECK_EQ(g.node_count, 4);
     CHECK_EQ(g.edge_count, 4);
     CHECK_STR(g.nodes[0].label, S("A ] in quotes"));
-    CHECK_EQ(g.nodes[1].shape, MERMAID_ROUND);
+    CHECK_EQ(g.nodes[1].shape, MERMAID_STADIUM);
     CHECK(g.edges[1].from == 1 && g.edges[1].to == 2);
     CHECK_STR(g.edges[2].label, S("maybe"));
     CHECK_EQ(g.edges[2].line, MERMAID_DOTTED);
     CHECK_STR(g.edges[3].label, S("surely"));
     CHECK_EQ(g.edges[3].line, MERMAID_THICK);
-    CHECK_STR(g.nodes[3].label, S("one two"));
+    CHECK_STR(g.nodes[3].label, S("one\ntwo"));
     arena_free(a);
 }
 
@@ -507,7 +507,6 @@ TEST(mermaid_refuses_what_it_does_not_understand) {
         "graph XY\n  A --> B\n",
         "graph TD\n",
         "A --> B\n",
-        "graph TD\n  A & B --> C\n",
         "graph TD\n  A -->\n",
         "graph TD\n  A[open --> B\n",
         "graph TD\n  A -->|open B\n",
@@ -756,7 +755,7 @@ static Str mermaid_dump(Arena *a, const MermaidGraph *g) {
     for (u32 i = 0; i < g->edge_count; i++) {
         const MermaidEdge *e = &g->edges[i];
         out = str_fmt(a, "%.*se %u>%u \"%.*s\" l%u%s", STR_ARG(out), e->from, e->to,
-                      STR_ARG(e->label), e->line, e->arrow ? " >" : "");
+                      STR_ARG(e->label), e->line, e->head == MERMAID_END_ARROW ? " >" : "");
         for (u32 k = 0; k < MERMAID_POINTS; k++)
             out = str_fmt(a, "%.*s %.1f,%.1f", STR_ARG(out), e->px[k], e->py[k]);
         out = str_fmt(a, "%.*s @%.1f,%.1f\n", STR_ARG(out), e->label_x, e->label_y);
@@ -780,27 +779,27 @@ TEST(mermaid_layout_of_a_reference_chart_down_the_page) {
     mermaid_layout(&g, 8, 16, 24);
     CHECK_STR(
         mermaid_dump(a, &g),
-        S("TD 160.0x283.7\n"
+        S("TD 160.0x290.1\n"
           "n A \"Open\" s0 r0 o0 40.0,0.0 56.0x30.4\n"
           "n B \"Changed?\" s2 r1 o0 0.6,68.8 134.8x51.7\n"
-          "n C \"Save\" s1 r2 o0 0.0,171.7 56.0x30.4\n"
-          "n D \"Done\" s3 r2 o1 80.0,158.9 56.0x56.0\n"
-          "n E \"E\" s0 r3 o0 48.0,253.3 40.0x30.4\n"
+          "n C \"Save\" s1 r2 o0 0.0,178.1 56.0x30.4\n"
+          "n D \"Done\" s3 r2 o1 80.0,165.3 56.0x56.0\n"
+          "n E \"E\" s0 r3 o0 48.0,259.7 40.0x30.4\n"
           "e 0>1 \"\" l0 > 68.0,30.4 68.0,49.6 68.0,49.6 68.0,68.8 68.0,68.8 68.0,68.8 @68.0,49.6\n"
-          "e 1>2 \"yes\" l0 > 68.0,120.5 68.0,139.7 28.0,139.7 28.0,171.7 28.0,171.7 28.0,171.7 "
-          "@48.0,139.7\n"
-          "e 1>3 \"no\" l0 > 68.0,120.5 68.0,139.7 108.0,139.7 108.0,158.9 108.0,158.9 108.0,158.9 "
-          "@88.0,139.7\n"
-          "e 0>3 \"\" l2 > 68.0,30.4 68.0,37.6 148.0,37.6 148.0,151.7 108.0,151.7 108.0,158.9 "
-          "@148.0,94.6\n"
-          "e 2>2 \"\" l1 > 14.0,202.1 14.0,228.1 42.0,228.1 42.0,228.1 42.0,228.1 42.0,202.1 "
-          "@28.0,228.1\n"
-          "e 3>0 \"\" l0 122.0,158.9 122.0,145.7 160.0,145.7 160.0,43.6 82.0,43.6 82.0,30.4 "
-          "@160.0,94.6\n"
-          "e 2>4 \"\" l0 > 28.0,202.1 28.0,234.1 68.0,234.1 68.0,253.3 68.0,253.3 68.0,253.3 "
-          "@48.0,234.1\n"
-          "e 4>2 \"\" l0 > 78.0,253.3 78.0,240.1 42.0,240.1 42.0,240.1 42.0,240.1 42.0,202.1 "
-          "@42.0,221.1\n"));
+          "e 1>2 \"yes\" l0 > 68.0,120.5 68.0,142.9 28.0,142.9 28.0,178.1 28.0,178.1 28.0,178.1 "
+          "@48.0,142.9\n"
+          "e 1>3 \"no\" l0 > 68.0,120.5 68.0,142.9 108.0,142.9 108.0,165.3 108.0,165.3 108.0,165.3 "
+          "@88.0,142.9\n"
+          "e 0>3 \"\" l2 > 68.0,30.4 68.0,37.6 148.0,37.6 148.0,158.1 108.0,158.1 108.0,165.3 "
+          "@148.0,97.8\n"
+          "e 2>2 \"\" l1 > 14.0,208.5 14.0,234.5 42.0,234.5 42.0,234.5 42.0,234.5 42.0,208.5 "
+          "@28.0,234.5\n"
+          "e 3>0 \"\" l0 122.0,165.3 122.0,152.1 160.0,152.1 160.0,43.6 82.0,43.6 82.0,30.4 "
+          "@160.0,97.8\n"
+          "e 2>4 \"\" l0 > 28.0,208.5 28.0,240.5 68.0,240.5 68.0,259.7 68.0,259.7 68.0,259.7 "
+          "@48.0,240.5\n"
+          "e 4>2 \"\" l0 > 78.0,259.7 78.0,246.5 42.0,246.5 42.0,246.5 42.0,246.5 42.0,208.5 "
+          "@60.0,246.5\n"));
     arena_free(a);
 }
 
@@ -811,27 +810,27 @@ TEST(mermaid_layout_of_a_reference_chart_across_the_page) {
     mermaid_layout(&g, 8, 16, 24);
     CHECK_STR(
         mermaid_dump(a, &g),
-        S("LR 402.0x134.4\n"
+        S("LR 424.4x134.4\n"
           "n A \"Open\" s0 r0 o0 0.0,40.0 56.0x30.4\n"
           "n B \"Changed?\" s2 r1 o0 94.4,29.4 134.8x51.7\n"
-          "n C \"Save\" s1 r2 o0 267.6,0.0 56.0x30.4\n"
-          "n D \"Done\" s3 r2 o1 267.6,54.4 56.0x56.0\n"
-          "n E \"E\" s0 r3 o0 362.0,40.0 40.0x30.4\n"
+          "n C \"Save\" s1 r2 o0 290.0,0.0 56.0x30.4\n"
+          "n D \"Done\" s3 r2 o1 290.0,54.4 56.0x56.0\n"
+          "n E \"E\" s0 r3 o0 384.4,40.0 40.0x30.4\n"
           "e 0>1 \"\" l0 > 56.0,55.2 75.2,55.2 75.2,55.2 94.4,55.2 94.4,55.2 94.4,55.2 @75.2,55.2\n"
-          "e 1>2 \"yes\" l0 > 229.2,55.2 248.4,55.2 248.4,15.2 267.6,15.2 267.6,15.2 267.6,15.2 "
-          "@248.4,35.2\n"
-          "e 1>3 \"no\" l0 > 229.2,55.2 248.4,55.2 248.4,82.4 267.6,82.4 267.6,82.4 267.6,82.4 "
-          "@248.4,68.8\n"
-          "e 0>3 \"\" l2 > 56.0,55.2 63.2,55.2 63.2,122.4 260.4,122.4 260.4,82.4 267.6,82.4 "
-          "@161.8,122.4\n"
-          "e 2>2 \"\" l1 > 323.6,7.6 336.8,7.6 336.8,22.8 336.8,22.8 336.8,22.8 323.6,22.8 "
-          "@336.8,15.2\n"
-          "e 3>0 \"\" l0 267.6,96.4 254.4,96.4 254.4,134.4 69.2,134.4 69.2,62.8 56.0,62.8 "
-          "@161.8,134.4\n"
-          "e 2>4 \"\" l0 > 323.6,15.2 342.8,15.2 342.8,55.2 362.0,55.2 362.0,55.2 362.0,55.2 "
-          "@342.8,35.2\n"
-          "e 4>2 \"\" l0 > 362.0,62.8 348.8,62.8 348.8,22.8 348.8,22.8 348.8,22.8 323.6,22.8 "
-          "@348.8,42.8\n"));
+          "e 1>2 \"yes\" l0 > 229.2,55.2 259.6,55.2 259.6,15.2 290.0,15.2 290.0,15.2 290.0,15.2 "
+          "@259.6,35.2\n"
+          "e 1>3 \"no\" l0 > 229.2,55.2 259.6,55.2 259.6,82.4 290.0,82.4 290.0,82.4 290.0,82.4 "
+          "@259.6,68.8\n"
+          "e 0>3 \"\" l2 > 56.0,55.2 63.2,55.2 63.2,122.4 282.8,122.4 282.8,82.4 290.0,82.4 "
+          "@173.0,122.4\n"
+          "e 2>2 \"\" l1 > 346.0,7.6 359.2,7.6 359.2,22.8 359.2,22.8 359.2,22.8 346.0,22.8 "
+          "@359.2,15.2\n"
+          "e 3>0 \"\" l0 290.0,96.4 276.8,96.4 276.8,134.4 69.2,134.4 69.2,62.8 56.0,62.8 "
+          "@173.0,134.4\n"
+          "e 2>4 \"\" l0 > 346.0,15.2 365.2,15.2 365.2,55.2 384.4,55.2 384.4,55.2 384.4,55.2 "
+          "@365.2,35.2\n"
+          "e 4>2 \"\" l0 > 384.4,62.8 371.2,62.8 371.2,22.8 371.2,22.8 371.2,22.8 346.0,22.8 "
+          "@371.2,42.8\n"));
     arena_free(a);
 }
 
@@ -895,11 +894,11 @@ TEST(mermaid_ids_labels_and_what_is_refused) {
     // A closing bracket just before the closing quote is the label's.
     CHECK(flowchart(a, "graph TD\n  A[\"ab]\"]\n", &g));
     CHECK_STR(g.nodes[0].label, S("ab]"));
-    // <br> in its spellings is a blank; something longer, or a lone <, stays.
-    CHECK(flowchart(a, "graph TD\n  A[a<br>b] --> B[a<br  />b] --> C[a<br   />b]\n  D[a<b]\n", &g));
-    CHECK_STR(g.nodes[0].label, S("a b"));
-    CHECK_STR(g.nodes[1].label, S("a b"));
-    CHECK_STR(g.nodes[2].label, S("a<br   />b"));
+    // <br> in its spellings starts a line; a lone < stays.
+    CHECK(flowchart(a, "graph TD\n  A[a<br>b] --> B[a<br  />b] --> C[a<BR/>b]\n  D[a<b]\n", &g));
+    CHECK_STR(g.nodes[0].label, S("a\nb"));
+    CHECK_STR(g.nodes[1].label, S("a\nb"));
+    CHECK_STR(g.nodes[2].label, S("a\nb"));
     CHECK_STR(g.nodes[3].label, S("a<b"));
     // A label after a blank, and a comment at the end of an unindented line.
     CHECK(flowchart(a, "graph TD\nA --> |yes| B %% why\n", &g));

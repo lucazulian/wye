@@ -103,8 +103,19 @@ const Language *registry_add(LanguageRegistry *reg, const LanguageSpec *spec, Ar
 // with it keep working: the grammar stays loaded until registry_free.
 void registry_retire(LanguageRegistry *reg, const Language *lang);
 const Language *registry_find(const LanguageRegistry *reg, Str name);
-// By file name or extension; NULL for a file of no known language.
+// By file name or extension; NULL for a file of no known language. A name or an extension
+// that matches no language as written is tried again ignoring case: "README.MD", "Main.PY".
 const Language *registry_for_path(const LanguageRegistry *reg, Str path);
+// How much of the start and of the end of a file registry_for_content looks at.
+#define LANGUAGE_CONTENT_BYTES 1024
+// By what the text says of itself, for a file whose name tells nothing: `head` is the start
+// of the text and `tail` its end (each at most LANGUAGE_CONTENT_BYTES; they may overlap).
+// In order: a "#!" line, by its interpreter ("#!/usr/bin/env python3" is Python); an Emacs
+// mode line in the first line or the second after a "#!" ("-*- mode: ruby -*-"); a Vim
+// modeline in the first or the last five lines ("vim: set ft=sh:"); and a first line that
+// only one kind of file starts with ("<?php", "<?xml", "<!DOCTYPE html", "diff --git").
+// NULL when nothing does.
+const Language *registry_for_content(const LanguageRegistry *reg, Str head, Str tail);
 // Puts every language's settings back to what it started with, before a new
 // set of overrides is applied.
 void registry_reset_options(LanguageRegistry *reg);
@@ -123,6 +134,11 @@ LanguageSettings language_settings(const Language *lang);
 LanguageSettings language_default_settings(const Language *lang);
 // False for languages that only carry settings (no grammar).
 bool language_has_grammar(const Language *lang);
+// The openers typing closes in the language's files: ( [ { and the quotes it pairs, " and '
+// in most; ` too where it quotes (Markdown, JavaScript, shell, Go...); no ' where it is not a
+// quote (Rust's lifetimes, OCaml's type variables, a Lisp's quote). lang may be NULL (plain
+// text).
+Str language_pairs(const Language *lang);
 
 typedef struct OutlineItem {
     Str name;   // arena-owned, one line
@@ -185,6 +201,10 @@ typedef enum BracketResult {
 // The partner of the bracket character at offset, according to the syntax
 // tree: brackets inside strings and comments are not brackets.
 BracketResult syntax_bracket_pair(const Syntax *syn, u32 offset, u32 *open, u32 *close);
+// The other quote of the string a quote character at offset opens or closes, according to the
+// syntax tree: the ends of the innermost node that reads [letters]q...q, such as a string with
+// its prefix. A quote that is an apostrophe in a comment or inside another string is none.
+BracketResult syntax_quote_pair(const Syntax *syn, u32 offset, u32 *open, u32 *close);
 
 // A bracket of the language and how deep it is nested: 0 for a pair that is inside no other.
 typedef struct SyntaxBracket {

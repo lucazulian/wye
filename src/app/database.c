@@ -185,6 +185,11 @@ static void link_fail(DbLink *link, const char *why) {
 static void link_open(App *app, DbSource *s, DbLink *link, char *secret) {
     DbConnect o = sources_connect_options(&s->cfg);
     o.application_name = "Wye";
+    char file[2048];
+    if (s->cfg.driver == SQL_SQLITE && s->cfg.file[0] != '/') {
+        snprintf(file, sizeof file, "%s/%s", app->root, s->cfg.file);
+        o.database = file;
+    }
     if (s->tunnel) {
         o.host = "127.0.0.1";
         o.port = s->tunnel_port;
@@ -377,7 +382,10 @@ static void load_expanded(App *app, DbSource *s, CatNode *n) {
 
 static void catalog_reset(DbSource *s) {
     if (s->catalog_ready) catalog_free(&s->catalog);
-    catalog_init(&s->catalog, s->cfg.name, s->cfg.database);
+    // A SQLite database is its file: the catalog names it by the file's name.
+    catalog_init(&s->catalog, s->cfg.name,
+                 s->cfg.driver == SQL_SQLITE ? s->cfg.file : s->cfg.database);
+    s->catalog.dialect = s->cfg.driver;
     for (u32 i = 0; i < s->cfg.schema_count; i++)
         snprintf(s->catalog.schemas[i], sizeof s->catalog.schemas[i], "%s", s->cfg.schemas[i]);
     s->catalog.schema_count = s->cfg.schema_count;
@@ -387,7 +395,7 @@ static void catalog_reset(DbSource *s) {
 
 static void show_table_ddl(App *app, DbSource *s, CatNode *n) {
     ArenaMark scratch = scratch_begin(NULL);
-    Str ddl = catalog_table_ddl(n, scratch.arena);
+    Str ddl = catalog_table_ddl(&s->catalog, n, scratch.arena);
     char title[160];
     snprintf(title, sizeof title, "DDL %s · %s", n->name, s->cfg.name);
     database_show_text(app, title, ddl, true);
@@ -425,9 +433,11 @@ static void catalog_event(App *app, DbSource *s, const PgEvent *e, DbPending *p)
 
 static void ddl_event(App *app, DbSource *s, const PgEvent *e, DbPending *p) {
     CatNode *n = catalog_find(&s->catalog, p->serial);
-    if (e->kind == PG_EV_ROWS && n && e->page->rows && e->page->cols && !e->page->nulls[0]) {
+    u32 col = n ? catalog_ddl_column(&s->catalog, n) : 0;
+    if (e->kind == PG_EV_ROWS && n && e->page->rows && e->page->cols > col &&
+        !e->page->nulls[col]) {
         ArenaMark scratch = scratch_begin(NULL);
-        Str ddl = catalog_ddl_wrap(n, e->page->cells[0], scratch.arena);
+        Str ddl = catalog_ddl_wrap(&s->catalog, n, e->page->cells[col], scratch.arena);
         char title[160];
         snprintf(title, sizeof title, "DDL %s · %s", n->name, s->cfg.name);
         database_show_text(app, title, ddl, true);
@@ -1088,6 +1098,17 @@ static void open_table(App *app, DbSource *s, CatNode *n) {
     }
 }
 
+// A file imported into a table: its grid opens, then asks for the file.
+static void import_into(App *app, DbSource *s, CatNode *n) {
+    if (n->kind != CAT_TABLE && n->kind != CAT_PARTITIONED) {
+        app_set_status(app, "only a table takes an import");
+        return;
+    }
+    open_table(app, s, n);
+    Tab *t = app_active_tab(app);
+    if (t && t->kind == TAB_GRID) grid_import_after_load(t->grid);
+}
+
 static void activate(App *app, const DbRow *row) {
     DbSource *s = row_source(app, row);
     CatNode *n = row_node(app, row);
@@ -1173,6 +1194,7 @@ void database_panel_context(App *app, const Event *ev) {
     }
     static const MenuRowDef rows[] = {{"Open Table", "db-open-table"},
                                       {"Show DDL", "db-show-ddl"},
+                                      {"Import Data…", "db-import"},
                                       {"-", NULL},
                                       {"New Query Console", "db-new-console"},
                                       {"Refresh", "db-refresh"},
@@ -1210,6 +1232,8 @@ bool database_enabled(App *app, const char *action) {
     if (!strcmp(action, "db-disconnect")) return s->link.state != LINK_IDLE;
     if (!strcmp(action, "db-open-table"))
         return n && catalog_is_relation(n->kind) && n->kind != CAT_SEQUENCE;
+    if (!strcmp(action, "db-import"))
+        return n && (n->kind == CAT_TABLE || n->kind == CAT_PARTITIONED) && !s->cfg.read_only;
     if (!strcmp(action, "db-show-ddl"))
         return n && (n->kind == CAT_TABLE || n->kind == CAT_PARTITIONED || n->kind == CAT_VIEW ||
                      n->kind == CAT_MATVIEW || n->kind == CAT_FUNCTION ||
@@ -1283,13 +1307,18 @@ static void properties(App *app, DbSource *s, CatNode *n) {
     Str t;
     if (!n || n == s->catalog.root) {
         const DataSource *c = &s->cfg;
-        static const char *const secrets[] = {"~/.pgpass, then asked", "1Password", "environment"};
+        static const char *const drivers[SQL_DIALECT_COUNT] = {"postgres", "mysql", "sqlserver",
+                                                               "sqlite"};
+        const char *secrets[] = {c->driver == SQL_POSTGRES ? "~/.pgpass, then asked" : "asked",
+                                 "1Password", "environment"};
         t = str_fmt(scratch.arena,
-                    "name        %s\nhost        %s\nport        %u\ndatabase    %s\nuser        "
+                    "name        %s\ndriver      %s\n%s%s%shost        %s\nport        %u\n"
+                    "database    %s\nuser        "
                     "%s\npassword    %s%s%s\nsslmode     %s\nread_only   %s\nproduction  %s\n"
                     "ssh         %s\nfrom        %s\nserver      %s\nstate       %s\n",
-                    c->name, c->host, c->port, c->database, c->user, secrets[c->secret],
-                    c->secret_ref[0] ? " " : "",
+                    c->name, drivers[c->driver], c->file[0] ? "file        " : "", c->file,
+                    c->file[0] ? "\n" : "", c->host, c->port, c->database, c->user,
+                    secrets[c->secret], c->secret_ref[0] ? " " : "",
                     c->secret == SECRET_ENV ? "(variable)"
                     : c->secret_ref[0]      ? "(reference)"
                                             : "",
@@ -1320,20 +1349,20 @@ static void properties(App *app, DbSource *s, CatNode *n) {
 }
 
 static void show_ddl(App *app, DbSource *s, CatNode *n) {
-    if (n->kind == CAT_TABLE || n->kind == CAT_PARTITIONED || n->kind == CAT_FOREIGN) {
-        if (n->loaded) {
-            show_table_ddl(app, s, n);
-            return;
-        }
-        s->ddl_wanted = n->serial;
-        load_node(app, s, n);
-        return;
-    }
     ArenaMark scratch = scratch_begin(NULL);
     PgQuery q;
-    if (catalog_ddl_query(n, scratch.arena, &q) &&
-        (s->link.state == LINK_READY || s->link.state == LINK_CONNECTING))
-        database_link_run(app, &s->link, &q, (DbPending){.kind = WAIT_DDL, .serial = n->serial});
+    if (catalog_ddl_query(&s->catalog, n, scratch.arena, &q)) {
+        if (s->link.state == LINK_READY || s->link.state == LINK_CONNECTING)
+            database_link_run(app, &s->link, &q,
+                              (DbPending){.kind = WAIT_DDL, .serial = n->serial});
+    } else if (n->kind == CAT_TABLE || n->kind == CAT_PARTITIONED || n->kind == CAT_FOREIGN) {
+        if (n->loaded) {
+            show_table_ddl(app, s, n);
+        } else {
+            s->ddl_wanted = n->serial;
+            load_node(app, s, n);
+        }
+    }
     scratch_end(scratch);
 }
 
@@ -1493,6 +1522,12 @@ void act_database(App *app, int what, int b) {
     case DB_SHOW_DDL:
         if (s && n) show_ddl(app, s, n);
         break;
+    case DB_IMPORT:
+        if (s && n && s->cfg.read_only)
+            app_set_status(app, "not imported: the data source is read-only");
+        else if (s && n)
+            import_into(app, s, n);
+        break;
     case DB_COPY_NAME:
         if (s) copy_text(app, n && row->serial ? n->name : s->cfg.name);
         break;
@@ -1500,7 +1535,8 @@ void act_database(App *app, int what, int b) {
         const char *schema, *name;
         if (!n || !catalog_object_name(n, &schema, &name)) break;
         ArenaMark scratch = scratch_begin(NULL);
-        Str q = sql_qualified(scratch.arena, str_from_cstr(schema), str_from_cstr(name));
+        Str q =
+            sql_qualified(scratch.arena, s->cfg.driver, str_from_cstr(schema), str_from_cstr(name));
         copy_text(app, str_cstr(scratch.arena, q));
         scratch_end(scratch);
         break;

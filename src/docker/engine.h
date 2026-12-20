@@ -32,8 +32,12 @@ typedef enum DockerEngineState {
     DOCKER_TOO_OLD,    // error has the daemon's version; not retried
 } DockerEngineState;
 
+// Podman's own API, for its pods; version 4.0 is the oldest Podman 5 still serves.
+#define PODMAN_API_PREFIX "/v4.0.0"
+
 typedef struct DockerEngineOptions {
     const char *socket; // the Unix socket's path
+    bool pods;          // Podman: its pods too, after every list (GET /libpod/pods/json)
     bool stats;         // ask for stats at all
     u32 stats_interval_ms;
     // For the tests: the HTTP client's idle timeout on the events stream (0: its default), and
@@ -89,6 +93,9 @@ void docker_engine_action(DockerEngine *e, DockerAction action, Str id);
 bool docker_engine_notice(DockerEngine *e, DockerNotice *out);
 // Whether the events stream is open now.
 bool docker_engine_listening(const DockerEngine *e);
+// Whether something is still to come before the machine is whole: the daemon's first answers,
+// a list or an inspect asked or due, a request on its way. The events stream does not count.
+bool docker_engine_busy(const DockerEngine *e);
 // For the tests: requests started so far, and the most that were ever on their way at once.
 u64 docker_engine_requests(const DockerEngine *e);
 u32 docker_engine_peak_in_flight(const DockerEngine *e);

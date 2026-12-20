@@ -1377,6 +1377,27 @@ static void list_unlock(const LanguageRegistry *reg) {
     pthread_mutex_unlock(&((LanguageRegistry *)reg)->mutex);
 }
 
+// Languages whose quotes are not the usual " and '.
+static const struct {
+    const char *name, *pairs;
+} k_pairs[] = {
+    {"markdown", "([{\"'`"}, {"javascript", "([{\"'`"}, {"typescript", "([{\"'`"},
+    {"tsx", "([{\"'`"},      {"bash", "([{\"'`"},       {"go", "([{\"'`"},
+    {"kotlin", "([{\"'`"},   {"scala", "([{\"'`"},      {"sql", "([{\"'`"},
+    {"r", "([{\"'`"},        {"perl", "([{\"'`"},       {"ruby", "([{\"'`"},
+    {"php", "([{\"'`"},      {"julia", "([{\"'`"},      {"nim", "([{\"'`"},
+    {"haskell", "([{\"`"},   {"fsharp", "([{\"`"},      {"fsharp_signature", "([{\"`"},
+    {"rust", "([{\""},       {"ocaml", "([{\""},        {"ocaml_interface", "([{\""},
+    {"clojure", "([{\""},    {"racket", "([{\""},       {"commonlisp", "([{\""},
+    {"elisp", "([{\""},      {"lisp", "([{\""},         {"latex", "([{"},
+};
+
+Str language_pairs(const Language *lang) {
+    for (usize i = 0; lang && i < ARRAY_LEN(k_pairs); i++)
+        if (!strcmp(lang->name, k_pairs[i].name)) return str_from_cstr(k_pairs[i].pairs);
+    return S("([{\"'");
+}
+
 const Language *registry_find(const LanguageRegistry *reg, Str name) {
     list_lock(reg);
     const Language *lang = find_mut(reg, name);
@@ -1396,6 +1417,46 @@ static bool allows_comments(Str path, Str file) {
     return str_starts_with(file, S("tsconfig."));
 }
 
+static char ascii_lower(char c) {
+    return c >= 'A' && c <= 'Z' ? (char)(c + 32) : c;
+}
+
+static bool eq_nocase(Str a, Str b) {
+    if (a.len != b.len) return false;
+    for (usize i = 0; i < a.len; i++)
+        if (ascii_lower(a.ptr[i]) != ascii_lower(b.ptr[i])) return false;
+    return true;
+}
+
+static bool name_matches(Str a, const char *b, bool nocase) {
+    return nocase ? eq_nocase(a, str_from_cstr(b)) : str_eq(a, str_from_cstr(b));
+}
+
+// The language that claims the file's name or its extension; later registrations win, so a
+// loaded grammar can replace a built-in one.
+static const Language *by_name(const LanguageRegistry *reg, Str file, Str ext, bool nocase) {
+    for (usize i = reg->langs.len; i-- > 0;) {
+        const Language *lang = reg->langs.items[i];
+        bool match = false;
+        for (usize k = 0; k < lang->filenames.len; k++)
+            match |= name_matches(file, lang->filenames.items[k], nocase);
+        for (usize k = 0; ext.len && k < lang->extensions.len; k++)
+            match |= name_matches(ext, lang->extensions.items[k], nocase);
+        if (match) return lang;
+    }
+    return NULL;
+}
+
+// The language that claims `known` as a whole file name.
+static const Language *by_file_name(const LanguageRegistry *reg, Str known, bool nocase) {
+    for (usize i = reg->langs.len; i-- > 0;) {
+        const Language *lang = reg->langs.items[i];
+        for (usize k = 0; k < lang->filenames.len; k++)
+            if (name_matches(known, lang->filenames.items[k], nocase)) return lang;
+    }
+    return NULL;
+}
+
 static const Language *for_path(const LanguageRegistry *reg, Str path) {
     usize slash = STR_NPOS, dot = STR_NPOS;
     for (usize i = 0; i < path.len; i++) {
@@ -1406,19 +1467,13 @@ static const Language *for_path(const LanguageRegistry *reg, Str path) {
     }
     Str file = slash == STR_NPOS ? path : str_sub(path, slash + 1, path.len);
     Str ext = dot == STR_NPOS ? (Str){0} : str_sub(path, dot + 1, path.len);
-    // Later registrations win, so a loaded grammar can replace a built-in one.
-    for (usize i = reg->langs.len; i-- > 0;) {
-        const Language *lang = reg->langs.items[i];
-        bool match = false;
-        for (usize k = 0; k < lang->filenames.len; k++)
-            match |= str_eq(file, str_from_cstr(lang->filenames.items[k]));
-        for (usize k = 0; ext.len && k < lang->extensions.len; k++)
-            match |= str_eq(ext, str_from_cstr(lang->extensions.items[k]));
-        if (match) {
-            if (!strcmp(lang->name, "json") && allows_comments(path, file))
-                lang = find_mut(reg, S("jsonc")) ? find_mut(reg, S("jsonc")) : lang;
-            return lang;
-        }
+    // Case counts first, so that ".C" (C++) and ".c" (C), ".R" and ".r" can differ.
+    const Language *lang = by_name(reg, file, ext, false);
+    if (!lang) lang = by_name(reg, file, ext, true);
+    if (lang) {
+        if (!strcmp(lang->name, "json") && allows_comments(path, file))
+            lang = find_mut(reg, S("jsonc")) ? find_mut(reg, S("jsonc")) : lang;
+        return lang;
     }
     // "Dockerfile.dev", "Makefile.am": a known name with something added. For a name that
     // starts with a dot, the known name ends at the next one: ".env.local", ".bashrc.bak".
@@ -1427,19 +1482,273 @@ static const Language *for_path(const LanguageRegistry *reg, Str path) {
         usize next = str_find_char(str_sub(file, 1, file.len), '.');
         first = next == STR_NPOS ? STR_NPOS : next + 1;
     }
-    for (usize i = first == 0 || first >= file.len ? 0 : reg->langs.len; i-- > 0;) {
-        const Language *lang = reg->langs.items[i];
-        for (usize k = 0; k < lang->filenames.len; k++) {
-            if (!str_eq(str_sub(file, 0, first), str_from_cstr(lang->filenames.items[k]))) continue;
-            return lang;
-        }
-    }
-    return NULL;
+    if (first == STR_NPOS) return NULL;
+    Str known = str_sub(file, 0, first);
+    lang = by_file_name(reg, known, false);
+    return lang ? lang : by_file_name(reg, known, true);
 }
 
 const Language *registry_for_path(const LanguageRegistry *reg, Str path) {
     list_lock(reg);
     const Language *lang = for_path(reg, path);
+    list_unlock(reg);
+    language_prepare(reg, lang);
+    return lang;
+}
+
+// --- by content ---------------------------------------------------------------------------
+
+// Interpreters of "#!" lines and the names editors give modes, to Wye's language names. A name
+// not listed is tried as a language name, then as an extension.
+static const struct {
+    const char *name, *language;
+} k_content_names[] = {
+    {"pypy", "python"},
+    {"python", "python"},
+    {"node", "javascript"},
+    {"nodejs", "javascript"},
+    {"bun", "javascript"},
+    {"js", "javascript"},
+    {"deno", "typescript"},
+    {"ts-node", "typescript"},
+    {"tsx", "typescript"},
+    {"sh", "bash"},
+    {"bash", "bash"},
+    {"zsh", "bash"},
+    {"ksh", "bash"},
+    {"dash", "bash"},
+    {"ash", "bash"},
+    {"mksh", "bash"},
+    {"shell-script", "bash"},
+    {"ruby", "ruby"},
+    {"jruby", "ruby"},
+    {"perl", "perl"},
+    {"cperl", "perl"},
+    {"php", "php"},
+    {"lua", "lua"},
+    {"luajit", "lua"},
+    {"rscript", "r"},
+    {"julia", "julia"},
+    {"elixir", "elixir"},
+    {"escript", "erlang"},
+    {"racket", "racket"},
+    {"sbcl", "commonlisp"},
+    {"clisp", "commonlisp"},
+    {"ecl", "commonlisp"},
+    {"lisp", "commonlisp"},
+    {"guile", "lisp"},
+    {"csi", "lisp"},
+    {"gosh", "lisp"},
+    {"scheme", "lisp"},
+    {"emacs", "elisp"},
+    {"emacs-lisp", "elisp"},
+    {"awk", "awk"},
+    {"gawk", "awk"},
+    {"mawk", "awk"},
+    {"nawk", "awk"},
+    {"make", "makefile"},
+    {"gmake", "makefile"},
+    {"makefile-gmake", "makefile"},
+    {"makefile-bsdmake", "makefile"},
+    {"ocaml", "ocaml"},
+    {"tuareg", "ocaml"},
+    {"runhaskell", "haskell"},
+    {"runghc", "haskell"},
+    {"scala", "scala"},
+    {"kotlin", "kotlin"},
+    {"swift", "swift"},
+    {"bb", "clojure"},
+    {"clojure", "clojure"},
+    {"dotnet-script", "csharp"},
+    {"c++", "cpp"},
+    {"cs", "csharp"},
+    {"objc", "objc"},
+    {"objective-c", "objc"},
+    {"tex", "latex"},
+    {"plain-tex", "latex"},
+    {"conf", "ini"},
+    {"dosini", "ini"},
+    {"yml", "yaml"},
+    {"md", "markdown"},
+    {"gfm", "markdown"},
+    {"dockerfile", "dockerfile"},
+    {"terraform", "terraform"},
+    {"nix", "nix"},
+    {"fish", "bash"},
+    {"prolog", "prolog"},
+    {"swipl", "prolog"},
+};
+
+static const Language *by_content_name(const LanguageRegistry *reg, Str name) {
+    // No language has a name this long; an empty one finds nothing either.
+    char lower[48];
+    if (!name.len || name.len >= sizeof lower) return NULL; // mutate: ignore (see above)
+    for (usize i = 0; i < name.len; i++) lower[i] = ascii_lower(name.ptr[i]);
+    Str key = {lower, name.len};
+    for (usize i = 0; i < ARRAY_LEN(k_content_names); i++)
+        if (str_eq(key, str_from_cstr(k_content_names[i].name)))
+            return find_mut(reg, str_from_cstr(k_content_names[i].language));
+    const Language *lang = find_mut(reg, key);
+    if (lang) return lang;
+    char path[64];
+    int n = snprintf(path, sizeof path, "x.%.*s", STR_ARG(key));
+    return for_path(reg, (Str){path, (usize)n});
+}
+
+static bool space_byte(char c) {
+    return c == ' ' || c == '\t';
+}
+
+static Str next_word(Str *s) {
+    usize i = 0;
+    while (i < s->len && space_byte(s->ptr[i])) i++;
+    usize start = i;
+    while (i < s->len && !space_byte(s->ptr[i])) i++;
+    Str word = str_sub(*s, start, i);
+    *s = str_sub(*s, i, s->len);
+    return word;
+}
+
+static Str first_line(Str s) {
+    usize nl = str_find_char(s, '\n');
+    Str line = nl == STR_NPOS ? s : str_sub(s, 0, nl);
+    if (line.len && line.ptr[line.len - 1] == '\r') line.len--;
+    return line;
+}
+
+// "#!/usr/bin/env -S python3.12 -u": the interpreter's name without a version, "python".
+static Str shebang_interpreter(Str line) {
+    Str rest = str_sub(line, 2, line.len);
+    Str word = next_word(&rest);
+    usize slash = word.len;
+    while (slash > 0 && word.ptr[slash - 1] != '/') slash--;
+    Str name = str_sub(word, slash, word.len);
+    if (str_eq(name, S("env"))) {
+        // env's options, and the variables it sets, come before the program.
+        for (name = next_word(&rest); name.len; name = next_word(&rest)) {
+            if (str_eq(name, S("-u")) || str_eq(name, S("-C")))
+                next_word(&rest);
+            else if (name.ptr[0] != '-' && str_find_char(name, '=') == STR_NPOS)
+                break;
+        }
+    }
+    while (name.len && ((name.ptr[name.len - 1] >= '0' && name.ptr[name.len - 1] <= '9') ||
+                        name.ptr[name.len - 1] == '.'))
+        name.len--;
+    return name;
+}
+
+// "-*- mode: ruby; coding: utf-8 -*-" or "-*- ruby -*-": the mode, "ruby".
+static Str emacs_mode(Str line) {
+    usize open = str_find(line, S("-*-"));
+    if (open == STR_NPOS) return (Str){0};
+    Str inner = str_sub(line, open + 3, line.len);
+    usize close = str_find(inner, S("-*-"));
+    if (close == STR_NPOS) return (Str){0};
+    inner = str_trim(str_sub(inner, 0, close));
+    if (str_find_char(inner, ':') == STR_NPOS) return inner;
+    while (inner.len) {
+        usize semi = str_find_char(inner, ';');
+        Str var = str_trim(str_sub(inner, 0, semi == STR_NPOS ? inner.len : semi));
+        inner = semi == STR_NPOS ? (Str){0} : str_sub(inner, semi + 1, inner.len);
+        usize colon = str_find_char(var, ':');
+        if (colon != STR_NPOS && eq_nocase(str_trim(str_sub(var, 0, colon)), S("mode")))
+            return str_trim(str_sub(var, colon + 1, var.len));
+    }
+    return (Str){0};
+}
+
+// "vim: set ft=sh ts=4:", "vi: filetype=python", "ex: syntax=c": the file type, "sh".
+static Str vim_filetype(Str line) {
+    static const char *const starts[] = {"vim:", "vi:", "ex:"};
+    for (usize k = 0; k < ARRAY_LEN(starts); k++) {
+        Str tag = str_from_cstr(starts[k]);
+        usize at = str_find(line, tag);
+        // The tag starts the line or follows a blank: "// vim: ...".
+        if (at == STR_NPOS || (at > 0 && !space_byte(line.ptr[at - 1]))) continue;
+        Str rest = str_sub(line, at + tag.len, line.len);
+        for (Str w = next_word(&rest); w.len; w = next_word(&rest)) {
+            static const char *const keys[] = {"ft=", "filetype=", "syntax=", "syn="};
+            for (usize i = 0; i < ARRAY_LEN(keys); i++) {
+                Str key = str_from_cstr(keys[i]);
+                if (!str_starts_with(w, key)) continue;
+                Str value = str_sub(w, key.len, w.len);
+                usize end = 0;
+                while (end < value.len && value.ptr[end] != ':' && value.ptr[end] != ',') end++;
+                return str_sub(value, 0, end);
+            }
+        }
+    }
+    return (Str){0};
+}
+
+static bool starts_nocase(Str s, Str prefix) {
+    return s.len >= prefix.len && eq_nocase(str_sub(s, 0, prefix.len), prefix);
+}
+
+// A first line that only one kind of file starts with.
+static const Language *by_first_line(const LanguageRegistry *reg, Str line) {
+    static const struct {
+        const char *start, *language;
+    } starts[] = {
+        {"<?php", "php"},
+        {"<?xml", "xml"},
+        {"<!doctype html", "html"},
+        {"<html", "html"},
+        {"<svg", "xml"},
+        {"%yaml", "yaml"},
+        {"diff --git ", "diff"},
+        {"\\documentclass", "latex"},
+        {"<!doctype", "xml"},
+    };
+    for (usize i = 0; i < ARRAY_LEN(starts); i++)
+        if (starts_nocase(line, str_from_cstr(starts[i].start)))
+            return find_mut(reg, str_from_cstr(starts[i].language));
+    // A patch mailed by git: "From 1f2e3d... Mon Sep 17 00:00:00 2001".
+    if (str_starts_with(line, S("From ")) && str_ends_with(line, S(" 2001")))
+        return find_mut(reg, S("diff"));
+    return NULL;
+}
+
+static const Language *for_content(const LanguageRegistry *reg, Str head, Str tail) {
+    head = str_sub(head, 0, MIN(head.len, (usize)LANGUAGE_CONTENT_BYTES));
+    tail = str_sub(tail, tail.len - MIN(tail.len, (usize)LANGUAGE_CONTENT_BYTES), tail.len);
+    if (str_starts_with(head, S("\xEF\xBB\xBF"))) head = str_sub(head, 3, head.len);
+    Str line = first_line(head);
+    const Language *lang = NULL;
+    bool shebang = str_starts_with(line, S("#!"));
+    if (shebang) lang = by_content_name(reg, shebang_interpreter(line));
+    if (lang) return lang;
+    // An Emacs mode line is on the first line, or on the second after a "#!".
+    Str second = str_sub(head, MIN(head.len, line.len + 1), head.len);
+    Str mode = emacs_mode(shebang ? first_line(second) : line);
+    if (mode.len) lang = by_content_name(reg, mode);
+    if (lang) return lang;
+    // A Vim modeline is in the first or the last five lines.
+    Str rest = head;
+    for (int i = 0; i < 5 && rest.len && !lang; i++) {
+        usize nl = str_find_char(rest, '\n');
+        Str ft = vim_filetype(first_line(rest));
+        if (ft.len) lang = by_content_name(reg, ft);
+        rest = nl == STR_NPOS ? (Str){0} : str_sub(rest, nl + 1, rest.len);
+    }
+    usize end = tail.len;
+    while (end && (tail.ptr[end - 1] == '\n' || tail.ptr[end - 1] == '\r')) end--;
+    for (int i = 0; i < 5 && end && !lang; i++) {
+        usize start = end;
+        while (start && tail.ptr[start - 1] != '\n') start--;
+        Str ft = vim_filetype(str_sub(tail, start, end));
+        if (ft.len) lang = by_content_name(reg, ft);
+        if (!start) break; // the tail's first line
+        end = start - 1;
+    }
+    if (lang) return lang;
+    return by_first_line(reg, line);
+}
+
+const Language *registry_for_content(const LanguageRegistry *reg, Str head, Str tail) {
+    list_lock(reg); // mutate: ignore (a lock no single-threaded test can miss)
+    const Language *lang = for_content(reg, head, tail);
     list_unlock(reg);
     language_prepare(reg, lang);
     return lang;

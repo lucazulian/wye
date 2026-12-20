@@ -1,9 +1,11 @@
-// app/hosting: the service the repository is hosted on, as the editor shows it: the list of
-// pull requests, one of them opened in the review with its threads and its "viewed" marks, the
-// review sent back, the checks of a commit and the log of one that failed.
+// app/hosting: the service the repository is hosted on (GitHub, GitLab or Bitbucket), as the
+// editor shows it: the list of pull requests (merge requests), one of them opened in the review
+// with its threads and its "viewed" marks, the review sent back, the checks of a commit and the
+// log of one that failed.
 //
-// Nothing is asked of a service unless git.hosting names one. Every request runs on the pool
-// with a client of its own: the remote "origin" says which repository, the token comes from the
+// Nothing is asked of any service when git.hosting is "none". Every request runs on the pool
+// with a client of its own: the remote "origin" says which repository and, by its host, which
+// service (git.hosting for a host that is none of the public ones); the token comes from the
 // environment or the service's command-line program and is kept nowhere. What the service
 // answers is untrusted (net/hosting.h bounds and checks it); the names it gives reach git only
 // as refs under refs/, and a file named by a log is opened only when it is one of the project.
@@ -29,7 +31,8 @@ typedef struct KnownThread {
 } KnownThread;
 
 struct Hosting {
-    u32 pending; // requests out
+    u32 pending;           // requests out
+    HostProvider provider; // of the last answer: what the menus and messages name
     // The lists a picker shows, each in the arena of the answer it came in.
     Arena *pulls_arena, *checks_arena;
     HostPull *pulls;
@@ -72,7 +75,7 @@ struct Hosting {
     u64 marks_seen;   // the review's marks as last compared with the service's
     u8 event;         // of the review being sent
     OpenDoc *log_doc; // a check's log
-    u64 log_job;
+    char log_job[160]; // what the service names its job by; empty: none
     char log_name[200];
 };
 
@@ -97,7 +100,9 @@ typedef struct HostJob {
     u64 generation;
     JobKind kind;
     char *dir;
-    Str api; // from the settings; empty: the service's own
+    Str api;               // from the settings; empty: the service's own
+    u8 other_hosts;        // GitHosting: the service of a host that is not a public one
+    HostProvider provider; // the service asked, once the remote is known
     bool cli;
     bool scripted; // a hidden window or a test: only a service on this machine is asked
     bool mute;     // a scripted run with no scripted service: no token is looked for
@@ -105,7 +110,7 @@ typedef struct HostJob {
     Str host;
     // What is asked.
     u32 number;
-    Str sha, path, node, body, name;
+    Str sha, path, node, body, name, job;
     u64 id;
     bool on;
     HostReview review;
@@ -196,10 +201,13 @@ static bool client_make(HostJob *j, HostClient *c) {
         j->error = S("the remote \"origin\" does not name a repository of the hosting service");
         return false;
     }
+    HostProvider other = j->other_hosts == GIT_HOSTING_GITLAB ? HOST_GITLAB : HOST_GITHUB;
+    j->provider = hosting_provider(remote.host, other);
+    const HostService *service = hosting_service(j->provider);
     Str api = j->api;
     while (api.len && api.ptr[api.len - 1] == '/') api.len--;
-    if (!api.len) api = hosting_api_base(j->arena, remote.host);
-    HostTokenSource src = {.use_cli = j->cli, .host = remote.host};
+    if (!api.len) api = hosting_api_base(j->arena, j->provider, remote.host);
+    HostTokenSource src = {.provider = j->provider, .use_cli = j->cli, .host = remote.host};
     Str token;
     j->host = remote.host;
     // A scripted run talks to a stand-in on this machine or to nobody.
@@ -207,14 +215,18 @@ static bool client_make(HostJob *j, HostClient *c) {
         str_starts_with(api, S("http://127.0.0.1")) || str_starts_with(api, S("http://localhost"));
     if (j->mute || (j->scripted && !local)) {
         j->no_token = true;
-        j->error = S("no token: sign in with `gh auth login`");
+        j->error = str_fmt(j->arena, "no token: set %s", service->env);
         return false;
     }
     if (!hosting_token(j->arena, &src, &token, &j->error)) {
         j->no_token = true;
         return false;
     }
-    *c = (HostClient){.api_base = api, .token = token, .owner = remote.owner, .repo = remote.repo};
+    *c = (HostClient){.provider = j->provider,
+                      .api_base = api,
+                      .token = token,
+                      .owner = remote.owner,
+                      .repo = remote.repo};
     return true;
 }
 
@@ -230,9 +242,12 @@ static bool rev_parse(HostJob *j, const char *rev, Str *out) {
 // note and the others are still shown.
 static void load_details(HostJob *j, const HostClient *c) {
     Str error = S("");
-    j->have_files = hosting_fetch_viewed(j->arena, c, j->number, &j->files, &j->file_count,
-                                         &j->pull_node, &error);
-    if (!j->have_files) j->note = error;
+    // A service that keeps no viewed marks leaves them to the review, here.
+    if (hosting_service(c->provider)->viewed) {
+        j->have_files = hosting_fetch_viewed(j->arena, c, j->number, &j->files, &j->file_count,
+                                             &j->pull_node, &error);
+        if (!j->have_files) j->note = error;
+    }
     j->have_threads =
         hosting_fetch_threads(j->arena, c, j->number, &j->threads, &j->thread_count, &error);
     if (!j->have_threads && !j->note.len) j->note = error;
@@ -244,16 +259,21 @@ static void load_details(HostJob *j, const HostClient *c) {
     if (!j->have_checks && !j->note.len) j->note = error;
 }
 
-// The commits of a pull request, here: its head as the service names it when the repository
-// has it, else fetched from the remote's refs/pull/N/head. Then what it is compared with.
 // The commit a pull request is at, here: as the service names it when the repository has it,
-// else fetched from the remote's refs/pull/N/head.
-static bool pull_head(HostJob *j, u32 number, Str sha, Str *head) {
+// else fetched from where the remote keeps it: refs/pull/N/head on GitHub,
+// refs/merge-requests/N/head on GitLab, the branch itself on Bitbucket, which keeps no ref of
+// its own (a branch of a fork is not fetched).
+static bool pull_head(HostJob *j, u32 number, Str sha, Str branch, Str *head) {
     *head = S("");
     if (is_hex(sha))
         rev_parse(j, str_cstr(j->arena, str_fmt(j->arena, "%.*s^{commit}", STR_ARG(sha))), head);
     if (head->len) return true;
-    const char *ref = str_cstr(j->arena, str_fmt(j->arena, "refs/pull/%u/head", number));
+    Str where = j->provider == HOST_GITLAB
+                    ? str_fmt(j->arena, "refs/merge-requests/%u/head", number)
+                : j->provider == HOST_BITBUCKET && is_branch(branch)
+                    ? str_fmt(j->arena, "refs/heads/%.*s", STR_ARG(branch))
+                    : str_fmt(j->arena, "refs/pull/%u/head", number);
+    const char *ref = str_cstr(j->arena, where);
     GitResult r =
         git_run(j->arena, j->dir, (const char *const[]){"fetch", "--quiet", "origin", ref, NULL});
     if (r.code == 0 && rev_parse(j, "FETCH_HEAD^{commit}", head)) return true;
@@ -289,7 +309,7 @@ static bool pull_base(HostJob *j, Str base_ref, Str *out) {
 static bool open_work(HostJob *j, const HostClient *c) {
     if (!hosting_fetch_pull(j->arena, c, j->number, &j->pull, &j->error)) return false;
     Str head;
-    if (!pull_head(j, j->number, j->pull.head_sha, &head)) return false;
+    if (!pull_head(j, j->number, j->pull.head_sha, j->pull.head_ref, &head)) return false;
     Str base;
     if (!pull_base(j, j->pull.base_ref, &base)) return false;
     j->spec = str_fmt(j->arena, "%.*s...%.*s", STR_ARG(base), STR_ARG(head));
@@ -330,7 +350,7 @@ static bool link_check(HostJob *j) {
     if (!review_base_parse(j->review_spec, &base) ||
         !review_resolve(j->arena, j->dir, &base, &sides, &j->error))
         return false;
-    if (!pull_head(j, j->number, j->sha, &head)) return false;
+    if (!pull_head(j, j->number, j->sha, j->branch, &head)) return false;
     bool tree = !sides.new_rev[0];
     if (!rev_parse(j, tree ? "HEAD^{commit}" : sides.new_rev, &here)) {
         j->error = S("the newer side of the review is not a commit");
@@ -400,11 +420,12 @@ static void job_work(void *arg) {
             break;
         case JOB_REPLY: {
             HostComment made;
-            j->ok = hosting_reply(j->arena, &c, j->number, j->id, j->body, &made, &j->error);
+            j->ok =
+                hosting_reply(j->arena, &c, j->number, j->id, j->node, j->body, &made, &j->error);
             break;
         }
         case JOB_RESOLVE:
-            j->ok = hosting_resolve_thread(j->arena, &c, j->node, j->on, &j->error);
+            j->ok = hosting_resolve_thread(j->arena, &c, j->number, j->node, j->on, &j->error);
             break;
         case JOB_SUBMIT: {
             u64 id;
@@ -430,12 +451,12 @@ static void job_work(void *arg) {
             break;
         case JOB_LOG: {
             Str raw;
-            j->ok = hosting_fetch_job_log(j->arena, &c, j->id, &raw, &j->truncated, &j->error);
+            j->ok = hosting_fetch_job_log(j->arena, &c, j->job, &raw, &j->truncated, &j->error);
             if (j->ok) j->log = hosting_log_clean(j->arena, raw);
             break;
         }
         case JOB_RERUN:
-            j->ok = hosting_rerun_job(j->arena, &c, j->id, &j->error);
+            j->ok = hosting_rerun_job(j->arena, &c, j->job, &j->error);
             break;
         }
     }
@@ -451,6 +472,7 @@ static HostJob *job_new(App *app, JobKind kind) {
     j->generation = app->hosting_generation;
     j->dir = str_cstr(j->arena, str_from_cstr(app->git.repo ? app->git.top : git_folder(app)));
     j->api = str_dup(j->arena, str_from_cstr(app->settings.git.hosting_api));
+    j->other_hosts = app->settings.git.hosting;
     // The tests have a token in the environment and no program to ask.
     j->cli = getenv("WYE_TEST_GITHUB") == NULL;
     // A hidden window is a scripted run: it asks nothing of the person's own account.
@@ -464,11 +486,20 @@ static void job_start(HostJob *j) {
     pool_submit_named(j->app->pool, "Hosting", job_work, j);
 }
 
+// The service's word for it, as the last answer named the service.
+static const char *pull_noun(const App *app) {
+    return hosting_service(app->hosting ? app->hosting->provider : HOST_GITHUB)->pull;
+}
+
+static void not_reviewing(App *app) {
+    app_set_status(app, "open a %s in the review first (hosting-pull-requests)", pull_noun(app));
+}
+
 // Whether a question may be asked at all; says why not.
 static bool ready(App *app) {
     if (!configured(app)) {
-        app_set_status(app, "no hosting service is asked: set git.hosting to \"github\" in the "
-                            "settings");
+        app_set_status(app, "no hosting service is asked: set git.hosting to \"github\" or "
+                            "\"gitlab\" in the settings");
         return false;
     }
     if (!app->git.repo) {
@@ -636,8 +667,8 @@ static void found(App *app, HostJob *j) {
     copy_str(h->base_ref, sizeof h->base_ref, j->pull.base_ref);
     copy_str(h->node, sizeof h->node, j->pull.node_id);
     take_details(app, j);
-    app_set_status(app, "#%u %s is the pull request of %s: Submit Review sends there", h->number,
-                   h->title, h->head_ref);
+    app_set_status(app, "#%u %s is the %s of %s: Submit Review sends there", h->number, h->title,
+                   pull_noun(app), h->head_ref);
 }
 
 static void take_details(App *app, HostJob *j) {
@@ -703,7 +734,10 @@ static void pulls_ready(App *app, HostJob *j) {
     h->pull_count = j->pull_count;
     copy_str(h->login, sizeof h->login, j->login);
     Picker *p = &app->win->picker;
-    picker_open_list(app, "Open a pull request in the review\xe2\x80\xa6", pull_answer);
+    char title[120];
+    snprintf(title, sizeof title, "Open a %s in the review\xe2\x80\xa6",
+             hosting_service(h->provider)->pull);
+    picker_open_list(app, title, pull_answer);
     p->two_lines = true;
     array_clear(&p->all);
     static const HostPullKind k_order[] = {HOST_PULL_TO_REVIEW, HOST_PULL_MINE, HOST_PULL_OTHER};
@@ -728,7 +762,8 @@ static void pulls_ready(App *app, HostJob *j) {
         }
     }
     list_ready(app);
-    if (!h->pull_count) app_set_status(app, "there is no open pull request");
+    if (!h->pull_count)
+        app_set_status(app, "there is no open %s", hosting_service(h->provider)->pull);
 }
 
 static void opened(App *app, HostJob *j) {
@@ -773,12 +808,12 @@ static void check_answer(App *app, const PickItem *item, Str text) {
     struct Hosting *h = app->hosting;
     if (!h || !item->icon || item->ref >= h->check_count) return;
     const HostCheck *c = &h->checks[item->ref];
-    if (!c->has_log) {
+    if (!c->job.len) {
         app_set_status(app, "%.*s has no log to show", (int)MIN(c->name.len, 120), c->name.ptr);
         return;
     }
     HostJob *j = job_new(app, JOB_LOG);
-    j->id = c->id;
+    j->job = str_dup(j->arena, c->job);
     j->name = str_dup(j->arena, c->name);
     app_set_status(app, "reading the log of %.*s\xe2\x80\xa6", (int)MIN(c->name.len, 120),
                    c->name.ptr);
@@ -822,7 +857,7 @@ static void checks_ready(App *app, HostJob *j) {
             i64 took = c->started && c->completed >= c->started ? c->completed - c->started : -1;
             if (took >= 0)
                 snprintf(item.sub, sizeof item.sub, "%dm %02ds%s", (int)MIN(took / 60, 99999),
-                         (int)(took % 60), c->has_log ? " \xe2\x80\xa2 Enter shows its log" : "");
+                         (int)(took % 60), c->job.len ? " \xe2\x80\xa2 Enter shows its log" : "");
             else
                 snprintf(item.sub, sizeof item.sub, "%.*s", (int)MIN(c->status.len, 60),
                          c->status.ptr);
@@ -877,7 +912,7 @@ static void log_ready(App *app, HostJob *j) {
         od->tokens[i] = (LspToken){(u32)refs[i].start, (u32)refs[i].end, SYN_function};
     od->token_count = n;
     od->token_edits = buf_text_edit_count(od->doc->buf);
-    h->log_job = j->id;
+    copy_str(h->log_job, sizeof h->log_job, j->job);
     copy_str(h->log_name, sizeof h->log_name, j->name);
     Tab *t = app_text_tab(app);
     if (!t || t->od != od) app_show_doc(app, od);
@@ -965,9 +1000,9 @@ static void open_log_line(App *app) {
 static void rerun_answer(App *app, const PickItem *item, Str text) {
     UNUSED(text);
     struct Hosting *h = app->hosting;
-    if (item->ref != 1 || !h || !h->log_job || !ready(app)) return;
+    if (item->ref != 1 || !h || !h->log_job[0] || !ready(app)) return;
     HostJob *j = job_new(app, JOB_RERUN);
-    j->id = h->log_job;
+    j->job = str_dup(j->arena, str_from_cstr(h->log_job));
     j->name = str_dup(j->arena, str_from_cstr(h->log_name));
     job_start(j);
 }
@@ -1013,9 +1048,11 @@ static KnownThread *known_thread(struct Hosting *h, u64 id) {
 void hosting_thread_reply(App *app, u64 thread, Str text) {
     struct Hosting *h = app->hosting;
     if (!h || !h->number || !ready(app)) return;
+    KnownThread *k = known_thread(h, thread);
     HostJob *j = job_new(app, JOB_REPLY);
     j->number = h->number;
     j->id = thread;
+    j->node = str_dup(j->arena, str_from_cstr(k ? k->node : ""));
     j->body = str_dup(j->arena, text);
     job_start(j);
 }
@@ -1029,6 +1066,7 @@ void hosting_thread_resolve(App *app, u64 thread, bool resolved) {
     if (!ready(app)) return;
     k->resolved = resolved;
     HostJob *j = job_new(app, JOB_RESOLVE);
+    j->number = app->hosting->number;
     j->node = str_dup(j->arena, str_from_cstr(k->node));
     j->on = resolved;
     job_start(j);
@@ -1119,7 +1157,7 @@ static void submit(App *app) {
     struct Hosting *h = app->hosting;
     if (!ready(app)) return;
     if (!reviewing(app)) {
-        app_set_status(app, "open a pull request in the review first (hosting-pull-requests)");
+        not_reviewing(app);
         return;
     }
     ArenaMark scratch = scratch_begin(NULL);
@@ -1132,9 +1170,8 @@ static void submit(App *app) {
     bool own = h->login[0] && !strcmp(h->login, h->author);
     if (own)
         snprintf(title, sizeof title,
-                 "#%u is your own pull request: its review, with %u comment%s written here, is "
-                 "sent as",
-                 h->number, n, n == 1 ? "" : "s");
+                 "#%u is your own %s: its review, with %u comment%s written here, is sent as",
+                 h->number, hosting_service(h->provider)->pull, n, n == 1 ? "" : "s");
     else
         snprintf(title, sizeof title, "Send the review of #%u, with %u comment%s written here, as",
                  h->number, n, n == 1 ? "" : "s");
@@ -1148,25 +1185,37 @@ static void submit(App *app) {
 // No token: the person signs in with the service's command-line program, in a terminal, and
 // asks again. Wye never sees a password and keeps no token.
 
-static void connect_command(const struct Hosting *h, char *out, usize cap) {
-    snprintf(out, cap, "gh auth login --hostname %s --scopes repo,read:org",
-             h->connect_host[0] ? h->connect_host : "github.com");
+// The service's own sign-in, for the host the last question found no token for; false for a
+// service with no command-line program (Bitbucket), whose token is made on its site.
+static bool connect_command(const struct Hosting *h, char *out, usize cap) {
+    const HostService *service = hosting_service(h->provider);
+    if (!service->cli) return false;
+    const char *host = h->connect_host[0] ? h->connect_host : NULL;
+    if (h->provider == HOST_GITLAB)
+        snprintf(out, cap, "glab auth login --hostname %s", host ? host : "gitlab.com");
+    else
+        snprintf(out, cap, "gh auth login --hostname %s --scopes repo,read:org",
+                 host ? host : "github.com");
+    return true;
 }
 
 static void connect_answer(App *app, const PickItem *item, Str text) {
     UNUSED(text);
     struct Hosting *h = app->hosting;
-    if (!h) return;
     char command[400];
-    connect_command(h, command, sizeof command);
+    if (!h || !connect_command(h, command, sizeof command)) return;
+    const char *cli = hosting_service(h->provider)->cli;
     switch (item->ref) {
     case 1:
         h->connecting = true;
         app_run_action(app, "hosting-pull-requests");
         break;
-    case 2:
-        terminal_run(app, "gh auth login", str_from_cstr(command), app->root, NULL);
+    case 2: {
+        char title[64];
+        snprintf(title, sizeof title, "%s auth login", cli);
+        terminal_run(app, title, str_from_cstr(command), app->root, NULL);
         break;
+    }
     case 3:
         app_set_status(app, clipboard_set(str_from_cstr(command))
                                 ? "command copied: run it in a terminal, then connect"
@@ -1180,18 +1229,28 @@ static void connect_answer(App *app, const PickItem *item, Str text) {
 static void connect_ask(App *app, const HostJob *j) {
     struct Hosting *h = app->hosting;
     copy_str(h->connect_host, sizeof h->connect_host, j->host);
+    const HostService *service = hosting_service(h->provider);
     char command[400], title[600];
-    connect_command(h, command, sizeof command);
+    if (!connect_command(h, command, sizeof command)) {
+        // No program to sign in with: the token is made on the service's site.
+        app_set_status(app, "hosting: no token for %s: set %s in the environment Wye starts in",
+                       service->name, service->env);
+        h->connecting = false;
+        return;
+    }
     if (h->connecting)
         snprintf(title, sizeof title, "Could not connect: %.*s", (int)MIN(j->error.len, 200),
                  j->error.ptr);
     else
         snprintf(title, sizeof title,
-                 "Connect with the GitHub CLI. Run this in a terminal, then connect: %s", command);
+                 "Connect with the %s CLI. Run this in a terminal, then connect: %s", service->name,
+                 command);
     h->connecting = false;
-    static const char *const k_choices[] = {"Cancel", "Connect with GitHub CLI",
-                                            "Run gh auth login in a terminal", "Copy the command"};
-    app_ask(app, title, k_choices, ARRAY_LEN(k_choices), connect_answer);
+    char connect[64], run[64];
+    snprintf(connect, sizeof connect, "Connect with %s CLI", service->name);
+    snprintf(run, sizeof run, "Run %s auth login in a terminal", service->cli);
+    const char *choices[] = {"Cancel", connect, run, "Copy the command"};
+    app_ask(app, title, choices, ARRAY_LEN(choices), connect_answer);
 }
 
 static void job_done(void *arg) {
@@ -1200,6 +1259,8 @@ static void job_done(void *arg) {
     struct Hosting *h = app->hosting;
     if (h && j->generation == app->hosting_generation) {
         if (h->pending) h->pending--;
+        // Known once the remote was read: what the menus and messages name from now on.
+        if (j->host.len) h->provider = j->provider;
         if (j->kind == JOB_SET_VIEWED) {
             // Kept as asked even when it failed: it is not asked again and again.
             h->marking = false;
@@ -1420,13 +1481,13 @@ void act_hosting(App *app, int what, int b) {
     switch (what) {
     case HOSTING_PULLS:
         if (!ready(app)) return;
-        app_set_status(app, "asking for the open pull requests\xe2\x80\xa6");
+        app_set_status(app, "asking for the open %ss\xe2\x80\xa6", pull_noun(app));
         job_start(job_new(app, JOB_PULLS));
         break;
     case HOSTING_REFRESH: {
         if (!ready(app)) return;
         if (!reviewing(app)) {
-            app_set_status(app, "open a pull request in the review first (hosting-pull-requests)");
+            not_reviewing(app);
             return;
         }
         HostJob *j = job_new(app, JOB_REFRESH);
@@ -1441,7 +1502,7 @@ void act_hosting(App *app, int what, int b) {
     case HOSTING_COMMENT: {
         if (!ready(app)) return;
         if (!reviewing(app)) {
-            app_set_status(app, "open a pull request in the review first (hosting-pull-requests)");
+            not_reviewing(app);
             return;
         }
         char title[120];
@@ -1459,8 +1520,13 @@ void act_hosting(App *app, int what, int b) {
     }
     case HOSTING_RERUN: {
         Tab *t = app_text_tab(app);
-        if (!t || !hosting_is_log(app, t->od) || !h->log_job) {
+        if (!t || !hosting_is_log(app, t->od) || !h->log_job[0]) {
             app_set_status(app, "show the log of a check first (hosting-checks)");
+            return;
+        }
+        if (!hosting_service(h->provider)->rerun) {
+            app_set_status(app, "%s cannot run one step again: run the pipeline again there",
+                           hosting_service(h->provider)->name);
             return;
         }
         static const char *const choices[] = {"Cancel", "Run again"};
@@ -1474,11 +1540,14 @@ void act_hosting(App *app, int what, int b) {
         break;
     case HOSTING_MENU: {
         if (!reviewing(app)) {
-            app_set_status(app, "open a pull request in the review first (hosting-pull-requests)");
+            not_reviewing(app);
             return;
         }
-        static const char *const choices[] = {"Cancel", "Refresh", "Copy GitHub link",
-                                              "Open on GitHub", "Checks\xe2\x80\xa6"};
+        const char *service = hosting_service(h->provider)->name;
+        char copy[64], open[64];
+        snprintf(copy, sizeof copy, "Copy %s link", service);
+        snprintf(open, sizeof open, "Open on %s", service);
+        const char *choices[] = {"Cancel", "Refresh", copy, open, "Checks\xe2\x80\xa6"};
         char title[260];
         snprintf(title, sizeof title, "#%u %s", h->number, h->title);
         app_ask(app, title, choices, 5, menu_answer);
@@ -1492,6 +1561,10 @@ bool hosting_query(App *app, Str name, Str arg, Arena *arena, Str *out) {
     struct Hosting *h = app->hosting;
     if (str_eq(name, S("hosting.state"))) {
         *out = !configured(app) ? S("off") : h && h->pending ? S("asking") : S("idle");
+    } else if (str_eq(name, S("hosting.service"))) {
+        // The service of the last answer: "GitHub", "GitLab", "Bitbucket", or empty.
+        *out = h && h->pull_count + h->number ? str_from_cstr(hosting_service(h->provider)->name)
+                                              : S("");
     } else if (str_eq(name, S("hosting.pull"))) {
         *out = h && h->number ? str_fmt(arena, "#%u %s", h->number, h->title) : S("");
     } else if (str_eq(name, S("hosting.checks"))) {

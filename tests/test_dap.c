@@ -57,13 +57,18 @@ static Fixture *setup(void) {
     return f;
 }
 
-// Starts the fake adapter on PROGRAM, with more members for the launch request.
-static void start(Fixture *f, const char *more) {
-    char *argv[] = {WYE_FAKE_DAP, NULL};
+// Starts the fake adapter on PROGRAM, with more members for the launch request; a plain one
+// says it can do nothing beyond breakpoints on lines.
+static void start_adapter(Fixture *f, bool plain, const char *more) {
+    char *argv[] = {WYE_FAKE_DAP, plain ? "--plain" : NULL, NULL};
     Str args = str_fmt(f->arena, "{\"program\":\"" PROGRAM "\"%s%s}", *more ? "," : "", more);
     DapLaunch launch = {.argv = argv, .adapter = "fake", .arguments = args};
     CHECK(dap_start(f->s, &launch));
     CHECK(!dap_start(f->s, &launch)); // one run at a time
+}
+
+static void start(Fixture *f, const char *more) {
+    start_adapter(f, false, more);
 }
 
 static void teardown(Fixture *f) {
@@ -571,10 +576,17 @@ TEST(dap_messages) {
     // are no message at all.
     feed(f, "{\"type\":\"response\",\"request_seq\":4242,\"success\":true}");
     feed(f, "{\"type\":\"response\",\"request_seq\":\"x\"}");
-    feed(f, "{\"type\":\"request\",\"seq\":77,\"command\":\"startDebugging\"}");
+    feed(f, "{\"type\":\"request\",\"seq\":77,\"command\":\"handshake\"}");
     sent = sent_by(f);
-    CHECK(str_find(sent, S("\"request_seq\":77,\"success\":false,\"command\":\"startDebugging\","
+    CHECK(str_find(sent, S("\"request_seq\":77,\"success\":false,\"command\":\"handshake\","
                            "\"message\":\"not supported\"")) != STR_NPOS);
+    // A child session without its configuration is refused.
+    feed(f, "{\"type\":\"request\",\"seq\":78,\"command\":\"startDebugging\","
+            "\"arguments\":{\"request\":\"launch\"}}");
+    CHECK(str_find(sent_by(f), S("\"request_seq\":78,\"success\":false,\"command\":"
+                                 "\"startDebugging\",\"message\":\"a configuration and a "
+                                 "request are needed\"")) != STR_NPOS);
+    CHECK_EQ(dap_session_count(s), 1);
     feed(f, "[]");
     feed(f, "{broken");
     feed(f, "{\"type\":\"event\",\"event\":\"output\",\"body\":{\"output\":\"still here\\n\"}}");
@@ -726,4 +738,722 @@ TEST(dap_configurations) {
     CHECK_EQ(configs.len, 1);
     dap_configs_free(&configs);
     arena_free(a);
+}
+
+TEST(dap_breakpoint_settings) {
+    Fixture *f = setup();
+    DapSession *s = f->s;
+    DapBreakSettings got;
+    CHECK(!dap_break_settings(s, PROGRAM, 3, &got));
+    DapBreakSettings when = {S("counter > 5"), S(""), S("")};
+    CHECK(dap_break_set(s, PROGRAM, 3, &when)); // line 4: never more than 5 there
+    CHECK(dap_break_set(s, PROGRAM, 6, &when)); // line 7: stops
+    CHECK(dap_break_settings(s, PROGRAM, 6, &got));
+    CHECK_STR(got.condition, S("counter > 5"));
+    CHECK_STR(got.hit, S(""));
+    start(f, "");
+    WAIT_FOR(f, settled(f));
+    CHECK_EQ(dap_frame(s, 0).row, 6);
+    dap_stop(s);
+    WAIT_FOR(f, dap_state(s) == DAP_OFF);
+
+    // A hit count, over laps of the program; the settings are replaced, not added to.
+    dap_break_toggle(s, PROGRAM, 3);
+    CHECK(!dap_break_settings(s, PROGRAM, 3, &got));
+    DapBreakSettings third = {S(""), S("3"), S("")};
+    CHECK(dap_break_set(s, PROGRAM, 6, &third));
+    CHECK(dap_break_settings(s, PROGRAM, 6, &got));
+    CHECK_STR(got.condition, S(""));
+    start(f, "\"laps\":4");
+    WAIT_FOR(f, settled(f));
+    CHECK_EQ(dap_frame(s, 0).row, 6);
+    dap_watch_add(s, S("counter"));
+    dap_continue(s);
+    WAIT_FOR(f, dap_state(s) == DAP_OFF); // the fourth lap does not stop
+    CHECK(said(f, "stdout:the program is done"));
+
+    // A log message logs instead of stopping, every lap.
+    DapBreakSettings logs = {S("lap == 2"), S(""), S("at {counter} in lap {lap}")};
+    CHECK(dap_break_set(s, PROGRAM, 6, &logs));
+    start(f, "\"laps\":3");
+    WAIT_FOR(f, dap_state(s) == DAP_OFF);
+    CHECK(said(f, "console:at 7 in lap 2\n"));
+    CHECK(!said(f, "in lap 1"));
+    CHECK(!said(f, "in lap 3"));
+
+    // Kept between sessions of the editor.
+    ByteBuf saved = {0};
+    dap_save(s, &saved);
+    DapSession *again = dap_new((DapHost){0});
+    CHECK(dap_load(again, (Str){(const char *)saved.items, saved.len}));
+    CHECK(dap_break_settings(again, PROGRAM, 6, &got));
+    CHECK_STR(got.condition, S("lap == 2"));
+    CHECK_STR(got.log, S("at {counter} in lap {lap}"));
+    dap_free(again);
+    array_free(&saved);
+    teardown(f);
+}
+
+TEST(dap_breakpoint_settings_an_adapter_does_not_take) {
+    Fixture *f = setup();
+    DapSession *s = f->s;
+    DapBreakSettings when = {S("counter > 5"), S("2"), S("")};
+    CHECK(dap_break_set(s, PROGRAM, 1, &when));
+    start_adapter(f, true, ""); // it exits if it is sent what it did not say it takes
+    WAIT_FOR(f, settled(f));
+    CHECK_EQ(dap_frame(s, 0).row, 1);
+    CHECK(said(f, "console:fake does not take conditions on breakpoints: ignored"));
+    CHECK(said(f, "fake does not take hit counts on breakpoints: ignored"));
+    CHECK(!dap_can_set_variable(s));
+    CHECK(!dap_can_data_break(s));
+    CHECK(!dap_can_disassemble(s));
+    dap_var_set(s, 0, S("1"), on_answer, f);
+    CHECK_EQ(f->answers, 1);
+    CHECK(!f->answer_ok);
+    CHECK(dap_func_break_add(s, S("inner"), NULL));
+    CHECK(said(f, "takes no breakpoints on functions"));
+    dap_stop(s);
+    WAIT_FOR(f, dap_state(s) == DAP_OFF);
+    teardown(f);
+}
+
+static usize said_count(Fixture *f, const char *text) {
+    Str out = {(const char *)f->out.items, f->out.len}, what = str_from_cstr(text);
+    usize n = 0;
+    for (usize at = str_find(out, what); at != STR_NPOS; n++) {
+        out = str_sub(out, at + what.len, out.len);
+        at = str_find(out, what);
+    }
+    return n;
+}
+
+static bool has(Str sent, const char *text) {
+    return str_find(sent, str_from_cstr(text)) != STR_NPOS;
+}
+
+// The seq of the last request of a kind in what was sent, or -1.
+static i64 seq_of(Str sent, const char *command) {
+    char key[96];
+    snprintf(key, sizeof key, "\"command\":\"%s\"", command);
+    i64 seq = -1;
+    for (usize at = str_find(sent, str_from_cstr(key)); at != STR_NPOS;) {
+        usize from = at;
+        while (from > 0 && sent.ptr[from - 1] != '{') from--;
+        Str head = str_sub(sent, from, at);
+        if (str_starts_with(head, S("\"seq\":"))) seq = strtoll(head.ptr + 6, NULL, 10);
+        Str rest = str_sub(sent, at + 1, sent.len);
+        usize next = str_find(rest, str_from_cstr(key));
+        at = next == STR_NPOS ? STR_NPOS : at + 1 + next;
+    }
+    return seq;
+}
+
+// An adapter that takes log messages, breakpoints on functions and on data, but neither
+// conditions nor hit counts; it has answered "initialize" and not yet said "initialized".
+static void start_detached(Fixture *f) {
+    DapLaunch launch = {.attach = true, .adapter = "x", .arguments = S("{}")};
+    dap_start_detached(f->s, &launch);
+    sent_by(f);
+    feed(f, "{\"type\":\"response\",\"request_seq\":1,\"success\":true,\"body\":{"
+            "\"supportsLogPoints\":true,\"supportsFunctionBreakpoints\":true,"
+            "\"supportsDataBreakpoints\":true}}");
+}
+
+// Without a process: what the settings of breakpoints are sent as, and when.
+TEST(dap_breakpoint_setting_messages) {
+    Fixture *f = setup();
+    DapSession *s = f->s;
+    u64 serial = dap_breaks_serial(s);
+    DapBreakSettings when = {S("  x > 1 "), S("3"), S("at {x}")};
+    CHECK(dap_break_set(s, "/p/a.c", 2, &when));
+    CHECK(dap_breaks_serial(s) > serial);
+    CHECK(dap_poll(s));
+    CHECK(!dap_poll(s));
+    CHECK(dap_break_toggle(s, "/p/a.c", 5));
+    CHECK(dap_breaks_serial(s) > serial + 1); // a serial only grows
+    DapBreakSettings seven = {S(" "), S(""), S("seven")};
+    serial = dap_breaks_serial(s);
+    CHECK(dap_break_set(s, "/p/a.c", 7, &seven));
+    CHECK(dap_breaks_serial(s) > serial);
+    DapBreakSettings nul = {(Str){"a\0b", 3}, S(""), S("")};
+    CHECK(dap_break_set(s, "/p/b.c", 0, &nul));
+    DapBreakSettings got;
+    CHECK(dap_break_settings(s, "/p/a.c", 2, &got));
+    CHECK_STR(got.condition, S("x > 1"));
+    CHECK_STR(got.hit, S("3"));
+    CHECK(dap_break_settings(s, "/p/a.c", 7, &got));
+    CHECK_STR(got.condition, S(""));
+    CHECK_STR(got.log, S("seven"));
+    CHECK(dap_break_settings(s, "/p/b.c", 0, &got));
+    CHECK_STR(got.condition, S("")); // a NUL makes no setting
+    dap_poll(s);
+    serial = dap_breaks_serial(s);
+    DapBreakSettings counted = {S("n == 1"), S("2"), S("not for functions")};
+    CHECK(dap_func_break_add(s, S(" f "), &counted));
+    CHECK(dap_breaks_serial(s) > serial);
+    CHECK(dap_poll(s));
+    CHECK(!dap_poll(s));
+    CHECK(dap_func_break_add(s, S("g"), NULL));
+    CHECK(!dap_func_break_add(s, S("g"), NULL)); // once, wherever it is in the list
+    CHECK_STR(str_from_cstr(dap_func_break(s, 0).name), S("f"));
+    CHECK_STR(str_from_cstr(dap_func_break(s, 0).hit), S("2"));
+    CHECK_STR(str_from_cstr(dap_func_break(s, 1).condition), S(""));
+    CHECK_STR(str_from_cstr(dap_func_break(s, 2).name), S(""));
+    CHECK_EQ(dap_func_break(s, 2).verified, -1);
+
+    start_detached(f);
+    feed(f, "{\"type\":\"event\",\"event\":\"initialized\"}");
+    Str sent = sent_by(f);
+    CHECK(has(sent, "\"path\":\"/p/a.c\"},\"breakpoints\":[{\"line\":3,\"logMessage\":"
+                    "\"at {x}\"},{\"line\":6},{\"line\":8,\"logMessage\":\"seven\"}]"));
+    CHECK(has(sent, "\"path\":\"/p/b.c\"},\"breakpoints\":[{\"line\":1}]"));
+    CHECK(has(sent, "\"command\":\"setFunctionBreakpoints\",\"arguments\":{\"breakpoints\":"
+                    "[{\"name\":\"f\"},{\"name\":\"g\"}]}"));
+    CHECK_EQ(said_count(f, "x does not take conditions on breakpoints: ignored"), 1);
+    CHECK_EQ(said_count(f, "x does not take hit counts on breakpoints: ignored"), 1);
+    CHECK_EQ(said_count(f, "does not take"), 2);
+
+    // What the adapter says of functions holds until the list changes.
+    char answer[160];
+    snprintf(answer, sizeof answer,
+             "{\"type\":\"response\",\"request_seq\":%lld,\"success\":true,\"body\":"
+             "{\"breakpoints\":[{\"verified\":true},{\"verified\":true}]}}",
+             (long long)seq_of(sent, "setFunctionBreakpoints"));
+    feed(f, answer);
+    CHECK_EQ(dap_func_break(s, 0).verified, 1);
+    CHECK_EQ(dap_func_break(s, 1).verified, 1);
+    CHECK(dap_func_break_add(s, S("h"), NULL));
+    CHECK_EQ(dap_func_break(s, 0).verified, -1);
+    CHECK_EQ(dap_func_break(s, 1).verified, -1);
+
+    // A change is sent at once, and what the adapter does not take is said once a run.
+    sent_by(f);
+    DapBreakSettings hit = {S(""), S("4"), S("")};
+    CHECK(dap_break_set(s, "/p/a.c", 5, &hit));
+    CHECK(has(sent_by(f), "\"breakpoints\":[{\"line\":3,\"logMessage\":\"at {x}\"},"
+                          "{\"line\":6},{\"line\":8,\"logMessage\":\"seven\"}]"));
+    CHECK_EQ(said_count(f, "does not take"), 2);
+    serial = dap_breaks_serial(s);
+    dap_func_break_remove(s, 3);
+    CHECK_EQ(dap_breaks_serial(s), serial);
+    CHECK_EQ(sent_by(f).len, 0);
+    dap_poll(s);
+    dap_func_break_remove(s, 0);
+    CHECK(dap_breaks_serial(s) > serial);
+    CHECK(dap_poll(s));
+    CHECK(has(sent_by(f), "\"arguments\":{\"breakpoints\":[{\"name\":\"g\"},{\"name\":\"h\"}]}"));
+
+    // Cleared, and the files are forgotten once the adapter knows.
+    CHECK_EQ(dap_break_file_count(s), 2);
+    serial = dap_breaks_serial(s);
+    dap_breaks_clear(s);
+    CHECK(dap_breaks_serial(s) > serial);
+    sent = sent_by(f);
+    CHECK(has(sent, "\"path\":\"/p/a.c\"},\"breakpoints\":[],"));
+    CHECK(has(sent, "\"path\":\"/p/b.c\"},\"breakpoints\":[],"));
+    CHECK_EQ(dap_break_file_count(s), 0);
+
+    // The next run is told again, and only once it is ready.
+    for (int i = 0; i < 20; i++) feed(f, "nonsense");
+    CHECK_EQ(dap_state(s), DAP_OFF);
+    CHECK(dap_break_set(s, "/p/a.c", 1, &when));
+    start_detached(f);
+    sent_by(f);
+    CHECK(dap_func_break_add(s, S("late"), NULL));
+    CHECK_EQ(sent_by(f).len, 0);
+    feed(f, "{\"type\":\"event\",\"event\":\"initialized\"}");
+    sent = sent_by(f);
+    CHECK(has(sent, "\"breakpoints\":[{\"line\":2,\"logMessage\":\"at {x}\"}]"));
+    CHECK(has(sent, "[{\"name\":\"g\"},{\"name\":\"h\"},{\"name\":\"late\"}]"));
+    CHECK_EQ(said_count(f, "does not take conditions"), 2);
+    CHECK_EQ(said_count(f, "does not take hit counts"), 2);
+    teardown(f);
+}
+
+static void answer(Fixture *f, Str sent, const char *command, const char *rest) {
+    char json[512];
+    snprintf(json, sizeof json, "{\"type\":\"response\",\"request_seq\":%lld,%s}",
+             (long long)seq_of(sent, command), rest);
+    feed(f, json);
+}
+
+// Without a process: breakpoints on data asked for, sent, answered and dropped.
+TEST(dap_data_breakpoint_messages) {
+    Fixture *f = setup();
+    DapSession *s = f->s;
+    start_detached(f);
+    feed(f, "{\"type\":\"event\",\"event\":\"initialized\"}");
+    feed(f, "{\"type\":\"event\",\"event\":\"stopped\",\"body\":{\"reason\":\"step\","
+            "\"threadId\":1}}");
+    Str sent = sent_by(f);
+    answer(f, sent, "threads",
+           "\"success\":true,\"body\":{\"threads\":[{\"id\":1,\"name\":\"t\"}]}");
+    Str more = sent_by(f);
+    sent = str_fmt(f->arena, "%.*s%.*s", STR_ARG(sent), STR_ARG(more));
+    answer(f, sent, "stackTrace",
+           "\"success\":true,\"body\":{\"stackFrames\":[{\"id\":1,\"name\":\"main\",\"line\":3,"
+           "\"source\":{\"path\":\"/p/a.c\"}}]}");
+    answer(
+        f, sent_by(f), "scopes",
+        "\"success\":true,\"body\":{\"scopes\":[{\"name\":\"Locals\",\"variablesReference\":5}]}");
+    CHECK_EQ(dap_state(s), DAP_STOPPED);
+    CHECK_EQ(dap_var_count(s), 1); // the first scope opens by itself
+    answer(f, sent_by(f), "variables",
+           "\"success\":true,\"body\":{\"variables\":[{\"name\":\"a\",\"value\":\"1\"},"
+           "{\"name\":\"b\",\"value\":\"{...}\",\"variablesReference\":7}]}");
+    dap_var_toggle(s, 2);
+    answer(f, sent_by(f), "variables",
+           "\"success\":true,\"body\":{\"variables\":[{\"name\":\"c\",\"value\":\"3\"}]}");
+    CHECK_EQ(dap_var_count(s), 4);
+    CHECK_STR(str_from_cstr(dap_var(s, 3).name), S("c"));
+
+    // Asked of the members it is one of, by name.
+    dap_data_break_add(s, 3, on_answer, f);
+    sent = sent_by(f);
+    CHECK(has(sent, "\"command\":\"dataBreakpointInfo\",\"arguments\":{\"variablesReference\":7,"
+                    "\"name\":\"c\"}"));
+    answer(f, sent, "dataBreakpointInfo",
+           "\"success\":true,\"body\":{\"dataId\":\"id-c\",\"description\":\"c (4 bytes)\"}");
+    CHECK_EQ(f->answers, 1);
+    CHECK(f->answer_ok);
+    CHECK_STR(str_from_cstr(f->answer), S("c (4 bytes)"));
+    CHECK(has(sent_by(f), "\"command\":\"setDataBreakpoints\",\"arguments\":{\"breakpoints\":"
+                          "[{\"dataId\":\"id-c\",\"accessType\":\"write\"}]}"));
+    CHECK_EQ(dap_data_break(s, 0).verified, -1); // until the adapter answers
+    u64 serial = dap_breaks_serial(s);
+    dap_data_break_add(s, 1, on_answer, f);
+    sent = sent_by(f);
+    CHECK(has(sent, "\"variablesReference\":5,\"name\":\"a\""));
+    answer(f, sent, "dataBreakpointInfo", "\"success\":true,\"body\":{\"dataId\":\"id-a\"}");
+    CHECK(dap_breaks_serial(s) > serial);
+    CHECK_STR(str_from_cstr(f->answer), S("id-a")); // no description: its id
+    sent = sent_by(f);
+    CHECK(has(sent, "[{\"dataId\":\"id-c\",\"accessType\":\"write\"},"
+                    "{\"dataId\":\"id-a\",\"accessType\":\"write\"}]"));
+    dap_data_break_add(s, 2, on_answer, f);
+    answer(f, sent_by(f), "dataBreakpointInfo", "\"success\":true,\"body\":{\"dataId\":\"id-b\"}");
+    sent = sent_by(f);
+    answer(f, sent, "setDataBreakpoints",
+           "\"success\":true,\"body\":{\"breakpoints\":[{\"verified\":true},{\"verified\":true},"
+           "{\"verified\":true}]}");
+    CHECK_EQ(dap_data_break(s, 0).verified, 1);
+    CHECK_EQ(dap_data_break(s, 1).verified, 1);
+    CHECK_EQ(dap_data_break(s, 2).verified, 1);
+    CHECK_STR(str_from_cstr(dap_data_break(s, 1).description), S("id-a"));
+    CHECK_EQ(dap_data_break(s, 3).verified, -1);
+
+    // What cannot be watched, and why.
+    dap_data_break_add(s, 1, on_answer, f);
+    answer(f, sent_by(f), "dataBreakpointInfo", "\"success\":true,\"body\":{\"dataId\":\"id-a\"}");
+    CHECK(!f->answer_ok);
+    CHECK_STR(str_from_cstr(f->answer), S("already watched"));
+    const char *refused[][2] = {
+        {"\"success\":true,\"body\":{\"dataId\":null,\"description\":\"a is in a register\"}",
+         "a is in a register"},
+        {"\"success\":true,\"body\":{\"dataId\":5}", "this cannot be watched"},
+        {"\"success\":true,\"body\":{\"dataId\":\"\"}", "this cannot be watched"},
+        {"\"success\":true,\"body\":{}", "this cannot be watched"},
+        {"\"success\":false,\"message\":\"no\",\"body\":{\"dataId\":\"id-x\"}", "no"},
+    };
+    for (usize i = 0; i < ARRAY_LEN(refused); i++) {
+        dap_data_break_add(s, 3, on_answer, f);
+        answer(f, sent_by(f), "dataBreakpointInfo", refused[i][0]);
+        CHECK(!f->answer_ok);
+        CHECK_STR(str_from_cstr(f->answer), str_from_cstr(refused[i][1]));
+    }
+    for (u32 i = 4; i < 6; i++) {
+        dap_data_break_add(s, i, on_answer, f); // past the last row
+        CHECK_STR(str_from_cstr(f->answer), S("choose a variable while the program is stopped"));
+    }
+    CHECK_EQ(sent_by(f).len, 0);
+    CHECK_EQ(dap_data_break_count(s), 3);
+
+    // One dropped: the rest is sent again, and is not known to be set until answered.
+    serial = dap_breaks_serial(s);
+    dap_data_break_remove(s, 3);
+    CHECK_EQ(dap_breaks_serial(s), serial);
+    CHECK_EQ(sent_by(f).len, 0);
+    dap_poll(s);
+    dap_data_break_remove(s, 0);
+    CHECK(dap_breaks_serial(s) > serial);
+    CHECK(dap_poll(s));
+    CHECK_EQ(dap_data_break_count(s), 2);
+    CHECK_EQ(dap_data_break(s, 0).verified, -1);
+    CHECK_EQ(dap_data_break(s, 1).verified, -1);
+    CHECK(has(sent_by(f), "\"breakpoints\":[{\"dataId\":\"id-a\",\"accessType\":\"write\"},"
+                          "{\"dataId\":\"id-b\",\"accessType\":\"write\"}]"));
+
+    // Nothing is sent while the run ends.
+    dap_stop(s);
+    CHECK_EQ(dap_state(s), DAP_ENDING);
+    sent_by(f);
+    dap_data_break_remove(s, 0);
+    CHECK_EQ(dap_data_break_count(s), 1);
+    CHECK(!has(sent_by(f), "setDataBreakpoints"));
+    teardown(f);
+}
+
+// As many breakpoints as a file and the list of functions hold, and not one more.
+TEST(dap_breakpoint_limits) {
+    Fixture *f = setup();
+    DapSession *s = f->s;
+    bool all = true;
+    for (u32 i = 0; i < DAP_MAX_BREAKS; i++) all &= dap_break_toggle(s, "/p/a.c", i);
+    CHECK(all);
+    CHECK(!dap_break_toggle(s, "/p/a.c", DAP_MAX_BREAKS));
+    DapBreakSettings when = {S("c"), S(""), S("")};
+    CHECK(!dap_break_set(s, "/p/a.c", DAP_MAX_BREAKS, &when));
+    CHECK(dap_break_set(s, "/p/a.c", 3, &when)); // one that is there
+    CHECK(!dap_break_set(s, "", 3, &when));      // no file
+    u32 *rows;
+    CHECK_EQ(dap_break_rows(s, "/p/a.c", f->arena, &rows), DAP_MAX_BREAKS);
+    for (u32 i = 0; i < DAP_MAX_BREAKS; i++) {
+        char name[16];
+        snprintf(name, sizeof name, "f%u", i);
+        all &= dap_func_break_add(s, str_from_cstr(name), NULL);
+    }
+    CHECK(all);
+    CHECK(!dap_func_break_add(s, S("one more"), NULL));
+    CHECK_EQ(dap_func_break_count(s), DAP_MAX_BREAKS);
+    teardown(f);
+}
+
+// Lines joined leave one breakpoint: the first, with the settings of the first that has any.
+TEST(dap_breakpoint_settings_on_joined_lines) {
+    Fixture *f = setup();
+    DapSession *s = f->s;
+    Buffer *buf = buf_new(1, S("l0\nl1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\n"));
+    dap_breaks_attach(s, PROGRAM, buf);
+    DapBreakSettings a = {S("a"), S("5"), S("log a")}, b = {S("b"), S(""), S("")};
+    DapBreakSettings c = {S("c"), S(""), S("")}, d = {S(""), S("7"), S("")};
+    DapBreakSettings e = {S(""), S("8"), S("log e")};
+    CHECK(dap_break_toggle(s, PROGRAM, 1));
+    CHECK(dap_break_set(s, PROGRAM, 2, &a));
+    CHECK(dap_break_set(s, PROGRAM, 4, &b));
+    CHECK(dap_break_set(s, PROGRAM, 5, &c));
+    CHECK(dap_break_set(s, PROGRAM, 7, &d));
+    CHECK(dap_break_set(s, PROGRAM, 8, &e));
+
+    // Typing on their lines moves none of them.
+    buf_edit(buf, rope_line_start(buf_text(buf), 4) + 1, rope_line_start(buf_text(buf), 4) + 1,
+             S("typed"));
+    u64 serial = dap_breaks_serial(s);
+    u32 *rows;
+    CHECK_EQ(dap_break_rows(s, PROGRAM, f->arena, &rows), 6);
+    CHECK_EQ(dap_breaks_serial(s), serial);
+
+    // A line added above is seen by whichever is asked first.
+    buf_edit(buf, 0, 0, S("new\n"));
+    DapBreakSettings got;
+    CHECK(dap_break_settings(s, PROGRAM, 3, &got));
+    CHECK_STR(got.condition, S("a"));
+    CHECK(dap_breaks_serial(s) > serial);
+    buf_edit(buf, 0, 0, S("new\n"));
+    DapBreakSettings e2 = {S(""), S("9"), S("log e2")};
+    CHECK(dap_break_set(s, PROGRAM, 10, &e2));
+    CHECK(dap_break_settings(s, PROGRAM, 10, &got));
+    CHECK_STR(got.hit, S("9"));
+    CHECK_STR(lines_of(f, PROGRAM), S("3 4 6 7 9 10 "));
+    buf_edit(buf, 0, 8, S(""));
+    CHECK_STR(lines_of(f, PROGRAM), S("1 2 4 5 7 8 "));
+
+    const Rope *text = buf_text(buf);
+    buf_edit(buf, rope_line_start(text, 8) - 1, rope_line_start(text, 8), S(""));
+    text = buf_text(buf);
+    buf_edit(buf, rope_line_start(text, 5) - 1, rope_line_start(text, 5), S(""));
+    text = buf_text(buf);
+    buf_edit(buf, rope_line_start(text, 2) - 1, rope_line_start(text, 2), S(""));
+    CHECK_STR(lines_of(f, PROGRAM), S("1 3 5 "));
+    CHECK(dap_break_settings(s, PROGRAM, 1, &got));
+    CHECK_STR(got.condition, S("a"));
+    CHECK_STR(got.hit, S("5"));
+    CHECK_STR(got.log, S("log a"));
+    CHECK(dap_break_settings(s, PROGRAM, 3, &got));
+    CHECK_STR(got.condition, S("b"));
+    CHECK(dap_break_settings(s, PROGRAM, 5, &got));
+    CHECK_STR(got.hit, S("7"));
+    CHECK_STR(got.log, S(""));
+    dap_breaks_detach(s, PROGRAM);
+    buf_free(buf);
+
+    // Text replaced around one breakpoint moves that one alone.
+    Buffer *other = buf_new(1, S("l0\nl1\nl2\nl3\nl4\nl5\n"));
+    dap_breaks_attach(s, "/p/other.c", other);
+    CHECK(dap_break_toggle(s, "/p/other.c", 1));
+    CHECK(dap_break_toggle(s, "/p/other.c", 4));
+    buf_edit(other, 0, rope_line_start(buf_text(other), 2), S("x\ny\n"));
+    serial = dap_breaks_serial(s);
+    CHECK_EQ(dap_break_rows(s, "/p/other.c", f->arena, &rows), 2);
+    CHECK(rows[0] != 1);
+    CHECK_EQ(rows[1], 4);
+    CHECK(dap_breaks_serial(s) > serial);
+    dap_breaks_detach(s, "/p/other.c");
+    buf_free(other);
+
+    // Rows past the end of the file it opens as are its last line.
+    CHECK(dap_break_toggle(s, "/p/short.c", 3));
+    CHECK(dap_break_toggle(s, "/p/short.c", 20));
+    Buffer *small = buf_new(1, S("a\nb\nc"));
+    dap_breaks_attach(s, "/p/short.c", small);
+    CHECK_STR(lines_of(f, "/p/short.c"), S("2 "));
+    dap_breaks_detach(s, "/p/short.c");
+    buf_free(small);
+    // Alone there, it stays on that line when text is added after it.
+    CHECK(dap_break_toggle(s, "/p/tail.c", 9));
+    Buffer *tail = buf_new(1, S("a\nb\nc"));
+    dap_breaks_attach(s, "/p/tail.c", tail);
+    buf_edit(tail, buf_len(tail), buf_len(tail), S("\nd"));
+    CHECK_STR(lines_of(f, "/p/tail.c"), S("2 "));
+    dap_breaks_detach(s, "/p/tail.c");
+    buf_free(tail);
+    teardown(f);
+}
+
+TEST(dap_function_breakpoints) {
+    Fixture *f = setup();
+    DapSession *s = f->s;
+    CHECK(dap_func_break_add(s, S("inner"), NULL));
+    CHECK(!dap_func_break_add(s, S("inner"), NULL)); // once
+    CHECK(!dap_func_break_add(s, S(""), NULL));
+    DapBreakSettings when = {S("counter == 2"), S(""), S("")};
+    CHECK(dap_func_break_add(s, S("nowhere"), &when));
+    CHECK_EQ(dap_func_break_count(s), 2);
+    CHECK_STR(str_from_cstr(dap_func_break(s, 1).condition), S("counter == 2"));
+    CHECK_EQ(dap_func_break(s, 0).verified, -1);
+    start(f, "");
+    WAIT_FOR(f, settled(f) && dap_frame_count(s) == 2);
+    CHECK_STR(str_from_cstr(dap_frame(s, 0).name), S("inner"));
+    CHECK_STR(str_from_cstr(dap_stop_reason(s)), S("function breakpoint"));
+    CHECK_EQ(dap_func_break(s, 0).verified, 1);
+    CHECK_EQ(dap_func_break(s, 1).verified, 0);
+    dap_func_break_remove(s, 0);
+    CHECK_EQ(dap_func_break_count(s), 1);
+    CHECK(dap_func_break_add(s, S("inner"), NULL));
+    WAIT_FOR(f, dap_func_break(s, 0).verified == 0 && dap_func_break(s, 1).verified == 1);
+    dap_stop(s);
+    WAIT_FOR(f, dap_state(s) == DAP_OFF);
+    CHECK_EQ(dap_func_break(s, 0).verified, -1); // not known without a run
+    CHECK_EQ(dap_func_break(s, 1).verified, -1);
+    dap_func_break_remove(s, 1);
+
+    ByteBuf saved = {0};
+    dap_save(s, &saved);
+    DapSession *again = dap_new((DapHost){0});
+    CHECK(dap_load(again, (Str){(const char *)saved.items, saved.len}));
+    CHECK_EQ(dap_func_break_count(again), 1);
+    CHECK_STR(str_from_cstr(dap_func_break(again, 0).name), S("nowhere"));
+    CHECK_STR(str_from_cstr(dap_func_break(again, 0).condition), S("counter == 2"));
+    dap_free(again);
+    array_free(&saved);
+    teardown(f);
+}
+
+TEST(dap_data_breakpoints) {
+    Fixture *f = setup();
+    DapSession *s = f->s;
+    dap_data_break_add(s, 0, on_answer, f); // nothing runs
+    CHECK_EQ(f->answers, 1);
+    CHECK(!f->answer_ok);
+    CHECK(dap_break_toggle(s, PROGRAM, 2));
+    start(f, "");
+    WAIT_FOR(f, settled(f));
+    CHECK(dap_can_data_break(s));
+    dap_data_break_add(s, 0, on_answer, f); // the scope "Locals"
+    CHECK_EQ(f->answers, 2);
+    CHECK(!f->answer_ok);
+    dap_data_break_add(s, (u32)var_named(s, "name"), on_answer, f);
+    WAIT_FOR(f, f->answers == 3);
+    CHECK(!f->answer_ok);
+    CHECK_STR(str_from_cstr(f->answer), S("only counter can be watched"));
+    dap_data_break_add(s, (u32)var_named(s, "counter"), on_answer, f);
+    WAIT_FOR(f, f->answers == 4);
+    CHECK(f->answer_ok);
+    CHECK_STR(str_from_cstr(f->answer), S("counter (4 bytes)"));
+    CHECK_EQ(dap_data_break_count(s), 1);
+    WAIT_FOR(f, dap_data_break(s, 0).verified == 1);
+    dap_data_break_add(s, (u32)var_named(s, "counter"), on_answer, f);
+    WAIT_FOR(f, f->answers == 5);
+    CHECK(!f->answer_ok);
+    CHECK_STR(str_from_cstr(f->answer), S("already watched"));
+
+    dap_break_toggle(s, PROGRAM, 2);
+    dap_continue(s);
+    WAIT_FOR(f, settled(f) && dap_frame(s, 0).row == 3);
+    CHECK_STR(str_from_cstr(dap_stop_reason(s)), S("data breakpoint"));
+    u64 serial = dap_breaks_serial(s);
+    dap_data_break_remove(s, 1); // there is no second one
+    CHECK_EQ(dap_data_break_count(s), 1);
+    dap_data_break_remove(s, 0);
+    CHECK_EQ(dap_data_break_count(s), 0);
+    CHECK(dap_breaks_serial(s) != serial);
+
+    // They last as long as the run.
+    dap_data_break_add(s, (u32)var_named(s, "counter"), on_answer, f);
+    WAIT_FOR(f, f->answers == 6 && dap_data_break(s, 0).verified == 1);
+    CHECK_EQ(dap_data_break_count(s), 1);
+    dap_stop(s);
+    WAIT_FOR(f, dap_state(s) == DAP_OFF);
+    CHECK_EQ(dap_data_break_count(s), 0);
+    dap_data_break_add(s, 0, NULL, NULL);
+    CHECK_EQ(dap_data_break_count(s), 0);
+    teardown(f);
+}
+
+TEST(dap_set_variable) {
+    Fixture *f = setup();
+    DapSession *s = f->s;
+    CHECK(dap_break_toggle(s, PROGRAM, 2));
+    CHECK(dap_watch_add(s, S("name")));
+    start(f, "");
+    WAIT_FOR(f, settled(f));
+    CHECK(dap_can_set_variable(s));
+    i64 name = var_named(s, "name");
+    CHECK_STR(str_from_cstr(dap_var(s, (u32)name).value), S("\"wye\""));
+    dap_var_set(s, (u32)name, S("\"editor\""), on_answer, f);
+    WAIT_FOR(f, f->answers == 1);
+    CHECK(f->answer_ok);
+    CHECK_STR(str_from_cstr(f->answer), S("\"editor\""));
+    CHECK_STR(str_from_cstr(dap_var(s, (u32)name).value), S("\"editor\""));
+    WAIT_FOR(f, !strcmp(dap_watch(s, 0).value, "\"editor\""));
+
+    dap_var_set(s, (u32)name, S("12"), on_answer, f);
+    WAIT_FOR(f, f->answers == 2);
+    CHECK(!f->answer_ok);
+    CHECK_STR(str_from_cstr(f->answer), S("not a string"));
+    CHECK_STR(str_from_cstr(dap_var(s, (u32)name).value), S("\"editor\""));
+    dap_var_set(s, (u32)var_named(s, "counter"), S("1"), on_answer, f);
+    WAIT_FOR(f, f->answers == 3);
+    CHECK(!f->answer_ok);
+    dap_var_set(s, 0, S("1"), on_answer, f); // a scope
+    CHECK_EQ(f->answers, 4);
+    CHECK(!f->answer_ok);
+
+    // A hover asks in its own context, which shows what a watch would not.
+    dap_evaluate(s, S("g_total"), on_answer, f);
+    WAIT_FOR(f, f->answers == 5);
+    CHECK(!f->answer_ok);
+    dap_evaluate_hover(s, S("g_total"), on_answer, f);
+    WAIT_FOR(f, f->answers == 6);
+    CHECK(f->answer_ok);
+    CHECK_STR(str_from_cstr(f->answer), S("7"));
+    dap_stop(s);
+    WAIT_FOR(f, dap_state(s) == DAP_OFF);
+    teardown(f);
+}
+
+TEST(dap_disassembly) {
+    Fixture *f = setup();
+    DapSession *s = f->s;
+    CHECK(!dap_disassemble(s));
+    CHECK(dap_break_toggle(s, PROGRAM, 2));
+    start(f, "");
+    WAIT_FOR(f, settled(f));
+    CHECK(dap_can_disassemble(s));
+    u64 serial = dap_disassembly_serial(s);
+    CHECK(dap_disassemble(s));
+    WAIT_FOR(f, dap_disassembly_serial(s) != serial);
+    CHECK_EQ(dap_instruction_count(s), 64);
+    u32 current = UINT32_MAX;
+    for (u32 i = 0; i < dap_instruction_count(s); i++)
+        if (dap_instruction(s, i).current) current = i;
+    CHECK_EQ(current, 24);
+    DapInstruction in = dap_instruction(s, 24);
+    CHECK_STR(str_from_cstr(in.address), S("0x100c")); // line 3
+    CHECK_STR(str_from_cstr(in.text), S("mov w0, #3"));
+    CHECK_STR(str_from_cstr(in.bytes), S("0c 00 80 52"));
+    CHECK_STR(str_from_cstr(dap_instruction(s, 0).symbol), S("main"));
+    CHECK_STR(str_from_cstr(dap_instruction(s, 1).symbol), S(""));
+    CHECK_STR(str_from_cstr(dap_instruction(s, 64).text), S(""));
+
+    // Steps by instruction stay on the line; the instructions go with the place.
+    dap_step_by_instruction(s, true);
+    dap_step_over(s);
+    CHECK_EQ(dap_instruction_count(s), 0);
+    WAIT_FOR(f, settled(f));
+    CHECK(said(f, "console:one instruction"));
+    CHECK_EQ(dap_frame(s, 0).row, 2);
+    dap_step_by_instruction(s, false);
+    dap_step_over(s);
+    WAIT_FOR(f, settled(f) && dap_frame(s, 0).row == 3);
+
+    // Choosing a frame drops what was around the previous one.
+    serial = dap_disassembly_serial(s);
+    CHECK(dap_disassemble(s));
+    WAIT_FOR(f, dap_disassembly_serial(s) != serial && dap_instruction_count(s) == 64);
+    serial = dap_disassembly_serial(s);
+    dap_select_frame(s, 0);
+    CHECK_EQ(dap_instruction_count(s), 0);
+    CHECK(dap_disassembly_serial(s) != serial);
+    WAIT_FOR(f, settled(f));
+    serial = dap_disassembly_serial(s);
+    dap_select_frame(s, 0); // nothing to drop, and still to be asked again
+    CHECK(dap_disassembly_serial(s) != serial);
+    WAIT_FOR(f, settled(f));
+
+    // So does the end of the run.
+    serial = dap_disassembly_serial(s);
+    CHECK(dap_disassemble(s));
+    WAIT_FOR(f, dap_disassembly_serial(s) != serial && dap_instruction_count(s) == 64);
+    serial = dap_disassembly_serial(s);
+    dap_stop(s);
+    WAIT_FOR(f, dap_state(s) == DAP_OFF);
+    CHECK_EQ(dap_instruction_count(s), 0);
+    CHECK(dap_disassembly_serial(s) != serial);
+    teardown(f);
+}
+
+TEST(dap_child_sessions) {
+    Fixture *f = setup();
+    DapSession *s = f->s;
+    CHECK(dap_watch_add(s, S("counter")));
+    start(f, "\"fake\":\"child\"");
+    WAIT_FOR(f, dap_session_count(s) == 2 && dap_session_focus(s) == 1 && settled(f));
+    CHECK(said(f, "console:started the debug session worker process"));
+    CHECK(said(f, "console:startDebugging: ok"));
+    CHECK_STR(str_from_cstr(dap_session_name(s, 1)), S("worker process"));
+    CHECK_EQ(dap_session_state(s, 0), DAP_STOPPED);
+    CHECK_EQ(dap_session_state(s, 1), DAP_STOPPED);
+    CHECK_EQ(dap_session_state(s, 2), DAP_OFF);
+    CHECK_STR(str_from_cstr(dap_stop_reason(s)), S("entry"));
+    CHECK_EQ(dap_watch_count(s), 1); // the child has the watches too
+
+    // The parent comes back into view when chosen.
+    u64 place = dap_place_serial(s);
+    dap_session_select(s, 0);
+    CHECK_EQ(dap_session_focus(s), 0);
+    CHECK(dap_place_serial(s) != place);
+    dap_session_select(s, 1);
+
+    // The child runs to its end, and goes; the parent has the focus again.
+    dap_continue(s);
+    WAIT_FOR(f, dap_session_count(s) == 1);
+    CHECK_EQ(dap_session_focus(s), 0);
+    CHECK_EQ(dap_state(s), DAP_STOPPED);
+    dap_stop(s);
+    WAIT_FOR(f, dap_state(s) == DAP_OFF);
+    teardown(f);
+
+    // Stopping the parent stops its children.
+    f = setup();
+    s = f->s;
+    start(f, "\"fake\":\"child\"");
+    WAIT_FOR(f, dap_session_count(s) == 2 && dap_session_state(s, 1) == DAP_STOPPED);
+    dap_stop(s);
+    WAIT_FOR(f, dap_state(s) == DAP_OFF && dap_session_count(s) == 1);
+    teardown(f);
+}
+
+// A row past the end of an open file is its last line, as for a toggled breakpoint.
+TEST(dap_breakpoint_settings_past_the_end_of_the_file) {
+    DapSession *s = dap_new((DapHost){0});
+    Buffer *buf = buf_new(1, S("one\ntwo\nthree"));
+    dap_breaks_attach(s, "/tmp/past.c", buf);
+    DapBreakSettings when = {S("x > 1"), S(""), S("")};
+    CHECK(dap_break_set(s, "/tmp/past.c", 9, &when));
+    DapBreakSettings got;
+    CHECK(dap_break_settings(s, "/tmp/past.c", 2, &got));
+    CHECK_STR(got.condition, S("x > 1"));
+    dap_breaks_detach(s, "/tmp/past.c");
+    buf_free(buf);
+    dap_free(s);
 }

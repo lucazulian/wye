@@ -1,0 +1,26 @@
+# Transpose swaps the characters on each side of the cursor, and at the end of a line the two
+# before it; with two selections, it swaps their texts.
+project basic
+open a.txt
+---
+key right
+action transpose
+expect line 1 ilne one
+expect cursor 1:3
+key cmd-right
+action transpose
+expect line 1 ilne oen
+key down
+key cmd-left
+key right
+key right
+key right
+key right
+key right
+key alt-cmd-down
+key shift-alt-right
+expect selections 2:6-2:9,3:6-3:11
+action transpose
+expect line 2 line three
+expect line 3 line two
+quit

@@ -338,6 +338,7 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
             [TAB_IMAGE] = "image",         [TAB_TERMINAL] = "terminal",
             [TAB_GRID] = "grid",           [TAB_CONTAINERS] = "containers",
             [TAB_CONTAINER] = "container", [TAB_STATS] = "statistics",
+            [TAB_KUBE] = "kubernetes",     [TAB_KUBE_OBJECT] = "kubernetes-object",
             [TAB_NOTEBOOK] = "notebook",   [TAB_SETTINGS] = "settings",
         };
         *out = tab ? str_from_cstr(kinds[tab->kind]) : S("");
@@ -508,6 +509,13 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
     } else if (IS("debug")) {
         // The debugger's state, as `wait-debug` reads it: state, frames, variables, watches.
         *out = debug_state_text(app, arena);
+    } else if (IS("docker") || IS("podman")) {
+        // The Containers or the Podman tab: endpoint, state, boxes, cards, links, the detail.
+        *out =
+            containers_state_text(app, IS("podman") ? CONTAINER_PODMAN : CONTAINER_DOCKER, arena);
+    } else if (IS("kube")) {
+        // The Kubernetes tab: the engine, boxes, cards, links, the selection and its detail.
+        *out = kube_state_text(app, arena);
     } else if (IS("data")) {
         // The table of a Python value in the dock: its columns, rows and state.
         *out = data_view_text(app, arena);
@@ -881,6 +889,9 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
         *out = update_card_text(app, arena);
     } else if (IS("extensions")) {
         *out = ext_summary(app, arena);
+    } else if (IS("problems")) {
+        NEEDS(text_tab, "the active tab holds no text");
+        *out = refactor_problems_text(app, arena);
     } else if (IS("misspelled")) {
         NEEDS(text_tab, "the active tab holds no text");
         *out = spell_misspelled_list(app, arena);
@@ -895,6 +906,23 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
         NEEDS(parse_index(arg, &n), "give a line number, from 1");
         const char *lens = lspx_lens(text_tab->od, n - 1);
         *out = str_from_cstr(lens ? lens : "");
+    } else if (IS("doc.links")) {
+        // The links a hover or completion documentation shows: "text -> target", by " | ".
+        Str all = S("");
+        for (usize i = 0; i < app->assist.links.len; i++)
+            all = str_fmt(arena, "%.*s%s%s -> %s", STR_ARG(all), i ? " | " : "",
+                          app->assist.links.items[i].text, app->assist.links.items[i].href);
+        *out = all;
+    } else if (IS("terminal.pictures")) {
+        // The pictures on the active terminal's screen, and the textures they were drawn with.
+        NEEDS(tab && tab->kind == TAB_TERMINAL, "the active tab is not a terminal");
+        *out = terminal_pictures_text(tab, arena);
+    } else if (IS("hover")) {
+        // The text of the hover box, from a language server or the debugger; "" when closed.
+        const Popup *hp = &app->assist.hover;
+        *out = str_dup(arena, str_from_cstr(hp->open && hp->text ? hp->text : ""));
+    } else if (IS("doc.code-colored")) {
+        *out = number(arena, app->assist.code_colored);
     } else if (IS("conflicts")) {
         NEEDS(text_tab, "the active tab holds no text");
         *out = number(arena, conflict_count(app));

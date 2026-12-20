@@ -1,0 +1,52 @@
+# In plan mode the agent writes its plan for review: the person comments on a step, sends it
+# back to be revised, and has the new version carried out, which leaves plan mode.
+project lines
+model
+---
+action agent-panel
+action agent-toggle-plan-mode
+text write a plan\n
+expect agent.last plan: The plan is shown to the person, who comments on it and then
+expect agent.plan_version 1
+expect-match agent.plan ^1\. Rename `parse` in a\.txt\n2\. Add a test\n
+expect-visible agent link:wye-plan:proceed
+# Revise needs a comment first.
+expect-hidden agent link:wye-plan:revise
+action agent-plan-revise
+expect status comment on the plan first: Revise sends the comments
+# A comment on the first step, from its own link.
+click agent link:wye-plan:comment:1
+expect picker Comment on step 1: Rename `parse` in a.txt
+text keep the old name as well
+key enter
+expect agent.plan_comments 1:keep the old name as well
+# And one on the whole plan, from the menu, then taken back.
+action agent-plan-comment
+expect picker Comment on which step of the plan...
+expect picker.item 4 The whole plan
+key up
+key enter
+text never mind
+key enter
+expect agent.plan_comments 1:keep the old name as well\nall:never mind
+click agent link:wye-plan:remove:2
+expect agent.plan_comments 1:keep the old name as well
+# Sent back: the comment goes with it and a second version comes.
+click agent link:wye-plan:revise
+expect agent.last revised
+expect agent.plan_version 2
+expect agent.plan_comments 
+expect agent.mode plan
+# Carried out: out of plan mode, with the tools that change files.
+click agent link:wye-plan:proceed
+expect agent.mode ask
+expect agent.last carrying out with edit_file
+expect agent.plan_approved 2
+expect-hidden agent link:wye-plan:proceed
+action agent-plan-proceed
+expect status this plan was approved already
+# The plan is kept with the thread.
+restart
+expect agent.plan_version 2
+expect agent.plan_approved 2
+quit

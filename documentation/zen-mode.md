@@ -28,16 +28,14 @@ The same action is the zen button in the status bar, at the right next to the te
 lit while zen mode is on. With the status bar hidden, move the pointer to the bottom edge of the
 window and click the button there. The palette (Cmd+Shift+P) has it as `toggle-zen-mode`.
 
-Cmd+K Z is not the default: Cmd+K alone is Focus Next Pane in Wye, and a
-sequence starting with it would make Cmd+K wait for a second press. To have it anyway, bind the
-sequence in `keymap.json`, and give Focus Next Pane a sequence of its own if you use it:
+Cmd+K Z is not the default. Cmd+K already starts sequences of two keys in Wye (Cmd+K Cmd+D,
+Cmd+K Cmd+Right...), so one more takes only a line in `keymap.json`:
 
 ```jsonc
 [
     {
         "bindings": {
-            "cmd-k z": "toggle-zen-mode",
-            "cmd-k cmd-k": "focus-next-pane"
+            "cmd-k z": "toggle-zen-mode"
         }
     }
 ]

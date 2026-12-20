@@ -1,0 +1,19 @@
+# Reasoning Effort… lists the levels, a mark on the one in use, and sets it for the thread.
+project lines
+model
+settings {"ai": {"base_url": "@MODEL@", "effort": "high"}}
+---
+action agent-panel
+menu Agent > Reasoning Effort…
+expect picker Reasoning effort
+expect picker.item 1 Default
+expect picker.items 6
+expect-match picker.detail 4 ✓
+key down
+key enter
+expect status the agent now thinks with low effort
+menu Agent > Reasoning Effort…
+expect-match picker.detail 2 ✓
+key enter
+expect status the agent now thinks as its model does by default
+quit

@@ -1,0 +1,25 @@
+# The instructions around where the program stopped, in the panel; steps can go one instruction
+# at a time.
+project debugger
+open prog.c
+window 1100 800
+---
+key cmd-up
+key down
+key f9
+key f5
+key enter
+wait-debug mark: prog.c:2
+action debug-disassembly
+wait-debug instruction: 0x1008 mov w0, #2 (64 shown)
+action debug-instruction-steps
+expect-match status one instruction at a time
+key f10
+wait-debug one instruction
+expect-match debug mark: prog.c:2
+wait-debug instruction: 0x1008
+action debug-instruction-steps
+key f10
+wait-debug instruction: 0x100c mov w0, #3
+expect-match debug mark: prog.c:3
+quit

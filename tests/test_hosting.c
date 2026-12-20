@@ -5,6 +5,7 @@
 #include "base/array.h"
 #include "base/json.h"
 #include "net/hosting.h"
+#include "net/hosting_wire.h"
 #include "platform/channel.h"
 #include "platform/os.h"
 #include "platform/process.h"
@@ -160,16 +161,25 @@ TEST(hosting_remote_parse_refuses_anything_odd) {
 
 TEST(hosting_remote_url_writes_each_form) {
     Arena *a = arena_new(0);
-    HostRemote r = {S("github.com"), S("acme"), S("widgets")};
+    HostRemote r = {S("github.com"), S("acme"), S("widgets"), HOST_GITHUB};
     CHECK_STR(hosting_remote_url(a, &r, HOST_REMOTE_HTTPS),
               S("https://github.com/acme/widgets.git"));
     CHECK_STR(hosting_remote_url(a, &r, HOST_REMOTE_SCP), S("git@github.com:acme/widgets.git"));
     CHECK_STR(hosting_remote_url(a, &r, HOST_REMOTE_SSH),
               S("ssh://git@github.com/acme/widgets.git"));
-    CHECK_STR(hosting_api_base(a, S("github.com")), S("https://api.github.com"));
-    CHECK_STR(hosting_api_base(a, S("GitHub.com")), S("https://api.github.com"));
-    CHECK_STR(hosting_api_base(a, S("git.example.com")), S("https://git.example.com/api/v3"));
-    CHECK_STR(hosting_api_base(a, S("xgithub.com")), S("https://xgithub.com/api/v3"));
+    CHECK_STR(hosting_api_base(a, HOST_GITHUB, S("github.com")), S("https://api.github.com"));
+    CHECK_STR(hosting_api_base(a, HOST_GITHUB, S("GitHub.com")), S("https://api.github.com"));
+    CHECK_STR(hosting_api_base(a, HOST_GITHUB, S("git.example.com")),
+              S("https://git.example.com/api/v3"));
+    CHECK_STR(hosting_api_base(a, HOST_GITHUB, S("xgithub.com")), S("https://xgithub.com/api/v3"));
+    CHECK_STR(hosting_api_base(a, HOST_GITLAB, S("gitlab.com")), S("https://gitlab.com/api/v4"));
+    CHECK_STR(hosting_api_base(a, HOST_GITLAB, S("GitLab.com")), S("https://gitlab.com/api/v4"));
+    CHECK_STR(hosting_api_base(a, HOST_GITLAB, S("git.example.com")),
+              S("https://git.example.com/api/v4"));
+    CHECK_STR(hosting_api_base(a, HOST_BITBUCKET, S("bitbucket.org")),
+              S("https://api.bitbucket.org/2.0"));
+    // Bitbucket Data Center speaks another API.
+    CHECK_STR(hosting_api_base(a, HOST_BITBUCKET, S("git.example.com")), S(""));
     arena_free(a);
 }
 
@@ -312,18 +322,30 @@ TEST(hosting_token_asks_the_program_last) {
 }
 
 TEST(hosting_token_goes_only_to_https_or_this_machine) {
-    CHECK(hosting_token_allowed(S("https://api.github.com/user")));
-    CHECK(hosting_token_allowed(S("https://git.example.com/api/v3")));
-    CHECK(hosting_token_allowed(S("http://127.0.0.1:8080/user")));
-    CHECK(hosting_token_allowed(S("http://localhost:8080/user")));
-    CHECK(hosting_token_allowed(S("http://LOCALHOST/user")));
-    CHECK(!hosting_token_allowed(S("http://api.github.com/user")));
-    CHECK(!hosting_token_allowed(S("http://127.0.0.2/user")));
-    CHECK(!hosting_token_allowed(S("http://127.0.0.1.example.com/user")));
-    CHECK(!hosting_token_allowed(S("http://localhost.example.com/user")));
-    CHECK(!hosting_token_allowed(S("ftp://127.0.0.1/user")));
-    CHECK(!hosting_token_allowed(S("api.github.com")));
-    CHECK(!hosting_token_allowed(S("")));
+    Str api = S("https://api.github.com");
+    CHECK(hosting_token_allowed(S("https://api.github.com/user"), api));
+    CHECK(hosting_token_allowed(S("https://API.github.com/user"), api));
+    CHECK(hosting_token_allowed(S("https://git.example.com/api/v3"), S("https://git.example.com")));
+    CHECK(hosting_token_allowed(S("http://127.0.0.1:8080/user"), S("http://127.0.0.1:8080")));
+    CHECK(hosting_token_allowed(S("http://localhost:8080/user"), S("http://localhost:8080/api")));
+    CHECK(hosting_token_allowed(S("http://LOCALHOST/user"), S("http://localhost")));
+    CHECK(!hosting_token_allowed(S("http://api.github.com/user"), S("http://api.github.com")));
+    CHECK(!hosting_token_allowed(S("http://127.0.0.2/user"), S("http://127.0.0.2")));
+    CHECK(!hosting_token_allowed(S("http://127.0.0.1.example.com/user"),
+                                 S("http://127.0.0.1.example.com")));
+    CHECK(!hosting_token_allowed(S("http://localhost.example.com/user"),
+                                 S("http://localhost.example.com")));
+    CHECK(!hosting_token_allowed(S("ftp://127.0.0.1/user"), S("ftp://127.0.0.1")));
+    CHECK(!hosting_token_allowed(S("api.github.com"), api));
+    CHECK(!hosting_token_allowed(S(""), api));
+    // Only to the API it is for: not another host, port or scheme, nor what a page links to.
+    CHECK(!hosting_token_allowed(S("https://github.com/user"), api));
+    CHECK(!hosting_token_allowed(S("https://api.github.com.evil.io/user"), api));
+    CHECK(!hosting_token_allowed(S("https://api.github.com:8443/user"), api));
+    CHECK(!hosting_token_allowed(S("https://gitlab.com/api/v4/user"), api));
+    CHECK(!hosting_token_allowed(S("http://127.0.0.1:8081/user"), S("http://127.0.0.1:8080")));
+    CHECK(!hosting_token_allowed(S("https://127.0.0.1:8080/user"), S("http://127.0.0.1:8080")));
+    CHECK(!hosting_token_allowed(S("https://api.github.com/user"), S("")));
 }
 
 // --- times and messages -------------------------------------------------------------
@@ -444,84 +466,84 @@ TEST(hosting_requests_name_the_right_addresses) {
     Arena *a = arena_new(0);
     HostClient c = client();
     HostRequest r;
-    CHECK(hosting_req_user(a, &c, &r));
+    CHECK(github_req_user(a, &c, &r));
     CHECK_STR(r.url, S("https://api.example.com/user"));
     CHECK(!strcmp(r.method, "GET"));
     CHECK_EQ(r.body.len, 0);
     CHECK(!r.text);
 
-    CHECK(hosting_req_pulls(a, &c, 1, &r));
+    CHECK(github_req_pulls(a, &c, 1, &r));
     CHECK_STR(r.url, S(BASE "pulls?state=open&sort=updated&direction=desc&per_page=100&page=1"));
     CHECK(!strcmp(r.method, "GET"));
-    CHECK(hosting_req_pulls(a, &c, 3, &r));
+    CHECK(github_req_pulls(a, &c, 3, &r));
     CHECK(str_ends_with(r.url, S("&per_page=100&page=3")));
-    CHECK(hosting_req_pulls(a, &c, 0, &r));
+    CHECK(github_req_pulls(a, &c, 0, &r));
     CHECK(str_ends_with(r.url, S("&page=1")));
     c.page = 7;
-    CHECK(hosting_req_pulls(a, &c, 2, &r));
+    CHECK(github_req_pulls(a, &c, 2, &r));
     CHECK(str_ends_with(r.url, S("&per_page=7&page=2")));
     c.page = 100;
-    CHECK(hosting_req_pulls(a, &c, 2, &r));
+    CHECK(github_req_pulls(a, &c, 2, &r));
     CHECK(str_ends_with(r.url, S("&per_page=100&page=2")));
     c.page = 5000;
-    CHECK(hosting_req_pulls(a, &c, 2, &r));
+    CHECK(github_req_pulls(a, &c, 2, &r));
     CHECK(str_ends_with(r.url, S("&per_page=100&page=2")));
     c.page = 0;
 
-    CHECK(hosting_req_pull(a, &c, 15, &r));
+    CHECK(github_req_pull(a, &c, 15, &r));
     CHECK_STR(r.url, S(BASE "pulls/15"));
-    CHECK(!hosting_req_pull(a, &c, 0, &r));
+    CHECK(!github_req_pull(a, &c, 0, &r));
     CHECK_EQ(r.url.len, 0);
 
-    CHECK(hosting_req_checks(a, &c, S(SHA), 2, &r));
+    CHECK(github_req_checks(a, &c, S(SHA), 2, &r));
     CHECK_STR(r.url, S(BASE "commits/" SHA "/check-runs?per_page=100&page=2"));
-    CHECK(hosting_req_checks(a, &c, S("ABCDEF0"), 0, &r));
+    CHECK(github_req_checks(a, &c, S("ABCDEF0"), 0, &r));
     CHECK_STR(r.url, S(BASE "commits/ABCDEF0/check-runs?per_page=100&page=1"));
-    CHECK(hosting_req_checks(
+    CHECK(github_req_checks(
         a, &c, S("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"), 1, &r));
-    CHECK(!hosting_req_checks(a, &c, S("abcdef"), 1, &r));
-    CHECK(!hosting_req_checks(
+    CHECK(!github_req_checks(a, &c, S("abcdef"), 1, &r));
+    CHECK(!github_req_checks(
         a, &c, S("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0"), 1, &r));
-    CHECK(!hosting_req_checks(a, &c, S("abcdefg"), 1, &r));
-    CHECK(!hosting_req_checks(a, &c, S("abcde/../f"), 1, &r));
-    CHECK(!hosting_req_checks(a, &c, S("abcde`0"), 1, &r));
-    CHECK(!hosting_req_checks(a, &c, S("abcde:0"), 1, &r));
-    CHECK(!hosting_req_checks(a, &c, S("abcde/0"), 1, &r));
-    CHECK(!hosting_req_checks(a, &c, S(""), 1, &r));
+    CHECK(!github_req_checks(a, &c, S("abcdefg"), 1, &r));
+    CHECK(!github_req_checks(a, &c, S("abcde/../f"), 1, &r));
+    CHECK(!github_req_checks(a, &c, S("abcde`0"), 1, &r));
+    CHECK(!github_req_checks(a, &c, S("abcde:0"), 1, &r));
+    CHECK(!github_req_checks(a, &c, S("abcde/0"), 1, &r));
+    CHECK(!github_req_checks(a, &c, S(""), 1, &r));
     CHECK_EQ(r.url.len, 0);
 
-    CHECK(hosting_req_job_log(a, &c, 9106, &r));
+    CHECK(github_req_job_log(a, &c, 9106, &r));
     CHECK_STR(r.url, S(BASE "actions/jobs/9106/logs"));
     CHECK(r.text);
     CHECK(!strcmp(r.method, "GET"));
-    CHECK(hosting_req_job_log(a, &c, 30000000000ull, &r));
+    CHECK(github_req_job_log(a, &c, 30000000000ull, &r));
     CHECK_STR(r.url, S(BASE "actions/jobs/30000000000/logs"));
-    CHECK(!hosting_req_job_log(a, &c, 0, &r));
+    CHECK(!github_req_job_log(a, &c, 0, &r));
     CHECK(!r.text);
-    CHECK(hosting_req_job_rerun(a, &c, 9106, &r));
+    CHECK(github_req_job_rerun(a, &c, 9106, &r));
     CHECK_STR(r.url, S(BASE "actions/jobs/9106/rerun"));
     CHECK(!strcmp(r.method, "POST"));
     CHECK(!r.text);
-    CHECK(!hosting_req_job_rerun(a, &c, 0, &r));
+    CHECK(!github_req_job_rerun(a, &c, 0, &r));
 
-    CHECK(hosting_req_comments(a, &c, 15, 2, &r));
+    CHECK(github_req_comments(a, &c, 15, 2, &r));
     CHECK_STR(r.url, S(BASE "pulls/15/comments?sort=created&direction=asc&per_page=100&page=2"));
-    CHECK(hosting_req_comments(a, &c, 15, 0, &r));
+    CHECK(github_req_comments(a, &c, 15, 0, &r));
     CHECK(str_ends_with(r.url, S("&page=1")));
-    CHECK(!hosting_req_comments(a, &c, 0, 1, &r));
+    CHECK(!github_req_comments(a, &c, 0, 1, &r));
 
-    CHECK(hosting_req_reply(a, &c, 15, 503, S("He said \"yes\"\n"), &r));
+    CHECK(github_req_reply(a, &c, 15, 503, S("He said \"yes\"\n"), &r));
     CHECK_STR(r.url, S(BASE "pulls/15/comments/503/replies"));
     CHECK(!strcmp(r.method, "POST"));
     CHECK_STR(r.body, S("{\"body\":\"He said \\\"yes\\\"\\n\"}"));
-    CHECK(!hosting_req_reply(a, &c, 0, 503, S("x"), &r));
-    CHECK(!hosting_req_reply(a, &c, 15, 0, S("x"), &r));
-    CHECK(!hosting_req_reply(a, &c, 15, 503, S(""), &r));
+    CHECK(!github_req_reply(a, &c, 0, 503, S("x"), &r));
+    CHECK(!github_req_reply(a, &c, 15, 0, S("x"), &r));
+    CHECK(!github_req_reply(a, &c, 15, 503, S(""), &r));
     CHECK_EQ(r.url.len, 0);
     char *big = arena_push(a, HOST_MAX_TEXT + 1, 1);
     memset(big, 'x', HOST_MAX_TEXT + 1);
-    CHECK(hosting_req_reply(a, &c, 15, 503, (Str){big, HOST_MAX_TEXT}, &r));
-    CHECK(!hosting_req_reply(a, &c, 15, 503, (Str){big, HOST_MAX_TEXT + 1}, &r));
+    CHECK(github_req_reply(a, &c, 15, 503, (Str){big, HOST_MAX_TEXT}, &r));
+    CHECK(!github_req_reply(a, &c, 15, 503, (Str){big, HOST_MAX_TEXT + 1}, &r));
     arena_free(a);
 }
 
@@ -530,41 +552,41 @@ TEST(hosting_requests_refuse_a_client_that_cannot_be_asked) {
     HostRequest r;
     HostClient c = client();
     c.owner = S("ac/me");
-    CHECK(!hosting_req_pulls(a, &c, 1, &r));
-    CHECK(!hosting_req_user(a, &c, &r));
-    CHECK(!hosting_req_thread_states(a, &c, 15, S(""), &r));
+    CHECK(!github_req_pulls(a, &c, 1, &r));
+    CHECK(!github_req_user(a, &c, &r));
+    CHECK(!github_req_thread_states(a, &c, 15, S(""), &r));
     c = client();
     c.repo = S("..");
-    CHECK(!hosting_req_pulls(a, &c, 1, &r));
+    CHECK(!github_req_pulls(a, &c, 1, &r));
     c.repo = S(".");
-    CHECK(!hosting_req_pulls(a, &c, 1, &r));
+    CHECK(!github_req_pulls(a, &c, 1, &r));
     c.repo = S("");
-    CHECK(!hosting_req_pulls(a, &c, 1, &r));
+    CHECK(!github_req_pulls(a, &c, 1, &r));
     c.repo = S("wid?gets");
-    CHECK(!hosting_req_pulls(a, &c, 1, &r));
+    CHECK(!github_req_pulls(a, &c, 1, &r));
     c = client();
     c.api_base = S("");
-    CHECK(!hosting_req_pulls(a, &c, 1, &r));
+    CHECK(!github_req_pulls(a, &c, 1, &r));
     c.api_base = S("api.example.com");
-    CHECK(!hosting_req_pulls(a, &c, 1, &r));
+    CHECK(!github_req_pulls(a, &c, 1, &r));
     c.api_base = S("https://api.example.com/");
-    CHECK(!hosting_req_pulls(a, &c, 1, &r));
+    CHECK(!github_req_pulls(a, &c, 1, &r));
     c.api_base = S("https://api.example.com/v?x");
-    CHECK(!hosting_req_pulls(a, &c, 1, &r));
+    CHECK(!github_req_pulls(a, &c, 1, &r));
     c.api_base = S("https://api.example.com/v#x");
-    CHECK(!hosting_req_pulls(a, &c, 1, &r));
+    CHECK(!github_req_pulls(a, &c, 1, &r));
     CHECK_EQ(r.url.len, 0);
     CHECK(r.method == NULL);
     char *big = arena_push(a, HOST_MAX_NAME + 1, 1);
     memset(big, 'a', HOST_MAX_NAME + 1);
     memcpy(big, "https://h/", 10);
     c.api_base = (Str){big, HOST_MAX_NAME};
-    CHECK(hosting_req_pulls(a, &c, 1, &r));
+    CHECK(github_req_pulls(a, &c, 1, &r));
     c.api_base = (Str){big, HOST_MAX_NAME + 1};
-    CHECK(!hosting_req_pulls(a, &c, 1, &r));
+    CHECK(!github_req_pulls(a, &c, 1, &r));
     HostReview review = {.commit_id = S(SHA), .body = S("ok")};
     Str error = S("");
-    CHECK(!hosting_req_review(a, &c, 15, &review, &r, &error));
+    CHECK(!github_req_review(a, &c, 15, &review, &r, &error));
     CHECK(error.len > 0);
     arena_free(a);
 }
@@ -577,7 +599,7 @@ TEST(hosting_graphql_requests_carry_their_variables) {
     Arena *a = arena_new(0);
     HostClient c = client();
     HostRequest r;
-    CHECK(hosting_req_thread_states(a, &c, 15, S(""), &r));
+    CHECK(github_req_thread_states(a, &c, 15, S(""), &r));
     CHECK_STR(r.url, S("https://api.example.com/graphql"));
     CHECK(!strcmp(r.method, "POST"));
     CHECK(!r.text);
@@ -592,57 +614,57 @@ TEST(hosting_graphql_requests_carry_their_variables) {
     CHECK_EQ(json_int(json_path(v, "variables.first"), 0), 100);
     CHECK(json_path(v, "variables.after") && json_path(v, "variables.after")->type == JSON_NULL);
     c.page = 2;
-    CHECK(hosting_req_thread_states(a, &c, 15, S("cursor\"1"), &r));
+    CHECK(github_req_thread_states(a, &c, 15, S("cursor\"1"), &r));
     v = json_parse(a, r.body, NULL);
     CHECK_EQ(json_int(json_path(v, "variables.first"), 0), 2);
     CHECK_STR(json_at_path(a, r.body, "variables.after"), S("cursor\"1"));
-    CHECK(!hosting_req_thread_states(a, &c, 0, S(""), &r));
+    CHECK(!github_req_thread_states(a, &c, 0, S(""), &r));
     CHECK_EQ(r.url.len, 0);
     char *big = arena_push(a, HOST_MAX_NAME + 1, 1);
     memset(big, 'c', HOST_MAX_NAME + 1);
-    CHECK(hosting_req_thread_states(a, &c, 15, (Str){big, HOST_MAX_NAME}, &r));
-    CHECK(!hosting_req_thread_states(a, &c, 15, (Str){big, HOST_MAX_NAME + 1}, &r));
+    CHECK(github_req_thread_states(a, &c, 15, (Str){big, HOST_MAX_NAME}, &r));
+    CHECK(!github_req_thread_states(a, &c, 15, (Str){big, HOST_MAX_NAME + 1}, &r));
 
-    CHECK(hosting_req_viewed(a, &c, 15, S(""), &r));
+    CHECK(github_req_viewed(a, &c, 15, S(""), &r));
     CHECK(str_find(json_at_path(a, r.body, "query"), S("viewerViewedState")) != STR_NPOS);
     CHECK(str_find(json_at_path(a, r.body, "query"), S("files(first:$first")) != STR_NPOS);
-    CHECK(!hosting_req_viewed(a, &c, 0, S(""), &r));
+    CHECK(!github_req_viewed(a, &c, 0, S(""), &r));
 
-    CHECK(hosting_req_thread_resolve(a, &c, S("PRRT_1"), true, &r));
+    CHECK(github_req_thread_resolve(a, &c, S("PRRT_1"), true, &r));
     CHECK_STR(r.url, S("https://api.example.com/graphql"));
     CHECK(str_starts_with(json_at_path(a, r.body, "query"),
                           S("mutation($id:ID!){resolveReviewThread(input:{threadId:$id})")));
     CHECK_STR(json_at_path(a, r.body, "variables.id"), S("PRRT_1"));
-    CHECK(hosting_req_thread_resolve(a, &c, S("PRRT_1"), false, &r));
+    CHECK(github_req_thread_resolve(a, &c, S("PRRT_1"), false, &r));
     CHECK(str_starts_with(json_at_path(a, r.body, "query"),
                           S("mutation($id:ID!){unresolveReviewThread(input:{threadId:$id})")));
-    CHECK(!hosting_req_thread_resolve(a, &c, S(""), true, &r));
-    CHECK(hosting_req_thread_resolve(a, &c, (Str){big, HOST_MAX_NAME}, true, &r));
-    CHECK(!hosting_req_thread_resolve(a, &c, (Str){big, HOST_MAX_NAME + 1}, true, &r));
+    CHECK(!github_req_thread_resolve(a, &c, S(""), true, &r));
+    CHECK(github_req_thread_resolve(a, &c, (Str){big, HOST_MAX_NAME}, true, &r));
+    CHECK(!github_req_thread_resolve(a, &c, (Str){big, HOST_MAX_NAME + 1}, true, &r));
     CHECK_EQ(r.url.len, 0);
 
-    CHECK(hosting_req_set_viewed(a, &c, S("PR_1"), S("src/a \"b\".c"), true, &r));
+    CHECK(github_req_set_viewed(a, &c, S("PR_1"), S("src/a \"b\".c"), true, &r));
     CHECK(str_find(json_at_path(a, r.body, "query"),
                    S("{markFileAsViewed(input:{pullRequestId:$id,path:$path})")) != STR_NPOS);
     CHECK_STR(json_at_path(a, r.body, "variables.id"), S("PR_1"));
     CHECK_STR(json_at_path(a, r.body, "variables.path"), S("src/a \"b\".c"));
-    CHECK(hosting_req_set_viewed(a, &c, S("PR_1"), S("a.c"), false, &r));
+    CHECK(github_req_set_viewed(a, &c, S("PR_1"), S("a.c"), false, &r));
     CHECK(str_find(json_at_path(a, r.body, "query"),
                    S("{unmarkFileAsViewed(input:{pullRequestId:$id,path:$path})")) != STR_NPOS);
-    CHECK(!hosting_req_set_viewed(a, &c, S(""), S("a.c"), true, &r));
-    CHECK(!hosting_req_set_viewed(a, &c, S("PR_1"), S(""), true, &r));
-    CHECK(hosting_req_set_viewed(a, &c, (Str){big, HOST_MAX_NAME}, (Str){big, HOST_MAX_NAME}, true,
-                                 &r));
-    CHECK(!hosting_req_set_viewed(a, &c, (Str){big, HOST_MAX_NAME + 1}, S("a.c"), true, &r));
-    CHECK(!hosting_req_set_viewed(a, &c, S("PR_1"), (Str){big, HOST_MAX_NAME + 1}, true, &r));
+    CHECK(!github_req_set_viewed(a, &c, S(""), S("a.c"), true, &r));
+    CHECK(!github_req_set_viewed(a, &c, S("PR_1"), S(""), true, &r));
+    CHECK(github_req_set_viewed(a, &c, (Str){big, HOST_MAX_NAME}, (Str){big, HOST_MAX_NAME}, true,
+                                &r));
+    CHECK(!github_req_set_viewed(a, &c, (Str){big, HOST_MAX_NAME + 1}, S("a.c"), true, &r));
+    CHECK(!github_req_set_viewed(a, &c, S("PR_1"), (Str){big, HOST_MAX_NAME + 1}, true, &r));
     CHECK_EQ(r.url.len, 0);
 
     // An installation of one's own keeps GraphQL beside its REST API.
     c.api_base = S("https://git.example.com/api/v3");
-    CHECK(hosting_req_viewed(a, &c, 15, S(""), &r));
+    CHECK(github_req_viewed(a, &c, 15, S(""), &r));
     CHECK_STR(r.url, S("https://git.example.com/api/graphql"));
     c.api_base = S("https://git.example.com/xapi/v33");
-    CHECK(hosting_req_viewed(a, &c, 15, S(""), &r));
+    CHECK(github_req_viewed(a, &c, 15, S(""), &r));
     CHECK_STR(r.url, S("https://git.example.com/xapi/v33/graphql"));
     arena_free(a);
 }
@@ -665,7 +687,7 @@ TEST(hosting_review_request_holds_the_comments) {
                          .event = HOST_REVIEW_REQUEST_CHANGES,
                          .comments = drafts,
                          .comment_count = 2};
-    CHECK(hosting_req_review(a, &c, 15, &review, &r, &error));
+    CHECK(github_req_review(a, &c, 15, &review, &r, &error));
     CHECK_STR(r.url, S(BASE "pulls/15/reviews"));
     CHECK(!strcmp(r.method, "POST"));
     CHECK_STR(r.body,
@@ -676,44 +698,44 @@ TEST(hosting_review_request_holds_the_comments) {
     review.event = HOST_REVIEW_APPROVE;
     review.comment_count = 0;
     review.body = S("");
-    CHECK(hosting_req_review(a, &c, 15, &review, &r, &error));
+    CHECK(github_req_review(a, &c, 15, &review, &r, &error));
     CHECK_STR(r.body,
               S("{\"commit_id\":\"" SHA "\",\"event\":\"APPROVE\",\"body\":\"\",\"comments\":[]}"));
     review.event = HOST_REVIEW_COMMENT;
     review.body = S("x");
-    CHECK(hosting_req_review(a, &c, 15, &review, &r, &error));
+    CHECK(github_req_review(a, &c, 15, &review, &r, &error));
     CHECK(str_find(r.body, S("\"event\":\"COMMENT\"")) != STR_NPOS);
     // Only a comment is enough to say something.
     review.body = S("");
     review.comment_count = 1;
-    CHECK(hosting_req_review(a, &c, 15, &review, &r, &error));
+    CHECK(github_req_review(a, &c, 15, &review, &r, &error));
 
     review.comment_count = 0;
-    CHECK(!hosting_req_review(a, &c, 15, &review, &r, &error));
+    CHECK(!github_req_review(a, &c, 15, &review, &r, &error));
     CHECK_STR(error, S("the review says nothing"));
     CHECK_EQ(r.url.len, 0);
     review.event = HOST_REVIEW_REQUEST_CHANGES;
-    CHECK(!hosting_req_review(a, &c, 15, &review, &r, &error));
+    CHECK(!github_req_review(a, &c, 15, &review, &r, &error));
     review.body = S("x");
     review.event = (HostReviewEvent)3;
-    CHECK(!hosting_req_review(a, &c, 15, &review, &r, &error));
+    CHECK(!github_req_review(a, &c, 15, &review, &r, &error));
     CHECK_STR(error, S("the review is of no kind"));
     review.event = HOST_REVIEW_COMMENT;
-    CHECK(!hosting_req_review(a, &c, 0, &review, &r, &error));
+    CHECK(!github_req_review(a, &c, 0, &review, &r, &error));
     CHECK_STR(error, S("there is no such pull request"));
     review.commit_id = S("");
-    CHECK(!hosting_req_review(a, &c, 15, &review, &r, &error));
+    CHECK(!github_req_review(a, &c, 15, &review, &r, &error));
     CHECK_STR(error, S("the review names no commit"));
     review.commit_id = S(SHA);
     // A NULL error is allowed.
-    CHECK(!hosting_req_review(a, &c, 0, &review, &r, NULL));
+    CHECK(!github_req_review(a, &c, 0, &review, &r, NULL));
 
     char *big = arena_push(a, HOST_MAX_TEXT + 1, 1);
     memset(big, 'x', HOST_MAX_TEXT + 1);
     review.body = (Str){big, HOST_MAX_TEXT};
-    CHECK(hosting_req_review(a, &c, 15, &review, &r, &error));
+    CHECK(github_req_review(a, &c, 15, &review, &r, &error));
     review.body = (Str){big, HOST_MAX_TEXT + 1};
-    CHECK(!hosting_req_review(a, &c, 15, &review, &r, &error));
+    CHECK(!github_req_review(a, &c, 15, &review, &r, &error));
     CHECK_STR(error, S("the review is too long"));
     review.body = S("x");
 
@@ -721,47 +743,47 @@ TEST(hosting_review_request_holds_the_comments) {
     review.comments = &bad;
     review.comment_count = 1;
     bad.path = S("");
-    CHECK(!hosting_req_review(a, &c, 15, &review, &r, &error));
+    CHECK(!github_req_review(a, &c, 15, &review, &r, &error));
     CHECK_STR(error, S("a comment names no file"));
     bad.path = (Str){big, HOST_MAX_NAME + 1};
-    CHECK(!hosting_req_review(a, &c, 15, &review, &r, &error));
+    CHECK(!github_req_review(a, &c, 15, &review, &r, &error));
     bad.path = (Str){big, HOST_MAX_NAME};
-    CHECK(hosting_req_review(a, &c, 15, &review, &r, &error));
+    CHECK(github_req_review(a, &c, 15, &review, &r, &error));
     bad = drafts[0];
     bad.body = S("");
-    CHECK(!hosting_req_review(a, &c, 15, &review, &r, &error));
+    CHECK(!github_req_review(a, &c, 15, &review, &r, &error));
     CHECK_STR(error, S("a comment is empty"));
     bad.body = (Str){big, HOST_MAX_TEXT + 1};
-    CHECK(!hosting_req_review(a, &c, 15, &review, &r, &error));
+    CHECK(!github_req_review(a, &c, 15, &review, &r, &error));
     CHECK_STR(error, S("a comment is too long"));
     bad.body = (Str){big, HOST_MAX_TEXT};
-    CHECK(hosting_req_review(a, &c, 15, &review, &r, &error));
+    CHECK(github_req_review(a, &c, 15, &review, &r, &error));
     bad = drafts[0];
     bad.line = 0;
-    CHECK(!hosting_req_review(a, &c, 15, &review, &r, &error));
+    CHECK(!github_req_review(a, &c, 15, &review, &r, &error));
     CHECK_STR(error, S("a comment is on no line"));
     bad.line = 12;
     bad.start_line = 12;
-    CHECK(!hosting_req_review(a, &c, 15, &review, &r, &error));
+    CHECK(!github_req_review(a, &c, 15, &review, &r, &error));
     CHECK_STR(error, S("a comment's lines are the wrong way round"));
     bad.start_line = 13;
-    CHECK(!hosting_req_review(a, &c, 15, &review, &r, &error));
+    CHECK(!github_req_review(a, &c, 15, &review, &r, &error));
     bad.start_line = 11;
-    CHECK(hosting_req_review(a, &c, 15, &review, &r, &error));
+    CHECK(github_req_review(a, &c, 15, &review, &r, &error));
     // The second comment is checked as the first.
     HostDraftComment two[2] = {drafts[0], drafts[0]};
     two[1].line = 0;
     review.comments = two;
     review.comment_count = 2;
-    CHECK(!hosting_req_review(a, &c, 15, &review, &r, &error));
+    CHECK(!github_req_review(a, &c, 15, &review, &r, &error));
 
     HostDraftComment *many = arena_alloc_n(a, HostDraftComment, HOST_MAX_DRAFTS + 1);
     for (u32 i = 0; i <= HOST_MAX_DRAFTS; i++) many[i] = drafts[0];
     review.comments = many;
     review.comment_count = HOST_MAX_DRAFTS;
-    CHECK(hosting_req_review(a, &c, 15, &review, &r, &error));
+    CHECK(github_req_review(a, &c, 15, &review, &r, &error));
     review.comment_count = HOST_MAX_DRAFTS + 1;
-    CHECK(!hosting_req_review(a, &c, 15, &review, &r, &error));
+    CHECK(!github_req_review(a, &c, 15, &review, &r, &error));
     CHECK_STR(error, S("a review holds at most 500 comments"));
     arena_free(a);
 }
@@ -776,11 +798,11 @@ static const char k_pull_json[] =
     "\"requested_reviewers\":[{\"login\":\"Ada\"},{\"id\":3},{\"login\":\"\"},"
     "{\"login\":\"linus\"}]}";
 
-TEST(hosting_parse_pull_reads_every_field) {
+TEST(github_parse_pull_reads_every_field) {
     Arena *a = arena_new(0);
     HostPull p;
     Str error = S("");
-    CHECK(hosting_parse_pull(a, S(k_pull_json), &p, &error));
+    CHECK(github_parse_pull(a, S(k_pull_json), &p, &error));
     CHECK_EQ(error.len, 0);
     CHECK_EQ(p.number, 15);
     CHECK_STR(p.title, S("Fix the handshake"));
@@ -818,14 +840,14 @@ static bool pull_parses(const char *json) {
     Arena *a = arena_new(0);
     HostPull p;
     Str error = S("");
-    bool ok = hosting_parse_pull(a, str_from_cstr(json), &p, &error);
+    bool ok = github_parse_pull(a, str_from_cstr(json), &p, &error);
     if (!ok && (p.number || p.head_ref.len || !error.len))
         test_fail(__FILE__, __LINE__, "%s", json);
     arena_free(a);
     return ok;
 }
 
-TEST(hosting_parse_pull_refuses_what_is_not_one) {
+TEST(github_parse_pull_refuses_what_is_not_one) {
     CHECK(pull_parses("{\"number\":1,\"head\":{\"ref\":\"b\",\"sha\":\"c\"}}"));
     CHECK(pull_parses("{\"number\":4294967295,\"head\":{\"ref\":\"b\",\"sha\":\"c\"}}"));
     CHECK(!pull_parses("{\"number\":4294967296,\"head\":{\"ref\":\"b\",\"sha\":\"c\"}}"));
@@ -846,50 +868,50 @@ TEST(hosting_parse_pull_refuses_what_is_not_one) {
     Arena *a = arena_new(0);
     HostPull p;
     // What is missing or of another type is empty, never a failure.
-    CHECK(hosting_parse_pull(a,
-                             S("{\"number\":7,\"head\":{\"ref\":\"b\",\"sha\":\"c\"},\"title\":3,"
-                               "\"user\":\"x\",\"base\":null,\"draft\":\"yes\",\"updated_at\":"
-                               "\"soon\",\"body\":null,\"html_url\":\"javascript:alert(1)\","
-                               "\"requested_reviewers\":{\"login\":\"ada\"}}"),
-                             &p, NULL));
+    CHECK(github_parse_pull(a,
+                            S("{\"number\":7,\"head\":{\"ref\":\"b\",\"sha\":\"c\"},\"title\":3,"
+                              "\"user\":\"x\",\"base\":null,\"draft\":\"yes\",\"updated_at\":"
+                              "\"soon\",\"body\":null,\"html_url\":\"javascript:alert(1)\","
+                              "\"requested_reviewers\":{\"login\":\"ada\"}}"),
+                            &p, NULL));
     CHECK_EQ(p.number, 7);
     CHECK_EQ(p.title.len + p.author.len + p.base_ref.len + p.body.len + p.url.len, 0);
     CHECK(!p.draft);
     CHECK_EQ(p.updated, 0);
     CHECK_EQ(p.reviewer_count, 0);
     // A page is an http(s) address in one piece.
-    CHECK(hosting_parse_pull(a,
-                             S("{\"number\":7,\"head\":{\"ref\":\"b\",\"sha\":\"c\"},"
-                               "\"html_url\":\"http://example.com/x\"}"),
-                             &p, NULL));
+    CHECK(github_parse_pull(a,
+                            S("{\"number\":7,\"head\":{\"ref\":\"b\",\"sha\":\"c\"},"
+                              "\"html_url\":\"http://example.com/x\"}"),
+                            &p, NULL));
     CHECK_STR(p.url, S("http://example.com/x"));
-    CHECK(hosting_parse_pull(a,
-                             S("{\"number\":7,\"head\":{\"ref\":\"b\",\"sha\":\"c\"},"
-                               "\"html_url\":\"https://example.com/x y\"}"),
-                             &p, NULL));
+    CHECK(github_parse_pull(a,
+                            S("{\"number\":7,\"head\":{\"ref\":\"b\",\"sha\":\"c\"},"
+                              "\"html_url\":\"https://example.com/x y\"}"),
+                            &p, NULL));
     CHECK_EQ(p.url.len, 0);
-    CHECK(hosting_parse_pull(a,
-                             S("{\"number\":7,\"head\":{\"ref\":\"b\",\"sha\":\"c\"},"
-                               "\"html_url\":\"https://example.com/x\\u007f\"}"),
-                             &p, NULL));
+    CHECK(github_parse_pull(a,
+                            S("{\"number\":7,\"head\":{\"ref\":\"b\",\"sha\":\"c\"},"
+                              "\"html_url\":\"https://example.com/x\\u007f\"}"),
+                            &p, NULL));
     CHECK_EQ(p.url.len, 0);
-    CHECK(hosting_parse_pull(a,
-                             S("{\"number\":7,\"head\":{\"ref\":\"b\",\"sha\":\"c\"},"
-                               "\"html_url\":\"xhttps://example.com/\"}"),
-                             &p, NULL));
+    CHECK(github_parse_pull(a,
+                            S("{\"number\":7,\"head\":{\"ref\":\"b\",\"sha\":\"c\"},"
+                              "\"html_url\":\"xhttps://example.com/\"}"),
+                            &p, NULL));
     CHECK_EQ(p.url.len, 0);
     char *big = arena_push(a, HOST_MAX_NAME + 1, 1);
     memset(big, 'u', HOST_MAX_NAME + 1);
     memcpy(big, "https://h/", 10);
     const char *fmt = "{\"number\":7,\"head\":{\"ref\":\"b\",\"sha\":\"c\"},\"html_url\":\"%.*s\"}";
-    CHECK(hosting_parse_pull(a, str_fmt(a, fmt, HOST_MAX_NAME, big), &p, NULL));
+    CHECK(github_parse_pull(a, str_fmt(a, fmt, HOST_MAX_NAME, big), &p, NULL));
     CHECK_EQ(p.url.len, HOST_MAX_NAME);
-    CHECK(hosting_parse_pull(a, str_fmt(a, fmt, HOST_MAX_NAME + 1, big), &p, NULL));
+    CHECK(github_parse_pull(a, str_fmt(a, fmt, HOST_MAX_NAME + 1, big), &p, NULL));
     CHECK_EQ(p.url.len, 0);
     arena_free(a);
 }
 
-TEST(hosting_parse_bounds_what_it_keeps) {
+TEST(github_parse_bounds_what_it_keeps) {
     Arena *a = arena_new(MB(4));
     ByteBuf b = {0};
     JsonWriter w = json_writer(&b);
@@ -930,7 +952,7 @@ TEST(hosting_parse_bounds_what_it_keeps) {
     HostPull *pulls;
     u32 count;
     Str error = S("");
-    CHECK(hosting_parse_pulls(a, (Str){(const char *)b.items, b.len}, &pulls, &count, &error));
+    CHECK(github_parse_pulls(a, (Str){(const char *)b.items, b.len}, &pulls, &count, &error));
     CHECK_EQ(count, HOST_MAX_PULLS);
     CHECK_EQ(pulls[0].title.len, HOST_MAX_NAME - 1);
     CHECK_EQ(pulls[1].title.len, HOST_MAX_NAME - 1);
@@ -946,17 +968,17 @@ TEST(hosting_parse_bounds_what_it_keeps) {
     memset(huge, ' ', HOST_MAX_RESPONSE + 1);
     huge[0] = '[';
     huge[HOST_MAX_RESPONSE - 1] = ']';
-    CHECK(hosting_parse_pulls(a, (Str){huge, HOST_MAX_RESPONSE}, &pulls, &count, &error));
+    CHECK(github_parse_pulls(a, (Str){huge, HOST_MAX_RESPONSE}, &pulls, &count, &error));
     CHECK_EQ(count, 0);
     huge[HOST_MAX_RESPONSE - 1] = ' ';
     huge[HOST_MAX_RESPONSE] = ']';
-    CHECK(!hosting_parse_pulls(a, (Str){huge, HOST_MAX_RESPONSE + 1}, &pulls, &count, &error));
+    CHECK(!github_parse_pulls(a, (Str){huge, HOST_MAX_RESPONSE + 1}, &pulls, &count, &error));
     CHECK_STR(error, S("the answer is too large"));
     free(huge);
     arena_free(a);
 }
 
-TEST(hosting_parse_pulls_skips_what_is_not_a_pull_request) {
+TEST(github_parse_pulls_skips_what_is_not_a_pull_request) {
     Arena *a = arena_new(0);
     HostPull *pulls;
     u32 count;
@@ -964,34 +986,34 @@ TEST(hosting_parse_pulls_skips_what_is_not_a_pull_request) {
     Str json = str_fmt(
         a, "[%s,{\"number\":3},7,null,{\"number\":9,\"head\":{\"ref\":\"x\",\"sha\":\"y\"}}]",
         k_pull_json);
-    CHECK(hosting_parse_pulls(a, json, &pulls, &count, &error));
+    CHECK(github_parse_pulls(a, json, &pulls, &count, &error));
     CHECK_EQ(count, 2);
     CHECK_EQ(pulls[0].number, 15);
     CHECK_EQ(pulls[1].number, 9);
-    CHECK(hosting_parse_pulls(a, S("[]"), &pulls, &count, &error));
+    CHECK(github_parse_pulls(a, S("[]"), &pulls, &count, &error));
     CHECK_EQ(count, 0);
     CHECK(pulls != NULL);
-    CHECK(!hosting_parse_pulls(a, S("{\"message\":\"Not Found\"}"), &pulls, &count, &error));
+    CHECK(!github_parse_pulls(a, S("{\"message\":\"Not Found\"}"), &pulls, &count, &error));
     CHECK_STR(error, S("the answer is not what was asked for"));
     CHECK(pulls == NULL);
     CHECK_EQ(count, 0);
-    CHECK(!hosting_parse_pulls(a, S("[{\"number\":"), &pulls, &count, NULL));
+    CHECK(!github_parse_pulls(a, S("[{\"number\":"), &pulls, &count, NULL));
     arena_free(a);
 }
 
-TEST(hosting_parse_user_reads_the_login) {
+TEST(github_parse_user_reads_the_login) {
     Arena *a = arena_new(0);
     Str login, error = S("");
-    CHECK(hosting_parse_user(a, S("{\"login\":\"ada\",\"id\":1}"), &login, &error));
+    CHECK(github_parse_user(a, S("{\"login\":\"ada\",\"id\":1}"), &login, &error));
     CHECK_STR(login, S("ada"));
-    CHECK(!hosting_parse_user(a, S("{\"id\":1}"), &login, &error));
+    CHECK(!github_parse_user(a, S("{\"id\":1}"), &login, &error));
     CHECK_STR(error, S("the answer names no user"));
     CHECK_EQ(login.len, 0);
-    CHECK(!hosting_parse_user(a, S("{\"login\":\"\"}"), &login, &error));
+    CHECK(!github_parse_user(a, S("{\"login\":\"\"}"), &login, &error));
     error = S("");
-    CHECK(!hosting_parse_user(a, S("[\"ada\"]"), &login, &error));
+    CHECK(!github_parse_user(a, S("[\"ada\"]"), &login, &error));
     CHECK_STR(error, S("the answer is not what was asked for"));
-    CHECK(!hosting_parse_user(a, S("{\"login\":"), &login, NULL));
+    CHECK(!github_parse_user(a, S("{\"login\":"), &login, NULL));
     arena_free(a);
 }
 
@@ -1016,7 +1038,7 @@ TEST(hosting_checks_are_read_and_counted) {
     HostCheck *checks;
     u32 count, total;
     Str error = S("");
-    CHECK(hosting_parse_checks(a, json, &checks, &count, &total, &error));
+    CHECK(github_parse_checks(a, json, &checks, &count, &total, &error));
     CHECK_EQ(count, 7);
     CHECK_EQ(total, 9);
     CHECK_EQ(checks[0].id, 9101);
@@ -1027,10 +1049,10 @@ TEST(hosting_checks_are_read_and_counted) {
     CHECK_EQ(checks[0].started, 1796895000);
     CHECK_EQ(checks[0].completed, 1796895010);
     CHECK_STR(checks[0].url, S("https://example.com/job/9101"));
-    CHECK(checks[0].has_log);
+    CHECK_STR(checks[0].job, S("9101"));
     CHECK_EQ(checks[1].id, 30000000001ull);
     CHECK_EQ(checks[1].state, HOST_CHECK_FAILED);
-    CHECK(!checks[1].has_log);
+    CHECK_EQ(checks[1].job.len, 0);
     CHECK_EQ(checks[1].url.len, 0);
     CHECK_EQ(checks[2].state, HOST_CHECK_PENDING);
     CHECK_EQ(checks[2].conclusion.len, 0);
@@ -1068,25 +1090,25 @@ TEST(hosting_checks_are_read_and_counted) {
     CHECK_EQ(hosting_check_state(S(""), S("")), HOST_CHECK_PENDING);
 
     // The total is never below what came, and a missing one is what came.
-    CHECK(hosting_parse_checks(a,
-                               S("{\"total_count\":0,\"check_runs\":[{\"id\":1,\"name\":\"a\"}]}"),
-                               &checks, &count, &total, &error));
+    CHECK(github_parse_checks(a,
+                              S("{\"total_count\":0,\"check_runs\":[{\"id\":1,\"name\":\"a\"}]}"),
+                              &checks, &count, &total, &error));
     CHECK_EQ(total, 1);
-    CHECK(hosting_parse_checks(a, S("{\"check_runs\":[]}"), &checks, &count, &total, &error));
+    CHECK(github_parse_checks(a, S("{\"check_runs\":[]}"), &checks, &count, &total, &error));
     CHECK_EQ(count + total, 0);
     CHECK(checks != NULL);
-    CHECK(hosting_parse_checks(a, S("{\"total_count\":4294967295,\"check_runs\":[]}"), &checks,
-                               &count, &total, &error));
+    CHECK(github_parse_checks(a, S("{\"total_count\":4294967295,\"check_runs\":[]}"), &checks,
+                              &count, &total, &error));
     CHECK_EQ(total, 4294967295u);
     error = S("");
-    CHECK(!hosting_parse_checks(a, S("{\"total_count\":3}"), &checks, &count, &total, &error));
+    CHECK(!github_parse_checks(a, S("{\"total_count\":3}"), &checks, &count, &total, &error));
     CHECK_STR(error, S("the answer holds no checks"));
     CHECK(checks == NULL);
-    CHECK(!hosting_parse_checks(a, S("{\"check_runs\":{}}"), &checks, &count, &total, &error));
+    CHECK(!github_parse_checks(a, S("{\"check_runs\":{}}"), &checks, &count, &total, &error));
     error = S("");
-    CHECK(!hosting_parse_checks(a, S("[]"), &checks, &count, &total, &error));
+    CHECK(!github_parse_checks(a, S("[]"), &checks, &count, &total, &error));
     CHECK_STR(error, S("the answer is not what was asked for"));
-    CHECK(!hosting_parse_checks(a, S("{\"check_runs\":["), &checks, &count, &total, NULL));
+    CHECK(!github_parse_checks(a, S("{\"check_runs\":["), &checks, &count, &total, NULL));
 
     ByteBuf b = {0};
     const char *open = "{\"total_count\":2,\"check_runs\":[";
@@ -1096,8 +1118,8 @@ TEST(hosting_checks_are_read_and_counted) {
         array_append(&b, (const u8 *)item.ptr, item.len);
     }
     array_append(&b, (const u8 *)"]}", 2);
-    CHECK(hosting_parse_checks(a, (Str){(const char *)b.items, b.len}, &checks, &count, &total,
-                               &error));
+    CHECK(github_parse_checks(a, (Str){(const char *)b.items, b.len}, &checks, &count, &total,
+                              &error));
     CHECK_EQ(count, HOST_MAX_CHECKS);
     CHECK_EQ(total, HOST_MAX_CHECKS);
     array_free(&b);
@@ -1346,7 +1368,7 @@ TEST(hosting_comments_are_read_and_grouped) {
     HostComment *c;
     u32 count;
     Str error = S("");
-    CHECK(hosting_parse_comments(a, S(k_comments_json), &c, &count, &error));
+    CHECK(github_parse_comments(a, S(k_comments_json), &c, &count, &error));
     CHECK_EQ(count, 5);
     CHECK_EQ(c[0].id, 501);
     CHECK_EQ(c[0].in_reply_to, 0);
@@ -1402,26 +1424,26 @@ TEST(hosting_comments_are_read_and_grouped) {
     hosting_threads_apply(threads, n, states, 0);
     CHECK_STR(threads[1].node_id, S("PRRT_b"));
 
-    CHECK(hosting_parse_comments(a, S("[]"), &c, &count, &error));
+    CHECK(github_parse_comments(a, S("[]"), &c, &count, &error));
     CHECK_EQ(count, 0);
     CHECK(c != NULL);
     CHECK_EQ(hosting_threads(a, c, 0, &threads), 0);
     CHECK(threads != NULL);
-    CHECK(!hosting_parse_comments(a, S("{}"), &c, &count, &error));
+    CHECK(!github_parse_comments(a, S("{}"), &c, &count, &error));
     CHECK(c == NULL);
-    CHECK(!hosting_parse_comments(a, S("[{"), &c, &count, NULL));
+    CHECK(!github_parse_comments(a, S("[{"), &c, &count, NULL));
 
     HostComment one;
-    CHECK(hosting_parse_comment(a, S("{\"id\":601,\"path\":\"a.c\",\"line\":3,\"body\":\"x\"}"),
-                                &one, &error));
+    CHECK(github_parse_comment(a, S("{\"id\":601,\"path\":\"a.c\",\"line\":3,\"body\":\"x\"}"),
+                               &one, &error));
     CHECK_EQ(one.id, 601);
     CHECK_EQ(one.line, 3);
     error = S("");
-    CHECK(!hosting_parse_comment(a, S("{\"id\":601,\"line\":3}"), &one, &error));
+    CHECK(!github_parse_comment(a, S("{\"id\":601,\"line\":3}"), &one, &error));
     CHECK_STR(error, S("the answer is not a comment"));
     CHECK_EQ(one.id, 0);
-    CHECK(!hosting_parse_comment(a, S("[]"), &one, &error));
-    CHECK(!hosting_parse_comment(a, S("{"), &one, NULL));
+    CHECK(!github_parse_comment(a, S("[]"), &one, &error));
+    CHECK(!github_parse_comment(a, S("{"), &one, NULL));
     arena_free(a);
 }
 
@@ -1467,7 +1489,7 @@ TEST(hosting_thread_states_and_viewed_files_are_read) {
                  "\"comments\":{\"nodes\":[{\"databaseId\":501},{\"databaseId\":502}]}},"
                  "{\"id\":\"PRRT_b\",\"isResolved\":false,\"comments\":{\"nodes\":[]}},"
                  "{\"isResolved\":true},{\"id\":\"\"},null]}" GRAPHQL_CLOSE);
-    CHECK(hosting_parse_thread_states(a, json, &states, &count, &next, &error));
+    CHECK(github_parse_thread_states(a, json, &states, &count, &next, &error));
     CHECK_EQ(count, 2);
     CHECK_STR(states[0].node_id, S("PRRT_a"));
     CHECK(states[0].resolved);
@@ -1477,14 +1499,14 @@ TEST(hosting_thread_states_and_viewed_files_are_read) {
     CHECK_EQ(states[1].first_comment, 0);
     CHECK_STR(next, S("c2"));
     // The last page names no next one, whatever cursor it carries.
-    CHECK(hosting_parse_thread_states(
+    CHECK(github_parse_thread_states(
         a,
         S(GRAPHQL_OPEN "\"reviewThreads\":{\"pageInfo\":{\"hasNextPage\":false,\"endCursor\":"
                        "\"c2\"},\"nodes\":[]}" GRAPHQL_CLOSE),
         &states, &count, &next, &error));
     CHECK_EQ(count + next.len, 0);
     CHECK(states != NULL);
-    CHECK(hosting_parse_thread_states(
+    CHECK(github_parse_thread_states(
         a, S(GRAPHQL_OPEN "\"reviewThreads\":{\"nodes\":[]}" GRAPHQL_CLOSE), &states, &count, &next,
         &error));
     CHECK_EQ(next.len, 0);
@@ -1493,44 +1515,44 @@ TEST(hosting_thread_states_and_viewed_files_are_read) {
     memset(big, 'c', HOST_MAX_NAME + 1);
     const char *fmt = GRAPHQL_OPEN "\"reviewThreads\":{\"pageInfo\":{\"hasNextPage\":true,"
                                    "\"endCursor\":\"%.*s\"},\"nodes\":[]}" GRAPHQL_CLOSE;
-    CHECK(hosting_parse_thread_states(a, str_fmt(a, fmt, HOST_MAX_NAME, big), &states, &count,
-                                      &next, &error));
+    CHECK(github_parse_thread_states(a, str_fmt(a, fmt, HOST_MAX_NAME, big), &states, &count, &next,
+                                     &error));
     CHECK_EQ(next.len, HOST_MAX_NAME);
-    CHECK(hosting_parse_thread_states(a, str_fmt(a, fmt, HOST_MAX_NAME + 1, big), &states, &count,
-                                      &next, &error));
+    CHECK(github_parse_thread_states(a, str_fmt(a, fmt, HOST_MAX_NAME + 1, big), &states, &count,
+                                     &next, &error));
     CHECK_EQ(next.len, 0);
 
     error = S("");
-    CHECK(!hosting_parse_thread_states(a, S(GRAPHQL_OPEN "\"reviewThreads\":{}" GRAPHQL_CLOSE),
-                                       &states, &count, &next, &error));
+    CHECK(!github_parse_thread_states(a, S(GRAPHQL_OPEN "\"reviewThreads\":{}" GRAPHQL_CLOSE),
+                                      &states, &count, &next, &error));
     CHECK_STR(error, S("the answer holds no threads"));
     CHECK(states == NULL);
-    CHECK(!hosting_parse_thread_states(
+    CHECK(!github_parse_thread_states(
         a, S(GRAPHQL_OPEN "\"reviewThreads\":{\"nodes\":{}}" GRAPHQL_CLOSE), &states, &count, &next,
         &error));
     error = S("");
-    CHECK(!hosting_parse_thread_states(a, S("{\"data\":{\"repository\":{\"pullRequest\":null}}}"),
-                                       &states, &count, &next, &error));
+    CHECK(!github_parse_thread_states(a, S("{\"data\":{\"repository\":{\"pullRequest\":null}}}"),
+                                      &states, &count, &next, &error));
     CHECK_STR(error, S("there is no such pull request"));
-    CHECK(!hosting_parse_thread_states(a, S("{\"data\":{\"repository\":{\"pullRequest\":[]}}}"),
-                                       &states, &count, &next, &error));
-    CHECK(!hosting_parse_thread_states(
+    CHECK(!github_parse_thread_states(a, S("{\"data\":{\"repository\":{\"pullRequest\":[]}}}"),
+                                      &states, &count, &next, &error));
+    CHECK(!github_parse_thread_states(
         a,
         S("{\"data\":null,\"errors\":[{\"message\":\"Could not\\nresolve\"},{\"message\":\"x\"}]}"),
         &states, &count, &next, &error));
     CHECK_STR(error, S("the service refused: Could not resolve"));
     // Errors win over data that came with them.
-    CHECK(!hosting_parse_thread_states(
+    CHECK(!github_parse_thread_states(
         a,
         S("{\"data\":{\"repository\":{\"pullRequest\":{\"reviewThreads\":{\"nodes\":[]}}}},"
           "\"errors\":[{\"message\":\"partial\"}]}"),
         &states, &count, &next, &error));
     CHECK_STR(error, S("the service refused: partial"));
     error = S("");
-    CHECK(!hosting_parse_thread_states(a, S("{\"data\":7}"), &states, &count, &next, &error));
+    CHECK(!github_parse_thread_states(a, S("{\"data\":7}"), &states, &count, &next, &error));
     CHECK_STR(error, S("the answer is not what was asked for"));
-    CHECK(!hosting_parse_thread_states(a, S("{}"), &states, &count, &next, NULL));
-    CHECK(!hosting_parse_thread_states(a, S("[]"), &states, &count, &next, NULL));
+    CHECK(!github_parse_thread_states(a, S("{}"), &states, &count, &next, NULL));
+    CHECK(!github_parse_thread_states(a, S("[]"), &states, &count, &next, NULL));
 
     HostFileView *files;
     Str node;
@@ -1542,7 +1564,7 @@ TEST(hosting_thread_states_and_viewed_files_are_read) {
              "{\"path\":\"src/c.c\",\"viewerViewedState\":\"DISMISSED\"},"
              "{\"path\":\"src/d.c\",\"viewerViewedState\":\"viewed\"},"
              "{\"path\":\"src/e.c\"},{\"viewerViewedState\":\"VIEWED\"},7]}" GRAPHQL_CLOSE);
-    CHECK(hosting_parse_viewed(a, json, &files, &count, &node, &next, &error));
+    CHECK(github_parse_viewed(a, json, &files, &count, &node, &next, &error));
     CHECK_EQ(count, 5);
     CHECK_STR(files[0].path, S("src/a.c"));
     CHECK_EQ(files[0].state, HOST_VIEWED);
@@ -1553,17 +1575,17 @@ TEST(hosting_thread_states_and_viewed_files_are_read) {
     CHECK_STR(node, S("PR_node15"));
     CHECK_STR(next, S("c3"));
     error = S("");
-    CHECK(!hosting_parse_viewed(a, S(GRAPHQL_OPEN "\"id\":\"PR_1\",\"files\":null" GRAPHQL_CLOSE),
-                                &files, &count, &node, &next, &error));
+    CHECK(!github_parse_viewed(a, S(GRAPHQL_OPEN "\"id\":\"PR_1\",\"files\":null" GRAPHQL_CLOSE),
+                               &files, &count, &node, &next, &error));
     CHECK_STR(error, S("the answer holds no files"));
     CHECK_EQ(node.len + next.len + count, 0);
     CHECK(files == NULL);
-    CHECK(!hosting_parse_viewed(a, S(GRAPHQL_OPEN "\"files\":{\"nodes\":7}" GRAPHQL_CLOSE), &files,
-                                &count, &node, &next, &error));
-    CHECK(!hosting_parse_viewed(a, S("{\"errors\":[{\"message\":\"no\"}]}"), &files, &count, &node,
-                                &next, NULL));
-    CHECK(hosting_parse_viewed(a, S(GRAPHQL_OPEN "\"files\":{\"nodes\":[]}" GRAPHQL_CLOSE), &files,
+    CHECK(!github_parse_viewed(a, S(GRAPHQL_OPEN "\"files\":{\"nodes\":7}" GRAPHQL_CLOSE), &files,
                                &count, &node, &next, &error));
+    CHECK(!github_parse_viewed(a, S("{\"errors\":[{\"message\":\"no\"}]}"), &files, &count, &node,
+                               &next, NULL));
+    CHECK(github_parse_viewed(a, S(GRAPHQL_OPEN "\"files\":{\"nodes\":[]}" GRAPHQL_CLOSE), &files,
+                              &count, &node, &next, &error));
     CHECK(files != NULL);
 
     ByteBuf b = {0};
@@ -1575,31 +1597,31 @@ TEST(hosting_thread_states_and_viewed_files_are_read) {
     }
     const char *close = "]}" GRAPHQL_CLOSE;
     array_append(&b, (const u8 *)close, strlen(close));
-    CHECK(hosting_parse_viewed(a, (Str){(const char *)b.items, b.len}, &files, &count, &node, &next,
-                               &error));
+    CHECK(github_parse_viewed(a, (Str){(const char *)b.items, b.len}, &files, &count, &node, &next,
+                              &error));
     CHECK_EQ(count, HOST_MAX_FILES);
     array_free(&b);
 
-    CHECK(hosting_parse_done(a, S("{\"data\":{\"resolveReviewThread\":{}}}"), &error));
-    CHECK(hosting_parse_done(a, S("{\"data\":{},\"errors\":[]}"), &error));
-    CHECK(hosting_parse_done(a, S("{\"data\":{},\"errors\":\"none\"}"), &error));
-    CHECK(!hosting_parse_done(a, S("{\"data\":null,\"errors\":[{\"message\":\"no such node\"}]}"),
-                              &error));
+    CHECK(github_parse_done(a, S("{\"data\":{\"resolveReviewThread\":{}}}"), &error));
+    CHECK(github_parse_done(a, S("{\"data\":{},\"errors\":[]}"), &error));
+    CHECK(github_parse_done(a, S("{\"data\":{},\"errors\":\"none\"}"), &error));
+    CHECK(!github_parse_done(a, S("{\"data\":null,\"errors\":[{\"message\":\"no such node\"}]}"),
+                             &error));
     CHECK_STR(error, S("the service refused: no such node"));
-    CHECK(!hosting_parse_done(a, S("{\"data\":null}"), &error));
-    CHECK(!hosting_parse_done(a, S("{\"errors\":[7]}"), &error));
+    CHECK(!github_parse_done(a, S("{\"data\":null}"), &error));
+    CHECK(!github_parse_done(a, S("{\"errors\":[7]}"), &error));
     CHECK_STR(error, S("the service refused: "));
-    CHECK(!hosting_parse_done(a, S("{}"), NULL));
-    CHECK(!hosting_parse_done(a, S("nonsense"), NULL));
+    CHECK(!github_parse_done(a, S("{}"), NULL));
+    CHECK(!github_parse_done(a, S("nonsense"), NULL));
 
     u64 id;
-    CHECK(hosting_parse_review(a, S("{\"id\":7001,\"state\":\"APPROVED\"}"), &id, &error));
+    CHECK(github_parse_review(a, S("{\"id\":7001,\"state\":\"APPROVED\"}"), &id, &error));
     CHECK_EQ(id, 7001);
     error = S("");
-    CHECK(!hosting_parse_review(a, S("{\"state\":\"APPROVED\"}"), &id, &error));
+    CHECK(!github_parse_review(a, S("{\"state\":\"APPROVED\"}"), &id, &error));
     CHECK_STR(error, S("the answer is not a review"));
     CHECK_EQ(id, 0);
-    CHECK(!hosting_parse_review(a, S("[7001]"), &id, NULL));
+    CHECK(!github_parse_review(a, S("[7001]"), &id, NULL));
     arena_free(a);
 }
 
@@ -1738,7 +1760,7 @@ TEST(hosting_fetch_checks_and_their_summary) {
     CHECK_EQ(checks[5].id, 9106);
     CHECK_STR(checks[5].name, S("test (ubuntu, clang)"));
     CHECK_EQ(checks[5].state, HOST_CHECK_FAILED);
-    CHECK(checks[5].has_log);
+    CHECK_STR(checks[5].job, S("9106"));
     CHECK_STR(hosting_check_summary_text(a, hosting_check_summary(checks, count)),
               S("5 passed, 1 failed"));
     // In pages: of four (a short second page), of three (the total ends it), of one.
@@ -1771,15 +1793,15 @@ TEST(hosting_fetch_checks_and_their_summary) {
     CHECK(str_starts_with(error, S("the request cannot be made")));
 
     // A job run again is pending.
-    CHECK(hosting_rerun_job(a, &f.client, 9106, &error));
+    CHECK(hosting_rerun_job(a, &f.client, S("9106"), &error));
     CHECK(asked(&f, "POST /repos/acme/widgets/actions/jobs/9106/rerun auth=yes "));
     CHECK(hosting_fetch_checks(a, &f.client, S(SHA), &checks, &count, &error));
     CHECK_STR(hosting_check_summary_text(a, hosting_check_summary(checks, count)),
               S("5 passed, 1 pending"));
-    CHECK(!hosting_rerun_job(a, &f.client, 4242, &error));
+    CHECK(!hosting_rerun_job(a, &f.client, S("4242"), &error));
     CHECK_STR(error, S("404: Not Found"));
     error = S("");
-    CHECK(!hosting_rerun_job(a, &f.client, 0, &error));
+    CHECK(!hosting_rerun_job(a, &f.client, S(""), &error));
     CHECK(str_starts_with(error, S("the request cannot be made")));
     fake_stop(&f);
 }
@@ -1789,7 +1811,7 @@ TEST(hosting_fetch_job_log_follows_the_redirect_without_the_token) {
     Arena *a = f.arena;
     Str log, error = S("");
     bool truncated = true;
-    CHECK(hosting_fetch_job_log(a, &f.client, 9106, &log, &truncated, &error));
+    CHECK(hosting_fetch_job_log(a, &f.client, S("9106"), &log, &truncated, &error));
     CHECK(!truncated);
     CHECK(str_starts_with(log, S("2026-12-10T10:15:02.1234567Z ##[group]Run make test\n")));
     CHECK(str_ends_with(log, S("Process completed with exit code 1.\n")));
@@ -1808,29 +1830,29 @@ TEST(hosting_fetch_job_log_follows_the_redirect_without_the_token) {
     CHECK_EQ(refs[2].line, 230);
 
     // Of a log larger than is kept, the end, from the start of a line.
-    CHECK(hosting_fetch_job_log(a, &f.client, 9199, &log, &truncated, &error));
+    CHECK(hosting_fetch_job_log(a, &f.client, S("9199"), &log, &truncated, &error));
     CHECK(truncated);
     CHECK(log.len <= HOST_MAX_LOG);
     CHECK(log.len > HOST_MAX_LOG - 100);
     CHECK(str_starts_with(log, S("2026-12-10T10:00:00.0000000Z line 00")));
     CHECK(str_ends_with(log, S("of a long log\nthe last line\n")));
     // The flag may be left out.
-    CHECK(hosting_fetch_job_log(a, &f.client, 9101, &log, NULL, &error));
+    CHECK(hosting_fetch_job_log(a, &f.client, S("9101"), &log, NULL, &error));
     CHECK_STR(log, S("2026-12-10T10:15:02.0000000Z ok\n"));
 
     truncated = true;
-    CHECK(!hosting_fetch_job_log(a, &f.client, 4242, &log, &truncated, &error));
+    CHECK(!hosting_fetch_job_log(a, &f.client, S("4242"), &log, &truncated, &error));
     CHECK_STR(error, S("404: Not Found"));
     CHECK_EQ(log.len, 0);
     CHECK(!truncated);
     error = S("");
-    CHECK(!hosting_fetch_job_log(a, &f.client, 0, &log, NULL, &error));
+    CHECK(!hosting_fetch_job_log(a, &f.client, S(""), &log, NULL, &error));
     CHECK(str_starts_with(error, S("the request cannot be made")));
 
     // Only an answer that is text follows a redirect: asked for as JSON, it is the answer.
     HostRequest req;
     HostResponse res;
-    CHECK(hosting_req_job_log(a, &f.client, 9106, &req));
+    CHECK(github_req_job_log(a, &f.client, 9106, &req));
     req.text = false;
     CHECK(hosting_send(a, &f.client, &req, &res, &error));
     CHECK_EQ(res.status, 302);
@@ -1879,18 +1901,18 @@ TEST(hosting_fetch_threads_and_resolve_them) {
     }
     f.client.page = 0;
 
-    CHECK(hosting_resolve_thread(a, &f.client, S("PRRT_open1"), true, &error));
-    CHECK(hosting_resolve_thread(a, &f.client, S("PRRT_resolved1"), false, &error));
+    CHECK(hosting_resolve_thread(a, &f.client, 15, S("PRRT_open1"), true, &error));
+    CHECK(hosting_resolve_thread(a, &f.client, 15, S("PRRT_resolved1"), false, &error));
     CHECK(hosting_fetch_threads(a, &f.client, 15, &t, &count, &error));
     CHECK(!t[0].resolved);
     CHECK(t[1].resolved);
     CHECK(!t[2].resolved);
     CHECK(str_find(fake_asked(&f), S("\"variables\":{\"id\":\"PRRT_open1\"}")) != STR_NPOS);
-    CHECK(!hosting_resolve_thread(a, &f.client, S("PRRT_nothing"), true, &error));
+    CHECK(!hosting_resolve_thread(a, &f.client, 15, S("PRRT_nothing"), true, &error));
     CHECK_STR(error,
               S("the service refused: Could not resolve to a node with the global id given."));
     error = S("");
-    CHECK(!hosting_resolve_thread(a, &f.client, S(""), true, &error));
+    CHECK(!hosting_resolve_thread(a, &f.client, 15, S(""), true, &error));
     CHECK(str_starts_with(error, S("the request cannot be made")));
 
     // A pull request without comments has no threads, and its states are not asked for.
@@ -1984,7 +2006,8 @@ TEST(hosting_submit_review_and_reply) {
                     "\"body\":\"And these?\"}]}"));
 
     HostComment reply;
-    CHECK(hosting_reply(a, &f.client, 15, 503, S("Yes, after the timeout."), &reply, &error));
+    CHECK(
+        hosting_reply(a, &f.client, 15, 503, S(""), S("Yes, after the timeout."), &reply, &error));
     CHECK_EQ(reply.id, 603);
     CHECK_EQ(reply.in_reply_to, 503);
     CHECK_STR(reply.body, S("Yes, after the timeout."));
@@ -2006,11 +2029,11 @@ TEST(hosting_submit_review_and_reply) {
     CHECK_EQ(t[4].comments[0]->start_line, 40);
     CHECK_EQ(t[4].comments[0]->side, HOST_SIDE_LEFT);
 
-    CHECK(!hosting_reply(a, &f.client, 15, 4242, S("x"), &reply, &error));
+    CHECK(!hosting_reply(a, &f.client, 15, 4242, S(""), S("x"), &reply, &error));
     CHECK_STR(error, S("404: Not Found"));
     CHECK_EQ(reply.id, 0);
     error = S("");
-    CHECK(!hosting_reply(a, &f.client, 15, 503, S(""), &reply, &error));
+    CHECK(!hosting_reply(a, &f.client, 15, 503, S(""), S(""), &reply, &error));
     CHECK(str_starts_with(error, S("the request cannot be made")));
 
     // What the service refuses comes back in its words; what cannot be asked is not sent.
@@ -2085,7 +2108,7 @@ TEST(hosting_failures_are_told_without_the_token) {
     c.api_base = S("http://api.example.com");
     start = os_now_ns();
     CHECK(!hosting_fetch_user(a, &c, &login, &error));
-    CHECK_STR(error, S("the token is only sent over https"));
+    CHECK_STR(error, S("the token is only sent over https, to the service's API"));
     CHECK(os_now_ns() - start < 1000000000ull);
     HostRequest req = {.method = "GET", .url = S("http://api.example.com/user")};
     HostResponse res;
@@ -2107,17 +2130,17 @@ TEST(hosting_notes_request_and_answer) {
     Arena *a = arena_new(0);
     HostClient c = client();
     HostRequest r;
-    CHECK(hosting_req_notes(a, &c, 15, 2, &r));
+    CHECK(github_req_notes(a, &c, 15, 2, &r));
     CHECK(!strcmp(r.method, "GET"));
     CHECK_STR(r.url, S(BASE "issues/15/comments?per_page=100&page=2"));
-    CHECK(hosting_req_notes(a, &c, 15, 0, &r));
+    CHECK(github_req_notes(a, &c, 15, 0, &r));
     CHECK_STR(r.url, S(BASE "issues/15/comments?per_page=100&page=1"));
-    CHECK(!hosting_req_notes(a, &c, 0, 1, &r));
+    CHECK(!github_req_notes(a, &c, 0, 1, &r));
 
     HostNote *n;
     u32 count;
     Str error = S("");
-    CHECK(hosting_parse_notes(
+    CHECK(github_parse_notes(
         a,
         S("[{\"id\":801,\"body\":\"Can this\\nwait?\",\"user\":{\"login\":\"linus\"},"
           "\"created_at\":\"2026-12-10T13:00:00Z\",\"html_url\":\"https://example.com/n/801\"},"
@@ -2136,22 +2159,22 @@ TEST(hosting_notes_request_and_answer) {
     CHECK_STR(n[1].author, S(""));
     CHECK_EQ(n[1].created, 0);
     CHECK_STR(n[1].url, S(""));
-    CHECK(hosting_parse_notes(a, S("[]"), &n, &count, &error));
+    CHECK(github_parse_notes(a, S("[]"), &n, &count, &error));
     CHECK_EQ(count, 0);
-    CHECK(!hosting_parse_notes(a, S("{\"id\":1}"), &n, &count, &error));
+    CHECK(!github_parse_notes(a, S("{\"id\":1}"), &n, &count, &error));
     CHECK_EQ(count, 0);
     CHECK(error.len > 0);
 
     HostNote one;
-    CHECK(hosting_parse_note(a, S("{\"id\":901,\"body\":\"x\"}"), &one, &error));
+    CHECK(github_parse_note(a, S("{\"id\":901,\"body\":\"x\"}"), &one, &error));
     CHECK_EQ(one.id, 901);
     CHECK_STR(one.body, S("x"));
     error = S("");
-    CHECK(!hosting_parse_note(a, S("{\"body\":\"x\"}"), &one, &error));
+    CHECK(!github_parse_note(a, S("{\"body\":\"x\"}"), &one, &error));
     CHECK_EQ(one.id, 0);
     CHECK_STR(one.body, S(""));
     CHECK_STR(error, S("the answer is not a comment"));
-    CHECK(!hosting_parse_note(a, S("[1]"), &one, &error));
+    CHECK(!github_parse_note(a, S("[1]"), &one, &error));
     arena_free(a);
 }
 
@@ -2159,23 +2182,23 @@ TEST(hosting_note_request_holds_the_text) {
     Arena *a = arena_new(0);
     HostClient c = client();
     HostRequest r;
-    CHECK(hosting_req_note(a, &c, 15, S("A \"word\".\n"), &r));
+    CHECK(github_req_note(a, &c, 15, S("A \"word\".\n"), &r));
     CHECK(!strcmp(r.method, "POST"));
     CHECK_STR(r.url, S(BASE "issues/15/comments"));
     CHECK_STR(r.body, S("{\"body\":\"A \\\"word\\\".\\n\"}"));
-    CHECK(!hosting_req_note(a, &c, 0, S("x"), &r));
-    CHECK(!hosting_req_note(a, &c, 15, S(""), &r));
+    CHECK(!github_req_note(a, &c, 0, S("x"), &r));
+    CHECK(!github_req_note(a, &c, 15, S(""), &r));
     // As long as a body may be, and one byte more.
     char *big = arena_alloc_n(a, char, HOST_MAX_TEXT + 1);
     memset(big, 'a', HOST_MAX_TEXT + 1);
-    CHECK(hosting_req_note(a, &c, 15, (Str){big, HOST_MAX_TEXT}, &r));
-    CHECK(!hosting_req_note(a, &c, 15, (Str){big, HOST_MAX_TEXT + 1}, &r));
+    CHECK(github_req_note(a, &c, 15, (Str){big, HOST_MAX_TEXT}, &r));
+    CHECK(!github_req_note(a, &c, 15, (Str){big, HOST_MAX_TEXT + 1}, &r));
     CHECK_STR(r.url, S(""));
     // A client that names no repository cannot be asked.
     HostClient nowhere = c;
     nowhere.repo = S("");
-    CHECK(!hosting_req_note(a, &nowhere, 15, S("x"), &r));
-    CHECK(!hosting_req_notes(a, &nowhere, 15, 1, &r));
+    CHECK(!github_req_note(a, &nowhere, 15, S("x"), &r));
+    CHECK(!github_req_notes(a, &nowhere, 15, 1, &r));
     arena_free(a);
 }
 

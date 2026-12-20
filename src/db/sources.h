@@ -3,14 +3,18 @@
 //
 //   "data_sources": {
 //       "dev": { "driver": "postgres", "host": "localhost", "database": "app", "user": "me",
-//                "password": "op://Vault/Item/password", "read_only": true, "color": "green" }
+//                "password": "op://Vault/Item/password", "read_only": true, "color": "green" },
+//       "local": { "driver": "sqlite", "file": "data/app.db" }
 //   }
+//
+// The drivers are "postgres", "mysql" (or "mariadb"), "sqlserver" and "sqlite". A SQLite source
+// is a file, relative to the project or absolute, opened by the sqlite3 program.
 //
 // In the person's settings.json, and in a project's .wye/data_sources.json once the folder is
 // trusted. A password is never written there: "password" names where it is, a 1Password
 // reference ("op://Vault/Item/field", read with `op read`) or an environment variable
-// ("$NAME"); without it ~/.pgpass is read, and then the person is asked. A literal password
-// is refused with a message saying how to do it instead.
+// ("$NAME"); without it ~/.pgpass is read (PostgreSQL only), and then the person is asked. A
+// literal password is refused with a message saying how to do it instead.
 #ifndef WYE_SOURCES_H
 #define WYE_SOURCES_H
 
@@ -20,6 +24,7 @@
 #include "base/json.h"
 #include "base/str.h"
 #include "db/db.h"
+#include "db/sql.h"
 
 #define SOURCE_MAX_SCHEMAS 16
 
@@ -31,10 +36,12 @@ typedef enum SecretKind {
 
 typedef struct DataSource {
     char name[64];
+    SqlDialect driver;
     char host[256];
     u16 port;
     char database[128];
     char user[128];
+    char file[1024]; // SQLite: the database file, as written (relative to the project or not)
     SecretKind secret;
     char secret_ref[512]; // "op://..." or the variable's name, without the '$'
     DbSslMode sslmode;
@@ -61,9 +68,12 @@ typedef Array(DataSource) DataSources;
 // ones). Entries with a mistake are kept, with `error` saying what is wrong, so the panel can
 // show it on their row.
 void sources_load(DataSources *out, const JsonValue *data_sources, bool project);
+// "postgres" (or "postgresql"), "mysql", "mariadb", "sqlserver", "sqlite". False otherwise.
+bool sources_driver_parse(Str name, SqlDialect *out);
 // The index of a source by name, or -1.
 i32 sources_find(const DataSources *s, Str name);
-// The connection options of a source (pointing into it).
+// The connection options of a source (pointing into it). A SQLite file is as written: the
+// caller makes a relative one absolute.
 DbConnect sources_connect_options(const DataSource *s);
 // "#rrggbb" or a name: red, orange, yellow, green, blue, purple, gray. 0 when unknown.
 u32 sources_color(Str text);

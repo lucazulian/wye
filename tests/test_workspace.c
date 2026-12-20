@@ -542,6 +542,74 @@ TEST(config_icon_theme_setting) {
     arena_free(a);
 }
 
+TEST(config_kubernetes_settings) {
+    Arena *a = arena_new(0);
+    Settings s;
+    settings_default(&s);
+    Str err = {0};
+    CHECK(!s.kubernetes.kubectl[0] && !s.kubernetes.context[0]);
+    CHECK(!s.kubernetes.system_namespaces);
+    CHECK(settings_load(&s,
+                        S("{\"kubernetes\": {\"kubectl\": \" /opt/k8s/kubectl \", \"context\": "
+                          "\"kind-dev\", \"system_namespaces\": true}}"),
+                        a, &err));
+    CHECK_STR(str_from_cstr(s.kubernetes.kubectl), S("/opt/k8s/kubectl"));
+    CHECK_STR(str_from_cstr(s.kubernetes.context), S("kind-dev"));
+    CHECK(s.kubernetes.system_namespaces);
+    // A value of the wrong type leaves the previous one.
+    CHECK(settings_load(&s, S("{\"kubernetes\": {\"kubectl\": 3, \"context\": \"\"}}"), a, &err));
+    CHECK_STR(str_from_cstr(s.kubernetes.kubectl), S("/opt/k8s/kubectl"));
+    CHECK(!s.kubernetes.context[0]);
+    // Written and read again, the same.
+    ByteBuf out = {0};
+    JsonWriter w = json_writer(&out);
+    json_begin_object(&w);
+    settings_write(&w, &s);
+    json_end_object(&w);
+    Settings again;
+    settings_default(&again);
+    CHECK(settings_load(&again, (Str){(const char *)out.items, out.len}, a, &err));
+    CHECK_STR(str_from_cstr(again.kubernetes.kubectl), S("/opt/k8s/kubectl"));
+    CHECK_EQ(again.kubernetes.system_namespaces, true);
+    array_free(&out);
+    arena_free(a);
+}
+
+TEST(config_podman_settings) {
+    Arena *a = arena_new(0);
+    Settings s;
+    settings_default(&s);
+    Str err = {0};
+    CHECK(!s.podman.program[0] && !s.podman.host[0] && !s.podman.host_refused);
+    CHECK(settings_load(&s,
+                        S("{\"podman\": {\"program\": \" /opt/podman/bin/podman \", \"host\": "
+                          "\"unix:///run/user/501/podman/podman.sock\"}}"),
+                        a, &err));
+    CHECK_STR(str_from_cstr(s.podman.program), S("/opt/podman/bin/podman"));
+    CHECK_STR(str_from_cstr(s.podman.host), S("unix:///run/user/501/podman/podman.sock"));
+    // A host over the network is refused and the previous one kept.
+    CHECK(
+        settings_load(&s, S("{\"podman\": {\"host\": \"ssh://core@localhost:52000\"}}"), a, &err));
+    CHECK(s.podman.host_refused);
+    CHECK_STR(str_from_cstr(s.podman.host), S("unix:///run/user/501/podman/podman.sock"));
+    // A value of the wrong type leaves the previous one.
+    CHECK(settings_load(&s, S("{\"podman\": {\"program\": 3}}"), a, &err));
+    CHECK_STR(str_from_cstr(s.podman.program), S("/opt/podman/bin/podman"));
+    // Written and read again, the same.
+    ByteBuf out = {0};
+    JsonWriter w = json_writer(&out);
+    json_begin_object(&w);
+    settings_write(&w, &s);
+    json_end_object(&w);
+    Settings again;
+    settings_default(&again);
+    CHECK(settings_load(&again, (Str){(const char *)out.items, out.len}, a, &err));
+    CHECK_STR(str_from_cstr(again.podman.program), S("/opt/podman/bin/podman"));
+    CHECK_STR(str_from_cstr(again.podman.host), S("unix:///run/user/501/podman/podman.sock"));
+    array_free(&out);
+    arena_free(a);
+}
+
 TEST(config_containers_settings) {
     Arena *a = arena_new(0);
     Settings s;
@@ -617,6 +685,35 @@ TEST(config_python_settings) {
         &s, S("{\"python\": {\"interpreter\": \"\", \"activate_in_terminal\": true}}"), a, &err));
     CHECK_EQ(s.python.interpreter[0], 0);
     CHECK(s.python.activate_in_terminal);
+    arena_free(a);
+}
+
+TEST(config_python_inspections_and_snippet_tab) {
+    Arena *a = arena_new(0);
+    Settings s, back;
+    settings_default(&s);
+    Str err = {0};
+    CHECK(s.python.inspect_unused_import && s.python.inspect_undefined_name && s.snippets_tab);
+    CHECK(settings_load(&s,
+                        S("{\"python\": {\"inspections\": {\"unused_import\": false, "
+                          "\"undefined_name\": false, \"redeclared\": 3}}, "
+                          "\"snippets\": {\"expand_with_tab\": false}}"),
+                        a, &err));
+    CHECK(!s.python.inspect_unused_import && !s.python.inspect_undefined_name);
+    CHECK(s.python.inspect_redeclared && s.python.inspect_mutable_default); // not a boolean: kept
+    CHECK(!s.snippets_tab);
+    s.python.inspect_none_comparison = false;
+    ByteBuf out = {0};
+    JsonWriter w = json_writer(&out);
+    json_begin_object(&w);
+    settings_write(&w, &s);
+    json_end_object(&w);
+    settings_default(&back);
+    CHECK(settings_load(&back, (Str){(const char *)out.items, out.len}, a, &err));
+    CHECK(!back.python.inspect_unused_import && !back.python.inspect_none_comparison);
+    CHECK(back.python.inspect_unused_variable && back.python.inspect_shadowed_builtin);
+    CHECK(!back.snippets_tab);
+    array_free(&out);
     arena_free(a);
 }
 
@@ -1297,9 +1394,14 @@ TEST(config_settings_git) {
     CHECK_STR(str_from_cstr(s.git.hosting_api), S("https://git.example.com/api/v3"));
     CHECK(settings_load(&s, S("{\"git\": {\"pull\": \"merge\"}}"), a, &err));
     CHECK_EQ(s.git.pull, GIT_PULL_MERGE);
+    // GitLab for a host of one's own; Bitbucket has none (bitbucket.org is always its own).
+    CHECK(settings_load(&s, S("{\"git\": {\"hosting\": \"gitlab\"}}"), a, &err));
+    CHECK_EQ(s.git.hosting, GIT_HOSTING_GITLAB);
+    CHECK(settings_load(&s, S("{\"git\": {\"hosting\": \"github\"}}"), a, &err));
+    CHECK_EQ(s.git.hosting, GIT_HOSTING_GITHUB);
     // What is not one of the choices, or of the wrong type, keeps what was there.
     CHECK(settings_load(&s,
-                        S("{\"git\": {\"pull\": \"force\", \"hosting\": \"gitlab\","
+                        S("{\"git\": {\"pull\": \"force\", \"hosting\": \"bitbucket\","
                           " \"sign_off\": \"yes\", \"hosting_api\": 3}}"),
                         a, &err));
     CHECK_EQ(s.git.pull, GIT_PULL_MERGE);
@@ -1916,7 +2018,7 @@ TEST(settings_of_guides_brackets_minimap_and_previews_have_their_defaults) {
     Settings s;
     settings_default(&s);
     CHECK(s.indent_guides && !s.colorize_brackets && !s.inline_diagnostics && s.color_swatches);
-    CHECK(s.minimap_show == MINIMAP_NEVER && s.preview_tabs);
+    CHECK(s.minimap_show == MINIMAP_NEVER && s.preview_tabs && s.markdown_mermaid);
     CHECK(s.scrollbar_diagnostics == SCROLLBAR_DIAG_ALL && s.scrollbar_search_results);
     CHECK(s.window_opacity == 1.0f);
 }
@@ -1926,17 +2028,18 @@ TEST(settings_of_guides_brackets_minimap_and_previews_are_read) {
     Settings s;
     Str err = {0};
     settings_default(&s);
-    CHECK(settings_load(&s,
-                        S("{\"indent_guides\": {\"enabled\": false}, \"colorize_brackets\": true,"
-                          " \"diagnostics\": {\"inline\": {\"enabled\": true}},"
-                          " \"color_swatches\": false, \"minimap\": {\"show\": \"always\"},"
-                          " \"preview_tabs\": {\"enabled\": false},"
-                          " \"scrollbar\": {\"diagnostics\": \"warning\","
-                          " \"search_results\": false},"
-                          " \"window\": {\"opacity\": 0.75}}"),
-                        a, &err));
+    CHECK(settings_load(
+        &s,
+        S("{\"indent_guides\": {\"enabled\": false}, \"colorize_brackets\": true,"
+          " \"diagnostics\": {\"inline\": {\"enabled\": true}},"
+          " \"color_swatches\": false, \"minimap\": {\"show\": \"always\"},"
+          " \"preview_tabs\": {\"enabled\": false}, \"markdown\": {\"mermaid\": false},"
+          " \"scrollbar\": {\"diagnostics\": \"warning\","
+          " \"search_results\": false},"
+          " \"window\": {\"opacity\": 0.75}}"),
+        a, &err));
     CHECK(!s.indent_guides && s.colorize_brackets && s.inline_diagnostics && !s.color_swatches);
-    CHECK(s.minimap_show == MINIMAP_ALWAYS && !s.preview_tabs);
+    CHECK(s.minimap_show == MINIMAP_ALWAYS && !s.preview_tabs && !s.markdown_mermaid);
     CHECK(s.scrollbar_diagnostics == SCROLLBAR_DIAG_WARNING && !s.scrollbar_search_results);
     CHECK(s.window_opacity == 0.75f);
     // Each name of the diagnostics marked on the scroll bar.
@@ -2377,5 +2480,41 @@ TEST(settings_fallback_encoding_values_of_the_schema_are_read) {
         count++;
     }
     CHECK_EQ(count, 8); // the seven single-byte encodings and UTF-8
+    arena_free(a);
+}
+
+TEST(settings_of_brackets_and_paragraphs) {
+    Arena *a = arena_new(0);
+    Str err = {0};
+    Settings s;
+    settings_default(&s);
+    CHECK(s.auto_close_brackets);
+    CHECK_EQ(s.paragraph_width, 80);
+    CHECK(
+        settings_load(&s, S("{\"auto_close_brackets\": false, \"paragraph_width\": 72}"), a, &err));
+    CHECK(!s.auto_close_brackets);
+    CHECK_EQ(s.paragraph_width, 72);
+    // Brought within 10..1000; a value of another type keeps the previous one.
+    CHECK(settings_load(&s, S("{\"paragraph_width\": 3}"), a, &err));
+    CHECK_EQ(s.paragraph_width, 10);
+    CHECK(settings_load(&s, S("{\"paragraph_width\": 5000}"), a, &err));
+    CHECK_EQ(s.paragraph_width, 1000);
+    CHECK(settings_load(&s, S("{\"paragraph_width\": \"wide\", \"auto_close_brackets\": 1}"), a,
+                        &err));
+    CHECK_EQ(s.paragraph_width, 1000);
+    CHECK(!s.auto_close_brackets);
+    // Written back, and read again the same.
+    s.paragraph_width = 66;
+    ByteBuf out = {0};
+    JsonWriter w = json_writer(&out);
+    json_begin_object(&w);
+    settings_write(&w, &s);
+    json_end_object(&w);
+    Settings back;
+    settings_default(&back);
+    CHECK(settings_load(&back, (Str){(const char *)out.items, out.len}, a, &err));
+    CHECK(!back.auto_close_brackets);
+    CHECK_EQ(back.paragraph_width, 66);
+    array_free(&out);
     arena_free(a);
 }

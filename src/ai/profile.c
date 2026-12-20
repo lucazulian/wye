@@ -37,8 +37,9 @@ static AiProfile builtin(const char *id, const char *name, u64 tools_off, bool m
 
 void ai_profiles_default(AiProfiles *p) {
     *p = (AiProfiles){0}; // mutate: ignore (what a 1 would set is written over)
-    static const char *const changes[] = {"edit_file", "write_file", "delete_file", "rename_file",
-                                          "run_command"};
+    static const char *const changes[] = {"edit_file",     "write_file",  "delete_file",
+                                          "rename_file",   "run_command", "delegate",
+                                          "generate_image"};
     u64 ask_off = 0;
     for (usize i = 0; i < ARRAY_LEN(changes); i++) {
         int bit = tool_index(str_from_cstr(changes[i]));

@@ -1,0 +1,11 @@
+# Closing the tab ends what Wye started: the engine, and the service podman ran for it.
+project basic
+podman podman
+---
+action podman-show
+expect-match podman ^state ready$
+action close-tab
+expect-match podman ^podman closed$
+action podman-show
+expect-match podman ^state ready$
+quit

@@ -2,6 +2,7 @@
 // with its area, so `wye_tests rope_` runs the rope's examples and properties together, and
 // `wye_tests _prop_` runs every property.
 #include "prop.h"
+#include "db/mysql.h"
 #include "record/mkv.h"
 #include "record/record.h"
 
@@ -28,6 +29,10 @@
 #include "ai/rules.h"
 #include "ai/checkpoint.h"
 #include "ai/html_text.h"
+#include "ai/office.h"
+#include "base/inflate.h"
+#include "base/zip.h"
+#include "zip_writer.h"
 #include "ai/profile.h"
 #include "ai/rule_library.h"
 #include "ai/tools.h"
@@ -37,23 +42,33 @@
 #include "workspace/macro.h"
 #include "workspace/python_env.h"
 #include "base/xml.h"
+#include "base/regex.h"
+#include "base/utf8.h"
+#include "text/search.h"
+#include "debug/dap.h"
 #include "debug/gdbmi.h"
 #include "debug/svd.h"
 #include "device/flash.h"
 #include "device/uf2.h"
 #include "db/edit.h"
+#include "db/export.h"
+#include "db/import.h"
 #include "db/plan.h"
 #include "db/sql.h"
+#include "db/sqlite.h"
 #include "editor/editor.h"
 #include "editor/emmet.h"
 #include "editor/html_tags.h"
 #include "language/snippet.h"
 #include "net/hosting.h"
+#include "net/hosting_wire.h"
 #include "net/http_file.h"
 #include "net/jupyter.h"
 #include "net/zmtp.h"
 #include "workspace/python_data.h"
 #include "pcb/pcb.h"
+#include "docker/model.h"
+#include "kube/model.h"
 #include "platform/os.h"
 #include "platform/process.h"
 #include "base/utf8.h"
@@ -62,6 +77,7 @@
 #include "platform/os.h"
 #include "predict/predict.h"
 #include "term/term.h"
+#include "term/sixel.h"
 #include "text/buffer.h"
 #include "text/document.h"
 #include "text/diff.h"
@@ -89,6 +105,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 #include <unistd.h>
 #include <string.h>
 #include <unistd.h>
@@ -175,6 +192,74 @@ PROP(str_prop_find_matches_naive_search, 400) {
     usize want = naive_find(h, n);
     prop_label(p, want != STR_NPOS ? "found" : "not found");
     PROP_CHECK_EQ(str_find(h, n), want);
+}
+
+// Matches found code point by code point on folded text: the model of a search that ignores
+// case. Non-overlapping, leftmost first.
+static u32 naive_folded_matches(Str text, Str query, SearchHit *out, u32 max) {
+    u32 q[64], nq = 0;
+    for (usize i = 0; i < query.len && nq < 64;) {
+        u32 cp;
+        i += utf8_decode((const u8 *)query.ptr + i, query.len - i, &cp, NULL);
+        q[nq++] = unicode_fold(cp);
+    }
+    u32 n = 0;
+    for (usize at = 0; at < text.len && n < max;) {
+        usize i = at;
+        u32 k = 0;
+        while (k < nq && i < text.len) {
+            u32 cp;
+            i += utf8_decode((const u8 *)text.ptr + i, text.len - i, &cp, NULL);
+            if (unicode_fold(cp) != q[k]) break;
+            k++;
+        }
+        if (k == nq) {
+            out[n++] = (SearchHit){(u32)at, (u32)i};
+            at = i;
+        } else {
+            at += utf8_decode((const u8 *)text.ptr + at, text.len - at, &(u32){0}, NULL);
+        }
+    }
+    return n;
+}
+
+PROP(search_prop_ignoring_case_matches_folded_model, 400) {
+    // Letters with several cases and widths: k, K, the Kelvin sign, s, S, long s, σ, Σ, ς, é, É.
+    static const char *const pieces[] = {
+        "k",        "K",        "\xE2\x84\xAA", "s",        "S", "\xC5\xBF", "\xCF\x83",
+        "\xCE\xA3", "\xCF\x82", "\xC3\xA9",     "\xC3\x89", "x", " "};
+    Arena *a = prop_arena(p);
+    Str text = {0}, query = {0};
+    u32 n = 0;
+    while (prop_more(p, &n, 12, 40))
+        text = str_concat(a, text, prop_one_of(p, pieces, ARRAY_LEN(pieces)));
+    u32 m = 0;
+    while (prop_more(p, &m, 2, 4) || !query.len)
+        query = str_concat(a, query, prop_one_of(p, pieces, ARRAY_LEN(pieces) - 1));
+    prop_note(p, "text \"%.*s\" query \"%.*s\"", STR_ARG(text), STR_ARG(query));
+    SearchHit want[64];
+    u32 count = naive_folded_matches(text, query, want, 64);
+    Search *s = search_new(query, 0, NULL);
+    SearchHits got = {0};
+    search_all(s, text, 64, &got);
+    PROP_CHECK_EQ(got.len, count);
+    for (u32 i = 0; i < count && i < got.len; i++) {
+        PROP_CHECK_EQ(got.items[i].start, want[i].start);
+        PROP_CHECK_EQ(got.items[i].end, want[i].end);
+    }
+    // The regular expression of the same text, case aside, finds the same matches.
+    Regex *re = regex_compile(query, REGEX_ICASE, NULL);
+    RegexMatch rm;
+    usize from = 0;
+    for (u32 i = 0; re && i < count; i++) {
+        PROP_CHECK(regex_search(re, text, from, &rm, 1));
+        PROP_CHECK_EQ(rm.start, want[i].start);
+        PROP_CHECK_EQ(rm.end, want[i].end);
+        from = want[i].end;
+    }
+    regex_free(re);
+    array_free(&got);
+    search_free(s);
 }
 
 // --- JSON -----------------------------------------------------------------------------------
@@ -1881,6 +1966,7 @@ PROP(config_prop_written_settings_read_back, 200) {
     PROP_CHECK(settings_load(&first, input, a, NULL));
     // A host refused is a report about the file read, not a setting.
     first.containers.host_refused = false;
+    first.podman.host_refused = false;
     Str text = settings_written(a, &first);
     settings_default(&second);
     PROP_CHECK(settings_load(&second, text, a, NULL));
@@ -2473,13 +2559,91 @@ PROP(db_edit_prop_changes_follow_a_model, 300) {
     Str names[3] = {S("id"), S("name"), S("note")};
     u32 key = 0;
     Str sql, error;
-    bool ok = db_changes_sql(a, &cs, S("public"), S("t"), names, 3, &key, 1, edit_original, NULL,
-                             &sql, &error);
+    DbTable table = {SQL_POSTGRES, S("public"), S("t"), names, 3, &key, 1};
+    bool ok = db_changes_sql(a, &cs, &table, edit_original, NULL, &sql, &error);
     PROP_CHECK_EQ(ok, rows > 0);
     u32 updates = 0;
     for (usize i = 0; ok && i + 6 < sql.len; i++) updates += !memcmp(sql.ptr + i, "UPDATE ", 7);
     if (ok) PROP_CHECK_EQ(updates, rows);
     db_changes_clear(&cs);
+}
+
+// Rows added and deleted against a model: a count of rows added and a set of rows read marked
+// deleted. Deleting a row added takes it away; deleting a row read twice marks it once.
+PROP(db_edit_prop_rows_added_and_deleted_follow_a_model, 300) {
+    DbChangeSet cs = {0};
+    bool deleted[6] = {0};
+    u32 added = 0, count = 0;
+    while (prop_more(p, &count, 12, 40)) {
+        u32 what = prop_u32(p, 3), row = prop_u32(p, 5);
+        if (what == 0) {
+            PROP_CHECK_EQ(db_changes_add_row(&cs), DB_ROW_ADDED | added);
+            added++;
+        } else if (what == 1) {
+            db_changes_delete_row(&cs, row);
+            deleted[row] = true;
+        } else if (what == 2) {
+            PROP_CHECK_EQ(db_changes_undelete(&cs, row), deleted[row]);
+            deleted[row] = false;
+        } else if (added) {
+            db_changes_delete_row(&cs, DB_ROW_ADDED | (row % added));
+            added--;
+        }
+    }
+    PROP_CHECK_EQ(cs.added, added);
+    u32 marked = 0;
+    for (u32 r = 0; r < 6; r++) {
+        PROP_CHECK_EQ(db_changes_is_deleted(&cs, r), deleted[r]);
+        marked += deleted[r];
+    }
+    PROP_CHECK_EQ(cs.deleted.len, marked);
+    PROP_CHECK_EQ(db_changes_any(&cs), added + marked > 0);
+    db_changes_clear(&cs);
+}
+
+// What an export writes, an import reads back, cell for cell, NULL apart from the empty text.
+PROP(db_import_prop_reads_what_export_writes, 200) {
+    Arena *a = prop_arena(p);
+    static const DbExportFormat k_out[3] = {DB_EXPORT_CSV, DB_EXPORT_TSV, DB_EXPORT_JSON};
+    static const DbImportFormat k_in[3] = {DB_IMPORT_CSV, DB_IMPORT_TSV, DB_IMPORT_JSON};
+    u32 f = prop_u32(p, 2), cols = prop_range_u32(p, 1, 3);
+    PgColumn columns[3] = {{.name = S("a"), .type_oid = 25},
+                           {.name = S("b"), .type_oid = 25},
+                           {.name = S("c"), .type_oid = 25}};
+    Str values[30];
+    bool nulls[30];
+    u32 rows = 0;
+    ByteBuf out = {0};
+    DbExport e = {.format = k_out[f], .cols = columns, .col_count = cols, .header = true};
+    db_export_begin(&e, &out);
+    while (prop_more(p, &rows, 4, 10)) {
+        Str *row = values + (rows - 1) * cols;
+        bool *row_nulls = nulls + (rows - 1) * cols;
+        for (u32 c = 0; c < cols; c++) {
+            row[c] = prop_utf8(p, 12);
+            row_nulls[c] = prop_chance(p, 20);
+        }
+        db_export_row(&e, &out, row, row_nulls);
+    }
+    db_export_end(&e, &out);
+    prop_note(p, "format %u: %.*s", f, (int)out.len, (const char *)out.items);
+    DbImportData d;
+    Str error = {0};
+    DbImportOptions o = {.format = k_in[f], .header = true, .empty_null = true};
+    bool ok = db_import_read(a, (Str){(const char *)out.items, out.len}, &o, &d, &error);
+    prop_note(p, "error: %.*s", STR_ARG(error));
+    PROP_CHECK(ok);
+    if (ok && d.rows == rows && d.cols == cols) {
+        for (u32 i = 0; i < rows * cols; i++) {
+            PROP_CHECK_EQ(d.nulls[i], nulls[i]);
+            if (!nulls[i] && !d.nulls[i]) PROP_CHECK_STR(d.cells[i], values[i]);
+        }
+    } else if (ok) {
+        PROP_CHECK_EQ(d.rows, rows);
+        // JSON names its columns in its objects: an empty array has none.
+        PROP_CHECK_EQ(d.cols, k_in[f] == DB_IMPORT_JSON && !rows ? 0 : cols);
+    }
+    array_free(&out);
 }
 
 // --- terminal -------------------------------------------------------------------------------
@@ -2533,6 +2697,154 @@ PROP(term_prop_reflow_keeps_the_text, 300) {
     term_free(t);
     array_free(&fed);
     array_free(&want);
+}
+
+// A picture of up to three colors written as sixels, bands and colors in any order, plain or
+// with repeats, reads back pixel for pixel; pixels no sixel sets stay clear.
+PROP(sixel_prop_written_picture_reads_back, 300) {
+    Arena *arena = prop_arena(p);
+    u32 w = prop_range_u32(p, 1, 24), h = prop_range_u32(p, 1, 18);
+    u8 *model = arena_alloc_n(arena, u8, (usize)w * h); // 0 clear, else the register
+    for (usize i = 0; i < (usize)w * h; i++) model[i] = (u8)prop_u32(p, 3);
+    u32 pct[4][3];
+    Str out = str_fmt(arena, "\"1;1;%u;%u", w, h);
+    for (u32 reg = 1; reg <= 3; reg++) {
+        for (u32 k = 0; k < 3; k++) pct[reg][k] = prop_u32(p, 100);
+        out = str_fmt(arena, "%.*s#%u;2;%u;%u;%u", STR_ARG(out), reg, pct[reg][0], pct[reg][1],
+                      pct[reg][2]);
+    }
+    bool repeats = prop_bool(p);
+    for (u32 band = 0; band * 6 < h; band++) {
+        if (band) out = str_fmt(arena, "%.*s-", STR_ARG(out));
+        u32 first = prop_u32(p, 2); // which color of the band goes first
+        for (u32 n = 0; n < 3; n++) {
+            u32 reg = 1 + (first + n) % 3;
+            out = str_fmt(arena, "%.*s%s#%u", STR_ARG(out), n ? "$" : "", reg);
+            for (u32 x = 0; x < w;) {
+                u32 bits = 0;
+                for (u32 k = 0; k < 6 && band * 6 + k < h; k++)
+                    bits |= (u32)(model[(band * 6 + k) * w + x] == reg) << k;
+                u32 run = 1;
+                while (repeats && x + run < w) {
+                    u32 next = 0;
+                    for (u32 k = 0; k < 6 && band * 6 + k < h; k++)
+                        next |= (u32)(model[(band * 6 + k) * w + x + run] == reg) << k;
+                    if (next != bits) break;
+                    run++;
+                }
+                out = run > 1 ? str_fmt(arena, "%.*s!%u%c", STR_ARG(out), run, '?' + bits)
+                              : str_fmt(arena, "%.*s%c", STR_ARG(out), '?' + bits);
+                x += run;
+            }
+        }
+    }
+    prop_note(p, "%ux%u: %.*s", w, h, STR_ARG(out));
+    u32 gw = 0, gh = 0;
+    u8 *rgba = sixel_decode(out, true, &gw, &gh);
+    PROP_CHECK(rgba != NULL);
+    PROP_CHECK_EQ(gw, w);
+    PROP_CHECK_EQ(gh, h);
+    for (usize i = 0; rgba && gw == w && gh == h && i < (usize)w * h; i++) {
+        u8 want[4] = {0, 0, 0, 0};
+        if (model[i]) {
+            for (u32 k = 0; k < 3; k++) want[k] = (u8)((pct[model[i]][k] * 255 + 50) / 100);
+            want[3] = 255;
+        }
+        if (memcmp(rgba + i * 4, want, 4)) {
+            prop_note(p, "pixel %u,%u", (u32)(i % w), (u32)(i / w));
+            PROP_CHECK(false);
+            break;
+        }
+    }
+    free(rgba);
+}
+
+// An opaque picture sent with the kitty protocol, its data cut in chunks anywhere on a base64
+// boundary, is the picture the terminal then holds, over as many cells as were asked for.
+PROP(term_prop_kitty_picture_arrives_whole, 200) {
+    Arena *arena = prop_arena(p);
+    u32 w = prop_range_u32(p, 1, 12), h = prop_range_u32(p, 1, 12);
+    usize n = (usize)w * h * 4;
+    u8 *px = arena_alloc_n(arena, u8, n);
+    for (usize i = 0; i < n; i++) px[i] = (i % 4 == 3) ? 255 : (u8)prop_u32(p, 255);
+    Str data = base64_encode(arena, (Str){(const char *)px, n});
+    u32 cols = prop_range_u32(p, 1, 5), rows = prop_range_u32(p, 1, 4);
+    Term *t = term_new(20, 8, 100, (TermCallbacks){0});
+    usize at = 0;
+    bool first = true;
+    while (at < data.len) {
+        usize len = 4 * (1 + prop_u32(p, (u32)((data.len - at) / 4 - 1)));
+        bool more = at + len < data.len;
+        Str seq = first ? str_fmt(arena, "\x1b_Ga=T,f=32,s=%u,v=%u,c=%u,r=%u,q=2,m=%d;%.*s\x1b\\",
+                                  w, h, cols, rows, more, (int)len, data.ptr + at)
+                        : str_fmt(arena, "\x1b_Gm=%d;%.*s\x1b\\", more, (int)len, data.ptr + at);
+        term_feed(t, (const u8 *)seq.ptr, seq.len);
+        at += len;
+        first = false;
+    }
+    TermImage im = {0};
+    u16 id = term_row(t, 0)[0].image;
+    PROP_CHECK(id != 0 && term_image(t, id, &im));
+    PROP_CHECK_EQ(im.width, w);
+    PROP_CHECK_EQ(im.height, h);
+    PROP_CHECK(im.cols == (f32)cols && im.rows == (f32)rows);
+    PROP_CHECK(im.rgba && im.width == w && im.height == h && !memcmp(im.rgba, px, n));
+    PROP_CHECK_EQ(term_row(t, (i32)rows - 1)[cols - 1].image, id);
+    if (cols < 20) PROP_CHECK_EQ(term_row(t, 0)[cols].image, 0);
+    term_free(t);
+}
+
+// --- debugger -------------------------------------------------------------------------------
+
+static int dap_prop_by_row(const void *a, const void *b) {
+    u32 x = *(const u32 *)a, y = *(const u32 *)b;
+    return x < y ? -1 : x > y;
+}
+
+// Breakpoints toggled and given settings in any order, with no program running, are where a
+// plain map of rows says, each with the settings it was last given.
+PROP(dap_prop_breakpoints_follow_a_map, 300) {
+    static const char *const k_texts[] = {"", "i == 2", "3", ">= 4", "total is {total}"};
+    Arena *arena = prop_arena(p);
+    DapSession *s = dap_new((DapHost){0});
+    enum { ROWS = 12 };
+    bool on[ROWS] = {0};
+    u32 cond[ROWS] = {0}, hit[ROWS] = {0}, log[ROWS] = {0};
+    u32 steps = 0;
+    while (prop_more(p, &steps, 10, 40)) {
+        u32 row = prop_u32(p, ROWS - 1);
+        if (prop_bool(p)) {
+            prop_note(p, "toggle %u", row);
+            dap_break_toggle(s, "/a.c", row);
+            on[row] = !on[row];
+            cond[row] = hit[row] = log[row] = 0;
+        } else {
+            u32 c = prop_u32(p, 4), h = prop_u32(p, 4), l = prop_u32(p, 4);
+            prop_note(p, "set %u: %u %u %u", row, c, h, l);
+            DapBreakSettings set = {str_from_cstr(k_texts[c]), str_from_cstr(k_texts[h]),
+                                    str_from_cstr(k_texts[l])};
+            PROP_CHECK(dap_break_set(s, "/a.c", row, &set));
+            on[row] = true;
+            cond[row] = c, hit[row] = h, log[row] = l;
+        }
+    }
+    u32 *rows = NULL;
+    u32 n = dap_break_rows(s, "/a.c", arena, &rows);
+    if (n) qsort(rows, n, sizeof *rows, dap_prop_by_row);
+    u32 k = 0;
+    for (u32 row = 0; row < ROWS; row++) {
+        PROP_CHECK_EQ(dap_break_at(s, "/a.c", row), on[row]);
+        DapBreakSettings got;
+        PROP_CHECK_EQ(dap_break_settings(s, "/a.c", row, &got), on[row]);
+        if (!on[row]) continue;
+        PROP_CHECK(k < n && rows[k] == row);
+        k++;
+        PROP_CHECK_STR(got.condition, str_from_cstr(k_texts[cond[row]]));
+        PROP_CHECK_STR(got.hit, str_from_cstr(k_texts[hit[row]]));
+        PROP_CHECK_STR(got.log, str_from_cstr(k_texts[log[row]]));
+    }
+    PROP_CHECK_EQ(k, n);
+    dap_free(s);
 }
 
 // --- test results ---------------------------------------------------------------------------
@@ -2781,6 +3093,47 @@ PROP(spell_prop_case_of_every_script, 200) {
     spell_free(d);
 }
 
+// The date and time variables agree with the C library's calendar, before 1970 too.
+PROP(snippet_prop_dates_agree_with_gmtime, 300) {
+    static const char *const months[] = {"January",   "February", "March",    "April",
+                                         "May",       "June",     "July",     "August",
+                                         "September", "October",  "November", "December"};
+    static const char *const days[] = {"Sunday",   "Monday", "Tuesday", "Wednesday",
+                                       "Thursday", "Friday", "Saturday"};
+    Arena *a = prop_arena(p);
+    SnippetContext c = {0};
+    c.time = prop_i64(p, -100000000000ll, 100000000000ll);
+    c.utc_offset = (i32)prop_i64(p, -14 * 3600, 14 * 3600);
+    prop_note(p, "time %lld offset %d", (long long)c.time, c.utc_offset);
+    time_t local = (time_t)(c.time + c.utc_offset);
+    struct tm tm;
+    if (!gmtime_r(&local, &tm)) return;
+    Str want =
+        str_fmt(a, "%lld-%02d-%02d %02d:%02d:%02d %s %s %02lld", (long long)tm.tm_year + 1900,
+                tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec, days[tm.tm_wday],
+                months[tm.tm_mon], (((long long)tm.tm_year + 1900) % 100 + 100) % 100);
+    Str source = S("$CURRENT_YEAR-$CURRENT_MONTH-$CURRENT_DATE $CURRENT_HOUR:$CURRENT_MINUTE:"
+                   "$CURRENT_SECOND $CURRENT_DAY_NAME $CURRENT_MONTH_NAME $CURRENT_YEAR_SHORT");
+    Str got = snippet_parse(a, source, S(""), S("\t"), &c).text;
+    PROP_CHECK_STR(got, want);
+}
+
+// A snippet transformation that writes back each whole match leaves the text as it was, for any
+// pattern, and replacing a letter everywhere agrees with a plain byte loop.
+PROP(snippet_prop_transform_agrees_with_a_model, 300) {
+    static const char *const patterns[] = {"a",    "a*",      "b+", "(a|b)", ".",   "x?", "[ab]+",
+                                           "\\w*", "(a)(b)?", "^",  "$",     "\\s", "b$"};
+    Arena *a = prop_arena(p);
+    Str text = prop_from(p, S("abAB x\n"), 30);
+    Str pattern = prop_one_of(p, patterns, ARRAY_LEN(patterns));
+    prop_note(p, "text \"%.*s\" pattern \"%.*s\"", STR_ARG(text), STR_ARG(pattern));
+    PROP_CHECK_STR(snippet_transform(a, text, pattern, S("$0"), S("g")), text);
+    PROP_CHECK_STR(snippet_transform(a, text, pattern, S("${0}"), S("gi")), text);
+    char *want = arena_push(a, text.len + 1, 1);
+    for (usize i = 0; i < text.len; i++) want[i] = text.ptr[i] == 'a' ? 'b' : text.ptr[i];
+    PROP_CHECK_STR(snippet_transform(a, text, S("a"), S("b"), S("g")), ((Str){want, text.len}));
+}
+
 // --- User snippets ----------------------------------------------------------------------------
 
 typedef struct GenSnippet {
@@ -2982,7 +3335,7 @@ PROP(editor_prop_snippet_stops_fill_every_copy, 200) {
     Editor *ed = editor_new(b);
     editor_set_cursor(ed, 1);
     for (u32 i = 1; i < cursors; i++) editor_add_selection(ed, i * 2 + 1, i * 2 + 1);
-    Snippet sn = editor_expand_snippet(ed, a, source);
+    Snippet sn = editor_expand_snippet(ed, a, source, NULL);
     editor_complete(ed, 0, 0, &sn);
     for (u32 n = 1; n <= 3; n++) {
         if (!used[n]) continue;
@@ -3694,7 +4047,8 @@ static Str hosting_name(Prop *p, u32 max) {
 }
 
 // A remote written in any of the forms git knows, with the decorations it allows, reads back
-// as the same host, owner and repository.
+// as the same host, owner (with nested groups, on a host that is not GitHub's or Bitbucket's)
+// and repository.
 PROP(hosting_prop_remote_written_is_parsed_back, 500) {
     Arena *a = prop_arena(p);
     Str host = str_concat(a, prop_from(p, S("abc019"), 6), S("x"));
@@ -3703,7 +4057,11 @@ PROP(hosting_prop_remote_written_is_parsed_back, 500) {
         Str label = prop_from(p, S("abc019-"), 5);
         host = str_fmt(a, "%.*s.%.*sy", STR_ARG(host), STR_ARG(label));
     }
-    HostRemote r = {host, hosting_name(p, 12), hosting_name(p, 12)};
+    Str owner = hosting_name(p, 12);
+    u32 groups = 0;
+    while (prop_more(p, &groups, 1, 3))
+        owner = str_fmt(a, "%.*s/%.*s", STR_ARG(owner), STR_ARG(hosting_name(p, 8)));
+    HostRemote r = {host, owner, hosting_name(p, 12), HOST_GITHUB};
     HostRemoteForm form = (HostRemoteForm)prop_pick(p, 3);
     Str url = hosting_remote_url(a, &r, form);
     if (prop_bool(p)) url = str_sub(url, 0, url.len - 4); // without ".git"
@@ -3721,20 +4079,50 @@ PROP(hosting_prop_remote_written_is_parsed_back, 500) {
     PROP_CHECK_STR(back.host, host);
     PROP_CHECK_STR(back.owner, r.owner);
     PROP_CHECK_STR(back.repo, r.repo);
+    PROP_CHECK_EQ(back.provider, HOST_GITHUB); // a host of one's own: GitHub unless set
     // One byte changed gives a remote all the same, or a refusal that leaves nothing.
     char *damaged = str_cstr(a, url);
     damaged[prop_u32(p, (u32)url.len - 1)] = prop_from(p, S("/:@.?# %\\x"), 1).ptr[0];
     HostRemote other;
     if (hosting_remote_parse(a, (Str){damaged, url.len}, &other)) {
         PROP_CHECK(other.host.len && other.owner.len && other.repo.len);
-        PROP_CHECK(str_find_char(other.owner, '/') == STR_NPOS);
+        PROP_CHECK(str_find(other.owner, S("//")) == STR_NPOS);
+        PROP_CHECK(other.owner.ptr[0] != '/' && other.owner.ptr[other.owner.len - 1] != '/');
         PROP_CHECK(str_find_char(other.repo, '/') == STR_NPOS);
         Str again = hosting_remote_url(a, &other, form);
         HostRemote twice;
         PROP_CHECK(hosting_remote_parse(a, again, &twice));
+        PROP_CHECK_STR(twice.owner, other.owner);
         PROP_CHECK_STR(twice.repo, other.repo);
     } else {
         PROP_CHECK_EQ(other.host.len + other.owner.len + other.repo.len, 0);
+    }
+}
+
+// The public services are known by their host, in any case and form: GitLab's groups nest,
+// GitHub and Bitbucket have one owner, so a deeper path there is no repository.
+PROP(hosting_prop_public_hosts_name_their_service, 300) {
+    Arena *a = prop_arena(p);
+    static const char *const hosts[] = {"github.com", "gitlab.com", "bitbucket.org"};
+    u32 which = prop_pick(p, 3);
+    char *host = str_cstr(a, str_from_cstr(hosts[which]));
+    for (char *c = host; *c; c++)
+        if (prop_bool(p) && *c >= 'a' && *c <= 'z') *c = (char)(*c - 32);
+    Str owner = hosting_name(p, 10);
+    u32 groups = 0;
+    while (prop_more(p, &groups, 1, 3))
+        owner = str_fmt(a, "%.*s/%.*s", STR_ARG(owner), STR_ARG(hosting_name(p, 8)));
+    HostRemote r = {str_from_cstr(host), owner, hosting_name(p, 10), HOST_GITHUB};
+    Str url = hosting_remote_url(a, &r, (HostRemoteForm)prop_pick(p, 3));
+    prop_note(p, "url %.*s", STR_ARG(url));
+    HostRemote back;
+    bool parsed = hosting_remote_parse(a, url, &back);
+    PROP_CHECK_EQ(parsed, which == HOST_GITLAB || !groups);
+    if (parsed) {
+        PROP_CHECK_EQ(back.provider, (HostProvider)which);
+        PROP_CHECK_STR(back.host, str_from_cstr(hosts[which]));
+        PROP_CHECK_STR(back.owner, owner);
+        PROP_CHECK_EQ(hosting_provider(back.host, HOST_GITLAB), (HostProvider)which);
     }
 }
 
@@ -3977,7 +4365,7 @@ PROP(hosting_prop_review_request_reads_back, 300) {
     HostRequest req;
     Str error = S("");
     bool says = review.event == HOST_REVIEW_APPROVE || review.body.len || count;
-    PROP_CHECK_EQ(hosting_req_review(a, &c, 7, &review, &req, &error), says);
+    PROP_CHECK_EQ(github_req_review(a, &c, 7, &review, &req, &error), says);
     if (!says) {
         PROP_CHECK(error.len > 0 && !req.url.len && !req.body.len);
         return;
@@ -4059,8 +4447,7 @@ PROP(hosting_prop_comments_written_are_read_back, 300) {
     HostComment *got;
     u32 n;
     Str error = S("");
-    PROP_CHECK(
-        hosting_parse_comments(a, (Str){(const char *)buf.items, buf.len}, &got, &n, &error));
+    PROP_CHECK(github_parse_comments(a, (Str){(const char *)buf.items, buf.len}, &got, &n, &error));
     PROP_CHECK_EQ(n, count);
     for (u32 i = 0; i < MIN(n, count); i++) {
         PROP_CHECK_EQ(got[i].id, want[i].id);
@@ -4108,7 +4495,7 @@ PROP(hosting_prop_notes_written_are_read_back, 300) {
     HostNote *got;
     u32 n;
     Str error = S("");
-    PROP_CHECK(hosting_parse_notes(a, (Str){(const char *)buf.items, buf.len}, &got, &n, &error));
+    PROP_CHECK(github_parse_notes(a, (Str){(const char *)buf.items, buf.len}, &got, &n, &error));
     PROP_CHECK_EQ(n, count);
     for (u32 i = 0; i < MIN(n, count); i++) {
         PROP_CHECK_EQ(got[i].id, want[i].id);
@@ -4120,7 +4507,7 @@ PROP(hosting_prop_notes_written_are_read_back, 300) {
     Str text = prop_utf8(p, 60);
     u32 number = prop_u32(p, 100000);
     HostRequest req;
-    bool sent = hosting_req_note(a, &c, number, text, &req);
+    bool sent = github_req_note(a, &c, number, text, &req);
     PROP_CHECK_EQ(sent, number != 0 && text.len != 0);
     if (!sent) {
         PROP_CHECK(!req.url.len && !req.body.len);
@@ -4176,7 +4563,7 @@ PROP(hosting_prop_parsers_bound_any_json, 400) {
 
     HostPull *pulls, pull;
     u32 count, total;
-    if (hosting_parse_pulls(a, text, &pulls, &count, &error)) {
+    if (github_parse_pulls(a, text, &pulls, &count, &error)) {
         PROP_CHECK(count <= HOST_MAX_PULLS);
         for (u32 i = 0; i < count; i++) {
             PROP_CHECK(pulls[i].number && pulls[i].head_ref.len);
@@ -4186,16 +4573,16 @@ PROP(hosting_prop_parsers_bound_any_json, 400) {
     } else {
         PROP_CHECK(!count && !pulls && error.len);
     }
-    if (!hosting_parse_pull(a, text, &pull, &error)) PROP_CHECK(!pull.number && !pull.title.len);
+    if (!github_parse_pull(a, text, &pull, &error)) PROP_CHECK(!pull.number && !pull.title.len);
     HostCheck *checks;
-    if (hosting_parse_checks(a, text, &checks, &count, &total, &error)) {
+    if (github_parse_checks(a, text, &checks, &count, &total, &error)) {
         PROP_CHECK(count <= HOST_MAX_CHECKS && total >= count);
         for (u32 i = 0; i < count; i++) hosting_one_line(p, checks[i].name);
     } else {
         PROP_CHECK(!count && !total && !checks);
     }
     HostComment *comments;
-    if (hosting_parse_comments(a, text, &comments, &count, &error)) {
+    if (github_parse_comments(a, text, &comments, &count, &error)) {
         PROP_CHECK(count <= HOST_MAX_COMMENTS);
         for (u32 i = 0; i < count; i++) {
             PROP_CHECK(comments[i].id && comments[i].path.len);
@@ -4205,7 +4592,7 @@ PROP(hosting_prop_parsers_bound_any_json, 400) {
         PROP_CHECK(!count && !comments);
     }
     HostNote *notes, note;
-    if (hosting_parse_notes(a, text, &notes, &count, &error)) {
+    if (github_parse_notes(a, text, &notes, &count, &error)) {
         PROP_CHECK(count <= HOST_MAX_COMMENTS);
         for (u32 i = 0; i < count; i++) {
             PROP_CHECK(notes[i].id && notes[i].body.len <= HOST_MAX_TEXT);
@@ -4214,30 +4601,216 @@ PROP(hosting_prop_parsers_bound_any_json, 400) {
     } else {
         PROP_CHECK(!count && !notes);
     }
-    PROP_CHECK_EQ(hosting_parse_note(a, text, &note, &error), note.id != 0);
+    PROP_CHECK_EQ(github_parse_note(a, text, &note, &error), note.id != 0);
     HostThreadState *states;
     Str next, node;
-    if (hosting_parse_thread_states(a, text, &states, &count, &next, &error)) {
+    if (github_parse_thread_states(a, text, &states, &count, &next, &error)) {
         PROP_CHECK(count <= HOST_MAX_COMMENTS);
         for (u32 i = 0; i < count; i++) PROP_CHECK(states[i].node_id.len);
     } else {
         PROP_CHECK(!count && !next.len && !states);
     }
     HostFileView *files;
-    if (hosting_parse_viewed(a, text, &files, &count, &node, &next, &error)) {
+    if (github_parse_viewed(a, text, &files, &count, &node, &next, &error)) {
         PROP_CHECK(count <= HOST_MAX_FILES);
         for (u32 i = 0; i < count; i++) hosting_one_line(p, files[i].path);
     } else {
         PROP_CHECK(!count && !next.len && !node.len && !files);
     }
     Str login;
-    PROP_CHECK_EQ(hosting_parse_user(a, text, &login, &error), login.len != 0);
+    PROP_CHECK_EQ(github_parse_user(a, text, &login, &error), login.len != 0);
     u64 id;
-    PROP_CHECK_EQ(hosting_parse_review(a, text, &id, &error), id != 0);
+    PROP_CHECK_EQ(github_parse_review(a, text, &id, &error), id != 0);
     Str message = hosting_error_message(a, 418, text, S("secret"));
     PROP_CHECK(message.len && message.len <= 220);
     PROP_CHECK(str_find(message, S("secret")) == STR_NPOS);
     hosting_one_line(p, message);
+    array_free(&buf);
+}
+
+// GitLab's place of a line in a diff agrees with the files the diff was written from: every
+// line of either side is found with both of its numbers, inside the hunks or outside them.
+typedef struct DiffEntry {
+    u32 old_line, new_line; // 0: not on that side
+    char kind;              // ' ', '-', '+'
+} DiffEntry;
+
+PROP(hosting_prop_gitlab_diff_line_agrees_with_the_files, 300) {
+    Arena *a = prop_arena(p);
+    DiffEntry e[96];
+    u32 n = 0, old_n = 0, new_n = 0, steps = 0;
+    while (n < ARRAY_LEN(e) && prop_more(p, &steps, 30, ARRAY_LEN(e))) {
+        char kind = " -+"[prop_weighted(p, (const u32[]){6, 2, 2}, 3)];
+        DiffEntry d = {kind != '+' ? ++old_n : 0, kind != '-' ? ++new_n : 0, kind};
+        e[n++] = d;
+    }
+    u32 context = prop_u32(p, 3);
+    // A hunk shows the changes and `context` lines either side of them.
+    bool shown[ARRAY_LEN(e)] = {0};
+    for (u32 i = 0; i < n; i++)
+        for (u32 k = i > context ? i - context : 0;
+             e[i].kind != ' ' && k <= MIN(i + context, n - 1); k++)
+            shown[k] = true;
+    Str diff = S("");
+    u32 old_before = 0, new_before = 0; // the lines of each side before the next hunk
+    for (u32 i = 0; i < n;) {
+        if (!shown[i]) {
+            old_before = e[i].old_line, new_before = e[i].new_line;
+            i++;
+            continue;
+        }
+        u32 end = i, olds = 0, news = 0;
+        for (; end < n && shown[end]; end++)
+            olds += e[end].old_line != 0, news += e[end].new_line != 0;
+        // As git writes it: a side with no lines here names the line before.
+        diff = str_fmt(a, "%.*s@@ -%u,%u +%u,%u @@\n", STR_ARG(diff), old_before + (olds != 0),
+                       olds, new_before + (news != 0), news);
+        for (u32 k = i; k < end; k++) {
+            diff = str_fmt(a, "%.*s%cline %u\n", STR_ARG(diff), e[k].kind, k);
+            if (e[k].old_line) old_before = e[k].old_line;
+            if (e[k].new_line) new_before = e[k].new_line;
+        }
+        i = end;
+    }
+    prop_note(p, "diff\n%.*s", STR_ARG(diff));
+    for (u32 i = 0; i < n; i++) {
+        GitlabLine got;
+        if (e[i].old_line) {
+            PROP_CHECK(gitlab_diff_line(diff, HOST_SIDE_LEFT, e[i].old_line, &got));
+            PROP_CHECK_EQ(got.old_line, e[i].old_line);
+            PROP_CHECK_EQ(got.new_line, e[i].new_line);
+            PROP_CHECK_EQ(got.removed, e[i].kind == '-');
+            PROP_CHECK(!got.added);
+        }
+        if (e[i].new_line) {
+            PROP_CHECK(gitlab_diff_line(diff, HOST_SIDE_RIGHT, e[i].new_line, &got));
+            PROP_CHECK_EQ(got.old_line, e[i].old_line);
+            PROP_CHECK_EQ(got.new_line, e[i].new_line);
+            PROP_CHECK_EQ(got.added, e[i].kind == '+');
+            PROP_CHECK(!got.removed);
+        }
+    }
+    // Past the end of both files the two sides go on together.
+    GitlabLine got;
+    PROP_CHECK(gitlab_diff_line(diff, HOST_SIDE_RIGHT, new_n + 5, &got));
+    PROP_CHECK_EQ(got.old_line, old_n + 5);
+    PROP_CHECK(gitlab_diff_line(diff, HOST_SIDE_LEFT, old_n + 1, &got));
+    PROP_CHECK_EQ(got.new_line, new_n + 1);
+}
+
+// Any JSON, whole or damaged, is read or refused by GitLab's and Bitbucket's parsers too:
+// counts inside their bounds, names of one line, and a refusal that leaves nothing behind.
+PROP(hosting_prop_gitlab_and_bitbucket_parsers_bound_any_json, 400) {
+    Arena *a = prop_arena(p);
+    ByteBuf buf = {0};
+    JsonWriter w = json_writer(&buf);
+    static const char *const k_keys[] = {
+        "values", "next", "notes", "position", "inline",    "iid",        "id",     "source",
+        "commit", "hash", "uuid",  "state",    "diff_refs", "line_range", "parent", "username"};
+    bool objects[5];
+    u32 wraps = 0;
+    while (prop_more(p, &wraps, 2, ARRAY_LEN(objects))) {
+        objects[wraps - 1] = prop_bool(p);
+        if (objects[wraps - 1]) {
+            json_begin_object(&w);
+            json_key(&w, prop_one_of(p, k_keys, ARRAY_LEN(k_keys)).ptr);
+        } else {
+            json_begin_array(&w);
+        }
+    }
+    gen_json(p, &w, 3);
+    while (wraps--) {
+        if (objects[wraps])
+            json_end_object(&w);
+        else
+            json_end_array(&w);
+    }
+    u32 damage = 0;
+    while (buf.len && prop_chance(p, 30) && prop_more(p, &damage, 1, 3))
+        buf.items[prop_u32(p, (u32)buf.len - 1)] = (u8)prop_from(p, S("{}[]\",:01\\n"), 1).ptr[0];
+    Str text = {(const char *)buf.items, buf.len};
+    prop_note(p, "json %.*s", STR_ARG(text));
+    Str error = S("");
+
+    HostPull *pulls, pull;
+    u32 count;
+    bool more;
+    for (u32 service = 0; service < 2; service++) {
+        bool read = service ? bitbucket_parse_pulls(a, text, &pulls, &count, &more, &error)
+                            : gitlab_parse_pulls(a, text, &pulls, &count, &error);
+        if (!read) {
+            PROP_CHECK(!count && !pulls && error.len);
+            continue;
+        }
+        PROP_CHECK(count <= HOST_MAX_PULLS);
+        for (u32 i = 0; i < count; i++) {
+            PROP_CHECK(pulls[i].number && pulls[i].head_ref.len && pulls[i].head_sha.len);
+            hosting_one_line(p, pulls[i].title);
+            PROP_CHECK(pulls[i].reviewer_count <= HOST_MAX_REVIEWERS);
+        }
+    }
+    GitlabRefs refs;
+    if (!gitlab_parse_pull(a, text, &pull, &refs, &error))
+        PROP_CHECK(!pull.number && !refs.head_sha.len);
+    if (!bitbucket_parse_pull(a, text, &pull, &error)) PROP_CHECK(!pull.number);
+
+    HostCheck *checks;
+    for (u32 kind = 0; kind < 3; kind++) {
+        bool read = kind == 0 ? gitlab_parse_jobs(a, text, &checks, &count, &error)
+                    : kind == 1
+                        ? bitbucket_parse_statuses(a, text, &checks, &count, &more, &error)
+                        : bitbucket_parse_steps(a, text, S("{0}"), &checks, &count, &more, &error);
+        if (!read) {
+            PROP_CHECK(!count && !checks);
+            continue;
+        }
+        PROP_CHECK(count <= HOST_MAX_CHECKS);
+        for (u32 i = 0; i < count; i++) {
+            hosting_one_line(p, checks[i].name);
+            PROP_CHECK(checks[i].name.len);
+            PROP_CHECK_EQ(checks[i].job.len != 0, kind != 1);
+        }
+    }
+
+    GitlabDiscussion *ds;
+    if (gitlab_parse_discussions(a, text, S(""), &ds, &count, &error)) {
+        u32 notes = 0;
+        for (u32 i = 0; i < count; i++) {
+            notes += ds[i].count;
+            for (u32 k = 0; k < ds[i].count; k++) {
+                PROP_CHECK(ds[i].notes[k].id);
+                hosting_one_line(p, ds[i].notes[k].path);
+                PROP_CHECK_EQ(ds[i].notes[k].in_reply_to, k ? ds[i].notes[0].id : 0);
+            }
+        }
+        PROP_CHECK(notes <= HOST_MAX_COMMENTS);
+    } else {
+        PROP_CHECK(!count && !ds);
+    }
+    BitbucketComment *comments;
+    if (bitbucket_parse_comments(a, text, &comments, &count, &more, &error)) {
+        PROP_CHECK(count <= HOST_MAX_COMMENTS);
+        for (u32 i = 0; i < count; i++) {
+            PROP_CHECK(comments[i].c.id);
+            hosting_one_line(p, comments[i].c.path);
+        }
+    } else {
+        PROP_CHECK(!count && !comments && !more);
+    }
+    GitlabFileDiff *files;
+    if (gitlab_parse_diffs(a, text, &files, &count, &error))
+        PROP_CHECK(count <= HOST_MAX_FILES);
+    else
+        PROP_CHECK(!count && !files);
+
+    u64 id;
+    if (!gitlab_parse_pipelines(a, text, &id, &error)) PROP_CHECK(!id);
+    PROP_CHECK_EQ(gitlab_parse_draft(a, text, &id, &error), id != 0);
+    Str uuid, login;
+    if (bitbucket_parse_pipelines(a, text, &uuid, &error) && uuid.len)
+        PROP_CHECK(uuid.ptr[0] == '{' && uuid.ptr[uuid.len - 1] == '}');
+    PROP_CHECK_EQ(gitlab_parse_user(a, text, &login, &error), login.len != 0);
+    PROP_CHECK_EQ(bitbucket_parse_user(a, text, &login, &error), login.len != 0);
     array_free(&buf);
 }
 
@@ -4503,8 +5076,8 @@ PROP(plan_prop_explain_sql_wraps_one_statement, 400) {
         return;
     }
     SqlRange in[2], out[4];
-    PROP_CHECK_EQ(sql_split(statement, in, 2), 1);
-    u32 count = sql_split(sql, out, 4);
+    PROP_CHECK_EQ(sql_split(SQL_POSTGRES, statement, in, 2), 1);
+    u32 count = sql_split(SQL_POSTGRES, sql, out, 4);
     PROP_CHECK_EQ(count, rollback ? 3 : 1);
     if (prop_failed(p)) return;
     Str explain = str_sub(sql, out[rollback ? 1 : 0].start, out[rollback ? 1 : 0].end);
@@ -6094,6 +6667,59 @@ PROP(mermaid_prop_a_chain_is_read_and_laid_out_in_layers, 200) {
     scratch_end(scratch);
 }
 
+PROP(mermaid_prop_a_flowchart_with_subgraphs_is_drawn_inside_its_picture, 200) {
+    ArenaMark scratch = scratch_begin(NULL);
+    Arena *arena = scratch.arena;
+    static const char *const k_ways[] = {"TD", "BT", "LR", "RL"};
+    static const char *const k_links[] = {"-->", "<-->", "--o",       "x--x", "-.->",
+                                          "==>", "--->", "-- go -->", "~~~"};
+    static const char *const k_shapes[][2] = {{"[", "]"},   {"([", "])"},  {"[[", "]]"},
+                                              {"[(", ")]"}, {"{{", "}}"},  {"[/", "/]"},
+                                              {">", "]"},   {"(((", ")))"}};
+    u32 nodes = prop_range_u32(p, 1, 10), groups = prop_u32(p, 3);
+    Str text = str_fmt(arena, "flowchart %s\n", prop_one_of(p, k_ways, 4).ptr);
+    // The nodes, each named with its shape once, some of them in subgraphs.
+    for (u32 i = 0; i < nodes; i++) {
+        u32 shape = prop_pick(p, ARRAY_LEN(k_shapes));
+        bool grouped = groups && prop_chance(p, 50);
+        if (grouped) text = str_fmt(arena, "%.*s  subgraph g%u [Group %u]\n", STR_ARG(text), i, i);
+        text = str_fmt(arena, "%.*s  n%u%slabel %u%s\n", STR_ARG(text), i, k_shapes[shape][0], i,
+                       k_shapes[shape][1]);
+        if (grouped) text = str_fmt(arena, "%.*s  end\n", STR_ARG(text));
+    }
+    u32 links = prop_u32(p, 12);
+    for (u32 i = 0; i < links; i++)
+        text = str_fmt(arena, "%.*s  n%u %s n%u%s\n", STR_ARG(text), prop_u32(p, nodes - 1),
+                       prop_one_of(p, k_links, ARRAY_LEN(k_links)).ptr, prop_u32(p, nodes - 1),
+                       prop_chance(p, 20) ? " & n0" : "");
+    if (prop_chance(p, 30)) text = str_fmt(arena, "%.*s  style n0 fill:#f00\n", STR_ARG(text));
+    prop_note(p, "flowchart:\n%.*s", STR_ARG(text));
+    MermaidScene s;
+    bool drawn = mermaid_draw(arena, text, (MermaidMetrics){8, 16, 24}, &s);
+    PROP_CHECK(drawn);
+    if (drawn) {
+        for (u32 i = 0; i < nodes; i++) {
+            Str label = str_fmt(arena, "label %u", i);
+            bool found = false;
+            for (u32 k = 0; k < s.item_count && !found; k++)
+                found = s.items[k].kind == MERMAID_ITEM_TEXT && str_eq(s.items[k].text, label);
+            PROP_CHECK(found);
+        }
+        for (u32 k = 0; k < s.item_count; k++) {
+            const MermaidItem *it = &s.items[k];
+            if (it->kind == MERMAID_ITEM_RECT)
+                PROP_CHECK(it->x >= -0.01f && it->y >= -0.01f && it->x + it->w <= s.width + 0.01f &&
+                           it->y + it->h <= s.height + 0.01f);
+            for (u32 q = 0; q < it->count; q++) {
+                MermaidPoint pt = s.points[it->first + q];
+                PROP_CHECK(pt.x >= -it->stroke_w && pt.y >= -it->stroke_w &&
+                           pt.x <= s.width + it->stroke_w && pt.y <= s.height + it->stroke_w);
+            }
+        }
+    }
+    scratch_end(scratch);
+}
+
 // A glob of plain characters: no '*', '?', '[', '{' or backslash.
 static Str ec_plain(Prop *p, u32 max_len) {
     return prop_from(p, S("abcAB.-_1/"), max_len);
@@ -6298,7 +6924,7 @@ PROP(emmet_prop_expansions_are_balanced_snippets, 300) {
     prop_note(p, "%.*s", STR_ARG(abbrev));
     Str out = {0};
     PROP_CHECK(emmet_expand(a, abbrev, EMMET_HTML, &out));
-    Snippet sn = snippet_parse(a, out, S(""), S("  "));
+    Snippet sn = snippet_parse(a, out, S(""), S("  "), NULL);
     prop_note(p, "%.*s", STR_ARG(sn.text));
     PROP_CHECK(tags_balanced(sn.text));
     // Stops 1, 2, ... in the order of the text, then 0 at the end; one per empty element.
@@ -8133,4 +8759,2260 @@ PROP(editor_prop_group_undoes_in_one_step, 200) {
     PROP_CHECK(!buf_can_undo(b));
     editor_free(ed);
     buf_free(b);
+}
+
+// Readings laid out in columns agree with a model that looks at each column on its own: the
+// latest reading inside it, else the reading after it when the one before it is close enough,
+// else a gap.
+PROP(docker_prop_stats_columns_match_a_model, 300) {
+    u64 slot = 1000;
+    u32 slots = prop_range_u32(p, 1, 40);
+    static DockerEntry e;
+    memset(&e, 0, sizeof e);
+    u64 t = prop_u64(p, 5000), times[64];
+    u32 n = 0;
+    while (prop_more(p, &n, 20, 64)) {
+        t += prop_u64(p, 4000);
+        times[n - 1] = t;
+    }
+    // The ring may have wrapped: start it anywhere.
+    e.ring_head = prop_u32(p, DOCKER_STATS_RING - 1);
+    for (u32 i = 0; i < n; i++) {
+        u32 at = (e.ring_head + i) % DOCKER_STATS_RING;
+        e.sample_ns[at] = times[i];
+        e.cpu_ring[at] = (f32)(i + 1);
+        e.memory_ring[at] = (f32)(i + 1);
+    }
+    e.ring_head = (e.ring_head + n) % DOCKER_STATS_RING;
+    e.ring_count = n;
+    u64 now = (n ? times[n - 1] : 0) + prop_u64(p, 6000);
+    if (n && prop_chance(p, 20)) now = times[prop_u32(p, n - 1)]; // readings after now
+    prop_note(p, "%u readings, %u slots, now %llu", n, slots, (unsigned long long)now);
+    f32 cpu[40], mem[40];
+    docker_stats_columns(&e, now, slot, slots, cpu, mem);
+    for (u32 c = 0; c < slots; c++) {
+        // The column holds the ages [slots-1-c, slots-c) slots: times in (lo, hi].
+        u64 hi_age = slots - 1 - c;
+        f32 want = -1;
+        i64 after = -1;
+        for (u32 i = 0; i < n; i++) {
+            if (times[i] > now) break;
+            u64 age = (now - times[i]) / slot;
+            if (age == hi_age) want = (f32)(i + 1);
+            if (age < hi_age && after < 0) after = i;
+        }
+        if (want < 0 && after > 0 && times[after] - times[after - 1] <= slot + slot / 2 &&
+            (now - times[after - 1]) / slot > hi_age)
+            want = (f32)(after + 1);
+        PROP_CHECK(cpu[c] == want);
+        PROP_CHECK(mem[c] == cpu[c]);
+    }
+}
+
+// The cluster's objects of a kind, after any lists and watch events, are those of a model
+// that keeps one slot per namespace and name: sorted, each found, each with its last value.
+PROP(kube_prop_cluster_matches_a_model, 300) {
+    static const char *const k_ns[] = {"a", "b", "default"};
+    static const char *const k_names[] = {"x", "y", "zz", "x-1"};
+    enum { NS = 3, NAMES = 4, SLOTS = NS * NAMES };
+    i32 model[SLOTS]; // the value (desired) of each slot; -1 when absent
+    for (u32 i = 0; i < SLOTS; i++) model[i] = -1;
+    KubeCluster c = {0};
+    u64 generation = 0;
+    u32 steps = 0;
+    while (prop_more(p, &steps, 12, 40)) {
+        u32 op = prop_u32(p, 4);
+        if (op == 0) {
+            // A new list: any subset, in any order, maybe naming a slot twice (the last wins).
+            KubeObject items[SLOTS + 4];
+            u32 n = 0;
+            for (u32 i = 0; i < SLOTS; i++) model[i] = -1;
+            while (prop_more(p, &n, 6, SLOTS + 4)) {
+                u32 s = prop_u32(p, SLOTS - 1);
+                KubeObject o = {.kind = KUBE_DEPLOYMENT,
+                                .ns = str_from_cstr(k_ns[s / NAMES]),
+                                .name = str_from_cstr(k_names[s % NAMES]),
+                                .desired = (i32)prop_u32(p, 9)};
+                items[n - 1] = o;
+                model[s] = o.desired;
+            }
+            prop_note(p, "list of %u", n);
+            kube_cluster_replace(&c, KUBE_DEPLOYMENT, items, n);
+        } else {
+            u32 s = prop_u32(p, SLOTS - 1);
+            KubeWatchEvent ev = {.type = op == 1   ? KUBE_WATCH_ADDED
+                                         : op == 2 ? KUBE_WATCH_MODIFIED
+                                         : op == 3 ? KUBE_WATCH_DELETED
+                                                   : KUBE_WATCH_BOOKMARK};
+            ev.object = (KubeObject){.kind = KUBE_DEPLOYMENT,
+                                     .ns = str_from_cstr(k_ns[s / NAMES]),
+                                     .name = str_from_cstr(k_names[s % NAMES]),
+                                     .desired = (i32)prop_u32(p, 9)};
+            prop_note(p, "event %u on %s/%s", op, k_ns[s / NAMES], k_names[s % NAMES]);
+            kube_cluster_apply(&c, KUBE_DEPLOYMENT, &ev);
+            if (op == 1 || op == 2) model[s] = ev.object.desired;
+            if (op == 3) model[s] = -1;
+        }
+        PROP_CHECK(c.generation >= generation);
+        generation = c.generation;
+        u32 present = 0;
+        for (u32 s = 0; s < SLOTS; s++) {
+            KubeEntry *e = kube_cluster_find(&c, KUBE_DEPLOYMENT, str_from_cstr(k_ns[s / NAMES]),
+                                             str_from_cstr(k_names[s % NAMES]));
+            PROP_CHECK((e != NULL) == (model[s] >= 0));
+            if (e && model[s] >= 0) PROP_CHECK_EQ(e->o.desired, model[s]);
+            present += model[s] >= 0;
+        }
+        PROP_CHECK_EQ(c.objects[KUBE_DEPLOYMENT].len, present);
+        for (usize i = 1; i < c.objects[KUBE_DEPLOYMENT].len; i++) {
+            const KubeObject *a = &c.objects[KUBE_DEPLOYMENT].items[i - 1]->o;
+            const KubeObject *b = &c.objects[KUBE_DEPLOYMENT].items[i]->o;
+            i32 by_ns = str_cmp(a->ns, b->ns);
+            PROP_CHECK(by_ns < 0 || (by_ns == 0 && str_cmp(a->name, b->name) < 0));
+        }
+    }
+    kube_cluster_free(&c);
+}
+
+#include "ai/agent_plan.h"
+
+// The steps of a plan agree with a model built with the text: a numbered item at the margin or
+// a heading begins one, except inside a fence; every byte from the first step on is in one.
+PROP(agent_plan_prop_steps_match_a_model, 300) {
+    Arena *arena = prop_arena(p);
+    Str text = S("");
+    u32 starts[64], expected = 0, count = 0;
+    bool fenced = false;
+    while (prop_more(p, &count, 10, 60)) {
+        static const char *const plain[] = {"text", "  2. indented", "1.5 kg",  "#tag",
+                                            "",     "- item",        "**bold**"};
+        u32 kind = prop_pick(p, 5);
+        Str line;
+        bool step = false;
+        if (kind == 0) {
+            line = prop_one_of(p, plain, ARRAY_LEN(plain));
+        } else if (kind == 1) {
+            line = str_fmt(arena, "%u%c %.*s", prop_u32(p, 999), prop_bool(p) ? '.' : ')',
+                           STR_ARG(prop_ascii(p, 12)));
+            step = true;
+        } else if (kind == 2) {
+            line = str_fmt(arena, "%.*s %.*s", (int)prop_range_u32(p, 1, 6), "######",
+                           STR_ARG(prop_ascii(p, 12)));
+            step = true;
+        } else if (kind == 3) {
+            line = S("```");
+            fenced = !fenced;
+        } else {
+            line = prop_utf8(p, 20);
+            usize nl = str_find_char(line, '\n');
+            if (nl != STR_NPOS) line = str_sub(line, 0, nl);
+            // Text that happens to look like a step, or a fence, is not this kind's.
+            AgentPlanStep one[1];
+            if (agent_plan_steps(line, one, 1) || str_find(line, S("```")) != STR_NPOS ||
+                str_find(line, S("~~~")) != STR_NPOS)
+                line = S("words");
+        }
+        // A line of a step's text with a newline in it would be two lines.
+        if (str_find_char(line, '\n') != STR_NPOS) {
+            line = S("words");
+            step = false;
+        }
+        if (step && !fenced && expected < ARRAY_LEN(starts)) starts[expected++] = (u32)text.len;
+        text = str_fmt(arena, "%.*s%.*s\n", STR_ARG(text), STR_ARG(line));
+    }
+    AgentPlanStep steps[64];
+    u32 n = agent_plan_steps(text, steps, ARRAY_LEN(steps));
+    prop_note(p, "text: %.*s", STR_ARG(text));
+    PROP_CHECK_EQ(n, expected);
+    for (u32 i = 0; i < n && i < expected; i++) {
+        PROP_CHECK_EQ(steps[i].start, starts[i]);
+        PROP_CHECK_EQ(steps[i].end, i + 1 < n ? steps[i + 1].start : (u32)text.len);
+    }
+}
+
+// A plan written, commented and kept in a thread's file reads back the same, and writes the
+// same bytes again.
+PROP(agent_plan_prop_file_round_trip, 300) {
+    Arena *arena = prop_arena(p);
+    AgentPlan plan = {0};
+    const char *why;
+    Str text = str_fmt(arena, "1. %.*s\n## %.*s\n%.*s", STR_ARG(prop_ascii(p, 20)),
+                       STR_ARG(prop_ascii(p, 20)), STR_ARG(prop_utf8(p, 60)));
+    // A plan that is not UTF-8, or has a NUL in it, is no text, and is refused.
+    bool text_ok = utf8_valid(text) && !memchr(text.ptr, 0, text.len);
+    PROP_CHECK_EQ(agent_plan_write(&plan, text, prop_ascii(p, 100), &why), text_ok);
+    if (!text_ok) return;
+    u32 count = 0;
+    while (prop_more(p, &count, 4, 20)) {
+        u32 step = prop_bool(p) ? AGENT_PLAN_WHOLE : prop_u32(p, 2);
+        agent_plan_comment(&plan, step, prop_utf8(p, 40), &why);
+    }
+    if (prop_bool(p)) agent_plan_sent(&plan, PLAN_VERDICT_PROCEED);
+    ByteBuf out = {0}, again = {0};
+    JsonWriter w = json_writer(&out);
+    agent_plan_encode(&plan, &w);
+    AgentPlan back;
+    Str json = {(const char *)out.items, out.len};
+    PROP_CHECK(agent_plan_decode(json_parse(arena, json, NULL), &back));
+    PROP_CHECK_EQ(back.version, plan.version);
+    PROP_CHECK_EQ(back.approved, plan.approved);
+    PROP_CHECK_EQ(back.comments.len, plan.comments.len);
+    PROP_CHECK_STR(str_from_cstr(back.call), str_from_cstr(plan.call));
+    w = json_writer(&again);
+    agent_plan_encode(&back, &w);
+    PROP_CHECK_STR(((Str){(const char *)again.items, again.len}), json);
+    array_free(&out);
+    array_free(&again);
+    agent_plan_free(&back);
+    agent_plan_free(&plan);
+}
+
+// A comment stays with the step it was written on when the plan is written again with its
+// steps in another order, and is on an earlier version when its step is gone.
+PROP(agent_plan_prop_comments_follow_their_step, 300) {
+    Arena *arena = prop_arena(p);
+    u32 n = prop_range_u32(p, 1, 8);
+    Str titles[8], text = S("");
+    for (u32 i = 0; i < n; i++) {
+        titles[i] = str_fmt(arena, "step %u %.*s", i, STR_ARG(prop_from(p, S("abc "), 6)));
+        titles[i] = str_trim(titles[i]);
+        text = str_fmt(arena, "%.*s%u. %.*s\n", STR_ARG(text), i + 1, STR_ARG(titles[i]));
+    }
+    AgentPlan plan = {0};
+    const char *why;
+    PROP_CHECK(agent_plan_write(&plan, text, S("c"), &why));
+    u32 on = prop_u32(p, n - 1);
+    PROP_CHECK(agent_plan_comment(&plan, on, S("a comment"), &why));
+    // The steps again, shuffled, some left out.
+    u32 order[8];
+    for (u32 i = 0; i < n; i++) order[i] = i;
+    for (u32 i = n; i > 1; i--) {
+        u32 j = prop_u32(p, i - 1), t = order[i - 1];
+        order[i - 1] = order[j];
+        order[j] = t;
+    }
+    u32 kept = prop_range_u32(p, 1, n);
+    Str again = S("");
+    i64 expected = -1;
+    for (u32 i = 0; i < kept; i++) {
+        again = str_fmt(arena, "%.*s## %.*s\n", STR_ARG(again), STR_ARG(titles[order[i]]));
+        if (order[i] == on && expected < 0) expected = i;
+    }
+    PROP_CHECK(agent_plan_write(&plan, again, S("d"), &why));
+    prop_note(p, "first: %.*s again: %.*s", STR_ARG(text), STR_ARG(again));
+    PROP_CHECK_EQ(agent_plan_comment_step(&plan, 0), expected);
+    agent_plan_free(&plan);
+}
+
+// --- ZIP archives and documents as text (base/zip, ai/office) --------------------------------
+
+PROP(inflate_prop_deflate_round_trip, 300) {
+    Arena *a = prop_arena(p);
+    // Bytes with repeats in them, so the encoder finds matches near and far.
+    Str text = prop_bytes(p, 64);
+    for (u32 n = 0; prop_more(p, &n, 3, 8);)
+        text = str_concat(a, text, prop_chance(p, 50) ? text : prop_bytes(p, 300));
+    u32 block = prop_pick(p, 4) * 97;
+    bool stored = prop_bool(p);
+    prop_note(p, "%zu bytes, blocks of %u%s", text.len, block, stored ? ", stored" : "");
+    ByteBuf packed = {0};
+    zw_deflate(&packed, text, block, stored);
+    u8 *out = arena_push(a, text.len + 1, 1);
+    PROP_CHECK(inflate_raw((Str){(const char *)packed.items, packed.len}, out, text.len));
+    PROP_CHECK(!memcmp(out, text.ptr, text.len));
+    // One byte more than the stream holds is a failure, not a guess.
+    PROP_CHECK(!inflate_raw((Str){(const char *)packed.items, packed.len}, out, text.len + 1));
+    array_free(&packed);
+}
+
+PROP(zip_prop_entries_read_back_as_written, 200) {
+    Arena *a = prop_arena(p);
+    ZipWriter w = {
+        .zip64 = prop_bool(p), .block_len = prop_pick(p, 3) * 50, .stored_blocks = prop_bool(p)};
+    Str names[12], datas[12];
+    u32 count = 0;
+    for (u32 n = 0; prop_more(p, &n, 4, 12);) {
+        names[count] = str_fmt(a, "%u/%.*s", count, STR_ARG(prop_from(p, S("abc.-_/ "), 12)));
+        datas[count] = prop_chance(p, 50) ? prop_bytes(p, 200) : prop_lines(p, 20, 30);
+        zw_add(&w, str_cstr(a, names[count]), datas[count], prop_bool(p));
+        count++;
+    }
+    Zip z;
+    Str error = S("");
+    PROP_CHECK(zip_open(&z, a, zw_finish(&w), &error));
+    PROP_CHECK_EQ(z.count, count);
+    for (u32 i = 0; i < count && i < z.count; i++) {
+        Str out;
+        PROP_CHECK_STR(z.entries[i].name, names[i]);
+        PROP_CHECK(zip_find(&z, names[i]) == &z.entries[i]);
+        PROP_CHECK(zip_read(&z, &z.entries[i], a, KB(64), &out, &error));
+        PROP_CHECK_STR(out, datas[i]);
+    }
+    zw_free(&w);
+}
+
+PROP(office_prop_word_paragraphs_come_back, 200) {
+    Arena *a = prop_arena(p);
+    // Paragraphs of words, some with what XML escapes, some split into runs.
+    ByteBuf body = {0}, want = {0};
+    for (u32 n = 0; prop_more(p, &n, 4, 10);) {
+        Str para = str_trim(prop_from(p, S("abc xyz<>&\"'1."), 30));
+        Str xml = S("<w:p>");
+        for (usize i = 0; i < para.len;) {
+            usize run = MIN(para.len - i, (usize)prop_pick(p, 8) + 1);
+            Str piece = str_sub(para, i, i + run), escaped = S("");
+            for (usize k = 0; k < piece.len; k++) {
+                char c = piece.ptr[k];
+                Str e = c == '<'   ? S("&lt;")
+                        : c == '>' ? S("&gt;")
+                        : c == '&' ? S("&amp;")
+                        : c == '"' ? S("&quot;")
+                                   : (Str){&piece.ptr[k], 1};
+                escaped = str_concat(a, escaped, e);
+            }
+            xml = str_fmt(a, "%.*s<w:r><w:t xml:space=\"preserve\">%.*s</w:t></w:r>", STR_ARG(xml),
+                          STR_ARG(escaped));
+            i += run;
+        }
+        xml = str_concat(a, xml, S("</w:p>"));
+        array_append(&body, (const u8 *)xml.ptr, xml.len);
+        if (!para.len) continue;
+        if (want.len) array_append(&want, (const u8 *)"\n\n", 2);
+        array_append(&want, (const u8 *)para.ptr, para.len);
+    }
+    Str doc = str_fmt(a, "<w:document xmlns:w=\"w\"><w:body>%.*s</w:body></w:document>",
+                      (int)body.len, (const char *)body.items);
+    ZipWriter w = {0};
+    zw_add(&w, "[Content_Types].xml",
+           S("<Types><Override PartName=\"/word/document.xml\" ContentType=\"application/"
+             "vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/></Types>"),
+           true);
+    zw_add(&w, "_rels/.rels",
+           S("<Relationships><Relationship Id=\"r\" Type=\"x/officeDocument\" "
+             "Target=\"word/document.xml\"/></Relationships>"),
+           true);
+    zw_add(&w, "word/document.xml", doc, prop_bool(p));
+    Str text, error = S("");
+    prop_note(p, "%.*s", STR_ARG(doc));
+    PROP_CHECK(office_text(a, zw_finish(&w), &text, &error));
+    PROP_CHECK_STR(text, ((Str){(const char *)want.items, want.len}));
+    zw_free(&w);
+    array_free(&body);
+    array_free(&want);
+}
+
+PROP(office_prop_archive_lists_every_entry, 150) {
+    Arena *a = prop_arena(p);
+    ZipWriter w = {0};
+    Str names[10];
+    u32 count = 0;
+    for (u32 n = 0; prop_more(p, &n, 4, 10);) {
+        names[count] = str_fmt(a, "f%u%.*s", count, STR_ARG(prop_from(p, S("abc._-"), 8)));
+        zw_add(&w, str_cstr(a, names[count]),
+               prop_chance(p, 50) ? prop_bytes(p, 40) : prop_ascii(p, 40), prop_bool(p));
+        count++;
+    }
+    Str text, error = S("");
+    PROP_CHECK(office_text(a, zw_finish(&w), &text, &error));
+    PROP_CHECK(utf8_valid(text));
+    for (u32 i = 0; i < count; i++)
+        PROP_CHECK(str_find(text, str_fmt(a, "| %.*s |", STR_ARG(names[i]))) != STR_NPOS);
+    zw_free(&w);
+}
+
+// Mermaid: C4, mind maps, kanban, block and architecture diagrams.
+
+// Whether a scene drawn from `text` holds every label of `labels` as a line of text, and
+// every item lies inside its picture with no coordinate that is not a number.
+static void mm_misc_check(Prop *p, Str text, const Str *labels, u32 count) {
+    Arena *arena = prop_arena(p);
+    MermaidScene s;
+    bool drawn = mermaid_draw(arena, text, (MermaidMetrics){8, 16, 24}, &s);
+    PROP_CHECK(drawn);
+    if (!drawn) return;
+    for (u32 i = 0; i < count; i++) {
+        bool found = false;
+        for (u32 k = 0; k < s.item_count && !found; k++)
+            found = s.items[k].kind == MERMAID_ITEM_TEXT && str_eq(s.items[k].text, labels[i]);
+        if (!found) prop_note(p, "label \"%.*s\" not drawn", STR_ARG(labels[i]));
+        PROP_CHECK(found);
+    }
+    const f32 e = 0.5f;
+    for (u32 k = 0; k < s.item_count; k++) {
+        const MermaidItem *it = &s.items[k];
+        PROP_CHECK(isfinite(it->x) && isfinite(it->y) && isfinite(it->w) && isfinite(it->h));
+        PROP_CHECK(str_find_char(it->text, '\n') == STR_NPOS); // a text is one line
+        if (it->kind == MERMAID_ITEM_RECT)
+            PROP_CHECK(it->x >= -e && it->y >= -e && it->x + it->w <= s.width + e &&
+                       it->y + it->h <= s.height + e);
+        if (it->kind == MERMAID_ITEM_TEXT) {
+            f32 left = it->align == MERMAID_CENTER  ? it->x - it->w * 0.5f
+                       : it->align == MERMAID_RIGHT ? it->x - it->w
+                                                    : it->x;
+            PROP_CHECK(left >= -e && it->y >= -e && left + it->w <= s.width + e &&
+                       it->y + it->h <= s.height + e);
+        }
+        for (u32 q = 0; q < it->count; q++) {
+            MermaidPoint pt = s.points[it->first + q];
+            f32 slack = it->stroke_w + e;
+            PROP_CHECK(isfinite(pt.x) && isfinite(pt.y) && pt.x >= -slack && pt.y >= -slack &&
+                       pt.x <= s.width + slack && pt.y <= s.height + slack);
+        }
+    }
+}
+
+PROP(mermaid_kanban_prop_every_column_and_card_is_drawn_inside, 200) {
+    Arena *arena = prop_arena(p);
+    static const char *const k_meta[] = {"",
+                                         "@{ ticket: T-1 }",
+                                         "@{ assigned: 'ann', priority: 'High' }",
+                                         "@{ priority: 'Very Low', ticket: \"X, Y\" }",
+                                         "@{ priority: 'Very High' }",
+                                         "@{ ticket: 'A<br>B' }"};
+    Str text = S("kanban\n"), labels[64];
+    u32 count = 0, columns = 0;
+    while (prop_more(p, &columns, 3, 8)) {
+        labels[count++] = str_fmt(arena, "Column %u", columns);
+        text = str_fmt(arena, "%.*s  c%u[Column %u]\n", STR_ARG(text), columns, columns);
+        u32 cards = 0;
+        while (prop_more(p, &cards, 3, 6)) {
+            labels[count] = str_fmt(arena, "card %u.%u", columns, cards);
+            text = str_fmt(arena, "%.*s    k%u_%u[%.*s]%s\n", STR_ARG(text), columns, cards,
+                           STR_ARG(labels[count]), prop_one_of(p, k_meta, ARRAY_LEN(k_meta)).ptr);
+            count++;
+        }
+    }
+    if (!prop_assume(p, columns > 0)) return;
+    prop_note(p, "%.*s", STR_ARG(text));
+    mm_misc_check(p, text, labels, count);
+}
+
+PROP(mermaid_mindmap_prop_every_node_is_drawn_inside, 200) {
+    Arena *arena = prop_arena(p);
+    static const char *const k_shapes[][2] = {{"[", "]"}, {"(", ")"},   {"((", "))"}, {"))", "(("},
+                                              {")", "("}, {"{{", "}}"}, {"", ""}};
+    Str text = S("mindmap\n"), labels[40];
+    u32 count = 0, depth = 0;
+    while (prop_more(p, &count, 10, 40)) {
+        // The first is the root; the others go at most one level under the one before.
+        if (count > 1) depth = prop_range_u32(p, 1, depth + 1);
+        u32 shape = prop_pick(p, ARRAY_LEN(k_shapes));
+        labels[count - 1] = str_fmt(arena, "node %u", count - 1);
+        text =
+            str_fmt(arena, "%.*s%*sn%u%s%.*s%s\n", STR_ARG(text), (int)(2 + 2 * depth), "",
+                    count - 1, k_shapes[shape][0], STR_ARG(labels[count - 1]), k_shapes[shape][1]);
+        if (!k_shapes[shape][0][0]) // the default shape: its whole line is its label
+            labels[count - 1] = str_fmt(arena, "n%unode %u", count - 1, count - 1);
+        if (prop_chance(p, 10))
+            text =
+                str_fmt(arena, "%.*s%*s::icon(fa fa-x)\n", STR_ARG(text), (int)(4 + 2 * depth), "");
+        if (count == 1) depth = 0;
+    }
+    if (!prop_assume(p, count > 0)) return;
+    prop_note(p, "%.*s", STR_ARG(text));
+    mm_misc_check(p, text, labels, count);
+}
+
+PROP(mermaid_block_prop_every_block_is_drawn_inside, 200) {
+    Arena *arena = prop_arena(p);
+    static const char *const k_shapes[][2] = {
+        {"[\"", "\"]"},    {"(\"", "\")"},    {"([\"", "\"])"},   {"[[\"", "\"]]"},
+        {"[(\"", "\")]"},  {"((\"", "\"))"},  {">\"", "\"]"},     {"{\"", "\"}"},
+        {"{{\"", "\"}}"},  {"[/\"", "\"/]"},  {"[\\\"", "\"\\]"}, {"[/\"", "\"\\]"},
+        {"[\\\"", "\"/]"}, {"(((\"", "\")))"}};
+    static const char *const k_dirs[] = {"right", "left", "up", "down", "x", "y", "right, down"};
+    static const char *const k_links[] = {"-->", "---", "-.->", "==>",
+                                          "--x", "--o", "<-->", "-- \"says\" -->"};
+    Str text = prop_chance(p, 70)
+                   ? str_fmt(arena, "block-beta\n  columns %u\n", prop_range_u32(p, 1, 5))
+                   : S("block\n");
+    Str labels[40];
+    u32 count = 0, group = 0;
+    bool open = false;
+    while (prop_more(p, &count, 8, 30)) {
+        u32 i = count - 1;
+        if (!open && prop_chance(p, 10)) {
+            text = str_fmt(arena, "%.*s  block:g%u%s\n    columns %u\n", STR_ARG(text), group++,
+                           prop_chance(p, 50) ? ":2" : "", prop_range_u32(p, 1, 3));
+            open = true;
+        }
+        if (prop_chance(p, 10))
+            text = str_fmt(arena, "%.*s  space:%u\n", STR_ARG(text), prop_range_u32(p, 1, 3));
+        labels[i] = str_fmt(arena, "b %u", i);
+        Str span = prop_chance(p, 25) ? str_fmt(arena, ":%u", prop_range_u32(p, 1, 4)) : S("");
+        if (prop_chance(p, 15))
+            text = str_fmt(arena, "%.*s  a%u<[\"%.*s\"]>(%s)%.*s\n", STR_ARG(text), i,
+                           STR_ARG(labels[i]), prop_one_of(p, k_dirs, ARRAY_LEN(k_dirs)).ptr,
+                           STR_ARG(span));
+        else {
+            u32 shape = prop_pick(p, ARRAY_LEN(k_shapes));
+            text = str_fmt(arena, "%.*s  a%u%s%.*s%s%.*s\n", STR_ARG(text), i, k_shapes[shape][0],
+                           STR_ARG(labels[i]), k_shapes[shape][1], STR_ARG(span));
+        }
+        if (open && prop_chance(p, 30))
+            text = str_fmt(arena, "%.*s  end\n", STR_ARG(text)), open = false;
+    }
+    if (!prop_assume(p, count > 0)) return;
+    if (open) text = str_fmt(arena, "%.*s  end\n", STR_ARG(text));
+    u32 links = prop_u32(p, 6);
+    for (u32 k = 0; k < links; k++)
+        text = str_fmt(arena, "%.*s  a%u %s a%u\n", STR_ARG(text), prop_u32(p, count - 1),
+                       prop_one_of(p, k_links, ARRAY_LEN(k_links)).ptr, prop_u32(p, count - 1));
+    if (prop_chance(p, 30)) text = str_fmt(arena, "%.*s  style a0 fill:#f00\n", STR_ARG(text));
+    prop_note(p, "%.*s", STR_ARG(text));
+    mm_misc_check(p, text, labels, count);
+}
+
+PROP(mermaid_architecture_prop_every_service_is_drawn_inside, 200) {
+    Arena *arena = prop_arena(p);
+    static const char *const k_icons[] = {"(cloud)",  "(database)",  "(disk)",  "(internet)",
+                                          "(server)", "(logos:aws)", "(\"T\")", ""};
+    static const char *const k_arrows[] = {"--", "-->", "<--", "<-->", "-[t]-"};
+    const char *sides = "LRTB";
+    Str text = S("architecture-beta\n"), labels[24];
+    u32 groups = prop_u32(p, 3);
+    for (u32 g = 0; g < groups; g++)
+        text = str_fmt(arena, "%.*s  group g%u(cloud)[G %u<br>x]%s\n", STR_ARG(text), g, g,
+                       g && prop_chance(p, 50) ? str_fmt(arena, " in g%u", prop_u32(p, g - 1)).ptr
+                                               : "");
+    u32 count = 0;
+    while (prop_more(p, &count, 6, 20)) {
+        u32 i = count - 1;
+        labels[i] = str_fmt(arena, "S %u", i);
+        Str in = groups && prop_chance(p, 50) ? str_fmt(arena, " in g%u", prop_u32(p, groups - 1))
+                                              : S("");
+        if (prop_chance(p, 10)) {
+            text = str_fmt(arena, "%.*s  junction s%u%.*s\n", STR_ARG(text), i, STR_ARG(in));
+            labels[i] = S("");
+        } else {
+            text = str_fmt(arena, "%.*s  service s%u%s[%.*s]%.*s\n", STR_ARG(text), i,
+                           prop_one_of(p, k_icons, ARRAY_LEN(k_icons)).ptr, STR_ARG(labels[i]),
+                           STR_ARG(in));
+        }
+    }
+    if (!prop_assume(p, count > 0)) return;
+    u32 edges = prop_u32(p, 2 * count);
+    for (u32 k = 0; k < edges; k++)
+        text = str_fmt(arena, "%.*s  s%u%s:%c %s %c:s%u%s\n", STR_ARG(text), prop_u32(p, count - 1),
+                       prop_chance(p, 10) ? "{group}" : "", sides[prop_u32(p, 3)],
+                       prop_one_of(p, k_arrows, ARRAY_LEN(k_arrows)).ptr, sides[prop_u32(p, 3)],
+                       prop_u32(p, count - 1), prop_chance(p, 10) ? "{group}" : "");
+    prop_note(p, "%.*s", STR_ARG(text));
+    u32 n = 0;
+    for (u32 i = 0; i < count; i++)
+        if (labels[i].len) labels[n++] = labels[i];
+    mm_misc_check(p, text, labels, n);
+}
+
+PROP(mermaid_c4_prop_every_element_is_drawn_inside, 200) {
+    Arena *arena = prop_arena(p);
+    static const char *const k_elements[] = {"Person",       "Person_Ext",         "System",
+                                             "SystemDb_Ext", "SystemQueue",        "Container",
+                                             "ContainerDb",  "ContainerQueue_Ext", "Component",
+                                             "ComponentDb",  "Component_Ext"};
+    static const char *const k_boundaries[] = {"Boundary",        "Enterprise_Boundary",
+                                               "System_Boundary", "Container_Boundary",
+                                               "Deployment_Node", "Node_L"};
+    static const char *const k_rels[] = {"Rel", "BiRel", "Rel_U", "Rel_Back", "Rel_R"};
+    Str text = S("C4Context\n"), labels[40];
+    u32 count = 0, depth = 0, boundaries = 0;
+    while (prop_more(p, &count, 8, 30)) {
+        u32 i = count - 1;
+        if (depth < 4 && prop_chance(p, 15)) {
+            text = str_fmt(arena, "%.*s%s(b%u, \"Bound %u\", \"kind<br/>two\") {\n", STR_ARG(text),
+                           prop_one_of(p, k_boundaries, ARRAY_LEN(k_boundaries)).ptr, boundaries,
+                           boundaries);
+            boundaries++, depth++;
+        }
+        labels[i] = str_fmt(arena, "E %u", i);
+        text = str_fmt(arena, "%.*s%s(e%u, \"%.*s\", \"tech\", \"some words of description\")\n",
+                       STR_ARG(text), prop_one_of(p, k_elements, ARRAY_LEN(k_elements)).ptr, i,
+                       STR_ARG(labels[i]));
+        if (depth && prop_chance(p, 25)) text = str_fmt(arena, "%.*s}\n", STR_ARG(text)), depth--;
+    }
+    if (!prop_assume(p, count > 0)) return;
+    while (depth--) text = str_fmt(arena, "%.*s}\n", STR_ARG(text));
+    u32 rels = prop_u32(p, 8);
+    for (u32 k = 0; k < rels; k++)
+        text = str_fmt(arena, "%.*s%s(e%u, e%u, \"uses\", \"HTTP\")\n", STR_ARG(text),
+                       prop_one_of(p, k_rels, ARRAY_LEN(k_rels)).ptr, prop_u32(p, count - 1),
+                       prop_u32(p, count - 1));
+    if (prop_chance(p, 30))
+        text = str_fmt(arena, "%.*sUpdateLayoutConfig($c4ShapeInRow=\"%u\")\n", STR_ARG(text),
+                       prop_range_u32(p, 1, 5));
+    prop_note(p, "%.*s", STR_ARG(text));
+    mm_misc_check(p, text, labels, count);
+}
+
+// A diagram of one of the five kinds, changed at random: drawn or refused, never a crash, and
+// what is drawn lies inside its picture.
+PROP(mermaid_misc_prop_a_damaged_diagram_is_drawn_inside_or_refused, 400) {
+    Arena *arena = prop_arena(p);
+    static const char *const k_sources[] = {
+        "kanban\n  Todo\n    a[Write]@{ ticket: T-1, assigned: 'ann', priority: 'High' }\n  Done\n "
+        "   b[Read]\n",
+        "mindmap\n  root((Root))\n    A[Square]\n      B))Bang((\n    C)Cloud(\n    D{{Hex}}\n",
+        "block-beta\n  columns 3\n  a[\"A\"] b:2\n  block:g:2\n    c d\n  end\n  "
+        "e<[\"go\"]>(right)\n  a --> c\n",
+        "architecture-beta\n  group g(cloud)[G]\n  service a(server)[A] in g\n  service "
+        "b(disk)[B]\n  a:R --> L:b\n  b:B -[x]- T:a\n",
+        "C4Context\n  Boundary(b, \"B\") {\n    Person(p, \"P\", \"d\")\n    SystemDb(s, \"S\")\n  "
+        "}\n  Rel(p, s, \"uses\", \"HTTP\")\n",
+    };
+    Str source = prop_one_of(p, k_sources, ARRAY_LEN(k_sources));
+    u32 edits = 0;
+    while (prop_more(p, &edits, 3, 8)) {
+        u32 at = prop_u32(p, (u32)source.len);
+        Str piece = prop_from(p, S("[](){}<>:-\"' \n9xLRTB$=@,|/\\"), 3);
+        u32 cut = prop_u32(p, MIN(3u, (u32)source.len - at));
+        source = str_fmt(arena, "%.*s%.*s%.*s", (int)at, source.ptr, STR_ARG(piece),
+                         (int)(source.len - at - cut), source.ptr + at + cut);
+    }
+    prop_note(p, "%.*s", STR_ARG(source));
+    MermaidScene s;
+    if (!mermaid_draw(arena, source, (MermaidMetrics){8, 16, 24}, &s)) return;
+    for (u32 k = 0; k < s.item_count; k++) {
+        const MermaidItem *it = &s.items[k];
+        PROP_CHECK(isfinite(it->x) && isfinite(it->y));
+        for (u32 q = 0; q < it->count; q++) {
+            MermaidPoint pt = s.points[it->first + q];
+            f32 slack = it->stroke_w + 0.5f;
+            PROP_CHECK(pt.x >= -slack && pt.y >= -slack && pt.x <= s.width + slack &&
+                       pt.y <= s.height + slack);
+        }
+    }
+}
+
+// --- Mermaid class, state, entity-relationship and requirement diagrams ------------------------
+
+// Every item of a scene inside its picture, with no coordinate that is not a number.
+static bool graphs_inside(const MermaidScene *s) {
+    f32 e = 1.5f;
+    for (u32 i = 0; i < s->item_count; i++) {
+        const MermaidItem *it = &s->items[i];
+        if (!isfinite(it->x) || !isfinite(it->y) || !isfinite(it->w) || !isfinite(it->h))
+            return false;
+        if (it->kind == MERMAID_ITEM_RECT) {
+            if (it->x < -e || it->y < -e || it->x + it->w > s->width + e ||
+                it->y + it->h > s->height + e)
+                return false;
+        } else if (it->kind == MERMAID_ITEM_TEXT) {
+            f32 x = it->align == MERMAID_CENTER  ? it->x - it->w * 0.5f
+                    : it->align == MERMAID_RIGHT ? it->x - it->w
+                                                 : it->x;
+            if (x < -e || it->y < -e || x + it->w > s->width + e || it->y + it->h > s->height + e)
+                return false;
+        } else {
+            for (u32 k = 0; k < it->count; k++) {
+                MermaidPoint q = s->points[it->first + k];
+                if (!isfinite(q.x) || !isfinite(q.y) || q.x < -e || q.y < -e ||
+                    q.x > s->width + e || q.y > s->height + e)
+                    return false;
+            }
+        }
+    }
+    return true;
+}
+
+static bool graphs_has_text(const MermaidScene *s, Str text) {
+    for (u32 i = 0; i < s->item_count; i++)
+        if (s->items[i].kind == MERMAID_ITEM_TEXT && str_eq(s->items[i].text, text)) return true;
+    return false;
+}
+
+static const char *const k_graphs_ways[] = {"TB", "LR", "BT", "RL"};
+
+// Classes with members, related by any kind of relation, some in namespaces, are drawn inside
+// their picture with every class's name.
+PROP(mermaid_class_prop_generated_diagrams_are_drawn_with_every_class, 150) {
+    ArenaMark scratch = scratch_begin(NULL);
+    Arena *a = scratch.arena;
+    static const char *const k_arrows[] = {"<|--", "*--", "o--",    "-->",  "--",   "..>",
+                                           "..|>", "..",  "<|--|>", "*--o", "()--", "<-->"};
+    static const char *const k_members[] = {"+int age", "-List~int~ items",  "#run()$",
+                                            "+draw()*", "get(int i) String", "~pack()"};
+    u32 classes = prop_range_u32(p, 1, 14);
+    Str text = str_fmt(a, "classDiagram\ndirection %s\n", k_graphs_ways[prop_u32(p, 3)]);
+    u32 ns = prop_u32(p, 2), count = 0;
+    for (u32 n = 0; n < ns; n++) {
+        text = str_fmt(a, "%.*snamespace N%u {\n", STR_ARG(text), n);
+        u32 from = prop_u32(p, classes - 1);
+        text = str_fmt(a, "%.*sclass C%u\n}\n", STR_ARG(text), from);
+    }
+    for (u32 i = 0; i < classes; i++) {
+        text = str_fmt(a, "%.*sclass C%u {\n", STR_ARG(text), i);
+        u32 members = 0;
+        while (prop_more(p, &members, 2, 5))
+            text = str_fmt(a, "%.*s  %s\n", STR_ARG(text),
+                           k_members[prop_u32(p, ARRAY_LEN(k_members) - 1)]);
+        text = str_fmt(a, "%.*s}\n", STR_ARG(text));
+    }
+    while (prop_more(p, &count, 6, 30)) {
+        u32 x = prop_u32(p, classes - 1), y = prop_u32(p, classes - 1);
+        bool card = prop_bool(p), label = prop_bool(p);
+        text = str_fmt(a, "%.*sC%u %s%s %s%sC%u%s\n", STR_ARG(text), x, card ? "\"1\" " : "",
+                       k_arrows[prop_u32(p, ARRAY_LEN(k_arrows) - 1)], card ? "\"*\" " : "", "", y,
+                       label ? " : uses" : "");
+    }
+    if (prop_bool(p)) text = str_fmt(a, "%.*snote for C0 \"a note\"\n", STR_ARG(text));
+    prop_note(p, "%.*s", STR_ARG(text));
+    MermaidScene s;
+    PROP_CHECK(mermaid_draw(a, text, (MermaidMetrics){8, 16, 24}, &s));
+    if (!prop_failed(p)) {
+        PROP_CHECK(graphs_inside(&s));
+        for (u32 i = 0; i < classes; i++) PROP_CHECK(graphs_has_text(&s, str_fmt(a, "C%u", i)));
+    }
+    scratch_end(scratch);
+}
+
+// States in nested composite states, with regions, notes, forks and choices, are drawn inside
+// their picture with every state's name.
+PROP(mermaid_state_prop_generated_diagrams_are_drawn_with_every_state, 150) {
+    ArenaMark scratch = scratch_begin(NULL);
+    Arena *a = scratch.arena;
+    Str text = str_fmt(a, "stateDiagram-v2\ndirection %s\n", k_graphs_ways[prop_u32(p, 3)]);
+    u32 depth = 0, steps = 0, states = 0, regions[12] = {0};
+    while (prop_more(p, &steps, 12, 50)) {
+        u32 op = prop_u32(p, 7);
+        if (op == 0 && depth < 4) {
+            text = str_fmt(a, "%.*sstate S%u {\n", STR_ARG(text), states++);
+            regions[++depth] = 0;
+        } else if (op == 1 && depth) {
+            text = str_fmt(a, "%.*s}\n", STR_ARG(text));
+            depth--;
+        } else if (op == 2 && depth && regions[depth] < 2) {
+            text = str_fmt(a, "%.*s--\n", STR_ARG(text));
+            regions[depth]++;
+        } else if (op == 3 && states) {
+            text = str_fmt(a, "%.*snote %s of S%u : a note\n", STR_ARG(text),
+                           prop_bool(p) ? "left" : "right", prop_u32(p, states - 1));
+        } else if (op == 4) {
+            static const char *const k_kinds[] = {"<<fork>>", "<<join>>", "<<choice>>"};
+            text = str_fmt(a, "%.*sstate K%u %s\n", STR_ARG(text), steps, k_kinds[prop_u32(p, 2)]);
+            text = str_fmt(a, "%.*sS%u --> K%u\n", STR_ARG(text), states++, steps);
+        } else {
+            bool start = prop_chance(p, 20), end = prop_chance(p, 20);
+            u32 x = states ? prop_u32(p, states) : 0, y = states ? prop_u32(p, states) : 0;
+            if (!start) states = MAX(states, x + 1);
+            if (!end) states = MAX(states, y + 1);
+            Str from = start ? S("[*]") : str_fmt(a, "S%u", x);
+            Str to = end ? S("[*]") : str_fmt(a, "S%u", y);
+            text = str_fmt(a, "%.*s%.*s --> %.*s%s\n", STR_ARG(text), STR_ARG(from), STR_ARG(to),
+                           prop_bool(p) ? " : go" : "");
+        }
+    }
+    while (depth--) text = str_fmt(a, "%.*s}\n", STR_ARG(text));
+    if (!states) text = str_fmt(a, "%.*sS0\n", STR_ARG(text)), states = 1;
+    prop_note(p, "%.*s", STR_ARG(text));
+    MermaidScene s;
+    PROP_CHECK(mermaid_draw(a, text, (MermaidMetrics){8, 16, 24}, &s));
+    if (!prop_failed(p)) {
+        PROP_CHECK(graphs_inside(&s));
+        for (u32 i = 0; i < states; i++) PROP_CHECK(graphs_has_text(&s, str_fmt(a, "S%u", i)));
+    }
+    scratch_end(scratch);
+}
+
+// Entities with attributes, related with any pair of cardinalities, are drawn inside their
+// picture with every entity's name and every attribute's name.
+PROP(mermaid_er_prop_generated_diagrams_are_drawn_with_every_entity, 150) {
+    ArenaMark scratch = scratch_begin(NULL);
+    Arena *a = scratch.arena;
+    static const char *const k_left[] = {"||", "|o", "}o", "}|", "one or more", "zero or one"};
+    static const char *const k_right[] = {"||", "o|", "o{", "|{", "1+", "only one"};
+    static const char *const k_lines[] = {"--", "..", " to ", " optionally to "};
+    u32 entities = prop_range_u32(p, 1, 12), attrs = 0, count = 0;
+    Str text = str_fmt(a, "erDiagram\ndirection %s\n", k_graphs_ways[prop_u32(p, 3)]);
+    for (u32 i = 0; i < entities; i++) {
+        text = str_fmt(a, "%.*sE%u {\n", STR_ARG(text), i);
+        u32 n = 0;
+        while (prop_more(p, &n, 2, 5))
+            text = str_fmt(a, "%.*s  string a%u%s%s\n", STR_ARG(text), attrs++,
+                           prop_bool(p) ? " PK, FK" : "", prop_bool(p) ? " \"why\"" : "");
+        text = str_fmt(a, "%.*s}\n", STR_ARG(text));
+    }
+    while (prop_more(p, &count, 6, 30)) {
+        u32 x = prop_u32(p, entities - 1), y = prop_u32(p, entities - 1);
+        text = str_fmt(a, "%.*sE%u %s%s%s E%u : rel\n", STR_ARG(text), x,
+                       k_left[prop_u32(p, ARRAY_LEN(k_left) - 1)],
+                       k_lines[prop_u32(p, ARRAY_LEN(k_lines) - 1)],
+                       k_right[prop_u32(p, ARRAY_LEN(k_right) - 1)], y);
+    }
+    prop_note(p, "%.*s", STR_ARG(text));
+    MermaidScene s;
+    PROP_CHECK(mermaid_draw(a, text, (MermaidMetrics){8, 16, 24}, &s));
+    if (!prop_failed(p)) {
+        PROP_CHECK(graphs_inside(&s));
+        for (u32 i = 0; i < entities; i++) PROP_CHECK(graphs_has_text(&s, str_fmt(a, "E%u", i)));
+        for (u32 i = 0; i < attrs; i++) PROP_CHECK(graphs_has_text(&s, str_fmt(a, "a%u", i)));
+    }
+    scratch_end(scratch);
+}
+
+// Requirements and elements related by any kind of relation, either way round, are drawn
+// inside their picture with every name and every relation's kind.
+PROP(mermaid_requirement_prop_generated_diagrams_are_drawn_with_every_box, 150) {
+    ArenaMark scratch = scratch_begin(NULL);
+    Arena *a = scratch.arena;
+    static const char *const k_kinds[] = {"requirement",          "functionalRequirement",
+                                          "interfaceRequirement", "performanceRequirement",
+                                          "physicalRequirement",  "designConstraint"};
+    static const char *const k_rels[] = {"contains", "copies",  "derives", "satisfies",
+                                         "verifies", "refines", "traces"};
+    u32 boxes = prop_range_u32(p, 1, 12), count = 0;
+    Str text = str_fmt(a, "requirementDiagram\ndirection %s\n", k_graphs_ways[prop_u32(p, 3)]);
+    for (u32 i = 0; i < boxes; i++) {
+        if (prop_bool(p))
+            text = str_fmt(a, "%.*selement R%u {\ntype: thing\n}\n", STR_ARG(text), i);
+        else
+            text = str_fmt(a, "%.*s%s R%u {\nid: %u\ntext: words and more words to wrap, %u\n}\n",
+                           STR_ARG(text), k_kinds[prop_u32(p, ARRAY_LEN(k_kinds) - 1)], i, i,
+                           prop_u32(p, 1000000));
+    }
+    u32 used = 0;
+    while (prop_more(p, &count, 6, 30)) {
+        u32 x = prop_u32(p, boxes - 1), y = prop_u32(p, boxes - 1), kind = prop_u32(p, 6);
+        used |= 1u << kind;
+        if (prop_bool(p))
+            text = str_fmt(a, "%.*sR%u - %s -> R%u\n", STR_ARG(text), x, k_rels[kind], y);
+        else
+            text = str_fmt(a, "%.*sR%u <- %s - R%u\n", STR_ARG(text), y, k_rels[kind], x);
+    }
+    prop_note(p, "%.*s", STR_ARG(text));
+    MermaidScene s;
+    PROP_CHECK(mermaid_draw(a, text, (MermaidMetrics){8, 16, 24}, &s));
+    if (!prop_failed(p)) {
+        PROP_CHECK(graphs_inside(&s));
+        for (u32 i = 0; i < boxes; i++) PROP_CHECK(graphs_has_text(&s, str_fmt(a, "R%u", i)));
+        for (u32 k = 0; k < 7; k++)
+            if (used & (1u << k)) PROP_CHECK(graphs_has_text(&s, str_fmt(a, "<<%s>>", k_rels[k])));
+    }
+    scratch_end(scratch);
+}
+
+// Whatever follows the first line of a class, state, entity-relationship or requirement
+// diagram, it is drawn inside its picture or refused, and nothing breaks.
+PROP(mermaid_graphs_prop_any_text_is_drawn_inside_or_refused, 400) {
+    ArenaMark scratch = scratch_begin(NULL);
+    Arena *a = scratch.arena;
+    static const char *const k_heads[] = {"classDiagram\n", "stateDiagram-v2\n", "erDiagram\n",
+                                          "requirementDiagram\n"};
+    static const char *const k_pieces[] = {"A",
+                                           "B",
+                                           " ",
+                                           "\n",
+                                           "{",
+                                           "}",
+                                           "--",
+                                           "-->",
+                                           "..",
+                                           "<|",
+                                           "|>",
+                                           "*",
+                                           "o",
+                                           ":",
+                                           "\"",
+                                           "[*]",
+                                           "state ",
+                                           "class ",
+                                           "note ",
+                                           "right of ",
+                                           "end note",
+                                           "<<fork>>",
+                                           "||",
+                                           "o{",
+                                           "}|",
+                                           "PK",
+                                           "string ",
+                                           "requirement ",
+                                           "element ",
+                                           "- satisfies ->",
+                                           "id: 1",
+                                           ":::c",
+                                           "~T~",
+                                           "namespace ",
+                                           "direction LR",
+                                           "--\n",
+                                           "(",
+                                           ")",
+                                           "$",
+                                           "`",
+                                           "["};
+    Str text = str_from_cstr(k_heads[prop_u32(p, ARRAY_LEN(k_heads) - 1)]);
+    u32 count = 0;
+    while (prop_more(p, &count, 20, 120))
+        text = str_concat(a, text, prop_one_of(p, k_pieces, ARRAY_LEN(k_pieces)));
+    prop_note(p, "%.*s", STR_ARG(text));
+    MermaidScene s;
+    if (mermaid_draw(a, text, (MermaidMetrics){8, 16, 24}, &s)) {
+        prop_label(p, "drawn");
+        PROP_CHECK(graphs_inside(&s));
+        PROP_CHECK(s.width > 0 && s.height > 0);
+    }
+    scratch_end(scratch);
+}
+
+// A chart drawn: every label named is one of its texts, every number is finite and every item
+// lies inside the picture.
+static void mm_chart_check(Prop *p, Str text, const Str *labels, u32 count) {
+    MermaidScene s;
+    bool drawn = mermaid_draw(prop_arena(p), text, (MermaidMetrics){8, 16, 24}, &s);
+    PROP_CHECK(drawn);
+    if (!drawn) return;
+    for (u32 i = 0; i < count; i++) {
+        bool found = false;
+        for (u32 k = 0; k < s.item_count && !found; k++)
+            found = s.items[k].kind == MERMAID_ITEM_TEXT && str_eq(s.items[k].text, labels[i]);
+        if (!found) prop_note(p, "label \"%.*s\" not drawn", STR_ARG(labels[i]));
+        PROP_CHECK(found);
+    }
+    const f32 e = 0.5f;
+    PROP_CHECK(isfinite(s.width) && isfinite(s.height) && s.width > 0 && s.height > 0);
+    for (u32 k = 0; k < s.item_count; k++) {
+        const MermaidItem *it = &s.items[k];
+        PROP_CHECK(isfinite(it->x) && isfinite(it->y) && isfinite(it->w) && isfinite(it->h));
+        if (it->kind == MERMAID_ITEM_RECT)
+            PROP_CHECK(it->x >= -e && it->y >= -e && it->x + it->w <= s.width + e &&
+                       it->y + it->h <= s.height + e);
+        if (it->kind == MERMAID_ITEM_TEXT) {
+            f32 left = it->align == MERMAID_CENTER  ? it->x - it->w * 0.5f
+                       : it->align == MERMAID_RIGHT ? it->x - it->w
+                                                    : it->x;
+            PROP_CHECK(left >= -e && it->y >= -e && left + it->w <= s.width + e &&
+                       it->y + it->h <= s.height + e);
+        }
+        for (u32 q = 0; q < it->count; q++) {
+            MermaidPoint pt = s.points[it->first + q];
+            f32 slack = it->stroke_w + e;
+            PROP_CHECK(isfinite(pt.x) && isfinite(pt.y) && pt.x >= -slack && pt.y >= -slack &&
+                       pt.x <= s.width + slack && pt.y <= s.height + slack);
+        }
+    }
+}
+
+PROP(mermaid_pie_prop_every_slice_is_in_the_legend, 200) {
+    Arena *arena = prop_arena(p);
+    bool data = prop_chance(p, 30);
+    Str text = str_fmt(arena, "pie%s\n", data ? " showData" : "");
+    if (prop_chance(p, 40)) text = str_fmt(arena, "%.*s  title Slices\n", STR_ARG(text));
+    Str labels[24];
+    u32 count = 0;
+    while (prop_more(p, &count, 6, 24)) {
+        u32 value = prop_u32(p, 1000);
+        bool fraction = prop_chance(p, 30);
+        Str label = str_fmt(arena, "slice %u", count - 1);
+        text = str_fmt(arena, "%.*s  \"%.*s\" : %u%s\n", STR_ARG(text), STR_ARG(label), value,
+                       fraction ? ".25" : "");
+        labels[count - 1] =
+            data ? str_fmt(arena, "%.*s [%u%s]", STR_ARG(label), value, fraction ? ".25" : "")
+                 : label;
+    }
+    if (!prop_assume(p, count > 0)) return;
+    prop_note(p, "%.*s", STR_ARG(text));
+    mm_chart_check(p, text, labels, count);
+}
+
+PROP(mermaid_gantt_prop_every_task_and_section_is_drawn, 200) {
+    Arena *arena = prop_arena(p);
+    static const char *const k_tags[] = {"",       "done, ",       "active, ",
+                                         "crit, ", "crit, done, ", "milestone, "};
+    static const char *const k_units[] = {"d", "h", "w"};
+    Str text = S("gantt\n  dateFormat YYYY-MM-DD\n");
+    if (prop_chance(p, 30)) text = str_fmt(arena, "%.*s  excludes weekends\n", STR_ARG(text));
+    if (prop_chance(p, 20)) text = str_fmt(arena, "%.*s  axisFormat %%d/%%m\n", STR_ARG(text));
+    Str labels[40];
+    u32 count = 0, tasks = 0, sections = 0;
+    while (prop_more(p, &tasks, 8, 24)) {
+        u32 i = tasks - 1;
+        if (prop_chance(p, 25)) {
+            labels[count++] = str_fmt(arena, "Part %u", sections);
+            text = str_fmt(arena, "%.*s  section Part %u\n", STR_ARG(text), sections++);
+        }
+        Str start = i && prop_chance(p, 50)
+                        ? str_fmt(arena, "after t%u", prop_u32(p, i - 1))
+                        : str_fmt(arena, "2024-0%u-%02u", prop_range_u32(p, 1, 3),
+                                  prop_range_u32(p, 1, 28));
+        Str end = prop_chance(p, 70) ? str_fmt(arena, "%u%s", prop_range_u32(p, 1, 9),
+                                               prop_one_of(p, k_units, ARRAY_LEN(k_units)).ptr)
+                                     : S("2024-04-15");
+        labels[count++] = str_fmt(arena, "Task %u", i);
+        text =
+            str_fmt(arena, "%.*s  Task %u : %st%u, %.*s, %.*s\n", STR_ARG(text), i,
+                    prop_one_of(p, k_tags, ARRAY_LEN(k_tags)).ptr, i, STR_ARG(start), STR_ARG(end));
+    }
+    if (!prop_assume(p, tasks > 0)) return;
+    prop_note(p, "%.*s", STR_ARG(text));
+    mm_chart_check(p, text, labels, count);
+}
+
+PROP(mermaid_xychart_prop_every_series_is_drawn_inside, 200) {
+    Arena *arena = prop_arena(p);
+    bool horizontal = prop_chance(p, 30);
+    u32 columns = prop_range_u32(p, 1, 12);
+    Str text = str_fmt(arena, "xychart-beta%s\n  title \"Sales\"\n  x-axis [",
+                       horizontal ? " horizontal" : "");
+    for (u32 i = 0; i < columns; i++)
+        text = str_fmt(arena, "%.*s%sc%u", STR_ARG(text), i ? ", " : "", i);
+    text = str_fmt(arena, "%.*s]\n", STR_ARG(text));
+    if (prop_chance(p, 40))
+        text = str_fmt(arena, "%.*s  y-axis \"Money\" %d --> %d\n", STR_ARG(text),
+                       -(int)prop_u32(p, 50), (int)prop_range_u32(p, 1, 500));
+    Str labels[12];
+    u32 count = 0, series = 0;
+    labels[count++] = S("Sales");
+    while (!series || prop_more(p, &series, 2, 8)) {
+        if (!series) series = 1;
+        bool named = prop_chance(p, 50);
+        Str name = str_fmt(arena, "S%u", series - 1);
+        if (named) labels[count++] = name;
+        text =
+            str_fmt(arena, "%.*s  %s %s%.*s%s[", STR_ARG(text), prop_chance(p, 50) ? "bar" : "line",
+                    named ? "\"" : "", named ? (int)name.len : 0, name.ptr, named ? "\" " : "");
+        u32 values = prop_range_u32(p, 1, columns + 2);
+        for (u32 i = 0; i < values; i++)
+            text = str_fmt(arena, "%.*s%s%d.5", STR_ARG(text), i ? ", " : "",
+                           (int)prop_u32(p, 2000) - 1000);
+        text = str_fmt(arena, "%.*s]\n", STR_ARG(text));
+    }
+    prop_note(p, "%.*s", STR_ARG(text));
+    mm_chart_check(p, text, labels, count);
+}
+
+PROP(mermaid_quadrant_prop_every_point_is_drawn_inside, 200) {
+    Arena *arena = prop_arena(p);
+    static const char *const k_styles[] = {"", " radius: 12", " color: #ff3300",
+                                           " stroke-color: #00f, stroke-width: 3px", ":::hot"};
+    Str text = S("quadrantChart\n  title Reach\n  x-axis Low --> High\n  y-axis Bottom\n"
+                 "  quadrant-1 One\n  classDef hot color: #f00, radius: 8\n");
+    Str labels[40] = {S("Reach"), S("Low"), S("High"), S("Bottom"), S("One")};
+    u32 count = 5, points = 0;
+    while (prop_more(p, &points, 10, 30)) {
+        labels[count] = str_fmt(arena, "P%u", points - 1);
+        u32 style = prop_pick(p, ARRAY_LEN(k_styles));
+        bool cls = style == ARRAY_LEN(k_styles) - 1;
+        u32 x = prop_u32(p, 99);
+        Str y = prop_chance(p, 10) ? S("1") : str_fmt(arena, "0.%u", prop_u32(p, 99));
+        text =
+            str_fmt(arena, "%.*s  %.*s%s: [0.%u, %.*s]%s\n", STR_ARG(text), STR_ARG(labels[count]),
+                    cls ? k_styles[style] : "", x, STR_ARG(y), cls ? "" : k_styles[style]);
+        count++;
+    }
+    prop_note(p, "%.*s", STR_ARG(text));
+    mm_chart_check(p, text, labels, count);
+}
+
+PROP(mermaid_sankey_prop_every_node_is_drawn_inside, 200) {
+    Arena *arena = prop_arena(p);
+    // Links only go from a lower node to a higher one, so there is never a cycle.
+    u32 nodes = prop_range_u32(p, 2, 12);
+    Str text = S("sankey-beta\n");
+    bool used[12] = {0};
+    u32 links = 0;
+    while (prop_more(p, &links, 6, 20)) {
+        u32 from = prop_u32(p, nodes - 2);
+        u32 to = prop_range_u32(p, from + 1, nodes - 1);
+        used[from] = used[to] = true;
+        text = str_fmt(arena, "%.*sNode %u,Node %u,%u.%u\n", STR_ARG(text), from, to,
+                       prop_range_u32(p, 1, 500), prop_u32(p, 9));
+    }
+    if (!prop_assume(p, links > 0)) return;
+    Str labels[12];
+    u32 count = 0;
+    for (u32 i = 0; i < nodes; i++)
+        if (used[i]) labels[count++] = str_fmt(arena, "Node %u", i);
+    prop_note(p, "%.*s", STR_ARG(text));
+    mm_chart_check(p, text, labels, count);
+}
+
+PROP(mermaid_radar_prop_every_axis_and_curve_is_drawn_inside, 200) {
+    Arena *arena = prop_arena(p);
+    u32 axes = prop_range_u32(p, 1, 10);
+    Str text = S("radar-beta\n  axis ");
+    Str labels[24];
+    u32 count = 0;
+    for (u32 i = 0; i < axes; i++) {
+        labels[count++] = str_fmt(arena, "Axis %u", i);
+        text = str_fmt(arena, "%.*s%sa%u[\"Axis %u\"]", STR_ARG(text), i ? ", " : "", i, i);
+    }
+    text = str_fmt(arena, "%.*s\n", STR_ARG(text));
+    u32 curves = 0;
+    while (prop_more(p, &curves, 3, 8)) {
+        labels[count++] = str_fmt(arena, "Curve %u", curves - 1);
+        bool named = prop_chance(p, 50);
+        text =
+            str_fmt(arena, "%.*s  curve c%u[\"Curve %u\"]{", STR_ARG(text), curves - 1, curves - 1);
+        for (u32 i = 0; i < axes; i++)
+            text = named
+                       ? str_fmt(arena, "%.*s%sa%u: %u", STR_ARG(text), i ? ", " : "", i,
+                                 prop_u32(p, 100))
+                       : str_fmt(arena, "%.*s%s%u", STR_ARG(text), i ? ", " : "", prop_u32(p, 100));
+        text = str_fmt(arena, "%.*s}\n", STR_ARG(text));
+    }
+    if (prop_chance(p, 30)) text = str_fmt(arena, "%.*s  graticule polygon\n", STR_ARG(text));
+    if (prop_chance(p, 30))
+        text =
+            str_fmt(arena, "%.*s  ticks %u\n  max 120\n", STR_ARG(text), prop_range_u32(p, 1, 8));
+    prop_note(p, "%.*s", STR_ARG(text));
+    mm_chart_check(p, text, labels, count);
+}
+
+PROP(mermaid_treemap_prop_every_box_is_drawn_inside, 200) {
+    Arena *arena = prop_arena(p);
+    Str text = S("treemap-beta\n");
+    u32 nodes = 0, depth = 0;
+    bool leaf_last = true;
+    while (prop_more(p, &nodes, 12, 40)) {
+        // A section is followed by something one level under it; a leaf is not.
+        u32 most = leaf_last ? depth : depth + 1;
+        depth = leaf_last ? prop_u32(p, most) : most;
+        leaf_last = depth >= 3 || prop_chance(p, 60);
+        if (leaf_last)
+            text = str_fmt(arena, "%.*s%*s\"L%u\": %u\n", STR_ARG(text), (int)(2 + 2 * depth), "",
+                           nodes - 1, prop_range_u32(p, 1, 1000));
+        else
+            text = str_fmt(arena, "%.*s%*s\"S%u\"\n", STR_ARG(text), (int)(2 + 2 * depth), "",
+                           nodes - 1);
+    }
+    if (!leaf_last || !nodes)
+        text = str_fmt(arena, "%.*s%*s\"Last\": 7\n", STR_ARG(text), (int)(4 + 2 * depth), "");
+    prop_note(p, "%.*s", STR_ARG(text));
+    // Names are cut to fit their boxes, so only the geometry is checked.
+    mm_chart_check(p, text, NULL, 0);
+}
+
+PROP(mermaid_packet_prop_every_field_is_drawn_inside, 200) {
+    Arena *arena = prop_arena(p);
+    Str text = S("packet-beta\n");
+    if (prop_chance(p, 40)) text = str_fmt(arena, "%.*s  title Header\n", STR_ARG(text));
+    Str labels[24];
+    u32 count = 0, bit = 0;
+    while (prop_more(p, &count, 8, 24)) {
+        u32 width = prop_chance(p, 20) ? prop_range_u32(p, 33, 70) : prop_range_u32(p, 2, 16);
+        labels[count - 1] = str_fmt(arena, "f%u", count - 1);
+        if (prop_chance(p, 30))
+            text = str_fmt(arena, "%.*s  +%u: \"f%u\"\n", STR_ARG(text), width, count - 1);
+        else
+            text = str_fmt(arena, "%.*s  %u-%u: \"f%u\"\n", STR_ARG(text), bit, bit + width - 1,
+                           count - 1);
+        bit += width;
+    }
+    if (!prop_assume(p, count > 0)) return;
+    prop_note(p, "%.*s", STR_ARG(text));
+    mm_chart_check(p, text, labels, count);
+}
+
+// One of the eight charts, changed at random: drawn or refused, never a crash, and what is
+// drawn lies inside its picture.
+PROP(mermaid_charts_prop_a_damaged_chart_is_drawn_inside_or_refused, 600) {
+    Arena *arena = prop_arena(p);
+    static const char *const k_sources[] = {
+        "pie showData\n  title Pets\n  \"Dogs\" : 386\n  \"Cats\" : 85.5\n  \"Rats\" : 15\n",
+        "gantt\n  dateFormat YYYY-MM-DD\n  excludes weekends\n  section A\n  One :a1, 2024-01-01, "
+        "30d\n  Two :after a1, 20d\n  section B\n  Three :crit, 2024-01-12, 12d\n  M :milestone, "
+        "2024-02-01, 0d\n",
+        "xychart-beta\n  title \"Sales\"\n  x-axis [jan, feb, mar]\n  y-axis \"R\" 4000 --> "
+        "11000\n  bar [5000, 6000, 7500]\n  line \"L\" [5000, 6000, 7500]\n",
+        "quadrantChart\n  title Reach\n  x-axis Low --> High\n  y-axis Low --> High\n  "
+        "quadrant-1 Expand\n  A: [0.3, 0.6] radius: 9\n  B:::c: [0.45, 0.23]\n  classDef c "
+        "color: #f00\n",
+        "sankey-beta\nA,B,10\nA,C,5.5\n\"B, x\",D,3\nC,D,4\n",
+        "radar-beta\n  axis a[\"A\"], b[\"B\"], c[\"C\"]\n  curve x[\"X\"]{1, 2, 3}\n  curve "
+        "y{a: 3, b: 2, c: 1}\n  max 5\n",
+        "treemap-beta\n  \"Root\"\n    \"A\": 10\n    \"B\"\n      \"C\": 5\n      \"D\": 1,000\n",
+        "packet-beta\n  title UDP\n  0-15: \"Source\"\n  16-31: \"Dest\"\n  +16: \"Length\"\n  "
+        "+16: \"Sum\"\n  64-95: \"Data\"\n",
+    };
+    Str source = prop_one_of(p, k_sources, ARRAY_LEN(k_sources));
+    u32 edits = 0;
+    while (prop_more(p, &edits, 3, 8)) {
+        u32 at = prop_u32(p, (u32)source.len);
+        Str piece = prop_from(p, S("[](){}:,-+\"' \n90.5x#%>|"), 3);
+        u32 cut = prop_u32(p, MIN(3u, (u32)source.len - at));
+        source = str_fmt(arena, "%.*s%.*s%.*s", (int)at, source.ptr, STR_ARG(piece),
+                         (int)(source.len - at - cut), source.ptr + at + cut);
+    }
+    prop_note(p, "%.*s", STR_ARG(source));
+    MermaidScene s;
+    bool drawn = mermaid_draw(arena, source, (MermaidMetrics){8, 16, 24}, &s);
+    prop_label(p, drawn ? "drawn" : "refused");
+    if (drawn) mm_chart_check(p, source, NULL, 0);
+}
+
+// A scene that mermaid_draw made lies within (0, 0) and its size, with no coordinate that is
+// not a number.
+static bool seqmm_inside(const MermaidScene *s) {
+    const f32 slack = 0.5f;
+    if (!(s->width >= 0) || !(s->height >= 0)) return false;
+    for (u32 i = 0; i < s->item_count; i++) {
+        const MermaidItem *it = &s->items[i];
+        f32 x0 = it->x, x1 = it->x + it->w, y0 = it->y, y1 = it->y + it->h;
+        if (it->kind == MERMAID_ITEM_TEXT && it->align == MERMAID_CENTER)
+            x0 -= it->w * 0.5f, x1 -= it->w * 0.5f;
+        if (it->kind == MERMAID_ITEM_TEXT && it->align == MERMAID_RIGHT) x0 -= it->w, x1 -= it->w;
+        if (it->kind == MERMAID_ITEM_RECT || it->kind == MERMAID_ITEM_TEXT) {
+            if (!(x0 >= -slack && y0 >= -slack && x1 <= s->width + slack &&
+                  y1 <= s->height + slack))
+                return false;
+            continue;
+        }
+        for (u32 k = 0; k < it->count; k++) {
+            MermaidPoint q = s->points[it->first + k];
+            if (!(q.x >= -slack && q.y >= -slack && q.x <= s->width + slack &&
+                  q.y <= s->height + slack))
+                return false;
+        }
+    }
+    return true;
+}
+
+static bool seqmm_has_text(const MermaidScene *s, Str text) {
+    for (u32 i = 0; i < s->item_count; i++)
+        if (s->items[i].kind == MERMAID_ITEM_TEXT && str_eq(s->items[i].text, text)) return true;
+    return false;
+}
+// A sequence diagram of participants, messages of every arrow, notes, activations that are
+// closed again, blocks nested in one another, numbers: drawn, inside its picture, every
+// message's label shown.
+PROP(mermaid_sequence_prop_every_generated_diagram_is_drawn_inside_its_picture, 200) {
+    ArenaMark scratch = scratch_begin(NULL);
+    Arena *arena = scratch.arena;
+    static const char *const k_arrows[] = {"->",     "-->", "->>", "-->>", "<<->>",
+                                           "<<-->>", "-x",  "--x", "-)",   "--)"};
+    static const char *const k_blocks[] = {"loop", "alt", "opt", "par", "critical", "break"};
+    static const char *const k_parts[] = {"", "else", "", "and", "option", ""};
+    static const char *const k_sides[] = {"left of", "right of", "over"};
+    u32 actors = prop_range_u32(p, 1, 6);
+    Str text = S("sequenceDiagram\n");
+    if (prop_bool(p)) text = str_fmt(arena, "%.*sautonumber\n", STR_ARG(text));
+    for (u32 i = 0; i < actors; i++)
+        if (prop_bool(p))
+            text = str_fmt(arena, "%.*s%s P%u as Name %u\n", STR_ARG(text),
+                           prop_bool(p) ? "actor" : "participant", i, i);
+    u32 open[8], depth = 0, active[6] = {0}, messages = 0, count = 0;
+    while (prop_more(p, &count, 10, 40)) {
+        u32 what = prop_pick(p, 6), a = prop_pick(p, actors), b = prop_pick(p, actors);
+        if (what <= 1) {
+            u32 arrow = prop_pick(p, ARRAY_LEN(k_arrows));
+            bool on = prop_chance(p, 20), off = !on && active[a] && prop_chance(p, 30);
+            text = str_fmt(arena, "%.*sP%u%s%sP%u: message %u\n", STR_ARG(text), a, k_arrows[arrow],
+                           on    ? "+"
+                           : off ? "-"
+                                 : "",
+                           b, messages++);
+            if (on) active[b]++;
+            if (off) active[a]--;
+        } else if (what == 2) {
+            u32 side = prop_pick(p, 3);
+            Str second = side == 2 && a != b ? str_fmt(arena, ",P%u", b) : S("");
+            text = str_fmt(arena, "%.*sNote %s P%u%.*s: a note\n", STR_ARG(text), k_sides[side], a,
+                           STR_ARG(second));
+        } else if (what == 3 && depth < 8) {
+            u32 k = prop_pick(p, ARRAY_LEN(k_blocks));
+            text = str_fmt(arena, "%.*s%s cond %u\n", STR_ARG(text), k_blocks[k], depth);
+            open[depth++] = k;
+        } else if (what == 3 && k_parts[open[depth - 1]][0]) {
+            text = str_fmt(arena, "%.*s%s other\n", STR_ARG(text), k_parts[open[depth - 1]]);
+        } else if (what == 4 && depth) {
+            text = str_fmt(arena, "%.*send\n", STR_ARG(text));
+            depth--;
+        } else if (what == 5) {
+            text = str_fmt(arena, "%.*sactivate P%u\n", STR_ARG(text), a);
+            active[a]++;
+        }
+    }
+    if (!messages) text = str_fmt(arena, "%.*sP0->>P0: message %u\n", STR_ARG(text), messages++);
+    while (depth--) text = str_fmt(arena, "%.*send\n", STR_ARG(text));
+    for (u32 i = 0; i < actors; i++)
+        while (active[i]--) text = str_fmt(arena, "%.*sdeactivate P%u\n", STR_ARG(text), i);
+    prop_note(p, "diagram:\n%.*s", STR_ARG(text));
+    MermaidScene s;
+    bool drawn = mermaid_draw(arena, text, (MermaidMetrics){8, 16, 24}, &s);
+    PROP_CHECK(drawn);
+    if (drawn) {
+        PROP_CHECK(seqmm_inside(&s));
+        for (u32 i = 0; i < messages; i++)
+            PROP_CHECK(seqmm_has_text(&s, str_fmt(arena, "message %u", i)));
+    }
+    scratch_end(scratch);
+}
+
+// A journey of sections and tasks with any score and actors: drawn inside its picture, every
+// task shown, and a face per task.
+PROP(mermaid_journey_prop_every_task_has_its_card_and_face, 200) {
+    ArenaMark scratch = scratch_begin(NULL);
+    Arena *arena = scratch.arena;
+    static const char *const k_people[] = {"Me", "Cat", "Dog", "Ann"};
+    Str text = S("journey\n");
+    if (prop_bool(p)) text = str_fmt(arena, "%.*stitle A day\n", STR_ARG(text));
+    u32 tasks = 0, count = 0;
+    while (prop_more(p, &count, 6, 30)) {
+        if (prop_chance(p, 25)) {
+            text = str_fmt(arena, "%.*ssection Part %u\n", STR_ARG(text), count);
+            continue;
+        }
+        Str who = {0};
+        for (u32 k = 0; k < 4; k++)
+            if (prop_bool(p))
+                who = str_fmt(arena, "%.*s%s%s", STR_ARG(who), who.len ? ", " : "", k_people[k]);
+        text = str_fmt(arena, "%.*sTask %u: %u: %.*s\n", STR_ARG(text), tasks++,
+                       prop_range_u32(p, 1, 5), STR_ARG(who));
+    }
+    if (!tasks) text = str_fmt(arena, "%.*sTask %u: 3\n", STR_ARG(text), tasks++);
+    prop_note(p, "journey:\n%.*s", STR_ARG(text));
+    MermaidScene s;
+    bool drawn = mermaid_draw(arena, text, (MermaidMetrics){8, 16, 24}, &s);
+    PROP_CHECK(drawn);
+    if (drawn) {
+        PROP_CHECK(seqmm_inside(&s));
+        u32 faces = 0;
+        for (u32 i = 0; i < s.item_count; i++)
+            faces += s.items[i].kind == MERMAID_ITEM_POLYGON &&
+                     s.items[i].fill.tone == MERMAID_TONE_NOTE;
+        PROP_CHECK_EQ(faces, tasks);
+        for (u32 i = 0; i < tasks; i++)
+            PROP_CHECK(seqmm_has_text(&s, str_fmt(arena, "Task %u", i)));
+    }
+    scratch_end(scratch);
+}
+
+// A timeline of sections, periods and events, either way: drawn inside its picture, every
+// period and event shown.
+PROP(mermaid_timeline_prop_every_period_and_event_is_shown, 200) {
+    ArenaMark scratch = scratch_begin(NULL);
+    Arena *arena = scratch.arena;
+    Str text = prop_bool(p) ? S("timeline TD\n") : S("timeline\n");
+    u32 periods = 0, events = 0, count = 0;
+    while (prop_more(p, &count, 8, 30)) {
+        u32 what = prop_pick(p, 4);
+        if (what == 0) {
+            text = str_fmt(arena, "%.*ssection Era %u\n", STR_ARG(text), count);
+        } else if (what == 1 && periods) {
+            text = str_fmt(arena, "%.*s  : event %u\n", STR_ARG(text), events++);
+        } else {
+            text = str_fmt(arena, "%.*speriod %u", STR_ARG(text), periods++);
+            u32 n = prop_u32(p, 3);
+            for (u32 k = 0; k < n; k++)
+                text = str_fmt(arena, "%.*s : event %u", STR_ARG(text), events++);
+            text = str_fmt(arena, "%.*s\n", STR_ARG(text));
+        }
+    }
+    if (!periods) text = str_fmt(arena, "%.*speriod %u\n", STR_ARG(text), periods++);
+    prop_note(p, "timeline:\n%.*s", STR_ARG(text));
+    MermaidScene s;
+    bool drawn = mermaid_draw(arena, text, (MermaidMetrics){8, 16, 24}, &s);
+    PROP_CHECK(drawn);
+    if (drawn) {
+        PROP_CHECK(seqmm_inside(&s));
+        for (u32 i = 0; i < periods; i++)
+            PROP_CHECK(seqmm_has_text(&s, str_fmt(arena, "period %u", i)));
+        for (u32 i = 0; i < events; i++)
+            PROP_CHECK(seqmm_has_text(&s, str_fmt(arena, "event %u", i)));
+    }
+    scratch_end(scratch);
+}
+
+// A git graph of commits, branches, checkouts, merges and cherry-picks that Mermaid accepts,
+// in any direction: drawn inside its picture, every commit's id (a cherry-pick's tag) shown.
+PROP(mermaid_gitgraph_prop_every_commit_is_shown, 200) {
+    ArenaMark scratch = scratch_begin(NULL);
+    Arena *arena = scratch.arena;
+    static const char *const k_heads[] = {"gitGraph\n", "gitGraph LR:\n", "gitGraph TB:\n",
+                                          "gitGraph BT:\n"};
+    static const char *const k_types[] = {"", " type: REVERSE", " type: HIGHLIGHT", " tag: \"t\""};
+    Str text = prop_one_of(p, k_heads, ARRAY_LEN(k_heads));
+    enum { BRANCHES = 5, COMMITS = 150 };
+    i32 head[BRANCHES] = {-1, -1, -1, -1, -1}, branch_of[COMMITS];
+    bool unpickable[COMMITS] = {0}; // merges, and cherry-picks, whose ids are not cN
+    u32 branches = 1, current = 0, commits = 0, count = 0;
+    while (prop_more(p, &count, 12, 60) && commits < COMMITS) {
+        u32 what = prop_pick(p, 5), other = prop_pick(p, branches);
+        Str name = other ? str_fmt(arena, "b%u", other) : S("main");
+        if (what == 0 || head[current] < 0) {
+            text = str_fmt(arena, "%.*scommit id: \"c%u\"%s\n", STR_ARG(text), commits,
+                           prop_one_of(p, k_types, ARRAY_LEN(k_types)).ptr);
+            branch_of[commits] = (i32)current;
+            head[current] = (i32)commits++;
+        } else if (what == 1 && branches < BRANCHES) {
+            text = str_fmt(arena, "%.*sbranch b%u%s\n", STR_ARG(text), branches,
+                           prop_bool(p) ? " order: 2" : "");
+            head[branches] = head[current];
+            current = branches++;
+        } else if (what == 2) {
+            text = str_fmt(arena, "%.*scheckout %.*s\n", STR_ARG(text), STR_ARG(name));
+            current = other;
+        } else if (what == 3 && other != current && head[other] >= 0 &&
+                   head[other] != head[current]) {
+            text = str_fmt(arena, "%.*smerge %.*s id: \"c%u\"\n", STR_ARG(text), STR_ARG(name),
+                           commits);
+            branch_of[commits] = (i32)current;
+            unpickable[commits] = true;
+            head[current] = (i32)commits++;
+        } else if (what == 4) {
+            u32 source = prop_pick(p, commits);
+            if (branch_of[source] == (i32)current || unpickable[source]) continue;
+            text = str_fmt(arena, "%.*scherry-pick id: \"c%u\" tag: \"c%u\"\n", STR_ARG(text),
+                           source, commits);
+            branch_of[commits] = (i32)current;
+            unpickable[commits] = true;
+            head[current] = (i32)commits++;
+        }
+    }
+    prop_note(p, "git graph:\n%.*s", STR_ARG(text));
+    MermaidScene s;
+    bool drawn = mermaid_draw(arena, text, (MermaidMetrics){8, 16, 24}, &s);
+    PROP_CHECK(drawn);
+    if (drawn) {
+        PROP_CHECK(seqmm_inside(&s));
+        for (u32 i = 0; i < commits; i++) PROP_CHECK(seqmm_has_text(&s, str_fmt(arena, "c%u", i)));
+    }
+    scratch_end(scratch);
+}
+
+// Lines of any text after the word of a sequence diagram, a journey, a timeline or a git
+// graph: refused or drawn inside its picture, never a crash.
+PROP(mermaid_sequence_prop_any_text_is_refused_or_drawn, 300) {
+    ArenaMark scratch = scratch_begin(NULL);
+    Arena *arena = scratch.arena;
+    static const char *const k_heads[] = {"sequenceDiagram\n", "journey\n", "timeline\n",
+                                          "gitGraph\n"};
+    static const char *const k_statements[] = {"participant A",
+                                               "actor B as Bob",
+                                               "A->>B: hi",
+                                               "B-->>-A: x",
+                                               "A->>+B: y",
+                                               "loop l",
+                                               "alt a",
+                                               "else e",
+                                               "end",
+                                               "Note over A,B: n",
+                                               "activate A",
+                                               "deactivate A",
+                                               "autonumber 3 2",
+                                               "rect rgb(1,2,3)",
+                                               "box Aqua G",
+                                               "create participant C",
+                                               "destroy B",
+                                               "section S",
+                                               "Task: 4: Me",
+                                               "2001 : e",
+                                               ": more",
+                                               "commit",
+                                               "branch d",
+                                               "checkout d",
+                                               "merge main",
+                                               "cherry-pick id: \"x\"",
+                                               "title T",
+                                               ";",
+                                               ":",
+                                               "@{"};
+    Str text = prop_one_of(p, k_heads, ARRAY_LEN(k_heads));
+    u32 count = 0;
+    while (prop_more(p, &count, 8, 40)) {
+        Str line = prop_chance(p, 80) ? prop_one_of(p, k_statements, ARRAY_LEN(k_statements))
+                                      : prop_ascii(p, 12);
+        text = str_fmt(arena, "%.*s%.*s\n", STR_ARG(text), STR_ARG(line));
+    }
+    prop_note(p, "text:\n%.*s", STR_ARG(text));
+    MermaidScene s;
+    if (mermaid_draw(arena, text, (MermaidMetrics){8, 16, 24}, &s)) PROP_CHECK(seqmm_inside(&s));
+    scratch_end(scratch);
+}
+
+#include "language/python_inspect.h"
+#include "language/python_postfix.h"
+#include "language/python_refactor.h"
+
+// A tiny interpreter of the straight-line programs below: `vK = vI + vJ`, `vK = N`, a call of
+// the extracted function and its returns. False when a name is read before it has a value.
+typedef struct PyEnv {
+    char names[16][8];
+    long values[16];
+    u32 count;
+} PyEnv;
+
+static bool pyenv_get(const PyEnv *e, Str name, long *v) {
+    for (u32 i = 0; i < e->count; i++)
+        if (str_eq(str_from_cstr(e->names[i]), name)) {
+            *v = e->values[i];
+            return true;
+        }
+    return false;
+}
+
+static void pyenv_set(PyEnv *e, Str name, long v) {
+    for (u32 i = 0; i < e->count; i++)
+        if (str_eq(str_from_cstr(e->names[i]), name)) {
+            e->values[i] = v;
+            return;
+        }
+    if (e->count == 16 || name.len >= 8) return;
+    memcpy(e->names[e->count], name.ptr, name.len);
+    e->names[e->count][name.len] = 0;
+    e->values[e->count++] = v;
+}
+
+// Splits "a, b" (or "a + b") into names.
+static u32 pyenv_split(Str s, const char *sep, Str *out, u32 cap) {
+    u32 n = 0;
+    Str rest = str_trim(s);
+    while (rest.len && n < cap) {
+        usize at = str_find(rest, str_from_cstr(sep));
+        out[n++] = str_trim(str_sub(rest, 0, at));
+        rest = at < rest.len ? str_sub(rest, at + strlen(sep), rest.len) : (Str){0};
+    }
+    return n;
+}
+
+static bool pyenv_value(const PyEnv *e, Str term, long *v) {
+    term = str_trim(term);
+    if (term.len && term.ptr[0] >= '0' && term.ptr[0] <= '9') {
+        long x = 0;
+        for (usize i = 0; i < term.len; i++) x = x * 10 + (term.ptr[i] - '0');
+        *v = x;
+        return true;
+    }
+    return pyenv_get(e, term, v);
+}
+
+static bool pyenv_sum(const PyEnv *e, Str expr, long *v) {
+    Str terms[8];
+    u32 n = pyenv_split(expr, "+", terms, 8);
+    *v = 0;
+    for (u32 i = 0; i < n; i++) {
+        long x;
+        if (!pyenv_value(e, terms[i], &x)) return false;
+        *v += x;
+    }
+    return true;
+}
+
+// Runs the function whose lines start at `lines[at]` (after its def), returning its values.
+static bool pyenv_run(Str *lines, u32 count, u32 at, PyEnv *env, Str callee_def, long *ret,
+                      u32 *nret, u32 depth) {
+    for (u32 i = at; i < count; i++) {
+        Str line = lines[i];
+        if (!str_starts_with(line, S("    "))) return true; // the end of the function
+        line = str_trim(line);
+        if (str_starts_with(line, S("return "))) {
+            Str parts[8];
+            u32 n = pyenv_split(str_sub(line, 7, line.len), ",", parts, 8);
+            for (u32 k = 0; k < n; k++)
+                if (!pyenv_sum(env, parts[k], &ret[k])) return false;
+            *nret = n;
+            return true;
+        }
+        usize eq = str_find(line, S(" = "));
+        Str target = eq < line.len ? str_sub(line, 0, eq) : S("");
+        Str value = eq < line.len ? str_sub(line, eq + 3, line.len) : line;
+        usize call = str_find(value, S("g("));
+        if (call == 0) {
+            if (depth || !callee_def.len) return false;
+            // g(args): run g with its parameters bound to the arguments' values.
+            Str args[8], params[8];
+            u32 na = pyenv_split(str_sub(value, 2, value.len - 1), ",", args, 8);
+            usize open = str_find(callee_def, S("(")), close = str_find(callee_def, S(")"));
+            u32 np = pyenv_split(str_sub(callee_def, open + 1, close), ",", params, 8);
+            if (na != np) return false;
+            PyEnv inner = {0};
+            for (u32 k = 0; k < na; k++) {
+                long x;
+                if (!pyenv_get(env, args[k], &x)) return false;
+                pyenv_set(&inner, params[k], x);
+            }
+            u32 def_line = 0;
+            for (u32 k = 0; k < count; k++)
+                if (str_starts_with(lines[k], S("def g("))) def_line = k;
+            long got[8];
+            u32 ngot = 0;
+            if (!pyenv_run(lines, count, def_line + 1, &inner, S(""), got, &ngot, depth + 1))
+                return false;
+            Str targets[8];
+            u32 nt = target.len ? pyenv_split(target, ",", targets, 8) : 0;
+            if (nt != ngot && !(nt == 0)) return false;
+            for (u32 k = 0; k < nt; k++) pyenv_set(env, targets[k], got[k]);
+            continue;
+        }
+        long x;
+        if (!target.len || !pyenv_sum(env, value, &x)) return false;
+        pyenv_set(env, target, x);
+    }
+    return true;
+}
+
+static bool pyenv_result(Arena *a, Str program, long *out) {
+    Str lines[64];
+    u32 n = 0;
+    for (Str rest = program; rest.len && n < 64;) {
+        usize eol = str_find_char(rest, '\n');
+        lines[n++] = str_sub(rest, 0, eol);
+        rest = eol < rest.len ? str_sub(rest, eol + 1, rest.len) : (Str){0};
+    }
+    Str def = {0};
+    for (u32 k = 0; k < n; k++)
+        if (str_starts_with(lines[k], S("def g("))) def = lines[k];
+    PyEnv env = {0};
+    pyenv_set(&env, S("p0"), 3);
+    pyenv_set(&env, S("p1"), 5);
+    long ret[8];
+    u32 nret = 0;
+    UNUSED(a);
+    if (!pyenv_run(lines, n, 1, &env, def, ret, &nret, 0) || nret != 1) return false;
+    *out = ret[0];
+    return true;
+}
+
+// Extract Method keeps what a function computes: a straight-line program, any run of its
+// statements extracted, gives the same result once the new function is called, and no name is
+// read there before it has a value.
+PROP(pyrefactor_prop_extract_method_keeps_the_result, 300) {
+    Arena *a = prop_arena(p);
+    static const char *const names[] = {"p0", "p1", "v0", "v1", "v2", "v3"};
+    Str text = S("def f(p0, p1):\n");
+    u32 count = 0, starts[16], ends[16];
+    while (prop_more(p, &count, 6, 12)) {
+        Str target = prop_one_of(p, names + 2, 4);
+        Str line;
+        if (prop_chance(p, 25))
+            line = str_fmt(a, "    %.*s = %u\n", STR_ARG(target), prop_pick(p, 9) + 1);
+        else {
+            Str x = prop_one_of(p, names, ARRAY_LEN(names));
+            Str y = prop_one_of(p, names, ARRAY_LEN(names));
+            line = str_fmt(a, "    %.*s = %.*s + %.*s\n", STR_ARG(target), STR_ARG(x), STR_ARG(y));
+        }
+        starts[count - 1] = (u32)text.len + 4;
+        text = str_concat(a, text, line);
+        ends[count - 1] = (u32)text.len - 1;
+    }
+    if (!prop_assume(p, count > 0)) return;
+    text = str_concat(a, text, S("    return p0 + p1\n"));
+    // Every v that is read must have a value: give them all one first.
+    Str head = S("def f(p0, p1):\n    v0 = 1\n    v1 = 2\n    v2 = 3\n    v3 = 4\n");
+    u32 shift = (u32)(head.len - S("def f(p0, p1):\n").len);
+    text = str_concat(a, head, str_sub(text, S("def f(p0, p1):\n").len, text.len));
+    // The result reads every variable.
+    text = str_concat(a, str_sub(text, 0, text.len - S("    return p0 + p1\n").len),
+                      S("    return p0 + p1 + v0 + v1 + v2 + v3\n"));
+    u32 first = prop_pick(p, count), last = first + prop_pick(p, count - first);
+    u32 s = starts[first] + shift, e = ends[last] + shift;
+    prop_note(p, "%.*s[%u, %u)", STR_ARG(text), s, e);
+    Replacement *r;
+    u32 n;
+    Str error;
+    PROP_CHECK(py_extract_method(a, text, s, e, S("g"), &r, &n, &error));
+    if (prop_failed(p)) return;
+    Str out = S("");
+    u32 at = 0;
+    for (u32 i = 0; i < n; i++) {
+        out = str_concat(a, out, str_sub(text, at, r[i].start));
+        out = str_concat(a, out, r[i].text);
+        at = r[i].end;
+    }
+    out = str_concat(a, out, str_sub(text, at, text.len));
+    prop_note(p, "became\n%.*s", STR_ARG(out));
+    long want, got;
+    PROP_CHECK(pyenv_result(a, text, &want));
+    PROP_CHECK(pyenv_result(a, out, &got));
+    PROP_CHECK_EQ(got, want);
+}
+
+// A postfix template keeps the expression's text whole, and offers the widest expression that
+// ends at the dot.
+PROP(postfix_prop_templates_keep_the_expression, 300) {
+    Arena *a = prop_arena(p);
+    static const char *const atoms[] = {"x", "items", "a.b", "f(1)", "d['k']", "(y + 1)", "3.5"};
+    static const char *const ops[] = {" + ", " * ", " - ", " % "};
+    Str expr = prop_one_of(p, atoms, ARRAY_LEN(atoms));
+    u32 more = 0;
+    while (prop_more(p, &more, 2, 4)) {
+        Str op = prop_one_of(p, ops, 4), atom = prop_one_of(p, atoms, ARRAY_LEN(atoms));
+        expr = str_fmt(a, "%.*s%.*s%.*s", STR_ARG(expr), STR_ARG(op), STR_ARG(atom));
+    }
+    if (prop_chance(p, 30)) expr = str_fmt(a, "g(%.*s).h", STR_ARG(expr));
+    Str text = str_fmt(a, "y = %.*s.par", STR_ARG(expr));
+    prop_note(p, "%.*s", STR_ARG(text));
+    PyPostfix *out;
+    u32 n = py_postfix(a, text, (u32)text.len, &out);
+    PROP_CHECK(n > 0);
+    bool widest = false;
+    for (u32 i = 0; i < n; i++) {
+        PROP_CHECK_STR(out[i].key, S("par"));
+        PROP_CHECK_STR(str_sub(text, out[i].start, out[i].start + out[i].expression.len),
+                       out[i].expression);
+        PROP_CHECK(str_find(out[i].body, out[i].expression) < out[i].body.len);
+        widest |= str_eq(out[i].expression, expr);
+    }
+    PROP_CHECK(widest);
+}
+
+// Removing the unused imports one fix at a time leaves none, and keeps every import a name is
+// read through.
+PROP(pyinspect_prop_unused_import_fixes_keep_the_used_ones, 200) {
+    Arena *a = prop_arena(p);
+    static const char *const mods[] = {"os", "sys", "json", "re", "math"};
+    Str text = S("");
+    u32 count = 0;
+    bool used[5] = {0}, imported[5] = {0};
+    while (prop_more(p, &count, 3, 6)) {
+        u32 x = prop_pick(p, 5), y = prop_pick(p, 5);
+        imported[x] = imported[y] = true;
+        if (x == y)
+            text = str_fmt(a, "%.*simport %s\n", STR_ARG(text), mods[x]);
+        else
+            text = str_fmt(a, "%.*sfrom pkg import %s, %s\n", STR_ARG(text), mods[x], mods[y]);
+    }
+    for (u32 i = 0; i < 5; i++)
+        if (imported[i] && prop_bool(p)) {
+            used[i] = true;
+            text = str_fmt(a, "%.*sprint(%s)\n", STR_ARG(text), mods[i]);
+        }
+    prop_note(p, "%.*s", STR_ARG(text));
+    for (u32 round = 0; round < 20; round++) {
+        PyFinding *f;
+        u32 n = py_inspect(a, text, 1u << PY_INSPECT_UNUSED_IMPORT, &f);
+        if (!n) break;
+        PROP_CHECK(f[0].fix_count == 1);
+        if (prop_failed(p)) return;
+        Str out = S("");
+        u32 at = 0;
+        for (u32 i = 0; i < f[0].fixes[0].count; i++) {
+            Replacement r = f[0].fixes[0].edits[i];
+            out = str_concat(a, out, str_sub(text, at, r.start));
+            out = str_concat(a, out, r.text);
+            at = r.end;
+        }
+        text = str_concat(a, out, str_sub(text, at, text.len));
+    }
+    PyFinding *f;
+    PROP_CHECK_EQ(py_inspect(a, text, 1u << PY_INSPECT_UNUSED_IMPORT, &f), 0);
+    // Every name still read is still imported: nothing is left undefined.
+    PROP_CHECK_EQ(py_inspect(a, text, 1u << PY_INSPECT_UNDEFINED_NAME, &f), 0);
+    for (u32 i = 0; i < 5; i++)
+        if (used[i] && str_find(text, str_fmt(a, "print(%s)", mods[i])) >= text.len)
+            PROP_CHECK(false);
+    prop_note(p, "left\n%.*s", STR_ARG(text));
+}
+
+// --- MCP at an address, OAuth, Gemini -------------------------------------------------------
+
+#include "ai/gemini.h"
+#include "ai/mcp_http.h"
+#include "net/http_serve.h"
+#include "net/oauth.h"
+
+// Any bytes put in a form come back out of it the same.
+PROP(net_prop_form_encode_round_trip, 300) {
+    Arena *a = prop_arena(p);
+    Str value = prop_chance(p, 50) ? prop_utf8(p, 60) : prop_bytes(p, 60);
+    Str other = prop_ascii(p, 10);
+    Str form = str_fmt(a, "x=%.*s&v=%.*s&y=1", STR_ARG(http_form_encode(a, other)),
+                       STR_ARG(http_form_encode(a, value)));
+    Str got;
+    PROP_CHECK(http_form_value(form, "v", a, &got));
+    PROP_CHECK_STR(got, value);
+    PROP_CHECK(http_form_value(form, "x", a, &got));
+    PROP_CHECK_STR(got, other);
+}
+
+// A request written whole is parsed back to what was written, however much follows it.
+PROP(net_prop_serve_parse_reads_what_was_written, 300) {
+    Arena *a = prop_arena(p);
+    static const char *const methods[] = {"GET", "POST", "DELETE"};
+    Str method = prop_one_of(p, methods, 3);
+    Str path = str_fmt(a, "/%.*s", STR_ARG(prop_from(p, S("abcdef0123456789/-_."), 20)));
+    Str query = prop_from(p, S("abc=&%20+"), 16);
+    Str body = prop_bytes(p, 80);
+    Str target = query.len ? str_fmt(a, "%.*s?%.*s", STR_ARG(path), STR_ARG(query)) : path;
+    // Appended, not formatted: the body may hold a NUL, where %.*s would stop.
+    ByteBuf all = {0};
+    Str head = str_fmt(a, "%.*s %.*s HTTP/1.1\r\nHost: 127.0.0.1:9\r\nContent-Length: %zu\r\n\r\n",
+                       STR_ARG(method), STR_ARG(target), body.len);
+    Str more = prop_bytes(p, 20);
+    array_append(&all, (const u8 *)head.ptr, head.len);
+    array_append(&all, (const u8 *)body.ptr, body.len);
+    Str request = str_dup(a, (Str){(const char *)all.items, all.len});
+    array_append(&all, (const u8 *)more.ptr, more.len);
+    Str bytes = str_dup(a, (Str){(const char *)all.items, all.len});
+    array_free(&all);
+    HttpServeRequest r;
+    usize used;
+    PROP_CHECK_EQ(http_serve_parse(bytes, &r, &used), 1);
+    PROP_CHECK_EQ(used, request.len);
+    PROP_CHECK_STR(r.method, method);
+    PROP_CHECK_STR(r.path, path);
+    PROP_CHECK_STR(r.query, query);
+    PROP_CHECK_STR(r.body, body);
+    // Cut short anywhere, it is wanted longer.
+    u32 cut = prop_u32(p, (u32)request.len - 1);
+    PROP_CHECK_EQ(http_serve_parse(str_sub(request, 0, cut), &r, &used), 0);
+}
+
+// The canonical resource of a canonical resource is itself, and it never ends in "/".
+PROP(oauth_prop_canonical_resource_is_stable, 300) {
+    Arena *a = prop_arena(p);
+    static const char *const schemes[] = {"https://", "HTTP://", "https://"};
+    Str url = str_fmt(a, "%.*s%.*s%s%.*s%s", STR_ARG(prop_one_of(p, schemes, 3)),
+                      STR_ARG(prop_from(p, S("abcXYZ.-"), 12)), prop_bool(p) ? ":8443" : "",
+                      STR_ARG(prop_from(p, S("/abcD-_"), 16)), prop_bool(p) ? "?q=1#frag" : "");
+    if (!prop_assume(p, str_find(url, S("://")) + 3 < url.len)) return;
+    Str once = oauth_canonical_resource(a, url);
+    PROP_CHECK_STR(oauth_canonical_resource(a, once), once);
+    PROP_CHECK(!once.len || once.ptr[once.len - 1] != '/');
+    PROP_CHECK(str_find(once, S("#")) == STR_NPOS && str_find(once, S("?")) == STR_NPOS);
+}
+
+static void prop_take(void *user, Str message) {
+    ByteBuf *b = user;
+    array_append(b, (const u8 *)message.ptr, message.len);
+    array_push(b, '\n');
+}
+
+// Messages sent as server-sent events come out the same, in order, however the stream is cut.
+PROP(mcp_http_prop_events_cut_anywhere, 200) {
+    Arena *a = prop_arena(p);
+    ByteBuf stream = {0}, want = {0}, got = {0};
+    u32 n = 0;
+    while (prop_more(p, &n, 4, 12)) {
+        Str text = prop_ascii(p, 20);
+        ByteBuf msg = {0};
+        JsonWriter w = json_writer(&msg);
+        json_begin_object(&w);
+        json_key(&w, "id");
+        json_write_int(&w, n);
+        json_key(&w, "t");
+        json_write_str(&w, text);
+        json_end_object(&w);
+        Str m = {(const char *)msg.items, msg.len};
+        if (prop_chance(p, 30)) array_append(&stream, (const u8 *)": noise\n\n", 9);
+        Str ev = str_fmt(a, "%sid: %u\ndata: %.*s\n\n", prop_bool(p) ? "event: message\n" : "", n,
+                         STR_ARG(m));
+        array_append(&stream, (const u8 *)ev.ptr, ev.len);
+        prop_take(&want, m);
+        array_free(&msg);
+    }
+    McpHttpReader r;
+    mcp_http_reader_init(&r, S("text/event-stream"));
+    Str all = {(const char *)stream.items, stream.len};
+    for (usize at = 0; at < all.len;) {
+        usize piece = 1 + prop_u32(p, 30);
+        mcp_http_reader_feed(&r, str_sub(all, at, at + piece), prop_take, &got);
+        at += piece;
+    }
+    mcp_http_reader_end(&r, prop_take, &got);
+    PROP_CHECK_STR(((Str){(const char *)got.items, got.len}),
+                   ((Str){(const char *)want.items, want.len}));
+    mcp_http_reader_free(&r);
+    array_free(&stream);
+    array_free(&want);
+    array_free(&got);
+}
+
+// What Gemini streams (texts and calls, with their signatures) is written back in the next
+// request as it came: same calls, same arguments, same signatures, in order.
+PROP(gemini_prop_parts_round_trip, 200) {
+    Arena *a = prop_arena(p);
+    ModelStream s;
+    model_stream_init(&s, AI_GEMINI);
+    ByteBuf parts = {0};
+    u32 n = 0, calls = 0;
+    Str want = S("");
+    while (prop_more(p, &n, 3, 8)) {
+        Str sig = prop_chance(p, 60) ? prop_from(p, S("abcXYZ09+/="), 12) : S("");
+        Str sig_json = sig.len ? str_fmt(a, ",\"thoughtSignature\":\"%.*s\"", STR_ARG(sig)) : S("");
+        Str part;
+        if (prop_bool(p)) {
+            Str name = str_fmt(a, "tool_%u", n);
+            u32 arg = prop_u32(p, 1000);
+            part = str_fmt(a, "{\"functionCall\":{\"name\":\"%.*s\",\"args\":{\"a\":%u}}%.*s}",
+                           STR_ARG(name), arg, STR_ARG(sig_json));
+            want =
+                str_fmt(a, "%.*sC%.*s:%u:%.*s|", STR_ARG(want), STR_ARG(name), arg, STR_ARG(sig));
+            calls++;
+        } else {
+            Str text = prop_from(p, S("abc def"), 10);
+            if (!text.len) text = S("x");
+            part = str_fmt(a, "{\"text\":\"%.*s\"%.*s}", STR_ARG(text), STR_ARG(sig_json));
+        }
+        if (parts.len) array_push(&parts, ',');
+        array_append(&parts, (const u8 *)part.ptr, part.len);
+    }
+    Str event =
+        str_fmt(a, "{\"candidates\":[{\"content\":{\"parts\":[%.*s]},\"finishReason\":\"STOP\"}]}",
+                (int)parts.len, (const char *)parts.items);
+    model_stream_event(&s, S(""), event);
+    model_stream_end(&s);
+    PROP_CHECK(s.done && !s.error[0]);
+    AiConversation conv = {0};
+    ai_add_block(ai_add_message(&conv, false), AI_TEXT, S("go"), S(""), S(""), false);
+    array_push(&conv.messages, s.message);
+    s.message = (AiMessage){0};
+    AiConfig c = {0};
+    ai_config_default(&c);
+    c.provider = AI_GEMINI;
+    AiRequest req = {
+        .config = &c, .model = "gemini-3.8-flash", .conversation = &conv, .max_tokens = 10};
+    ByteBuf body = {0};
+    ai_build_body(&req, &body);
+    const JsonValue *v = json_parse(a, (Str){(const char *)body.items, body.len}, NULL);
+    Str got = S("");
+    const JsonValue *model = json_at(json_get(v, "contents"), 1);
+    const JsonValue *written = json_get(model, "parts");
+    for (u32 i = 0; written && i < written->item_count; i++) {
+        const JsonValue *call = json_get(written->items[i], "functionCall");
+        if (!call) continue;
+        got = str_fmt(a, "%.*sC%.*s:%lld:%.*s|", STR_ARG(got),
+                      STR_ARG(json_str(json_get(call, "name"), S(""))),
+                      (long long)json_int(json_path(call, "args.a"), -1),
+                      STR_ARG(json_str(json_get(written->items[i], "thoughtSignature"), S(""))));
+    }
+    PROP_CHECK_STR(got, want);
+    PROP_CHECK_STR(str_from_cstr(s.stop_reason), calls ? S("tool_use") : S("end_turn"));
+    array_free(&body);
+    array_free(&parts);
+    ai_conversation_free(&conv);
+    ai_config_free(&c);
+    model_stream_free(&s);
+}
+
+// --- SQLite through the sqlite3 program -------------------------------------------------
+
+// A text value written as the program writes it: 'text' with its quotes doubled, unistr()
+// with control characters as \uXXXX, or (older versions) replace() of the newlines.
+static void sqlite_prop_write_text(Prop *p, ByteBuf *out, Str text) {
+    u32 form = prop_pick(p, 3);
+    if (form == 0) {
+        array_push(out, '\'');
+        for (usize i = 0; i < text.len; i++) {
+            if (text.ptr[i] == '\'') array_push(out, '\'');
+            array_push(out, (u8)text.ptr[i]);
+        }
+        array_push(out, '\'');
+    } else if (form == 1) {
+        array_append(out, (const u8 *)"unistr('", 8);
+        for (usize i = 0; i < text.len; i++) {
+            u8 ch = (u8)text.ptr[i];
+            char esc[8];
+            if (ch < 0x20) {
+                snprintf(esc, sizeof esc, "\\u%04x", ch);
+                array_append(out, (const u8 *)esc, 6);
+                continue;
+            }
+            if (ch == '\'' || ch == '\\') array_push(out, ch);
+            array_push(out, ch);
+        }
+        array_append(out, (const u8 *)"')", 2);
+    } else {
+        array_append(out, (const u8 *)"replace('", 9);
+        for (usize i = 0; i < text.len; i++) {
+            if (text.ptr[i] == '\n') {
+                array_append(out, (const u8 *)"\\n", 2);
+                continue;
+            }
+            if (text.ptr[i] == '\'') array_push(out, '\'');
+            array_push(out, (u8)text.ptr[i]);
+        }
+        array_append(out, (const u8 *)"','\\n',char(10))", 16);
+    }
+}
+
+PROP(sqlite_prop_text_values_read_back, 300) {
+    u32 count = 0;
+    Str values[8];
+    ByteBuf line = {0};
+    while (prop_more(p, &count, 3, 8)) {
+        Str v = prop_utf8(p, 30);
+        // The program never writes a NUL (text stops there), and replace() is how it wrote
+        // newlines only: no backslash-n of the text's own.
+        bool clean = !memchr(v.ptr, 0, v.len) && str_find(v, S("\\n")) == STR_NPOS;
+        if (!prop_assume(p, clean)) {
+            array_free(&line);
+            return;
+        }
+        values[count - 1] = v;
+        if (count > 1) array_push(&line, ',');
+        sqlite_prop_write_text(p, &line, v);
+    }
+    if (count) {
+        Str cells[8];
+        bool nulls[8];
+        SqliteKind kinds[8];
+        u32 n = 0;
+        Str l = {(const char *)line.items, line.len};
+        prop_note(p, "line: %.*s", STR_ARG(l));
+        PROP_CHECK(sqlite_parse_row(l, prop_arena(p), cells, nulls, kinds, 8, &n));
+        PROP_CHECK_EQ(n, count);
+        for (u32 i = 0; i < n && i < count; i++) {
+            PROP_CHECK_STR(cells[i], values[i]);
+            PROP_CHECK_EQ(kinds[i], SQLITE_TEXT);
+        }
+    }
+    array_free(&line);
+}
+
+PROP(sqlite_prop_reals_reprinted_are_the_same_double, 500) {
+    f64 v = prop_f64(p);
+    if (!prop_assume(p, isfinite(v))) return;
+    char seventeen[64];
+    snprintf(seventeen, sizeof seventeen, "%.17g", v);
+    Str got = sqlite_real_text(prop_arena(p), str_from_cstr(seventeen));
+    prop_note(p, "%s -> %.*s", seventeen, STR_ARG(got));
+    char back[64];
+    snprintf(back, sizeof back, "%.*s", (int)MIN(got.len, 63), got.ptr);
+    PROP_CHECK(strtod(back, NULL) == v || (v == 0 && strtod(back, NULL) == 0));
+    PROP_CHECK(got.len <= strlen(seventeen) + 3);
+}
+
+// The program's output read in pieces of any size gives the events read at once.
+static void sqlite_prop_events(const char *output, const usize *cuts, u32 ncuts, char *kinds,
+                               usize cap, u64 *rows) {
+    char pw[] = "x";
+    void *s = k_sqlite_session.open(&(DbSessionOptions){0}, pw, 1);
+    k_sqlite_session.start(s);
+    k_sqlite_session.run(s, 1, &(PgQuery){.sql = S("select * from t")});
+    // The markers the session asked for, by number: the output names them with a %s.
+    Str o = k_sqlite_session.out(s);
+    usize at = str_find(o, S("@@wye-"));
+    char nonce[17] = "";
+    if (at != STR_NPOS) snprintf(nonce, sizeof nonce, "%.16s", o.ptr + at + 6);
+    char text[4096];
+    snprintf(text, sizeof text, output, nonce, nonce);
+    usize len = strlen(text), from = 0;
+    for (u32 i = 0; i <= ncuts; i++) {
+        usize to = i < ncuts ? MIN(cuts[i], len) : len;
+        if (to > from) k_sqlite_session.feed(s, text + from, to - from);
+        from = MAX(from, to);
+    }
+    usize n = 0;
+    *rows = 0;
+    PgEvent e;
+    static const char k_letters[] = "cPFLTRSKNED";
+    while (k_sqlite_session.next_event(s, &e)) {
+        if (n + 1 < cap) kinds[n++] = k_letters[e.kind];
+        if (e.kind == PG_EV_ROWS) *rows += e.page->rows;
+        pg_event_free(&e);
+    }
+    kinds[n] = 0;
+    k_sqlite_session.free(s);
+}
+
+PROP(sqlite_prop_output_in_pieces, 200) {
+    const char *output = "'v'\n'3.51.0'\nchanges: 0   total_changes: 0\n@@wye-%s-1\n"
+                         "'a','b'\n1,'x\ny'\n2,unistr('\\u000d')\n3,'@@wye-'\n"
+                         "changes: 0   total_changes: 0\n@@wye-%s-2\n";
+    usize cuts[6];
+    u32 ncuts = prop_u32(p, 6);
+    for (u32 i = 0; i < ncuts; i++) cuts[i] = prop_u32(p, 140);
+    char whole[32], pieces[32];
+    u64 rows_whole, rows_pieces;
+    sqlite_prop_events(output, NULL, 0, whole, sizeof whole, &rows_whole);
+    sqlite_prop_events(output, cuts, ncuts, pieces, sizeof pieces, &rows_pieces);
+    PROP_CHECK_STR(str_from_cstr(whole), S("cTRKD"));
+    PROP_CHECK_STR(str_from_cstr(pieces), str_from_cstr(whole));
+    PROP_CHECK_EQ(rows_pieces, 3);
+}
+
+// --- MySQL ---------------------------------------------------------------------------------
+
+// A payload written as frames and read back is itself, whatever its size around the 16 MB
+// frame limit, and the sequence ids advance by the frames written.
+PROP(mysql_prop_frames_round_trip, 24) {
+    static const usize bases[] = {0, MY_MAX_FRAME, 2 * (usize)MY_MAX_FRAME};
+    usize base = bases[prop_pick(p, 3)];
+    i32 delta = (i32)prop_u32(p, 8) - 4;
+    usize len = (usize)MAX(0, (i64)base + delta);
+    if (base == 0) len = prop_u32(p, 300);
+    u8 seed = (u8)prop_u32(p, 255);
+    u8 first = (u8)prop_u32(p, 255);
+    prop_note(p, "len %zu, first id %u", len, first);
+    char *payload = malloc(len + 1);
+    for (usize i = 0; i < len; i++) payload[i] = (char)(seed + i * 31);
+    ByteBuf out = {0}, back = {0};
+    u8 seq = first;
+    my_frames_write(&out, &seq, (Str){payload, len});
+    usize frames = len / MY_MAX_FRAME + 1;
+    PROP_CHECK_EQ((u8)(seq - first), (u8)frames);
+    PROP_CHECK_EQ(out.len, len + 4 * frames);
+    u8 rseq = first;
+    usize used = 0;
+    PROP_CHECK_EQ(my_frames_read((Str){(const char *)out.items, out.len}, &rseq, &back, &used), 1);
+    PROP_CHECK_EQ(used, out.len);
+    PROP_CHECK_EQ(rseq, seq);
+    PROP_CHECK_EQ(back.len, len);
+    PROP_CHECK(!len || !memcmp(back.items, payload, len));
+    // Any shorter prefix asks for more.
+    usize cut = out.len ? prop_u32(p, (u32)MIN(out.len - 1, 0xffffffffu)) : 0;
+    rseq = first;
+    if (out.len)
+        PROP_CHECK_EQ(my_frames_read((Str){(const char *)out.items, cut}, &rseq, &back, &used), 0);
+    array_free(&out);
+    array_free(&back);
+    free(payload);
+}
+
+PROP(mysql_prop_lenenc_round_trip, 300) {
+    static const u64 edges[] = {250, 251, 0xffff, 0x10000, 0xffffff, 0x1000000};
+    u64 v = prop_bool(p) ? edges[prop_pick(p, 6)] + prop_u32(p, 2) - 1
+                         : (u64)prop_u32(p, 0xffffffffu) << prop_u32(p, 32);
+    Str s = prop_bytes(p, 300);
+    ByteBuf b = {0};
+    my_put_lenenc(&b, v);
+    my_put_lenenc_str(&b, s);
+    usize at = 0;
+    u64 got;
+    Str str;
+    bool null;
+    Str all = {(const char *)b.items, b.len};
+    PROP_CHECK(my_lenenc(all, &at, &got, &null));
+    PROP_CHECK(!null);
+    PROP_CHECK(got == v);
+    PROP_CHECK(my_lenenc_str(all, &at, &str, &null));
+    PROP_CHECK_STR(str, s);
+    PROP_CHECK_EQ(at, b.len);
+    array_free(&b);
+}
+
+// What a MySQL server makes of a literal: 'text' with '' for a quote, or _utf8mb4 X'hex'.
+static Str mysql_unquote(Arena *arena, Str lit) {
+    ByteBuf b = {0};
+    if (str_starts_with(lit, S("_utf8mb4 X'"))) {
+        for (usize i = 11; i + 1 < lit.len - 1; i += 2) {
+            char h[3] = {lit.ptr[i], lit.ptr[i + 1], 0};
+            array_push(&b, (u8)strtol(h, NULL, 16));
+        }
+    } else if (lit.len >= 2 && lit.ptr[0] == '\'') {
+        for (usize i = 1; i + 1 < lit.len; i++) {
+            if (lit.ptr[i] == '\\') array_push(&b, '!'); // a backslash would be an escape
+            array_push(&b, (u8)lit.ptr[i]);
+            if (lit.ptr[i] == '\'') i++;
+        }
+    }
+    Str out = str_dup(arena, (Str){(const char *)b.items, b.len});
+    array_free(&b);
+    return out;
+}
+
+// A value bound into a query reaches the server as itself (less its NUL bytes), whatever
+// NO_BACKSLASH_ESCAPES says: a literal never holds a backslash.
+PROP(mysql_prop_bound_literal_is_the_value, 300) {
+    Arena *arena = prop_arena(p);
+    Str v = prop_bool(p) ? prop_from(p, S("ab'\\\"\n%_"), 40) : prop_bytes(p, 40);
+    Str lit = sql_bind(arena, SQL_MYSQL, S("$1"), &v, NULL, 1);
+    ByteBuf want = {0};
+    for (usize i = 0; i < v.len; i++)
+        if (v.ptr[i]) array_push(&want, (u8)v.ptr[i]);
+    PROP_CHECK_STR(mysql_unquote(arena, lit), ((Str){(const char *)want.items, want.len}));
+    array_free(&want);
+}
+
+#include "db/tds.h"
+#include "tds_server.h"
+
+// A message split into packets of any size comes back whole, each packet within the size and
+// only the last one marked as the end of the message.
+PROP(tds_prop_packets_split_and_join, 300) {
+    Str payload = prop_bytes(p, 9000);
+    u32 size = 512 + prop_u32(p, 2000); // the smallest size TDS allows, and more
+    prop_note(p, "%zu bytes in packets of %u", payload.len, size);
+    ByteBuf wire = {0}, joined = {0};
+    tds_packets(&wire, TDS_SQL_BATCH, payload.ptr, payload.len, size);
+    TdsParser parser = {0};
+    usize at = 0;
+    bool ended = false;
+    while (at < wire.len) {
+        usize piece = (usize)1 + prop_u32(p, 3000); // MIN evaluates its arguments twice
+        usize n = MIN(piece, wire.len - at);
+        tds_parser_feed(&parser, wire.items + at, n);
+        at += n;
+        TdsPacket packet;
+        int r;
+        while ((r = tds_parser_next(&parser, &packet)) == 1) {
+            PROP_CHECK(!ended);
+            PROP_CHECK_EQ(packet.type, TDS_SQL_BATCH);
+            PROP_CHECK(packet.payload.len + TDS_HEADER <= size);
+            array_append(&joined, (const u8 *)packet.payload.ptr, packet.payload.len);
+            ended = packet.status & TDS_STATUS_EOM;
+        }
+        PROP_CHECK_EQ(r, 0);
+    }
+    PROP_CHECK(ended);
+    PROP_CHECK_STR(((Str){(const char *)joined.items, joined.len}), payload);
+    tds_parser_free(&parser);
+    array_free(&wire);
+    array_free(&joined);
+}
+
+// LOGIN7's scrambling of the password is undone by unscrambling, and never leaves a byte as
+// it was (a nibble swap XOR 0xA5 has no fixed point).
+PROP(tds_prop_scramble_round_trip, 300) {
+    Str bytes = prop_bytes(p, 128);
+    u8 buf[128];
+    memcpy(buf, bytes.ptr, bytes.len);
+    tds_scramble(buf, bytes.len);
+    for (usize i = 0; i < bytes.len; i++) PROP_CHECK(buf[i] != (u8)bytes.ptr[i]);
+    tds_unscramble(buf, bytes.len);
+    PROP_CHECK_STR(((Str){(const char *)buf, bytes.len}), bytes);
+}
+
+// Text sent as UTF-16 (batches, names) reads back as the same UTF-8.
+PROP(tds_prop_utf16_round_trip, 300) {
+    Arena *arena = prop_arena(p);
+    Str text = prop_utf8(p, 80);
+    ByteBuf b = {0};
+    tds_utf8_to_utf16(&b, text);
+    PROP_CHECK_STR(tds_utf16_to_utf8(arena, (Str){(const char *)b.items, b.len}), text);
+    array_free(&b);
+}
+
+// The digits of a decimal, read through 128-bit division, agree with the C library's on any
+// magnitude that fits 64 bits, at any scale.
+PROP(tds_prop_decimal_as_text, 400) {
+    Arena *arena = prop_arena(p);
+    bool negative = prop_bool(p);
+    u64 magnitude = prop_bool(p) ? prop_u64(p, 1000) : prop_u64(p, UINT64_MAX);
+    u8 scale = (u8)prop_u32(p, 19);
+    TdsColumn column = {.type = 0x6A, .max_len = 17, .precision = 38, .scale = scale};
+    ByteBuf raw = {0};
+    array_push(&raw, negative ? 0 : 1);
+    tw_le(&raw, magnitude, 8);
+    tw_le(&raw, 0, 8);
+    char digits[32];
+    int n = snprintf(digits, sizeof digits, "%0*llu", scale + 1, (unsigned long long)magnitude);
+    Str want = str_fmt(arena, "%s%.*s%s%s", negative ? "-" : "", n - scale, digits,
+                       scale ? "." : "", digits + n - scale);
+    Str got;
+    PROP_CHECK(tds_value_text(&column, (Str){(const char *)raw.items, raw.len}, arena, &got));
+    PROP_CHECK_STR(got, want);
+    array_free(&raw);
+}
+
+// money is a count of ten-thousandths, shown with four decimals.
+PROP(tds_prop_money_as_text, 400) {
+    Arena *arena = prop_arena(p);
+    i64 v = (i64)prop_u64(p, UINT64_MAX);
+    ByteBuf b = {0};
+    tw_money8(&b, v);
+    TdsColumn column = {.type = 0x6E, .max_len = 8};
+    u64 m = v < 0 ? (u64)0 - (u64)v : (u64)v;
+    Str want = str_fmt(arena, "%s%llu.%04llu", v < 0 ? "-" : "", (unsigned long long)(m / 10000),
+                       (unsigned long long)(m % 10000));
+    Str got;
+    PROP_CHECK(tds_value_text(&column, (Str){(const char *)b.items + 1, b.len - 1}, arena, &got));
+    PROP_CHECK_STR(got, want);
+    array_free(&b);
+}
+
+// A date, a count of days from 0001-01-01, is the day the C library's gmtime names.
+PROP(tds_prop_date_as_text, 400) {
+    Arena *arena = prop_arena(p);
+    u32 days = prop_u32(p, 3652058); // 9999-12-31
+    ByteBuf b = {0};
+    tw_date(&b, days);
+    TdsColumn column = {.type = 0x28, .max_len = 3};
+    time_t t = ((time_t)days - 719162) * 86400;
+    struct tm tm;
+    gmtime_r(&t, &tm);
+    Str want = str_fmt(arena, "%04d-%02d-%02d", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday);
+    Str got;
+    PROP_CHECK(tds_value_text(&column, (Str){(const char *)b.items + 1, b.len - 1}, arena, &got));
+    PROP_CHECK_STR(got, want);
+    array_free(&b);
 }

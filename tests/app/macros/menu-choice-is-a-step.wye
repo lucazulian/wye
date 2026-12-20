@@ -2,6 +2,7 @@
 # from a context menu; the keys that move in a context menu are not.
 project basic
 open a.txt
+window 1200 1000
 ---
 action macro-toggle-recording
 key shift-cmd-right

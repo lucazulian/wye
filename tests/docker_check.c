@@ -74,7 +74,7 @@ int main(int argc, char **argv) {
         if (!inspected) continue;
         arena_clear(arena);
         DockerNode nodes[16];
-        for (u32 i = 0; i < n; i++) nodes[i] = (DockerNode){&mine[i]->c, mine[i]->inspect};
+        for (u32 i = 0; i < n; i++) nodes[i] = (DockerNode){&mine[i]->c, mine[i]->inspect, S("")};
         DockerTopology t;
         docker_topology_build(arena, nodes, n, &t);
         links_ok = true;

@@ -1,0 +1,12 @@
+# ai.max_delegates 0 takes the delegate tool away, and a call is refused.
+project lines
+model
+settings {"ai": {"base_url": "@MODEL@", "max_delegates": 0}}
+---
+action agent-panel
+text which tools\n
+expect agent.last tools: list_files,read_file,search,edit_file,write_file,delete_file,rename_file
+text delegate two\n
+expect agent.threads 1
+expect-match agent.last ^delegated: failed: delegation is off here: this thread was itself delegated, or ai.max_delegates is 0
+quit

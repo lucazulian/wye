@@ -1,0 +1,18 @@
+# The Podman tab asks the podman program, which serves the machine's containers. A pod is a
+# box, without its infra container; a Compose project is a box as in the Containers tab.
+project basic
+podman podman
+---
+action podman-show
+expect tab Podman
+expect-match podman ^endpoint program /tmp/wye-podman-[^ ]+/p\.sock \(podman system service, run by Wye\)$
+expect-match podman ^version 5\.2\.0-fake$
+expect-match podman ^state ready$
+expect-match podman ^box pod web count=2$
+expect-match podman ^box blog count=2$
+expect-match podman ^card web web-nginx web-nginx running
+expect-match podman ^card blog site blog-site-1 running
+expect-no-match podman infra
+expect-match podman ^link blog-site-1 -> blog-db-1
+expect-visible status-item podman-show
+quit

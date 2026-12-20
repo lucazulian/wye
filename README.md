@@ -18,8 +18,9 @@ highlighted by tree-sitter.
 
 ![The changes of a pull request: its header, the sections, the files and the changes with their marks](documentation/screenshots/review-pull-request.png)
 
-A pull request in the [review](documentation/review.md), through the GitHub CLI: who wants to
-merge what, what its checks say, and its changes, each marked as reviewed on its own.
+A pull request in the [review](documentation/review.md), from GitHub, GitLab or Bitbucket Cloud:
+who wants to merge what, what its checks say, and its changes, each marked as reviewed on its
+own.
 
 | | |
 | --- | --- |
@@ -30,6 +31,11 @@ merge what, what its checks say, and its changes, each marked as reviewed on its
 | --- | --- |
 | ![Three agent threads, each in a worktree of its own; one asks before it runs make test](documentation/screenshots/agent-threads.png) | ![The list of threads: state, permission mode, branch, changes and activity of each](documentation/screenshots/agent-threads-overview.png) |
 | [Agent threads](documentation/agent-threads.md), each in a git worktree of its own: one waits for a yes before a command, with the choice to always allow it in this project | Every thread at a glance: what it is doing, what it may run, its branch, what it proposed and when it last did something |
+
+| | |
+| --- | --- |
+| ![A plan written in plan mode, with a comment on its first step and Revise, Proceed and Proceed in threads](documentation/screenshots/agent-plan.png) | ![A thread that delegated two tasks, and the two delegated threads at work beside it](documentation/screenshots/agent-delegate.png) |
+| [A plan to review](documentation/agent-threads.md#plans-to-review) before anything changes: comments on its steps, sent back for a new version, then carried out | [Delegated threads](documentation/agent-threads.md#delegated-threads): an agent gives the parts of its work that do not depend on one another to threads of its own, which run at once |
 
 ![An agent followed: the editor went to the lines it wrote, tinted, marked in the gutter and labelled AGENT](documentation/screenshots/agent-follow.png)
 
@@ -43,7 +49,8 @@ rejected.
 
 [The Markdown preview](documentation/previews.md#markdown-preview), to the side of the text it
 follows as you type: footnotes numbered and gathered at the end, formulas in LaTeX written
-with the characters Unicode has for them, and flowcharts written in Mermaid, drawn.
+with the characters Unicode has for them, and diagrams written in Mermaid, drawn: flowcharts,
+sequence, class, state and entity diagrams, Gantt, pie and other charts, mind maps and the rest.
 
 ![A Jupyter notebook as its cells: Markdown, code with its run counts, printed text, a table and a chart](documentation/screenshots/notebook.png)
 
@@ -57,11 +64,31 @@ interpreter.
 bar: a file cut into cells by `# %%` lines, each with a ▶ that runs it in a console, and the
 packages of the environment with the versions that can be upgraded.
 
+![Docker containers as a graph by Compose project: links coloured by the kind of service they lead to, live CPU and memory on each card, a minimap](documentation/screenshots/containers.png)
+
+[The Docker containers](documentation/containers.md) of the machine as a graph: a box per
+Compose project, the links between containers coloured by what they lead to (database, cache,
+broker, proxy), live CPU and memory on each card. A card's detail has charts of both over the
+last minutes; logs, shells and Compose commands open in a terminal.
+
+![Podman's containers as a graph: a pod and a Compose project as boxes, live CPU and memory on each card](documentation/screenshots/podman.png)
+
+[Podman's containers](documentation/podman.md) in a tab of their own, drawn as Docker's are: a
+box per pod and per Compose project. Wye finds Podman's socket, or asks the `podman` program for
+a running machine's, or starts `podman system service` for as long as the tab is open.
+
+![A Kubernetes cluster as a graph by namespace: Ingress, Services and workloads linked, a Deployment in CrashLoopBackOff selected and its pods in the dock](documentation/screenshots/kubernetes.png)
+
+[A Kubernetes cluster](documentation/kubernetes.md) as a graph, read only, through `kubectl`:
+a box per namespace, the links from an Ingress to its Services and from a Service to the
+workloads it selects, each card coloured by its health and saying why one fails. The detail
+of the selected card lists its pods and events; logs, `describe` and YAML open in a terminal.
+
 The pictures of the review are of the stand-in for GitHub that the tests use, those of the
 threads and of the agent followed of the scripted model, that of the notebook of a file whose
-outputs were saved by a real kernel, that of Python of a scripted interpreter; the first three
-are of a copy of
-Wye's own sources (`make screenshots` takes them all again on macOS).
+outputs were saved by a real kernel, that of Python of a scripted interpreter, those of
+Docker, Podman and Kubernetes of a scripted Docker, podman and kubectl; the first three are of a copy of Wye's own sources
+(`make screenshots` takes them all again on macOS).
 
 ### Agents in worktrees, under control
 
@@ -71,6 +98,9 @@ their own in a sandbox that lets them write only in their worktree (and commit o
 branch, nothing else of the repository), or plan without changing anything. Rules of yours let
 `make test` run without asking and refuse `git push` in every mode. When a thread is done, its
 branch is reviewed in the same window, then merged, squashed, or pushed with a pull request.
+In plan mode the agent writes its plan as a document you comment on, step by step, before you
+say Proceed; an agent can also delegate parts of its work to threads of its own, which run at
+the same time and come back with their results.
 Scripts and other agents drive it all through `wye ctl`:
 
 ```sh
@@ -123,24 +153,29 @@ containers are built and tested by machine, some not yet with a real counterpart
 - **Project**: file tree (move, copy, duplicate, drag and drop; sizes on disk beside each
   entry, on request), fuzzy file finder, project
   search and replace in one editable tab, image, Markdown (with footnotes, formulas written
-  as Unicode text and Mermaid flowcharts), SVG and PDF previews, and printed
+  as Unicode text and Mermaid diagrams of every kind but ZenUML), SVG and PDF previews, and printed
   circuit boards drawn from their Gerber, drill and KiCad files.
-- **Tools**: a terminal (search in the output, lines laid out again on resize), tasks, tests
-  run from the gutter (Python, Rust, Go) with their results, git (staging by change or line, commits and amend, branches, stashes, the log
+- **Tools**: a terminal (search in the output, lines laid out again on resize, sixel and kitty
+  pictures), tasks, tests run from the gutter (Python, Rust, Go) with their results, git (staging by change or line, commits and amend, branches, stashes, the log
   with its graph, conflicts solved in the file, blame; with folders added to the project, the
   repository of the folder selected or in front), a review of a change
   against any base with comments, which the agent explains and reviews with you, two arbitrary
   files compared side by side or in one column, a debugger (Debug Adapter Protocol), Python
   (the project's interpreter found and used by the language server, tests, debugger and
-  terminals; environments and packages; `# %%` cells run in a console), Jupyter notebooks
+  terminals; environments and packages; `# %%` cells run in a console; Extract Method, Change
+  Signature and Move, inspections with quick fixes, live and postfix templates, all without a
+  language server), Jupyter notebooks
   (shown as cells and run in a Python kernel, with DataFrames, arrays and lists viewed as
   tables, from a kernel or from the debugger), boards
   and microcontrollers (a serial monitor, UF2 firmware flashed over USB from a task, debugging
   through gdb and a probe with registers and peripherals), PostgreSQL
-  data sources (a Database panel, table grids whose cells can be changed and submitted, SQL
-  consoles, query plans as a tree compared with the plan before), an
+  data sources (a Database panel, table grids whose cells and rows can be changed and
+  submitted, CSV, TSV and JSON files imported into a table, SQL consoles, query plans as a
+  tree compared with the plan before), an
   HTTP client for `.http` request files, and the Docker containers of the machine as a graph by
-  Compose project, with their links, stats, logs, shells and actions; statistics of the project
+  Compose project, with their links, stats, logs, shells and actions, and Podman's in a tab of
+  their own, by pod and Compose project; a Kubernetes cluster as a
+  graph by namespace, read only through kubectl, with health, pods, events and logs; statistics of the project
   or a folder (languages, lines of code, comments, folders, the longest files). Wye says when
   a newer release, or new commits of `main`, exist ([Updates](documentation/updates.md)); it
   installs nothing.
@@ -148,9 +183,14 @@ containers are built and tested by machine, some not yet with a real counterpart
   that cannot read the traffic, a remote folder edited over ssh or inside a container
   (`wye-host` on the far side), an AI agent that follows the project's rules file
   (`AGENTS.md`, `CLAUDE.md`...; setting `ai.project_rules`) and proposes multi-file changes,
-  deletions and renames reviewed hunk by hunk (with MCP servers and external agents), which
+  deletions and renames reviewed hunk by hunk, with Anthropic, Gemini or a local model at the
+  effort of reasoning you choose (with MCP servers, local or at an address with OAuth, each tool
+  asked, allowed or denied, loaded on demand, MCP Apps' views in the browser, pictures made by
+  `generate_image`, and external agents), which
   the editors can follow from file to file as it works (`agent-follow`, setting `ai.follow`);
-  pictures, PDF files and, for external agents, any other file attached to a message;
+  pictures, PDF files and, for external agents, any other file attached to a message; Word,
+  Excel, PowerPoint (also 97-2003), OpenDocument, EPUB and RTF documents and ZIP archives
+  attached as their text;
   @-mentions of files, symbols, threads, rules and web pages, slash commands, a library of your
   own rules, profiles of the tools it is offered, and checkpoints that put the files back as
   they were before a message; an inline assistant that rewrites a selection or writes a
@@ -168,35 +208,39 @@ other side of the protocol, so the outcome is the same on every run.
 | --- | --- | --- |
 | Text buffer (CRDT), rendering | | done |
 | Editing, panes, tabs, the workspace | [Editing](documentation/editing.md), [Display](documentation/display.md), [Projects and files](documentation/projects-and-files.md) | done, needs more everyday use |
-| Several windows in one process | [Display](documentation/display.md#windows), [Projects and files](documentation/projects-and-files.md#windows-and-processes) | built; windows on one project, tabs moved between them, the session's set of windows and `wye PATH` reaching the running process checked with unit, property and application tests, a fuzz target and `make smoke-windows`, all on hidden windows. The Dock menu, opening from the Finder, where windows come back on screen and several displays have no test and were not yet tried by a person; nothing run on Linux beyond the headless tests |
+| Several windows in one process | [Display](documentation/display.md#windows), [Projects and files](documentation/projects-and-files.md#windows-and-processes) | built; windows on one project, tabs moved between them, the session's set of windows and `wye PATH` reaching the running process checked with unit, property and application tests, a fuzz target and `make smoke-windows`, all on hidden windows; `wye -w PATH`, with a Wye running and with none, by `make smoke-windows` only. The Dock menu, opening from the Finder, where windows come back on screen and several displays have no test and were not yet tried by a person; nothing run on Linux beyond the headless tests |
 | Hot exit | [Hot exit](documentation/hot-exit.md) | built; kept texts checked with unit and property tests, a fuzz target and a mutation run, what comes back with application tests, and a Wye killed and started again with `make smoke-hot-exit`, all on hidden windows. Not yet used day to day; a full disk and a machine losing power were not tried |
 | Syntax | [Languages](documentation/languages.md) | done |
 | Language servers | [Language servers](documentation/language-servers.md) | done |
 | Project search and multibuffer | [Search](documentation/search.md) | done |
 | Terminal and tasks | [Terminal and tasks](documentation/terminal-and-tasks.md) | done, needs hands-on use |
 | Git | [Git](documentation/git.md) | done; Wye's own commits still to be made with it |
-| Debugger | [Debugger](documentation/debugger.md) | built; checked with a scripted adapter and `lldb-dap`, not yet on a real crash of Wye |
+| Debugger | [Debugger](documentation/debugger.md) | built; checked with a scripted adapter and `lldb-dap`, not yet on a real crash of Wye. Conditions, hit counts, logpoints, breakpoints on functions and data, changing variables, values under the pointer, the disassembly, child sessions and the console's history checked with the scripted adapter only |
 | Python | [Python](documentation/python.md) | built; checked with a scripted interpreter, and by hand with cells in real Python 3.9, Python 3.15 and IPython consoles. Poetry, conda, pyenv, uv, pyright and debugpy only with scripted stand-ins |
+| Python refactoring | [Python refactoring](documentation/refactoring.md) | built: Extract Method, Change Signature, Move, eight inspections with their fixes, live templates with contexts and Surround With, postfix templates; checked with unit, property and fuzz tests and application tests. Not yet compared by hand with PyCharm on real projects |
 | Notebooks | [Notebooks](documentation/notebooks.md) | built; checked with a scripted kernel and a scripted debug adapter, and with `make jupyter` against a real ipykernel with NumPy, pandas and polars (not in CI). The debugger's table run once by hand with a real debugpy. Under the OpenGL renderer only its application tests were run, on macOS; Markdown cells are not rendered and HTML outputs are not shown |
+| Mermaid diagrams | [Previews](documentation/previews.md#mermaid-diagrams) | built; every kind but ZenUML read and drawn, checked with unit, property and fuzz tests, mutation tested, with application tests through the text of the page and by looking at each kind in screenshots under Metal, and at some under OpenGL on macOS. Compared by eye with what Mermaid draws, not pixel for pixel |
 | Boards and microcontrollers | [Boards and microcontrollers](documentation/embedded.md) | built; the serial monitor and the UF2 flash checked with a scripted board, debugging with a scripted gdb and, by hand, with `arm-none-eabi-gdb` against a scripted gdb server; not yet with a real board or probe |
 | Collaboration over the network | [Collaboration](documentation/collaboration.md) | built; checked with five processes on one machine, not yet between two networks. The cryptography is hand-written and not audited |
-| AI agent | [AI agent](documentation/ai-agent.md) | built and tested with a scripted model; not yet run with a real one. @-mentions, slash commands, the rules library, profiles and checkpoints: built, checked with application tests against the scripted model. Following the agent, with the marks and the `AGENT` label of what it reads and writes: built, checked with application tests against the scripted model and a scripted external agent that writes files on disk itself as Claude's adapter does; not yet with a real agent. PDF and other files sent as themselves: built, checked against the scripted model and a scripted external agent; not yet with a real model |
+| AI agent | [AI agent](documentation/ai-agent.md) | built and tested with a scripted model; not yet run with a real one. @-mentions, slash commands, the rules library, profiles and checkpoints: built, checked with application tests against the scripted model. Following the agent, with the marks and the `AGENT` label of what it reads and writes: built, checked with application tests against the scripted model and a scripted external agent that writes files on disk itself as Claude's adapter does; not yet with a real agent. PDF and other files sent as themselves: built, checked against the scripted model and a scripted external agent; not yet with a real model. Documents and ZIP archives sent as their text: built, checked with unit, property and fuzz tests on files made by hand, by Python and by macOS's TextEdit, and with application tests; not yet on files saved by Microsoft Office or LibreOffice. Gemini, reasoning effort and `generate_image`: built, checked with unit tests against services played on the loopback and with application tests; not yet with Google's or OpenAI's services. MCP at an address, OAuth, permissions per tool, tools loaded on demand and MCP Apps: built, checked with unit and fuzz tests against a scripted server and authorization server (the test as the browser) and with application tests on a scripted stdio server; not yet with a real remote server or identity provider, and no view was run in a real browser |
 | Inline assistant | [Inline assistant](documentation/inline-assistant.md) | built; checked with application tests and the agent smoke target against the scripted model, not yet with a real one |
 | EditorConfig | [EditorConfig](documentation/editorconfig.md) | built; checked with unit, property and application tests and a fuzz target |
 | Encodings | [Encodings](documentation/encodings.md) | built: UTF-8, UTF-16 and seven single-byte encodings read and written without loss, Reopen with Encoding, Save with Encoding; checked with unit, property and application tests, a fuzz target and a mutation run, the tables against Python's codecs. Not yet tried by a person on files from other systems |
 | Macros | [Macros](documentation/macros.md) | built; checked with unit, property and application tests, a fuzz target and a mutation run, on macOS; not yet in daily use |
 | HTML tags and Emmet | [HTML tags and Emmet](documentation/html-tags-and-emmet.md) | built; checked with unit, property and application tests and fuzz targets, not yet in daily use |
-| Agent threads | [Agent threads](documentation/agent-threads.md) | built: threads kept and listed with their state, mode, branch and changes, the branch each works on under its message box and on its tab (also a worktree its agent made with git), a worktree per thread whose commands can commit and whose branch is reviewed, merged or sent as a pull request here, commands with permission modes, rules and a sandbox, `wye ctl`; tested with scripted agents on macOS, the Linux sandbox by unit tests in a container, not on a Linux desktop, and not yet with a real agent |
+| Agent threads | [Agent threads](documentation/agent-threads.md) | built: threads kept and listed with their state, mode, branch and changes, the branch each works on under its message box and on its tab (also a worktree its agent made with git), a worktree per thread whose commands can commit and whose branch is reviewed, merged or sent as a pull request here, commands with permission modes, rules and a sandbox, plans reviewed and commented before they are carried out, delegated threads that run at once, `wye ctl`; tested with scripted agents on macOS, the Linux sandbox by unit tests in a container, not on a Linux desktop, and not yet with a real agent |
 | Edit predictions | [Edit predictions](documentation/edit-predictions.md) | built and tested with a scripted model; not yet run with a real one |
 | Screen recording | [Screen recording](documentation/recording.md) | built; checked with application tests against a scripted ffmpeg, and on macOS with AVFoundation and the real ffmpeg 9: files read back, 10 minutes with a pause in step to the millisecond, typing latency measured. Not yet on a Linux desktop, nor with a real microphone |
 | Voice input | [Voice input](documentation/voice-input.md) | built; checked with a scripted whisper-server, with real ones and synthetic speech; not yet with a real microphone |
 | Extensions | [Extensions](documentation/extensions.md) | done |
 | Review | [Review](documentation/review.md) | built; checked on a temporary repository, not yet on a real 32-file branch |
 | Review with the agent | [Review with the agent](documentation/review-agent.md) | built; checked with a scripted model, not yet with a real one |
-| Pull requests | [Pull requests](documentation/hosting.md) | built; checked with a scripted GitHub (REST and GraphQL), not yet against GitHub itself |
+| Pull requests | [Pull requests](documentation/hosting.md) | built; GitHub, GitLab (merge requests) and Bitbucket Cloud checked with scripted services (GitHub's REST and GraphQL, GitLab's REST v4, Bitbucket's REST 2.0), not yet against the services themselves |
 | Compare | [Compare](documentation/compare.md) | built; checked with application tests, a smoke target and screenshots, not yet in daily use |
-| Data sources | [Data sources](documentation/data-sources.md) | built; checked against a scripted server and PostgreSQL 18.6, not yet with 1Password |
+| Data sources | [Data sources](documentation/data-sources.md) | built; PostgreSQL checked against a scripted server and PostgreSQL 18.6, SQLite against the real sqlite3; MySQL, MariaDB and SQL Server only against scripted servers; not yet with 1Password |
 | Containers | [Containers](documentation/containers.md) | built; checked with a scripted Engine API (34 containers) and the real Docker |
+| Podman | [Podman](documentation/podman.md) | built; checked with a scripted podman program and Podman API (unit, fuzz and application tests), and by hand against Podman 6.2.1 on macOS (a machine's socket, pods, a Compose-labelled project, links, stats, logs, stop and start); `podman system service` on Linux and `podman compose` not yet against a real Podman |
+| Kubernetes | [Kubernetes](documentation/kubernetes.md) | built, read only; checked with a scripted kubectl (unit, property, fuzz and application tests, a smoke target), not yet against a real cluster |
 | Settings editor | [Settings editor](documentation/settings-editor.md) | built; the file editing checked with unit and property tests and a fuzz target, the tab with application tests and a screenshot on macOS (Metal); no mutation run yet; not yet drawn under OpenGL or on Linux, nor in daily use |
 | Project statistics | [Project statistics](documentation/project-statistics.md) | built; checked with unit, property and application tests, a fuzz target and screenshots on macOS (Metal and OpenGL), not yet on Linux |
 | Circuit boards | [Circuit boards](documentation/circuit-boards.md) | built; checked with unit, property and application tests and a fuzz target on small hand-written boards, not yet on boards from real projects |
@@ -278,8 +322,10 @@ make smoke-predict   # edit predictions, with a scripted model in place of llama
 make smoke-voice     # dictation and spoken commands, with a scripted whisper-server and a WAV file
 make smoke-record    # the window and a tab recorded as videos, checked; 10 minutes kept in step
 make smoke-ext       # an extension brings a language, a theme and commands
-make smoke-db        # the Database panel, a table, a SQL console and query plans, against a scripted server
+make smoke-db        # the Database panel, a table, a SQL console and query plans, against a scripted
+                     # server; then SQLite (the real sqlite3), MySQL and SQL Server (scripted)
 make smoke-containers  # the Containers tab against a scripted Docker: graph, stop, detail, logs
+make smoke-kube      # the Kubernetes tab against a scripted kubectl: graph, watch, detail, logs, contexts
 make collab-soak     # five processes typing at each other (DURATION=seconds)
 make jupyter         # the notebook's kernel client against a real ipykernel (JUPYTER_PYTHON, or a venv in build/jupyter)
 make pg              # data sources against a real PostgreSQL started for the run (initdb on the PATH)
@@ -307,6 +353,7 @@ make clean           # remove build/
 build/release/wye .                             # open a folder as a project
 build/release/wye src/text/buffer.c             # open one file
 build/release/wye --line 120 src/text/rope.c    # open a file at a line
+EDITOR="wye -w" git commit                       # wait until the message's tab is closed
 build/release/wye --diff old.c new.c            # compare two files
 build/release/wye --demo-peer file              # a simulated second replica types along
 build/release/wye --host /tmp/s file            # share a file with a second wye (--join /tmp/s)
@@ -413,7 +460,8 @@ has the table.
 Secrets are never written in the settings. The model key is read from the environment variable
 named by `ai.api_key_env` (default `ANTHROPIC_API_KEY`), and a database password from `op://...`,
 `$VARIABLE` or `~/.pgpass`. The token for pull requests comes from `GH_TOKEN`, `GITHUB_TOKEN`
-or `gh auth token` (sign in with `gh auth login`), unless `git.hosting` is `"none"`. With the 1Password CLI, put the reference in a `.env.tpl`, for
+or `gh auth token` (sign in with `gh auth login`) for GitHub, `GITLAB_TOKEN` or `glab` for
+GitLab, and `BITBUCKET_TOKEN` for Bitbucket, unless `git.hosting` is `"none"`. With the 1Password CLI, put the reference in a `.env.tpl`, for
 example `ANTHROPIC_API_KEY=op://Company/Anthropic/api-key`, and start Wye with:
 
 ```sh
@@ -424,7 +472,7 @@ op run --env-file=.env.tpl -- build/release/wye .
 
 ```
 src/base       arenas, strings, arrays, hash maps, UTF-8, grapheme clusters, thread pool,
-               regular expressions, fuzzy matching, JSON, SHA-256, PNG, SVG
+               regular expressions, fuzzy matching, JSON, SHA-256, PNG, SVG, DEFLATE, ZIP
 src/platform   headless: clock, files, child processes, pty, sockets, file watching, TLS (tls.c)
                window_sdl.c: window, events, timers, clipboard, dialogs
                cocoa.m: the macOS menu bar and Trash (Objective-C)
@@ -434,7 +482,8 @@ src/text       metric tree, rope, CRDT buffer, operation codec, documents on dis
                patch, three-way merge, multibuffer, search, Markdown parsing, Jupyter
                notebooks as JSON text (notebook.c)
 src/language   tree-sitter (registry, syntax trees, highlighting, outline), JSON-RPC, LSP client,
-               snippets, language server downloads, code cells (`# %%`)
+               snippets, language server downloads, code cells (`# %%`), Wye's own Python
+               analysis: inspections, refactorings, postfix templates (python_*.c)
 src/display    display map: folds, inlays, tabs, soft wrap; the arithmetic of indent guides
                and of the minimap
 src/editor     selections, movement, editing commands, find and replace
@@ -452,18 +501,22 @@ src/debug      DAP client and launch configurations; the adapter that drives gdb
 src/device     boards on USB: UF2 firmware files and bootloader drives, the flash
 src/collab     sharing over a socket, network, encryption, relay, sessions; wye-relay, wye-host
 src/net        HTTP client (plain sockets, Unix sockets, curl for HTTPS), child processes,
+               a loopback server for pages the browser opens, OAuth sign-ins (oauth.c),
                the hosting service's API (pull requests, threads, checks), ZMTP and the
                Jupyter kernel protocol (zmtp.c, jupyter.c), what a second `wye` hands to the
                one that runs (instance.c), whether a newer Wye exists (update.c)
-src/ai         model providers, tools, MCP, agent loop, ACP, project rules files, following
-               an agent through the files (follow.c)
+src/ai         model providers (Anthropic, Gemini, chat completions), pictures (image_gen.c),
+               tools, MCP over stdio and HTTP with MCP Apps, agent loop, ACP, project rules files, following
+               an agent through the files (follow.c), the plan written for review (agent_plan.c),
+               documents and archives made into text (office*.c)
 src/predict    edit predictions: history, prompt, engine, models, llama-server
 src/voice      voice input: WAV, speech detection, Whisper requests, spoken commands, whisper-server
 src/record     screen recording: the clock of frames and sound, frames fitted and the pointer drawn,
                the encoder's thread, ffmpeg fed a Matroska stream
 src/ext        WebAssembly interpreter, extension loader
-src/db         PostgreSQL protocol, connections, catalog, SQL tokenizer, data source settings,
-               query plans (plan.c)
+src/db         PostgreSQL protocol, connections, catalog, SQL tokenizer and its dialects, data
+               source settings, query plans (plan.c), changes turned into SQL (edit.c), files
+               read for import (import.c)
 src/docker     Docker: endpoint, Engine API engine, decoders, Compose topology, graph layout
 src/pcb        circuit boards: Gerber, Excellon and KiCad readers, a renderer on the processor
 src/gfx        renderer (Metal on macOS, OpenGL elsewhere), fonts, shaping, glyph atlas

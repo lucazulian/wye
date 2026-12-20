@@ -1,0 +1,17 @@
+# The plan opens in a tab of its own, read as Markdown, and cannot be edited there.
+project lines
+model
+---
+action agent-panel
+action agent-plan-open
+expect status this thread has no plan: Wye Agent writes one in plan mode
+action agent-toggle-plan-mode
+text write a plan\n
+click agent link:wye-plan:open
+expect tab Preview Plan 1: write a plan
+expect tab.kind markdown
+action markdown-preview
+expect tab.kind text
+text x
+expect status a plan is commented on in the agent panel, not edited
+quit

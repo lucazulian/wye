@@ -12,9 +12,11 @@
 
 #include "base/array.h"
 
-// Both primitives use the same instance layout: four vec4 attributes.
+// Every primitive uses the same instance layout: four vec4 attributes.
 //   rect:  xywh | fill | border color | radius, border width, -, -
 //   glyph: xywh | atlas uv xywh | tint | is_color, -, -, -
+//   shape: p0 xy, p1 xy | p2 xy, line width, kind (0 line, 1 triangle) | color |
+//          smooth edges of a triangle, -, -, -
 typedef struct Instance {
     f32 rect[4];
     f32 a[4];
@@ -22,7 +24,7 @@ typedef struct Instance {
     f32 c[4];
 } Instance;
 
-typedef enum BatchKind { BATCH_RECT, BATCH_GLYPH, BATCH_KINDS } BatchKind;
+typedef enum BatchKind { BATCH_RECT, BATCH_GLYPH, BATCH_SHAPE, BATCH_KINDS } BatchKind;
 
 // A run of instances of one kind drawn with the same state.
 typedef struct Batch {

@@ -1,0 +1,10 @@
+# With markdown.mermaid off, a Mermaid block is shown as its source, like any code.
+project mermaid
+settings {"markdown": {"mermaid": false}}
+open charts.md
+---
+action markdown-preview
+expect markdown.diagrams 0
+expect-match markdown.text pie showData
+expect-match markdown.text "Dogs" : 386
+quit

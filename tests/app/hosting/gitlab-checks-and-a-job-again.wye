@@ -1,0 +1,25 @@
+# The checks of a GitLab merge request are the jobs of its latest pipeline: a failed one's log
+# is shown without GitLab's section markers, and the job can be run again.
+project hosting
+gitlab
+settings {"git": {"hosting_api": "@GITHUB@"}}
+open README.md
+---
+action hosting-pull-requests
+key enter
+action hosting-checks
+expect-match picker ^Checks of b2b2b2b2b2: 5 passed, 1 failed, 1 skipped
+expect picker.items 7
+expect picker.item 1 test (ubuntu, clang)
+expect picker.detail 1 failed
+key enter
+expect tab Check: test (ubuntu, clang)
+expect-match text tests/test_collab.c:214
+expect-no-match text section_
+expect-match text ERROR: Job failed: exit code 1
+action hosting-rerun-check
+expect-match picker ^Run test \(ubuntu, clang\) again on the service\?
+key down
+key enter
+expect-match file .git/fake-gitlab.log POST /projects/acme%2Fwidgets/jobs/9106/retry auth=yes
+quit

@@ -132,6 +132,8 @@ A context says where a binding applies. Wye works out the context from what has 
 | `completion` | The completion menu of the editor is open |
 | `ghost` | An inline completion is shown as grey text |
 | `emmet` | Tab would expand an Emmet abbreviation before the cursor (see [HTML tags and Emmet](html-tags-and-emmet.md)) |
+| `template` | Tab would expand a template's or snippet's prefix typed before the cursor (see [Python refactoring](refactoring.md#live-templates)) |
+| `debug-history` | The cursor is on the debug console's last line, with nothing selected (see [Debugger](debugger.md#the-debug-console)) |
 | `prediction` | An edit prediction is shown |
 | `voice` | Voice input is recording |
 | `menu` | A context menu is open |
@@ -157,8 +159,10 @@ A context says where a binding applies. Wye works out the context from what has 
 | `hosting-log` | The log of a check of a pull request |
 | `grid` | A table or query result |
 | `grid-field` | The filter or ordering field of a grid |
-| `containers` | The Containers tab (the graph) |
-| `container` | A container's detail, in the dock |
+| `containers` | The Containers tab or the Podman tab (the graph) |
+| `container` | A container's detail, of either tab, in the dock |
+| `kubernetes` | The Kubernetes tab (the graph) |
+| `kubernetes-object` | A Kubernetes object's detail, in the dock |
 | `statistics` | The Statistics tab |
 | `settings` | The Settings tab, while no value is edited |
 | `settings-field` | A value being edited in the Settings tab |
@@ -174,7 +178,8 @@ Wye tries these steps in order and stops at the first that handles the key:
 1. A context menu is open: only `menu` bindings count. Any other key closes the menu.
 2. The completion menu is open in the editor: `completion` bindings.
 3. An inline completion is shown in the editor: `ghost` bindings. Then, when an Emmet
-   abbreviation that is plainly one is before the cursor, `emmet` bindings.
+   abbreviation that is plainly one is before the cursor, `emmet` bindings; then, when a
+   template's prefix is, `template` bindings.
 4. Voice input is recording: `voice` bindings (Enter stops, Escape drops the recording).
 5. An edit prediction is shown in the editor: the `prediction` binding of the key, if it makes
    sense where the cursor is: Tab without Alt still indents while the cursor is in the blanks
@@ -231,6 +236,7 @@ context, an earlier row wins over a later one with the same key.
 | `ctrl-alt-c` | `voice-command` | held: push-to-talk |
 | `shift-f5` | `debug-stop` |  |
 | `f9` | `debug-toggle-breakpoint` |  |
+| `shift-f9` | `debug-edit-breakpoint` |  |
 | `f10` | `debug-step-over` |  |
 | `f11` | `debug-step-into` |  |
 | `shift-f11` | `debug-step-out` |  |
@@ -332,7 +338,7 @@ context, an earlier row wins over a later one with the same key.
 | `ctrl-enter` | `inline-assist` | In a file; the terminal has its own (below) |
 | `cmd-\` | `split-right` |  |
 | `cmd-shift-\` | `split-down` |  |
-| `cmd-k` | `focus-next-pane` |  |
+| `cmd-k cmd-right` | `focus-next-pane` |  |
 | `cmd-b` | `toggle-sidebar` |  |
 | `cmd-shift-e` | `focus-file-tree` |  |
 | `cmd-,` | `open-settings` |  |
@@ -362,6 +368,15 @@ context, an earlier row wins over a later one with the same key.
 | `alt-cmd-up` | `add-cursor-above` |  |
 | `alt-cmd-down` | `add-cursor-below` |  |
 | `cmd-d` | `select-next-occurrence` |  |
+| `cmd-k cmd-d` | `skip-occurrence` |  |
+| `cmd-k cmd-u` | `convert-to-uppercase` |  |
+| `cmd-k cmd-l` | `convert-to-lowercase` |  |
+| `cmd-l` | `expand-selection-to-line` |  |
+| `cmd-u` | `soft-undo` |  |
+| `cmd-shift-u` | `soft-redo` |  |
+| `alt-q` | `wrap-paragraph` |  |
+| `ctrl-shift-m` | `expand-selection-to-brackets` | macOS only |
+| `ctrl-t` | `transpose` | macOS only |
 | `cmd-shift-l` | `select-all-occurrences` |  |
 | `alt-shift-cmd-up` | `select-column-up` |  |
 | `alt-shift-cmd-down` | `select-column-down` |  |
@@ -384,6 +399,11 @@ context, an earlier row wins over a later one with the same key.
 | `shift-f12` | `find-references` |  |
 | `f2` | `rename` |  |
 | `cmd-.` | `code-actions` |  |
+| `alt-cmd-m` | `extract-method` | Python |
+| `cmd-f6` | `change-signature` | Python |
+| `f6` | `move-definition` | Python |
+| `cmd-j` | `insert-template` |  |
+| `alt-cmd-j` | `surround-with-template` |  |
 | `alt-shift-f` | `format-document` |  |
 | `cmd-/` | `toggle-comment` |  |
 | `alt-cmd-/` | `toggle-block-comment` |  |
@@ -517,6 +537,12 @@ context, an earlier row wins over a later one with the same key.
 | --- | --- | --- |
 | `tab` | `emmet-expand-or-tab` | Only where an abbreviation is plainly one; elsewhere Tab indents |
 
+### template
+
+| Key | Action | Note |
+| --- | --- | --- |
+| `tab` | `expand-template` | Only right after a template's or snippet's prefix typed in full, where its context holds (`snippets.expand_with_tab`) |
+
 ### prediction
 
 | Key | Action | Note |
@@ -627,6 +653,13 @@ context, an earlier row wins over a later one with the same key.
 | Key | Action | Note |
 | --- | --- | --- |
 | `enter` | `debug-evaluate` |  |
+
+### debug-history
+
+| Key | Action | Note |
+| --- | --- | --- |
+| `up` | `debug-history-previous` | Only on the console's last line; elsewhere Up moves the cursor |
+| `down` | `debug-history-next` | Only on the console's last line |
 
 ### collab
 
@@ -810,6 +843,9 @@ See [Pull requests](hosting.md#checks).
 | `cmd-alt-n` | `grid-set-null` |  |
 | `cmd-alt-z` | `grid-revert-changes` |  |
 | `cmd-enter` | `grid-submit-changes` |  |
+| `cmd-n` | `grid-add-row` |  |
+| `cmd-d` | `grid-duplicate-row` |  |
+| `cmd-backspace` | `grid-delete-rows` |  |
 | `cmd-f` | `grid-filter` |  |
 
 ### containers
@@ -832,6 +868,34 @@ See [Containers](containers.md).
 | `cmd-0` | `containers-fit` |  |
 | `shift-f10` | `containers-context-menu` |  |
 | `cmd-r` | `containers-refresh` |  |
+
+### kubernetes
+
+Typing filters the cards; while nothing is typed, `+`, `-` and `0` zoom in, zoom out and fit.
+See [Kubernetes](kubernetes.md).
+
+| Key | Action | Note |
+| --- | --- | --- |
+| `left` | `kube-left` |  |
+| `right` | `kube-right` |  |
+| `up` | `kube-up` |  |
+| `down` | `kube-down` |  |
+| `enter` | `kube-open` | The detail, with the keyboard |
+| `backspace` | `kube-erase` |  |
+| `escape` | `kube-escape` | The filter, else the selection |
+| `cmd-=` | `kube-zoom-in` |  |
+| `cmd-shift-=` | `kube-zoom-in` |  |
+| `cmd--` | `kube-zoom-out` |  |
+| `cmd-0` | `kube-fit` |  |
+| `cmd-r` | `kube-refresh` |  |
+| `cmd-l` | `kube-logs` |  |
+
+### kubernetes-object
+
+| Key | Action | Note |
+| --- | --- | --- |
+| `cmd-r` | `kube-refresh` |  |
+| `cmd-l` | `kube-logs` |  |
 
 ### statistics
 

@@ -54,6 +54,9 @@ static void tab_label(App *app, const Tab *t, PickItem *item) {
     case TAB_STATS:
         name = S("Statistics");
         break;
+    case TAB_KUBE:
+        name = S("Kubernetes");
+        break;
     case TAB_SETTINGS:
         name = S("Settings");
         break;

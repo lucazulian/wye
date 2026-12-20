@@ -1,5 +1,5 @@
-# A user's sequence that starts with a key the defaults use (cmd-k, focus-next-pane) wins over
-# it, and the second press is taken even when it is a default shortcut itself (cmd-s).
+# A user's sequence that starts with the first key of the defaults' sequences (cmd-k) is taken
+# with them, and the second press is taken even when it is a default shortcut itself (cmd-s).
 project basic
 open a.txt
 keymap [{"context": "editor", "bindings": {"cmd-k cmd-s": "move-line-end"}}]

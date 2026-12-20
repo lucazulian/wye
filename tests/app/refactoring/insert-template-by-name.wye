@@ -1,0 +1,10 @@
+# Insert Template lists the templates that fit where the cursor is, and inserts the one chosen.
+project refactoring
+open empty.py
+---
+action insert-template
+expect picker Insert Template
+text itere
+key enter
+expect line 1 for i, item in enumerate(iterable):
+quit

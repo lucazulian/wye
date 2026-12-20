@@ -1,0 +1,13 @@
+# Expand Selection To > Tag takes the content of the element around the cursor, then the
+# element, then the content of the one outside.
+project kinds
+open page.html
+---
+click text 2:12
+action expand-selection-to-tag
+expect selection one
+action expand-selection-to-tag
+expect selection <b>one</b>
+action expand-selection-to-tag
+expect selection <b>one</b> two
+quit

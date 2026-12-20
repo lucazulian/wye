@@ -83,6 +83,37 @@ it was on. Lines that ended with a real line break stay separate. A full-screen 
 htop) gets the new size and draws its screen again; what it showed is only cut or extended. A
 selection is cleared, and the view goes back to the end of the output.
 
+### Pictures
+
+Programs that draw pictures in a terminal can do so in Wye's, with either of the two ways they
+use: sixel (as `img2sixel`, `chafa -f sixels`, gnuplot's `sixel` output or matplotlib's sixel
+backends do) and the kitty graphics protocol (as `kitten icat`, `timg -pk`, `chafa -f kitty` or
+`viu` do). A picture lies over the cells from the cursor, as many as its pixels take at the
+terminal's cell size, and scrolls with the text, into the scrollback too. Text written over a
+cell takes the place of the picture there; clearing the screen clears the pictures.
+
+- **Sixel** (`ESC P ... q ... ESC \`): the 16 colors of the VT340 to start with, up to 256 color
+  registers in RGB or HLS, raster attributes, repeats, and a transparent background when the
+  sequence's second parameter is 1. The cursor ends on the line below the picture, at the
+  column it started from.
+- **Kitty** (`ESC _G ... ESC \`): pictures sent in the escape sequence itself (`t=d`), in RGB
+  (`f=24`), RGBA (`f=32`) or PNG (`f=100`), compressed with zlib or not (`o=z`), in one piece
+  or in chunks (`m=1`). Actions: transmit (`a=t`), transmit and show (`a=T`), show one sent
+  before by its id (`a=p`), query (`a=q`) and delete (`a=d` with `d=a`, `d=A`, `d=i` or `d=I`).
+  `c` and `r` give the size in cells, `C=1` keeps the cursor where it was, and `q` quiets the
+  answers. Without `C=1` the cursor ends on the picture's last row, just right of it.
+
+Programs find out that pictures work, and how big a cell is, by asking: the terminal answers
+the device attributes query with sixel among its features (`ESC [ ? 62 ; 4 ; 22 c`), the
+XTSMGRAPHICS query with 256 color registers and the largest picture, the kitty query with `OK`,
+and `CSI 14 t`, `CSI 16 t` and `CSI 18 t` with the size of the text area in pixels, of a cell
+in pixels, and of the text area in cells.
+
+A picture is cut at 4096 pixels a side. Every picture together takes at most 256 MB; past that
+the oldest no longer on screen or in the scrollback are forgotten first, and a picture that
+does not fit is not shown. A sequence longer than 32 MB (96 MB for a kitty picture sent in
+chunks) is dropped.
+
 ### Context menu
 
 Right-click in a terminal for Copy, Paste, Find, Clear, New Terminal, Rename… and Close.
@@ -312,8 +343,15 @@ theme's `terminal_background`, `terminal_foreground` and the sixteen `terminal_a
 
 ## Limits
 
-- Lines are not laid out again when the terminal's width changes.
 - Icons of Nerd Fonts show as boxes unless such a font is set.
-- No images in the terminal.
+- Pictures: kitty pictures from a file, a temporary file or shared memory (`t=f`, `t=t`,
+  `t=s`) are refused, as are animation frames, Unicode placeholders, relative placements and
+  the delete kinds other than all and by id. Cropping, offsets within a cell, placement ids and
+  z-index are read and not used: a picture is always shown whole, from the top left of its
+  cell, above the text's background. When the width changes and lines are laid out again, the
+  cells under a picture move with the text like any other cells, so a picture on a line cut
+  in two comes apart; the picture is not laid out again.
+- How pictures look on screen is checked by the application test, not by a person against
+  each of the programs named above.
 - Closing Wye ends what runs in its terminals.
 - Tasks have no variables of their own (such as `${file}`); use the `WYE_` environment variables.

@@ -1,0 +1,33 @@
+# On GitLab a review is the comments written here as draft notes, published at once with the
+# summary; asking for changes says so when they are published.
+project hosting
+gitlab
+settings {"git": {"hosting_api": "@GITHUB@"}}
+open README.md
+---
+action hosting-pull-requests
+key enter
+expect review.threads 3
+action review-next-file
+action review-next-change
+action review-comment
+text Please keep the old name.
+key cmd-enter
+expect review.threads 4
+action hosting-submit-review
+expect-match picker ^Send the review of #15, with 1 comment written here, as
+key down
+key down
+key down
+expect-match picker.item 4 ^Request changes
+key enter
+expect-match picker ^A summary of the review
+text Close, one thing to fix.
+key enter
+expect-match status ^#15: review sent: changes requested
+expect-match file .git/fake-gitlab.log POST /projects/acme%2Fwidgets/merge_requests/15/draft_notes auth=yes .*"note":"Please keep the old name.","position":\{"position_type":"text"
+expect-match file .git/fake-gitlab.log POST /projects/acme%2Fwidgets/merge_requests/15/draft_notes auth=yes \{"note":"Close, one thing to fix."\}
+expect-match file .git/fake-gitlab.log POST /projects/acme%2Fwidgets/merge_requests/15/draft_notes/bulk_publish auth=yes \{"reviewer_state":"requested_changes"\}
+expect review.threads 4
+expect-match review.thread 4 ada: Please keep the old name. \[service\]$
+quit

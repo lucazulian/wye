@@ -6,6 +6,7 @@
 #define WYE_AI_AGENT_H
 
 #include "ai/mcp.h"
+#include "ai/mcp_apps.h"
 #include "ai/provider.h"
 #include "ai/tools.h"
 
@@ -114,8 +115,25 @@ typedef struct AiAgent AiAgent;
 AiAgent *ai_agent_new(const AiConfig *config, const ToolEnv *env, void (*wake)(void *user),
                       void *user);
 void ai_agent_free(AiAgent *a);
-// Servers whose tools are offered too, under "<server>__<tool>". Not owned.
+// Servers whose tools are offered too, under "<server>__<tool>". Not owned. A tool whose
+// permission is "deny", or that only an app's view may call, is not offered; in plan mode only
+// those that say they change nothing are. A call to a tool whose permission is "ask" waits for
+// the person's yes (ai_agent_question).
+//
+// When the servers' tools are many (AiConfig.mcp_tool_loading), their schemas are not sent
+// with every request: the model is offered load_mcp_tools instead, which names every tool with
+// the first line of its description, and a tool it loads is offered whole from then on.
 void ai_agent_set_mcp(AiAgent *a, McpServer **servers, u32 count);
+// Where the views of MCP Apps open (ai/mcp_apps.h); NULL: none do. Not owned. A call to a
+// tool that has a view opens it, and its note links to its page; what the view asks the
+// thread (a message, context for the model) comes back here.
+void ai_agent_set_mcp_apps(AiAgent *a, McpAppHost *apps);
+// Sends what the thread's views asked to say, as the person's messages (queued as theirs are).
+void ai_agent_app_messages(AiAgent *a);
+// The name of the tool that loads the others.
+#define AI_LOAD_MCP_TOOLS "load_mcp_tools"
+// Whether the servers' tools are offered on demand now, and how many of them are loaded.
+bool ai_agent_mcp_lazy(const AiAgent *a, u32 *loaded);
 // What the person says next; `shown` is what the transcript keeps of it (empty:
 // all of it). While the agent is busy the message waits in the queue (see
 // below) and goes when the turn ends. False when it is empty or the queue is full.
@@ -136,7 +154,7 @@ const char *ai_file_mime(Str name, Str bytes);
 const char *ai_mime_known(Str mime);
 bool ai_mime_is_image(const char *mime); // PNG, JPEG, GIF or WebP: what models are shown
 // Whether a model of this provider takes such a file: Anthropic's take images and PDF
-// documents; the chat completions of local servers take none.
+// documents, Gemini's the same but GIF pictures; the chat completions of local servers take none.
 bool ai_provider_takes(AiProvider p, const char *mime);
 // The same, with files before the text. False, and nothing sent, when the provider does not
 // take one of them (ai_provider_takes).
@@ -210,12 +228,23 @@ void ai_agent_stats(const AiAgent *a, AiUsage *out);
 // The rules file (ai/rules.h) the last request quoted in its system prompt; "" for none.
 const char *ai_agent_rules(const AiAgent *a);
 
-// A call that waits for the person's yes: run_command in ask mode (ai/tools.h).
+// What a question asks about.
+typedef enum AiQuestionKind {
+    AI_ASK_COMMAND, // run_command in ask mode (ai/tools.h)
+    AI_ASK_MCP,     // a tool of an MCP server whose permission is "ask"
+    AI_ASK_IMAGE,   // generate_image in ask mode
+} AiQuestionKind;
+
+// A call that waits for the person's yes.
 typedef struct AiQuestion {
     u64 request; // 0: nothing is asked
+    u8 kind;     // AiQuestionKind
     char title[240];
-    char command[1024]; // what would run, cut when long
+    char command[1024]; // what would run, the tool's arguments, or the image's description;
+                        // cut when long
     bool unconfined;    // it would run without the sandbox
+    char server[64];    // AI_ASK_MCP: the server, and the tool by its own name
+    char tool[129];
 } AiQuestion;
 
 const AiQuestion *ai_agent_question(const AiAgent *a);

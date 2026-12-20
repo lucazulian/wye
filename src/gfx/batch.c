@@ -59,6 +59,24 @@ void gfx_rect(Renderer *r, RectF rect, Color fill) {
     gfx_rect_styled(r, rect, fill, 0, 0, fill);
 }
 
+void gfx_line(Renderer *r, f32 x0, f32 y0, f32 x1, f32 y1, f32 width, Color color) {
+    if (width <= 0) return;
+    Instance inst = {
+        {x0, y0, x1, y1}, {0, 0, width, 0}, {color.r, color.g, color.b, color.a}, {0, 0, 0, 0}};
+    push_instance(gfx_draw_list(r), BATCH_SHAPE, inst);
+    gfx_draw_list(r)->stats.shapes++;
+}
+
+void gfx_triangle(Renderer *r, f32 ax, f32 ay, f32 bx, f32 by, f32 cx, f32 cy, Color color,
+                  u32 smooth_edges) {
+    Instance inst = {{ax, ay, bx, by},
+                     {cx, cy, 0, 1},
+                     {color.r, color.g, color.b, color.a},
+                     {(f32)(smooth_edges & 7), 0, 0, 0}};
+    push_instance(gfx_draw_list(r), BATCH_SHAPE, inst);
+    gfx_draw_list(r)->stats.shapes++;
+}
+
 void gfx_glyph(Renderer *r, f32 x, f32 y, f32 w, f32 h, f32 u, f32 v, Color tint, bool color) {
     DrawList *list = gfx_draw_list(r);
     Instance inst = {{x, y, w, h},

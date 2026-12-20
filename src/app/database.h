@@ -161,6 +161,8 @@ void grid_set_table(Grid *g, const char *schema, const char *table, const char *
                     u32 key_count, f64 estimate);
 // The first page waits until the columns of this catalog node, and so the key, are loaded.
 void grid_wait_keys(Grid *g, u64 node);
+// Opened from the panel to import a file into: asks for the file once its columns are known.
+void grid_import_after_load(Grid *g);
 u64 grid_id(const Grid *g);
 // The plan a GRID_PLAN grid shows; NULL for the other kinds.
 PlanView *grid_plan(Grid *g);

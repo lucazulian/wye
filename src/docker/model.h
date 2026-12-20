@@ -27,6 +27,8 @@
 #define DOCKER_MAX_ALIASES 16 // per network
 #define DOCKER_MAX_MOUNTS 64
 #define DOCKER_MAX_VALUE KB(8) // an environment value or a command
+#define DOCKER_MAX_PODS 1024
+#define DOCKER_POD_NAME 128
 // The oldest Engine API spoken: Docker 20.10, the first with one-shot stats.
 #define DOCKER_API_MAJOR 1
 #define DOCKER_API_MINOR 41
@@ -179,8 +181,17 @@ typedef struct DockerVersion {
     u32 api_major, api_minor;
 } DockerVersion;
 
+// GET /libpod/pods/json, Podman's own API: a pod and the containers in it.
+typedef struct DockerPod {
+    Str id, name;
+    Str infra_id;    // its infra container; "" without one
+    Str *containers; // ids
+    u32 container_count;
+} DockerPod;
+
 // The decoders. On failure *error (may be NULL) says why, in the arena.
 bool docker_decode_list(Arena *arena, Str json, DockerContainer **out, u32 *count, Str *error);
+bool docker_decode_pods(Arena *arena, Str json, DockerPod **out, u32 *count, Str *error);
 bool docker_decode_inspect(Arena *arena, Str json, DockerInspect *out, Str *error);
 bool docker_decode_stats(Arena *scratch, Str json, DockerStats *out, Str *error);
 bool docker_decode_event(Arena *arena, Str json, DockerEvent *out, Str *error);
@@ -214,6 +225,8 @@ typedef struct DockerEventNote {
 // A container as the machine knows it: the last list's entry, its inspect, its stats.
 typedef struct DockerEntry {
     DockerContainer c;      // strings in `arena`
+    char pod[DOCKER_POD_NAME]; // Podman: the pod it is in; "" for none
+    bool infra;                // Podman: the pod's own container, which only holds namespaces
     Arena *arena;           // the list entry, copied
     DockerInspect *inspect; // NULL until asked and answered; strings in inspect_arena
     Arena *inspect_arena;
@@ -239,8 +252,16 @@ typedef struct DockerEntry {
     bool seen;       // marked while merging
 } DockerEntry;
 
+// Which pod a container is in, as the last GET /libpod/pods/json said.
+typedef struct DockerPodMember {
+    char id[80];
+    char pod[DOCKER_POD_NAME];
+    bool infra;
+} DockerPodMember;
+
 typedef struct DockerMachine {
     Array(DockerEntry *) entries; // sorted by name
+    Array(DockerPodMember) pods;  // Podman; applied to the entries as they come
     u64 generation;       // bumped when the list or an inspect changes: topology and layout follow
     u64 stats_generation; // bumped by every stats sample
 } DockerMachine;
@@ -250,14 +271,23 @@ void docker_machine_free(DockerMachine *m);
 // ones keep their inspect, stats and events, gone ones are dropped. Copies what it keeps.
 void docker_machine_merge(DockerMachine *m, const DockerContainer *list, u32 count, u64 now_ns);
 DockerEntry *docker_machine_find(DockerMachine *m, Str id);
+// Podman's pods: the entries' pod and infra set from them, and kept for entries still to come.
+void docker_machine_set_pods(DockerMachine *m, const DockerPod *pods, u32 count);
 // An inspect reply for a container: copied into the entry.
 void docker_machine_set_inspect(DockerMachine *m, const DockerInspect *inspect);
 // A stats reply: CPU from the previous sample, memory, a ring sample.
 void docker_machine_add_stats(DockerMachine *m, Str id, const DockerStats *s, u64 now_ns);
+// The ring laid out in time for a chart: `slots` columns `slot_ns` wide, the last one ending at
+// now_ns, oldest first. A column holds the reading taken in it, the latest when there are two.
+// A column between two readings at most one and a half columns apart holds the later one, so
+// that readings late by a little leave no hole. Any other column is a gap: -1. Readings stop
+// while a card is out of view, and the pause shows as gaps rather than closing up.
+void docker_stats_columns(const DockerEntry *e, u64 now_ns, u64 slot_ns, u32 slots, f32 *cpu,
+                          f32 *memory);
 // An event: the flash, the restarting timer, the entry's event log. True when the list should be
 // asked for again.
 bool docker_machine_event(DockerMachine *m, const DockerEvent *e, u64 now_ns);
-// Running containers, and all.
+// Running containers, and all; a pod's infra container is not counted, as it is not shown.
 void docker_machine_counts(const DockerMachine *m, u32 *running, u32 *total);
 // The sum of the last CPU (percent) and memory (bytes) of every running container.
 void docker_machine_totals(const DockerMachine *m, f64 *cpu, u64 *memory);

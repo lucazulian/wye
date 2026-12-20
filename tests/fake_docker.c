@@ -5,6 +5,7 @@
 //
 //   fake_docker --socket PATH --scenario FILE [--api VERSION] [--hangup-events MS]
 //               [--cut PREFIX] [--hangup-after N] [--delay-ms N] [--count-file PATH]
+//               [--engine podman]
 //
 // Removes a stale file at PATH, listens there, prints "ready\n" on stdout once listening and
 // serves any number of connections at once, single-threaded. It ends when its stdin, if that is
@@ -13,7 +14,10 @@
 // object per line, as Docker sends it. Paths are taken with or without a /vX.Y prefix:
 //
 //   GET    /_ping                     "OK"
-//   GET    /version                   Version "27.3.1-fake", ApiVersion --api (default 1.47)
+//   GET    /version                   Version "27.3.1-fake", ApiVersion --api (default 1.47);
+//                                     with --engine podman, as Podman answers: Version
+//                                     "5.2.0-fake", ApiVersion 1.41, a "Podman Engine" component
+//   GET    /libpod/pods/json          --engine podman only: the pods named by the containers
 //   GET    /containers/json[?all=1]   the list; without all=1 only running containers
 //   GET    /containers/ID/json        the inspect reply
 //   GET    /containers/ID/stats       one cgroup v2 sample; the counters grow with real time
@@ -37,6 +41,7 @@
 //                       that one unanswered; afterwards the server keeps serving normally
 //   --delay-ms N        every reply but the events stream waits N ms before it is sent
 //   --count-file PATH   at exit, the number of requests served is written there
+//   --engine podman     answers as Podman does (above)
 //   FAKE_DOCKER_VERBOSE in the environment: every request line goes to stderr
 //
 // The scenario is JSON:
@@ -64,7 +69,9 @@
 //      "restart": "unless-stopped",           default "unless-stopped", standalone "no"
 //      "memory_limit_mb": 512, "cpus": 1.5,   HostConfig.Memory and NanoCpus; default none
 //      "cpu": 0.7, "memory_mb": 94,           what the stats show while running
-//      "logs": ["line"]}],
+//      "logs": ["line"],
+//      "pod": "web", "infra": true}],         Podman: its pod, and whether it is the pod's
+//                                             infra container
 //    "events": [{"after_ms": 500, "container": "name or id", "action": "die"}]}
 //
 // Scheduled events are applied to the state when they fire (die, stop, kill: exited; start,
@@ -78,6 +85,15 @@
 //                                                         every line read echoed, until EOF
 //   docker compose ARGS...                                prints "docker compose ARGS..."
 //   docker ANYTHING                                       prints "fake docker: ANYTHING"
+//
+// When it is named `podman`, the same against CONTAINER_HOST, and:
+//
+//   podman machine inspect      FAKE_PODMAN_MACHINE "running:NAME:PATH" or "stopped:NAME": one
+//                               machine, as JSON; unset: no machine, an error and exit code 125
+//   podman system service --time=0 unix://PATH
+//                               serves FAKE_PODMAN_SCENARIO at PATH as --engine podman (set
+//                               but empty: ends at once, silent), and
+//                               writes its pid to the file FAKE_PODMAN_PID names, if set
 #include "base/arena.h"
 #include "base/array.h"
 #include "base/json.h"
@@ -120,6 +136,8 @@ typedef struct Ctr {
     const JsonValue *v;
     char id[65], short_id[13];
     Str name, project, service, image;
+    Str pod; // Podman
+    bool infra;
     CState state;
     char health[16];
     i32 exit_code;
@@ -158,6 +176,7 @@ static Str g_net_names[256];
 static u32 g_net_hosts[256], g_net_count;
 static Conn *g_conns[MAX_CONNS];
 static const char *g_api = "1.47";
+static bool g_podman;
 static const char *g_cut;
 static u64 g_hangup_events_ms, g_hangup_after, g_delay_ms, g_requests;
 static u64 g_start_mono;
@@ -242,6 +261,8 @@ static bool load_scenario(const char *path) {
         }
         snprintf(c.short_id, sizeof c.short_id, "%.12s", c.id);
         c.project = jstr(v, "project");
+        c.pod = jstr(v, "pod");
+        c.infra = json_bool(json_get(v, "infra"), false);
         c.service = jstr(v, "service");
         if (!c.service.len) c.service = c.name;
         c.image = jstr(v, "image");
@@ -983,6 +1004,49 @@ static void action(Conn *conn, Ctr *c, Str verb, bool cut) {
     reply(conn, 204, "", S(""), cut);
 }
 
+// Podman's pods, from the containers' "pod": in the order each pod is first named.
+static void write_pods(JsonWriter *w) {
+    json_begin_array(w);
+    for (usize i = 0; i < g_ctrs.len; i++) {
+        Str pod = g_ctrs.items[i].pod;
+        bool first = pod.len > 0;
+        for (usize k = 0; k < i && first; k++) first = !str_eq(g_ctrs.items[k].pod, pod);
+        if (!first) continue;
+        char id[65];
+        Sha256 h;
+        sha256_init(&h);
+        sha256_update(&h, "pod:", 4);
+        sha256_update(&h, pod.ptr, pod.len);
+        sha256_finish(&h, id);
+        json_begin_object(w);
+        wcstr(w, "Id", id);
+        json_key(w, "Name");
+        json_write_str(w, pod);
+        wcstr(w, "Status", "Running");
+        const char *infra = "";
+        for (usize k = i; k < g_ctrs.len; k++)
+            if (!g_ctrs.items[k].removed && g_ctrs.items[k].infra &&
+                str_eq(g_ctrs.items[k].pod, pod))
+                infra = g_ctrs.items[k].id;
+        wcstr(w, "InfraId", infra);
+        json_key(w, "Containers");
+        json_begin_array(w);
+        for (usize k = i; k < g_ctrs.len; k++) {
+            Ctr *c = &g_ctrs.items[k];
+            if (c->removed || !str_eq(c->pod, pod)) continue;
+            json_begin_object(w);
+            wcstr(w, "Id", c->id);
+            json_key(w, "Names");
+            json_write_str(w, c->name);
+            wcstr(w, "Status", k_state_names[c->state]);
+            json_end_object(w);
+        }
+        json_end_array(w);
+        json_end_object(w);
+    }
+    json_end_array(w);
+}
+
 static void handle(Conn *conn, Str method, Str target) {
     usize q = str_find_char(target, '?');
     Str path = q == STR_NPOS ? target : str_sub(target, 0, q);
@@ -999,6 +1063,29 @@ static void handle(Conn *conn, Str method, Str target) {
     JsonWriter w = json_writer(&b);
     if (get && str_eq(path, S("/_ping"))) {
         reply(conn, 200, "text/plain; charset=utf-8", S("OK"), cut);
+    } else if (get && str_eq(path, S("/version")) && g_podman) {
+        json_begin_object(&w);
+        json_key(&w, "Platform");
+        json_begin_object(&w);
+        wcstr(&w, "Name", "linux/arm64/fedora-40");
+        json_end_object(&w);
+        json_key(&w, "Components");
+        json_begin_array(&w);
+        json_begin_object(&w);
+        wcstr(&w, "Name", "Podman Engine");
+        wcstr(&w, "Version", "5.2.0-fake");
+        json_end_object(&w);
+        json_end_array(&w);
+        wcstr(&w, "Version", "5.2.0-fake");
+        wcstr(&w, "ApiVersion", "1.41");
+        wcstr(&w, "MinAPIVersion", "1.24");
+        wcstr(&w, "Os", "linux");
+        wcstr(&w, "Arch", "arm64");
+        json_end_object(&w);
+        reply_json(conn, 200, &b, cut);
+    } else if (get && str_eq(path, S("/libpod/pods/json")) && g_podman) {
+        write_pods(&w);
+        reply_json(conn, 200, &b, cut);
     } else if (get && str_eq(path, S("/version"))) {
         json_begin_object(&w);
         json_key(&w, "Platform");
@@ -1214,6 +1301,8 @@ static int serve(int argc, char **argv) {
             g_delay_ms = strtoull(v, NULL, 10);
         else if (!strcmp(a, "--count-file"))
             count_file = v;
+        else if (!strcmp(a, "--engine"))
+            g_podman = !strcmp(v, "podman");
         else {
             fprintf(stderr, "fake_docker: unknown option %s\n", a);
             return 2;
@@ -1364,7 +1453,7 @@ static int cli_logs(int argc, char **argv) {
         else if (argv[i][0] != '-')
             id = argv[i];
     }
-    const char *host = getenv("DOCKER_HOST");
+    const char *host = getenv(g_podman ? "CONTAINER_HOST" : "DOCKER_HOST");
     if (!id || !host || strncmp(host, "unix://", 7) != 0) {
         fprintf(stderr, "fake docker: logs needs an id and a unix:// DOCKER_HOST\n");
         return 1;
@@ -1430,11 +1519,59 @@ static int cli_exec(int argc, char **argv) {
     return 0;
 }
 
+static int cli_machine_inspect(void) {
+    const char *m = getenv("FAKE_PODMAN_MACHINE");
+    if (!m || !strchr(m, ':')) {
+        fprintf(stderr, "Error: podman-machine-default: VM does not exist\n");
+        return 125;
+    }
+    bool running = !strncmp(m, "running:", 8);
+    const char *name = strchr(m, ':') + 1;
+    const char *colon = running ? strchr(name, ':') : NULL;
+    int name_len = colon ? (int)(colon - name) : (int)strlen(name);
+    printf("[{\"Name\": \"%.*s\", \"State\": \"%s\", \"ConnectionInfo\": {\"PodmanSocket\": "
+           "{\"Path\": \"%s\"}, \"PodmanPipe\": null}}]\n",
+           name_len, name, running ? "running" : "stopped", colon ? colon + 1 : "");
+    return 0;
+}
+
+static int cli_system_service(int argc, char **argv) {
+    const char *address = argc >= 5 ? argv[4] : "";
+    const char *scenario = getenv("FAKE_PODMAN_SCENARIO");
+    if (scenario && !scenario[0]) return 3; // a service that ends saying nothing
+    if (strncmp(address, "unix://", 7) != 0 || !scenario) {
+        fprintf(stderr, "Error: fake podman: system service needs unix://PATH and "
+                        "FAKE_PODMAN_SCENARIO\n");
+        return 125;
+    }
+    // For a test that the service is gone once Wye lets it go.
+    const char *pid_file = getenv("FAKE_PODMAN_PID");
+    if (pid_file) {
+        FILE *f = fopen(pid_file, "w");
+        if (f) {
+            fprintf(f, "%d\n", (int)getpid());
+            fclose(f);
+        }
+    }
+    char *args[] = {
+        argv[0],  "--socket", (char *)address + 7, "--scenario", (char *)scenario, "--engine",
+        "podman", NULL};
+    return serve(7, args);
+}
+
 static int cli(int argc, char **argv) {
     if (argc >= 2 && !strcmp(argv[1], "logs")) return cli_logs(argc, argv);
     if (argc >= 2 && !strcmp(argv[1], "exec")) return cli_exec(argc, argv);
+    if (g_podman && argc >= 3 && !strcmp(argv[1], "machine") && !strcmp(argv[2], "inspect"))
+        return cli_machine_inspect();
+    if (g_podman && argc >= 3 && !strcmp(argv[1], "system") && !strcmp(argv[2], "service"))
+        return cli_system_service(argc, argv);
     bool compose = argc >= 2 && !strcmp(argv[1], "compose");
-    fputs(compose ? "docker" : "fake docker:", stdout);
+    const char *who = g_podman ? "podman" : "docker";
+    if (compose)
+        fputs(who, stdout);
+    else
+        printf("fake %s:", who);
     for (int i = 1; i < argc; i++) printf(" %s", argv[i]);
     printf("\n");
     return 0;
@@ -1444,5 +1581,9 @@ int main(int argc, char **argv) {
     const char *slash = strrchr(argv[0], '/');
     const char *name = slash ? slash + 1 : argv[0];
     if (!strcmp(name, "docker")) return cli(argc, argv);
+    if (!strcmp(name, "podman")) {
+        g_podman = true;
+        return cli(argc, argv);
+    }
     return serve(argc, argv);
 }

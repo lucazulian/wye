@@ -1,0 +1,12 @@
+# The picture of Mermaid diagrams in the documentation: `make screenshots`. A sequence
+# diagram and a pie chart, drawn by the Markdown preview.
+project mermaid
+tags screenshot
+window 1440 900
+settings {"show_sidebar": false}
+open showcase.md
+---
+action markdown-preview
+expect markdown.diagrams 2
+shot build/screenshots/mermaid.bmp
+quit

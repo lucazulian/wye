@@ -1,0 +1,22 @@
+{
+  "containers": [
+    {"name": "6e2a1f90c3d4-infra", "image": "localhost/podman-pause:5.2.0-fake",
+     "pod": "web", "infra": true, "networks": ["podman"]},
+    {"name": "web-nginx", "image": "docker.io/library/nginx:1.27", "pod": "web",
+     "ports": [[80, 8080]], "networks": ["podman"], "cpu": 1.5, "memory_mb": 12,
+     "logs": ["nginx: ready for start up", "nginx: GET / 200"]},
+    {"name": "web-app", "image": "ghcr.io/acme/web-app:2.1", "pod": "web",
+     "env": ["DATABASE_URL=postgres://web:smoke-secret@blog-db-1:5432/web"],
+     "networks": ["podman"], "cpu": 6, "memory_mb": 140},
+    {"name": "blog-site-1", "project": "blog", "service": "site",
+     "image": "docker.io/library/wordpress:6", "depends_on": ["db"],
+     "ports": [[80, 8081]], "config_files": "/srv/blog/compose.yaml", "working_dir": "/srv/blog",
+     "cpu": 2, "memory_mb": 90},
+    {"name": "blog-db-1", "project": "blog", "service": "db",
+     "image": "docker.io/library/mariadb:11", "networks": ["blog_default", "podman"],
+     "config_files": "/srv/blog/compose.yaml", "working_dir": "/srv/blog",
+     "cpu": 1, "memory_mb": 110},
+    {"name": "toolbox", "image": "registry.fedoraproject.org/fedora-toolbox:40",
+     "state": "exited", "exit_code": 0}
+  ]
+}

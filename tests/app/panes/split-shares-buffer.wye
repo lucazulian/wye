@@ -8,6 +8,7 @@ expect pane 2
 key cmd-down
 text end
 key cmd-k
+key cmd-right
 expect pane 1
 expect cursor 1:1
 expect line 4 end

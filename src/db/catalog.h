@@ -19,6 +19,7 @@
 #include "base/map.h"
 #include "base/str.h"
 #include "db/pg.h"
+#include "db/sql.h"
 
 typedef enum CatKind {
     CAT_ROOT, // the data source
@@ -99,6 +100,7 @@ typedef struct Catalog {
     char schemas[16][64]; // only these, when any
     u32 schema_count;
     char database[128]; // the one connected to
+    SqlDialect dialect; // of the server: its catalog queries and how names are quoted
     // For completion: every column of every visible table, loaded once per connection.
     Array(CatColumnInfo) columns;
     bool columns_loaded, columns_loading;
@@ -123,16 +125,21 @@ bool catalog_is_relation(CatKind k);
 // The schema and name an object is known by; false for nodes that are not objects.
 bool catalog_object_name(const CatNode *n, const char **schema, const char **name);
 
-// DDL: a query for views and functions (whose one cell is the definition; wrap it with
-// catalog_ddl_wrap), and for tables a CREATE TABLE assembled from a loaded table node.
-bool catalog_ddl_query(const CatNode *n, Arena *arena, PgQuery *out);
-Str catalog_ddl_wrap(const CatNode *n, Str definition, Arena *arena);
-Str catalog_table_ddl(const CatNode *table, Arena *arena);
+// DDL: a query whose answer holds the definition (in the cell of catalog_ddl_column; wrap it
+// with catalog_ddl_wrap), for views and functions, and for tables where the server writes
+// their statement (MySQL, SQLite). False for the tables of PostgreSQL and SQL Server: their
+// CREATE TABLE is assembled from a loaded table node with catalog_table_ddl.
+bool catalog_ddl_query(const Catalog *c, const CatNode *n, Arena *arena, PgQuery *out);
+u32 catalog_ddl_column(const Catalog *c, const CatNode *n);
+Str catalog_ddl_wrap(const Catalog *c, const CatNode *n, Str definition, Arena *arena);
+Str catalog_table_ddl(const Catalog *c, const CatNode *table, Arena *arena);
 
 // A page of a table's rows: keyset paging on the primary key when it has one and the page
-// follows another (after: the key values of the last row, in key order), OFFSET otherwise.
+// follows another (after: the key values of the last row, in key order), OFFSET otherwise;
+// LIMIT, or OFFSET ... FETCH for SQL Server.
 // where and order_by are fragments typed by the person (already checked), may be empty.
 typedef struct TablePage {
+    SqlDialect dialect;
     const char *schema, *table;
     Str where, order_by;
     const char *const *key_columns; // the primary key, in order; may be NULL
@@ -143,7 +150,7 @@ typedef struct TablePage {
 } TablePage;
 void catalog_table_query(const TablePage *p, Arena *arena, PgQuery *out);
 // The exact count, run only when asked.
-void catalog_count_query(const char *schema, const char *table, Str where, Arena *arena,
-                         PgQuery *out);
+void catalog_count_query(SqlDialect d, const char *schema, const char *table, Str where,
+                         Arena *arena, PgQuery *out);
 
 #endif

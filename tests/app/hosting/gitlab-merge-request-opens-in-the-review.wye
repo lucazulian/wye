@@ -1,0 +1,29 @@
+# On GitLab the merge requests are listed as pull requests are on GitHub, and the one chosen
+# opens in the review with its discussions on their lines and what its pipeline's jobs say.
+project hosting
+gitlab
+settings {"git": {"hosting_api": "@GITHUB@"}}
+open README.md
+---
+action hosting-pull-requests
+expect-match picker ^Open a merge request in the review
+expect picker.items 3
+expect picker.item 1 #15 Fix the session handshake
+expect picker.detail 1 to review
+expect-match picker.sub 1 ^grace • fix-handshake → main
+expect picker.detail 2 yours
+expect picker.detail 3 draft
+key enter
+expect-match tab ^Review: #15 Fix the session handshake$
+expect hosting.service GitLab
+expect hosting.pull #15 Fix the session handshake
+expect hosting.checks 5 passed, 1 failed, 1 skipped
+expect review.files M src/collab/net.c +1 -1, M src/collab/session.c +4 -4, M tests/test_collab.c +1 -1
+expect review.branch fix-handshake
+expect review.threads 3
+expect review.thread 1 src/collab/session.c:88 ada: `left` is never read. | grace: Removed. [resolved] [service]
+expect-match review.thread 2 ^src/collab/session.c:124 linus: Should this loop give up after the timeout\?
+expect review.thread 3 src/collab/net.c:40 (old) ada: Why was this check dropped? [service]
+expect hosting.outdated 1
+expect-match file .git/fake-gitlab.log GET /projects/acme%2Fwidgets/merge_requests/15/discussions
+quit

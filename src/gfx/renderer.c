@@ -80,6 +80,64 @@ static const char *k_rect_fs = "#version 330 core\n"
                                "    frag = vec4(color.rgb * color.a, color.a) * coverage;\n"
                                "}\n";
 
+// Line or triangle: the quad is the box around the points, grown so that the antialiased
+// edge, and half the width of a line, fit.
+static const char *k_shape_vs =
+    "out vec2 v_pos;\n"
+    "flat out vec4 v_p01;\n"
+    "flat out vec4 v_p2;\n"
+    "flat out vec4 v_color;\n"
+    "flat out float v_edges;\n"
+    "void main() {\n"
+    "    bool tri = a_a.w > 0.5;\n"
+    "    vec2 lo = min(a_rect.xy, a_rect.zw), hi = max(a_rect.xy, a_rect.zw);\n"
+    "    if (tri) { lo = min(lo, a_a.xy); hi = max(hi, a_a.xy); }\n"
+    "    float grow = tri ? 1.0 : a_a.z * 0.5 + 1.0;\n"
+    "    v_pos = mix(lo - grow, hi + grow, corner());\n"
+    "    v_p01 = a_rect;\n"
+    "    v_p2 = a_a;\n"
+    "    v_color = a_b;\n"
+    "    v_edges = a_c.x;\n"
+    "    gl_Position = to_clip(v_pos);\n"
+    "}\n";
+
+static const char *k_shape_fs =
+    "#version 330 core\n"
+    "in vec2 v_pos;\n"
+    "flat in vec4 v_p01;\n"
+    "flat in vec4 v_p2;\n"
+    "flat in vec4 v_color;\n"
+    "flat in float v_edges;\n"
+    "out vec4 frag;\n"
+    "// How far p is inside the edge from a to b, in pixels, for a triangle turning way o.\n"
+    "float inside(vec2 p, vec2 a, vec2 b, float o) {\n"
+    "    vec2 d = b - a;\n"
+    "    return o * (d.x * (p.y - a.y) - d.y * (p.x - a.x)) / max(length(d), 1e-4);\n"
+    "}\n"
+    "float side(float d, bool smooth_edge) {\n"
+    "    // A hard edge is shared with the next triangle of a fan; computed from either side, a\n"
+    "    // pixel on it can be a rounding error outside both, so the edge reaches a little out.\n"
+    "    return smooth_edge ? clamp(d + 0.5, 0.0, 1.0) : (d >= -0.02 ? 1.0 : 0.0);\n"
+    "}\n"
+    "void main() {\n"
+    "    vec2 p0 = v_p01.xy, p1 = v_p01.zw;\n"
+    "    float coverage;\n"
+    "    if (v_p2.w < 0.5) {\n"
+    "        vec2 d = p1 - p0;\n"
+    "        float t = clamp(dot(v_pos - p0, d) / max(dot(d, d), 1e-4), 0.0, 1.0);\n"
+    "        coverage = clamp(0.5 - (length(v_pos - p0 - d * t) - v_p2.z * 0.5), 0.0, 1.0);\n"
+    "    } else {\n"
+    "        vec2 p2 = v_p2.xy;\n"
+    "        float o = (p1.x - p0.x) * (p2.y - p0.y) - (p1.y - p0.y) * (p2.x - p0.x) < 0.0 ? -1.0 "
+    ": 1.0;\n"
+    "        int e = int(v_edges + 0.5);\n"
+    "        coverage = side(inside(v_pos, p0, p1, o), (e & 1) != 0) *\n"
+    "                   side(inside(v_pos, p1, p2, o), (e & 2) != 0) *\n"
+    "                   side(inside(v_pos, p2, p0, o), (e & 4) != 0);\n"
+    "    }\n"
+    "    frag = vec4(v_color.rgb * v_color.a, v_color.a) * coverage;\n"
+    "}\n";
+
 static const char *k_glyph_vs = "uniform vec2 u_atlas_size;\n"
                                 "out vec2 v_uv;\n"
                                 "flat out vec4 v_tint;\n"
@@ -170,7 +228,8 @@ Renderer *gfx_new(void *surface) {
     Renderer *r = calloc(1, sizeof *r);
     ASSERT(r);
     if (!pipeline_init(&r->pipes[BATCH_RECT], k_rect_vs, k_rect_fs) ||
-        !pipeline_init(&r->pipes[BATCH_GLYPH], k_glyph_vs, k_glyph_fs)) {
+        !pipeline_init(&r->pipes[BATCH_GLYPH], k_glyph_vs, k_glyph_fs) ||
+        !pipeline_init(&r->pipes[BATCH_SHAPE], k_shape_vs, k_shape_fs)) {
         free(r);
         return NULL;
     }

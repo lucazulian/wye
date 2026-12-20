@@ -160,3 +160,58 @@ TEST(utf8_case_mapping) {
         if (u != c && c != 0x131 && c != 0x17F && c != 0x3C2) CHECK_EQ(unicode_to_lower(u), c);
     }
 }
+
+TEST(utf8_case_folding) {
+    CHECK_EQ(unicode_fold('A'), 'a');
+    CHECK_EQ(unicode_fold('a'), 'a');
+    CHECK_EQ(unicode_fold('['), '[');
+    CHECK_EQ(unicode_fold(0xC9), 0xE9);     // É
+    CHECK_EQ(unicode_fold(0x212A), 'k');    // Kelvin sign
+    CHECK_EQ(unicode_fold(0x17F), 's');     // long s
+    CHECK_EQ(unicode_fold(0x3A3), 0x3C3);   // Σ
+    CHECK_EQ(unicode_fold(0x3C2), 0x3C3);   // ς
+    CHECK_EQ(unicode_fold(0x10A0), 0x2D00); // Georgian
+    CHECK_EQ(unicode_fold(0x13A0), 0x13A0); // Cherokee folds to its capitals
+    CHECK_EQ(unicode_fold(0xAB70), 0x13A0);
+    CHECK_EQ(unicode_fold(0x1E921), 0x1E943); // Adlam
+    CHECK_EQ(unicode_fold(0x130), 0x130);     // İ has no simple folding
+    CHECK_EQ(unicode_fold(0xDF), 0xDF);       // nor ß
+    CHECK_EQ(unicode_fold(0x4E2D), 0x4E2D);
+    CHECK_EQ(unicode_fold(0x10FFFF), 0x10FFFF);
+    u32 out[4];
+    u32 n = unicode_fold_sources('k', out, 4);
+    CHECK_EQ(n, 2);
+    CHECK(n == 2 && ((out[0] == 'K' && out[1] == 0x212A) || (out[0] == 0x212A && out[1] == 'K')));
+    CHECK_EQ(unicode_fold_sources(0x3C3, out, 4), 2); // Σ and ς
+    CHECK_EQ(unicode_fold_sources('1', out, 4), 0);
+    CHECK_EQ(unicode_fold_sources('k', out, 1), 2); // counted, though only one fits
+    u32 room[2] = {7, 7};
+    unicode_fold_sources('k', room, 1);
+    CHECK_EQ(room[1], 7); // nothing written past max
+    // Folding twice changes nothing, every code point that folds somewhere is listed as a
+    // source of where it goes, and no more than three fold to one.
+    for (u32 c = 0; c < 0x110000; c++) {
+        if (c >= 0xD800 && c <= 0xDFFF) continue;
+        u32 f = unicode_fold(c);
+        if (unicode_fold(f) != f) {
+            CHECK_EQ(unicode_fold(f), f);
+            break;
+        }
+        if (f == c) continue;
+        u32 m = unicode_fold_sources(f, out, 4);
+        if (m > 3) { // the regex's classes count on it
+            CHECK(m <= 3);
+            break;
+        }
+        bool listed = false;
+        for (u32 i = 0; i < m && i < 4; i++) listed |= out[i] == c;
+        if (!listed) {
+            CHECK(listed);
+            break;
+        }
+    }
+    // Where the case mapping knows both cases, folding agrees with the small letter.
+    for (u32 c = 0; c < 0x500; c++)
+        if (c != 0x130 && c != 0x131 && unicode_to_lower(c) != c)
+            CHECK_EQ(unicode_fold(c), unicode_to_lower(c));
+}

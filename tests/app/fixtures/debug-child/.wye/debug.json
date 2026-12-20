@@ -1,0 +1,2 @@
+// What to debug: the scripted adapter (tests/fake_dap.c), which asks for a child session.
+[{ "label": "fake", "command": ["/bin/sh", "-c", "exec \"$WYE_TEST_BIN/fake_dap\""], "program": "prog.c", "fake": "child" }]

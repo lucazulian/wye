@@ -393,15 +393,15 @@ TEST(lsp_edits_are_sorted_and_checked) {
 
 TEST(snippets) {
     Arena *a = arena_new(0);
-    Snippet s =
-        snippet_parse(a, S("for (${1:i} = 0; $1 < ${2:n}; $1++) {\n\t$0\n}"), S("  "), S("    "));
+    Snippet s = snippet_parse(a, S("for (${1:i} = 0; $1 < ${2:n}; $1++) {\n\t$0\n}"), S("  "),
+                              S("    "), NULL);
     CHECK_STR(s.text, S("for (i = 0; i < n; i++) {\n      \n  }"));
     CHECK_EQ(s.count, 5);
     CHECK_EQ(s.stops[2].number, 1);
     CHECK_EQ(s.stops[3].number, 2);
     CHECK_EQ(s.stops[4].number, 0);
     s = snippet_parse(a, S("\\$x $ ${ a\\\\ ${1|one,two|} ${VAR:def} $VAR ${3:a${4:b}}"), S(""),
-                      S("\t"));
+                      S("\t"), NULL);
     CHECK_STR(s.text, S("$x $ ${ a\\ one def  ab"));
     CHECK_EQ(s.count, 4);
     arena_free(a);
@@ -412,7 +412,7 @@ TEST(editor_completion) {
     Buffer *b = buf_new(1, S("  comXX\n  com\n"));
     Editor *ed = editor_new(b);
     editor_set_cursor(ed, 5);
-    Snippet s = editor_expand_snippet(ed, a, S("call(${1:int a}, ${2:b}) {\n\t$0\n}"));
+    Snippet s = editor_expand_snippet(ed, a, S("call(${1:int a}, ${2:b}) {\n\t$0\n}"), NULL);
     editor_complete(ed, 3, 2, &s);
     CHECK_STR(rope_to_str(buf_text(b), a), S("  call(int a, b) {\n      \n  }\n  com\n"));
     // The first placeholder is selected; typing replaces it, Tab goes on.
@@ -433,7 +433,7 @@ TEST(editor_completion) {
     // Several cursors: the same word is completed at each.
     editor_set_cursor(ed, 13);
     editor_add_selection(ed, 5, 5);
-    s = editor_expand_snippet(ed, a, S("done($1)"));
+    s = editor_expand_snippet(ed, a, S("done($1)"), NULL);
     editor_complete(ed, 3, 0, &s);
     CHECK_STR(rope_to_str(buf_text(b), a), S("  done()XX\n  done()\n"));
     // Its tab stop is in both copies.
@@ -763,6 +763,22 @@ static Fixture *setup_config(Str config, const char *path, Str text) {
     return f;
 }
 
+typedef struct ActionReplies {
+    u32 count;
+    u64 tags[4];
+    LspDoc *docs[4];
+    char titles[4][32];
+} ActionReplies;
+
+static void on_actions(void *user, u64 tag, LspReply *reply) {
+    ActionReplies *got = user;
+    if (got->count == ARRAY_LEN(got->tags)) return;
+    Str title = json_str(json_get(json_at(reply->result, 0), "title"), S(""));
+    snprintf(got->titles[got->count], sizeof got->titles[0], "%.*s", STR_ARG(title));
+    got->docs[got->count] = reply->doc;
+    got->tags[got->count++] = tag;
+}
+
 // Three servers for one file: the language's own offers only hover; one more is asked first
 // for hover; the third answers what the others lack. Problems come from all three.
 TEST(lsp_several_servers) {
@@ -806,6 +822,23 @@ TEST(lsp_several_servers) {
     CHECK(lsp_doc_can(f->doc, "codeLensProvider") && !lsp_doc_can(f->doc, "declarationProvider"));
     CHECK(lsp_doc_trigger(f->doc, "completionProvider", '.'));
     CHECK_STR(lsp_doc_status(f->doc, a), S("fake_lsp + fake_lsp + fake_lsp"));
+    // Code actions come from every server that offers them, each reply tagged with its place
+    // and each request with the problem its own server found there.
+    ActionReplies got = {0};
+    u32 bad = (u32)str_find(rope_to_str(buf_text(f->buf), a), S("BAD"));
+    CHECK_EQ(lsp_request_code_actions(f->doc, bad, bad + 3, on_actions, &got, 0x500), 2);
+    WAIT_FOR(f, got.count == 2);
+    for (u32 i = 0; i < got.count; i++) {
+        CHECK(got.tags[i] == 0x501 || got.tags[i] == 0x502);
+        CHECK(got.docs[i] != f->doc && lsp_doc_primary(got.docs[i]) == f->doc);
+        CHECK_STR(str_from_cstr(lsp_doc_server_name(got.docs[i])), S("fake_lsp"));
+        CHECK_STR(str_from_cstr(got.titles[i]),
+                  got.tags[i] == 0x501 ? S("ruff Fix 1") : S("third Fix 1"));
+    }
+    CHECK(got.docs[0] != got.docs[1]);
+    // An action goes back to the server that offered it, not to the one routing would pick.
+    ASK(f, lsp_request_to(third, "fake/text", NULL, on_reply, f, 0));
+    CHECK(f->reply.doc == third);
     // A request that went to another server is cancelled through the file's document.
     u32 before = f->replies;
     lsp_cancel(f->doc, lsp_request_at(f->doc, "textDocument/hover", 9, NO_EXTRA, on_reply, f, 0));
@@ -972,5 +1005,210 @@ TEST(lsp_python_interpreter_is_part_of_the_configuration) {
     lsp_set_python(f->mgr, "/p/.venv/bin/python");
     CHECK_STR(configured(f, "python"), S("[7]"));
     teardown(f);
+    arena_free(a);
+}
+
+// --- workspace edits that create, rename and delete files -------------------------
+
+// A disk of a few paths: a trailing slash marks a folder.
+static LspPathState fake_disk(void *user, Str path) {
+    for (const char *const *p = user; *p; p++) {
+        Str have = str_from_cstr(*p);
+        bool dir = str_ends_with(have, S("/"));
+        if (dir) have = str_sub(have, 0, have.len - 1);
+        if (str_eq(have, path)) return (LspPathState){true, dir};
+    }
+    return (LspPathState){0};
+}
+
+static bool plan(Arena *a, const char *json, const char *const *disk, LspWorkspaceEdit *we,
+                 LspEditPlan *out, Str *error) {
+    const JsonValue *v = json_parse(a, str_from_cstr(json), NULL);
+    *error = (Str){0};
+    return lsp_parse_workspace_edit(v, true, a, we) &&
+           lsp_plan_workspace_edit(we, fake_disk, (void *)disk, a, out, error);
+}
+
+#define EDIT_OF(uri)                                                                               \
+    "{\"textDocument\":{\"uri\":\"" uri "\",\"version\":null},\"edits\":["                         \
+    "{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":0}},"    \
+    "\"newText\":\"x\"}]}"
+
+TEST(lsp_workspace_edit_reads_file_operations) {
+    Arena *a = arena_new(0);
+    const JsonValue *v = json_parse(
+        a,
+        S("{\"documentChanges\":[{\"kind\":\"create\",\"uri\":\"file:///p/new.py\","
+          "\"options\":{\"overwrite\":true}}," EDIT_OF(
+              "file:///p/new.py") ","
+                                  "{\"kind\":\"rename\",\"oldUri\":\"file:///p/"
+                                  "a.py\",\"newUri\":\"file:///p/b.py\","
+                                  "\"options\":{\"ignoreIfExists\":true}}," EDIT_OF(
+                                      "file:///p/new.py") ","
+                                                          "{\"kind\":\"delete\",\"uri\":\"file:///"
+                                                          "p/old\",\"options\":{\"recursive\":true,"
+                                                          "\"ignoreIfNotExists\":true}}]}"),
+        NULL);
+    LspWorkspaceEdit we;
+    CHECK(lsp_parse_workspace_edit(v, true, a, &we));
+    CHECK_EQ(we.op_count, 3);
+    CHECK_EQ(we.count, 1);
+    CHECK_EQ(we.files[0].count, 2); // both edits of new.py, at its first step
+    CHECK_EQ(we.step_count, 4);
+    CHECK(we.steps[0].is_op && !we.steps[1].is_op && we.steps[2].is_op && we.steps[3].is_op);
+    CHECK(we.ops[0].kind == LSP_OP_CREATE && we.ops[0].overwrite && !we.ops[0].ignore_if_exists);
+    CHECK_STR(we.ops[0].path, S("/p/new.py"));
+    CHECK(we.ops[1].kind == LSP_OP_RENAME && we.ops[1].ignore_if_exists && !we.ops[1].overwrite);
+    CHECK_STR(we.ops[1].path, S("/p/a.py"));
+    CHECK_STR(we.ops[1].to, S("/p/b.py"));
+    CHECK(we.ops[2].kind == LSP_OP_DELETE && we.ops[2].recursive && we.ops[2].ignore_if_missing);
+    CHECK_STR(we.ops[2].path, S("/p/old"));
+    // An unknown kind, or an operation without its path, is a malformed edit.
+    const char *bad[] = {
+        "{\"documentChanges\":[{\"kind\":\"chmod\",\"uri\":\"file:///p/a\"}]}",
+        "{\"documentChanges\":[{\"kind\":\"create\"}]}",
+        "{\"documentChanges\":[{\"kind\":\"rename\",\"oldUri\":\"file:///p/a\"}]}",
+        "{\"documentChanges\":[{\"kind\":\"rename\",\"newUri\":\"file:///p/a\"}]}",
+        "{\"documentChanges\":[{\"kind\":\"delete\",\"uri\":\"http://p/a\"}]}",
+    };
+    for (usize i = 0; i < ARRAY_LEN(bad); i++)
+        CHECK(!lsp_parse_workspace_edit(json_parse(a, str_from_cstr(bad[i]), NULL), true, a, &we));
+    arena_free(a);
+}
+
+TEST(lsp_workspace_edit_plan_follows_the_steps) {
+    Arena *a = arena_new(0);
+    const char *disk[] = {"/p/a.py", "/p/b.py", "/p/src/", "/p/src/m.py", NULL};
+    LspWorkspaceEdit we;
+    LspEditPlan pl;
+    Str error;
+    // A file created, then written: its text starts empty.
+    CHECK(plan(a,
+               "{\"documentChanges\":[{\"kind\":\"create\",\"uri\":\"file:///p/n.py\"}," EDIT_OF(
+                   "file:///p/n.py") "]}",
+               disk, &we, &pl, &error));
+    CHECK_EQ(pl.origin[0].len, 0);
+    // A file written, then renamed, then written under its new name: one text, from a.py.
+    CHECK(plan(a,
+               "{\"documentChanges\":[{\"kind\":\"rename\",\"oldUri\":\"file:///p/a.py\","
+               "\"newUri\":\"file:///p/c.py\"}," EDIT_OF("file:///p/c.py") "]}",
+               disk, &we, &pl, &error));
+    CHECK_STR(pl.origin[0], S("/p/a.py"));
+    // A folder renamed: what is inside it moves along.
+    CHECK(plan(a,
+               "{\"documentChanges\":[{\"kind\":\"rename\",\"oldUri\":\"file:///p/src\","
+               "\"newUri\":\"file:///p/lib\"}," EDIT_OF("file:///p/lib/m.py") "]}",
+               disk, &we, &pl, &error));
+    CHECK_STR(pl.origin[0], S("/p/src/m.py"));
+    // ... and is no longer at its old place.
+    CHECK(!plan(a,
+                "{\"documentChanges\":[{\"kind\":\"rename\",\"oldUri\":\"file:///p/src\","
+                "\"newUri\":\"file:///p/lib\"}," EDIT_OF("file:///p/src/m.py") "]}",
+                disk, &we, &pl, &error));
+    CHECK_STR(error, S("/p/src/m.py is not there to change"));
+    // Edits for a file that is not there, or that was deleted.
+    CHECK(
+        !plan(a, "{\"documentChanges\":[" EDIT_OF("file:///p/zz.py") "]}", disk, &we, &pl, &error));
+    CHECK(!plan(a,
+                "{\"documentChanges\":[{\"kind\":\"delete\",\"uri\":\"file:///p/b.py\"}," EDIT_OF(
+                    "file:///p/b.py") "]}",
+                disk, &we, &pl, &error));
+    CHECK(!plan(a,
+                "{\"documentChanges\":[{\"kind\":\"delete\",\"uri\":\"file:///p/src\","
+                "\"options\":{\"recursive\":true}}," EDIT_OF("file:///p/src/m.py") "]}",
+                disk, &we, &pl, &error));
+    CHECK(!plan(a, "{\"documentChanges\":[" EDIT_OF("file:///p/src") "]}", disk, &we, &pl, &error));
+    // Edits of a file inside a file just made.
+    CHECK(!plan(a,
+                "{\"documentChanges\":[{\"kind\":\"create\",\"uri\":\"file:///p/zz\"}," EDIT_OF(
+                    "file:///p/zz/x") "]}",
+                disk, &we, &pl, &error));
+    // An older name of the file, after a rename, then renamed back.
+    CHECK(plan(a,
+               "{\"documentChanges\":[{\"kind\":\"rename\",\"oldUri\":\"file:///p/a.py\","
+               "\"newUri\":\"file:///p/c.py\"},{\"kind\":\"rename\",\"oldUri\":\"file:///p/c.py\","
+               "\"newUri\":\"file:///p/a.py\"}," EDIT_OF("file:///p/a.py") "]}",
+               disk, &we, &pl, &error));
+    CHECK_STR(pl.origin[0], S("/p/a.py"));
+    // The text of a file created over another one is empty again.
+    CHECK(plan(a,
+               "{\"documentChanges\":[{\"kind\":\"create\",\"uri\":\"file:///p/a.py\","
+               "\"options\":{\"overwrite\":true}}," EDIT_OF("file:///p/a.py") "]}",
+               disk, &we, &pl, &error));
+    CHECK_EQ(pl.origin[0].len, 0);
+    arena_free(a);
+}
+
+TEST(lsp_workspace_edit_plan_options) {
+    Arena *a = arena_new(0);
+    const char *disk[] = {"/p/a.py", "/p/b.py", "/p/src/", NULL};
+    LspWorkspaceEdit we;
+    LspEditPlan pl;
+    Str error;
+    struct {
+        const char *op;
+        bool ok, skip;
+        const char *error;
+    } cases[] = {
+        {"{\"kind\":\"create\",\"uri\":\"file:///p/a.py\"}", false, false,
+         "/p/a.py already exists"},
+        {"{\"kind\":\"create\",\"uri\":\"file:///p/a.py\",\"options\":{\"ignoreIfExists\":true}}",
+         true, true, NULL},
+        {"{\"kind\":\"create\",\"uri\":\"file:///p/a.py\",\"options\":{\"overwrite\":true,"
+         "\"ignoreIfExists\":true}}",
+         true, false, NULL},
+        {"{\"kind\":\"create\",\"uri\":\"file:///p/src\",\"options\":{\"overwrite\":true}}", false,
+         false, "/p/src is a folder"},
+        {"{\"kind\":\"create\",\"uri\":\"file:///p/src\",\"options\":{\"ignoreIfExists\":true}}",
+         true, true, NULL},
+        {"{\"kind\":\"create\",\"uri\":\"file:///p/new\"}", true, false, NULL},
+        {"{\"kind\":\"rename\",\"oldUri\":\"file:///p/zz\",\"newUri\":\"file:///p/c\"}", false,
+         false, "/p/zz is not there to rename"},
+        {"{\"kind\":\"rename\",\"oldUri\":\"file:///p/a.py\",\"newUri\":\"file:///p/b.py\"}", false,
+         false, "/p/b.py already exists"},
+        {"{\"kind\":\"rename\",\"oldUri\":\"file:///p/a.py\",\"newUri\":\"file:///p/b.py\","
+         "\"options\":{\"ignoreIfExists\":true}}",
+         true, true, NULL},
+        {"{\"kind\":\"rename\",\"oldUri\":\"file:///p/a.py\",\"newUri\":\"file:///p/b.py\","
+         "\"options\":{\"overwrite\":true}}",
+         true, false, NULL},
+        {"{\"kind\":\"rename\",\"oldUri\":\"file:///p/a.py\",\"newUri\":\"file:///p/src\","
+         "\"options\":{\"overwrite\":true}}",
+         false, false, "/p/src already exists"},
+        {"{\"kind\":\"rename\",\"oldUri\":\"file:///p/src\",\"newUri\":\"file:///p/src/in\"}",
+         false, false, "/p/src cannot move into itself"},
+        {"{\"kind\":\"rename\",\"oldUri\":\"file:///p/src\",\"newUri\":\"file:///p/src\"}", false,
+         false, "/p/src cannot move into itself"},
+        {"{\"kind\":\"delete\",\"uri\":\"file:///p/zz\"}", false, false,
+         "/p/zz is not there to delete"},
+        {"{\"kind\":\"delete\",\"uri\":\"file:///p/zz\",\"options\":{\"ignoreIfNotExists\":true}}",
+         true, true, NULL},
+        {"{\"kind\":\"delete\",\"uri\":\"file:///p/src\"}", false, false, "/p/src is a folder"},
+        {"{\"kind\":\"delete\",\"uri\":\"file:///p/src\",\"options\":{\"recursive\":true}}", true,
+         false, NULL},
+        {"{\"kind\":\"delete\",\"uri\":\"file:///p/a.py\"}", true, false, NULL},
+    };
+    for (usize i = 0; i < ARRAY_LEN(cases); i++) {
+        const char *json = str_cstr(a, str_fmt(a, "{\"documentChanges\":[%s]}", cases[i].op));
+        bool ok = plan(a, json, disk, &we, &pl, &error);
+        if (ok != cases[i].ok) test_fail(__FILE__, __LINE__, "case %zu: %s", i, cases[i].op);
+        if (ok && pl.skip[0] != cases[i].skip)
+            test_fail(__FILE__, __LINE__, "case %zu: skip %d", i, pl.skip[0]);
+        if (!ok && cases[i].error) CHECK_STR(error, str_from_cstr(cases[i].error));
+    }
+    // A step left out changes nothing: the file is still where it was.
+    CHECK(plan(a,
+               "{\"documentChanges\":[{\"kind\":\"rename\",\"oldUri\":\"file:///p/a.py\","
+               "\"newUri\":\"file:///p/b.py\",\"options\":{\"ignoreIfExists\":true}}," EDIT_OF(
+                   "file:///p/a.py") "]}",
+               disk, &we, &pl, &error));
+    CHECK_STR(pl.origin[0], S("/p/a.py"));
+    // Overwritten by a rename: the text is the renamed file's.
+    CHECK(plan(a,
+               "{\"documentChanges\":[{\"kind\":\"rename\",\"oldUri\":\"file:///p/a.py\","
+               "\"newUri\":\"file:///p/b.py\",\"options\":{\"overwrite\":true}}," EDIT_OF(
+                   "file:///p/b.py") "]}",
+               disk, &we, &pl, &error));
+    CHECK_STR(pl.origin[0], S("/p/a.py"));
     arena_free(a);
 }

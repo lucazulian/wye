@@ -21,7 +21,8 @@ typedef struct RegexMatch {
     usize start, end;
 } RegexMatch;
 
-enum { REGEX_ICASE = 1 }; // ASCII case-insensitive
+// Case-insensitive: code points are compared by Unicode's simple case folding (unicode_fold).
+enum { REGEX_ICASE = 1 };
 
 // NULL on a syntax error; *error (may be NULL) then points to a static message.
 Regex *regex_compile(Str pattern, u32 flags, const char **error);

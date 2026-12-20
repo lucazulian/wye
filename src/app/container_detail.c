@@ -19,6 +19,7 @@ static const char *const k_views[VIEW_COUNT] = {"Info", "Stats", "Env", "Config"
 enum { BTN_RECREATE, BTN_REBUILD, BTN_RESTART, BTN_STOP, BTN_LOGS, BTN_COPY, BTN_COUNT };
 
 struct ContainerDetail {
+    Containers *owner; // freed after its tabs
     char id[80];
     char name[128];
     int view;
@@ -34,32 +35,28 @@ struct ContainerDetail {
     f64 max_scroll;
 };
 
-static Containers *cs(App *app) {
-    return app->containers;
+Containers *detail_owner(Tab *t) {
+    return t->cdetail ? t->cdetail->owner : NULL;
 }
 
-static DockerEntry *entry_of(App *app, const ContainerDetail *d) {
-    Containers *c = cs(app);
-    return c && d ? containers_entry(c, str_from_cstr(d->id)) : NULL;
+static DockerEntry *entry_of(const ContainerDetail *d) {
+    return d ? containers_entry(d->owner, str_from_cstr(d->id)) : NULL;
 }
 
-static Tab *active_detail(App *app) {
+static Tab *active_detail(App *app, Containers *c) {
     Tab *t = app_active_tab(app);
-    return t && t->kind == TAB_CONTAINER && t->cdetail ? t : NULL;
+    return t && t->kind == TAB_CONTAINER && t->cdetail && t->cdetail->owner == c ? t : NULL;
 }
 
-DockerEntry *detail_target(App *app) {
-    Containers *c = cs(app);
+DockerEntry *detail_target(App *app, Containers *c) {
     if (!c) return NULL;
-    Tab *t = active_detail(app);
-    if (t) return entry_of(app, t->cdetail);
+    Tab *t = active_detail(app, c);
+    if (t) return entry_of(t->cdetail);
     return c->selected[0] ? containers_entry(c, str_from_cstr(c->selected)) : NULL;
 }
 
 bool detail_showing(App *app, const DockerEntry *e) {
-    Containers *c = cs(app);
-    if (!c || !e || !app->win->dock_visible || !app->win->dock || !app->win->dock->tabs.len)
-        return false;
+    if (!e || !app->win->dock_visible || !app->win->dock || !app->win->dock->tabs.len) return false;
     Tab *t = app->win->dock->tabs.items[app->win->dock->active];
     return t->kind == TAB_CONTAINER && t->cdetail && str_eq(e->c.id, str_from_cstr(t->cdetail->id));
 }
@@ -78,11 +75,10 @@ static void set_title(Tab *t, const DockerEntry *e, Containers *c) {
     t->od->title = strdup(title);
 }
 
-void detail_open(App *app, const DockerEntry *e, bool logs) {
-    Containers *c = cs(app);
+void detail_open(App *app, Containers *c, const DockerEntry *e, bool logs) {
     if (!c || !e) return;
     if (logs) {
-        containers_open_logs(app, e, false);
+        containers_open_logs(app, c, e, false);
         return;
     }
     // The detail that follows the selection is reused; pinned ones keep theirs.
@@ -99,6 +95,7 @@ void detail_open(App *app, const DockerEntry *e, bool logs) {
         t->cdetail = calloc(1, sizeof *t->cdetail);
         ASSERT(t->cdetail);
         t->cdetail->revealed = -1;
+        t->cdetail->owner = c;
         array_push(&c->details, t);
     } else {
         app->win->dock_visible = true;
@@ -117,7 +114,8 @@ void detail_open(App *app, const DockerEntry *e, bool logs) {
 }
 
 void detail_free(App *app, Tab *t) {
-    Containers *c = cs(app);
+    UNUSED(app);
+    Containers *c = detail_owner(t);
     if (c)
         for (usize i = 0; i < c->details.len; i++)
             if (c->details.items[i] == t) {
@@ -128,9 +126,7 @@ void detail_free(App *app, Tab *t) {
     t->cdetail = NULL;
 }
 
-void detail_tick(App *app) {
-    Containers *c = cs(app);
-    if (!c) return;
+void detail_tick(App *app, Containers *c) {
     Tab *active = app_active_tab(app);
     for (usize i = 0; i < c->details.len; i++) {
         Tab *t = c->details.items[i];
@@ -139,7 +135,7 @@ void detail_tick(App *app) {
             t->cdetail->revealed = -1;
             app->dirty = true;
         }
-        DockerEntry *e = entry_of(app, t->cdetail);
+        DockerEntry *e = entry_of(t->cdetail);
         if (e) set_title(t, e, c);
     }
 }
@@ -355,22 +351,34 @@ static f32 button(App *app, RectF *out, f32 right, f32 y, f32 h, const char *lab
     return out->x - px(app, UI_GAP);
 }
 
-static void sparkline(App *app, RectF box, const f32 *ring, const DockerEntry *e, f32 max,
-                      Color color) {
-    Renderer *r = app->win->renderer;
-    gfx_rect_styled(r, box, color_alpha(color, 0.06f), px(app, UI_RADIUS), ui_hair(app),
-                    color_alpha(color, 0.3f));
-    u32 n = e->ring_count;
-    if (!n || max <= 0) return;
-    f32 bw = MAX(1, box.w / (f32)DOCKER_STATS_RING);
-    for (u32 i = 0; i < n; i++) {
-        u32 at = (e->ring_head + DOCKER_STATS_RING - n + i) % DOCKER_STATS_RING;
-        f32 v = CLAMP(ring[at] / max, 0, 1);
-        f32 h = MAX(1, roundf(v * (box.h - 2)));
-        f32 x = box.x + box.w - (f32)(n - i) * bw;
-        if (x < box.x) continue;
-        gfx_rect(r, (RectF){x, box.y + box.h - 1 - h, bw, h}, color);
-    }
+// The limits Docker was given: a percentage of one core, and megabytes. 0 for none.
+static f32 cpu_limit(const DockerEntry *e) {
+    return e->inspect && e->inspect->nano_cpus ? (f32)e->inspect->nano_cpus / 1e9f * 100 : 0;
+}
+
+static f32 memory_limit(const DockerEntry *e) {
+    return e->inspect && e->inspect->memory_limit
+               ? (f32)((f64)e->inspect->memory_limit / (1024.0 * 1024.0))
+               : 0;
+}
+
+// The titles of the charts: what each is, its limit, and whether the reading is old.
+static const char *stats_title(Arena *a, const char *what, const DockerEntry *e, Str limit) {
+    Str state = e->c.state == DOCKER_RUNNING ? S("") : S(" \xc2\xb7 stopped, last reading");
+    Str title = limit.len
+                    ? str_fmt(a, "%s \xc2\xb7 limit %.*s%.*s", what, STR_ARG(limit), STR_ARG(state))
+                    : str_fmt(a, "%s \xc2\xb7 no limit%.*s", what, STR_ARG(state));
+    return str_cstr(a, title);
+}
+
+static const char *cpu_title(Arena *a, const DockerEntry *e) {
+    f32 limit = cpu_limit(e);
+    return stats_title(a, "CPU", e, limit > 0 ? str_fmt(a, "%.0f%%", (double)limit) : S(""));
+}
+
+static const char *memory_title(Arena *a, const DockerEntry *e) {
+    return stats_title(a, "Memory", e,
+                       memory_limit(e) > 0 ? fmt_bytes(a, e->inspect->memory_limit) : S(""));
 }
 
 static f32 stats_view(App *app, const DockerEntry *e, RectF body, f32 y) {
@@ -378,44 +386,40 @@ static f32 stats_view(App *app, const DockerEntry *e, RectF body, f32 y) {
     FontSet *fs = app->win->ui_fonts;
     FontMetrics m = fontset_metrics(fs);
     ArenaMark scratch = scratch_begin(NULL);
-    f32 x = body.x + px(app, 12), w = MIN(body.w - px(app, 24), px(app, 640));
-    bool running = e->c.state == DOCKER_RUNNING;
-    f64 limit_cpu =
-        e->inspect && e->inspect->nano_cpus ? (f64)e->inspect->nano_cpus / 1e9 * 100 : 0;
-    u64 limit_mem = e->inspect && e->inspect->memory_limit ? e->inspect->memory_limit : 0;
-    Str cpu = !running || e->cpu < 0 ? S("CPU –")
-              : limit_cpu > 0
-                  ? str_fmt(scratch.arena, "CPU %.1f%% of %.0f%% (its limit)", e->cpu, limit_cpu)
-                  : str_fmt(scratch.arena, "CPU %.1f%%", e->cpu);
-    Str mem = !running || !e->memory ? S("Memory –")
-              : limit_mem            ? str_fmt(scratch.arena, "Memory %.*s of %.*s (its limit)",
-                                               STR_ARG(fmt_bytes(scratch.arena, e->memory)),
-                                               STR_ARG(fmt_bytes(scratch.arena, limit_mem)))
-                                     : str_fmt(scratch.arena, "Memory %.*s, no limit",
-                                               STR_ARG(fmt_bytes(scratch.arena, e->memory)));
-    // Scaled to what was seen, a quarter above it: against the limit a quiet container would
-    // be a flat line. The text above says the limit.
-    f32 max_cpu = 0, max_mem = 0;
-    for (u32 i = 0; i < DOCKER_STATS_RING; i++) {
-        max_cpu = MAX(max_cpu, e->cpu_ring[i]);
-        max_mem = MAX(max_mem, e->memory_ring[i]);
+    f32 x = body.x + px(app, 12), w = MIN(body.w - px(app, 24), px(app, 720));
+    f32 chart_h = px(app, 92), gap = px(app, 14);
+    // A column per reading's interval across the window, so that a pause shows as one.
+    u32 interval_ms = MAX(app->settings.containers.stats_interval_ms, 1);
+    u32 window_s = (u32)(DOCKER_STATS_WINDOW_NS / 1000000000ull);
+    u32 slots = CLAMP(window_s * 1000 / interval_ms, 1, DOCKER_STATS_RING);
+    f32 *cpu = arena_alloc_n(scratch.arena, f32, slots);
+    f32 *mem = arena_alloc_n(scratch.arena, f32, slots);
+    docker_stats_columns(e, app->now_ns, (u64)interval_ms * 1000000ull, slots, cpu, mem);
+    // Scaled to what was seen: against the limit a quiet container would be a flat line. The
+    // limit's line shows once the readings come near it, and the title says it.
+    const UiChart charts[] = {
+        {cpu_title(scratch.arena, e), "%", cpu, NULL, slots, slots, 1, cpu_limit(e), "limit",
+         g_theme.meter_cpu, 1},
+        {memory_title(scratch.arena, e), "MB", mem, NULL, slots, slots, 1, memory_limit(e), "limit",
+         g_theme.meter_memory, 1},
+    };
+    for (u32 i = 0; i < ARRAY_LEN(charts); i++) {
+        ui_chart(app, &charts[i], (RectF){x, y, w, chart_h});
+        y += chart_h + gap;
     }
-    max_cpu = MAX(max_cpu * 1.25f, 1);
-    max_mem = MAX(max_mem * 1.25f, 1);
-    f32 chart_h = px(app, 56);
-    draw_text(r, fs, cpu, x, y + m.baseline, g_theme.text, body.x, body.x + body.w);
-    y += m.line_height + px(app, 4);
-    sparkline(app, (RectF){x, y, w, chart_h}, e->cpu_ring, e, max_cpu, g_theme.meter_cpu);
-    y += chart_h + px(app, 12);
-    draw_text(r, fs, mem, x, y + m.baseline, g_theme.text, body.x, body.x + body.w);
-    y += m.line_height + px(app, 4);
-    sparkline(app, (RectF){x, y, w, chart_h}, e->memory_ring, e, max_mem, g_theme.meter_memory);
-    y += chart_h + px(app, 8);
-    draw_text(r, fs,
-              app->settings.containers.stats
-                  ? S("The last ten minutes, while its card was visible or selected.")
-                  : S("Stats are off: \"containers\": {\"stats\": false}."),
-              x, y + m.baseline, g_theme.dim, body.x, body.x + body.w);
+    // The time axis, under the last chart.
+    y -= gap - px(app, 4);
+    Str ago = str_fmt(scratch.arena, "%u min ago", window_s / 60);
+    draw_text(r, fs, ago, x, y + m.baseline, g_theme.dim, body.x, body.x + body.w);
+    draw_text(r, fs, S("now"), x + w - text_width(fs, S("now")), y + m.baseline, g_theme.dim,
+              body.x, body.x + body.w);
+    y += m.line_height + px(app, 8);
+    Str note = app->settings.containers.stats
+                   ? str_fmt(scratch.arena,
+                             "A reading every %.0f s, while its card was visible or selected.",
+                             (double)interval_ms / 1000)
+                   : S("Stats are off: \"containers\": {\"stats\": false}.");
+    draw_text(r, fs, note, x, y + m.baseline, g_theme.dim, body.x, body.x + body.w);
     y += m.line_height;
     scratch_end(scratch);
     return y;
@@ -429,14 +433,15 @@ void detail_draw(App *app, Tab *t, RectF area, bool focused) {
     FontMetrics m = fontset_metrics(fs);
     gfx_rect(r, area, g_theme.background);
     if (!d) return;
-    DockerEntry *e = entry_of(app, d);
+    DockerEntry *e = entry_of(d);
     f32 pad = px(app, UI_PANEL_PAD), lh = m.line_height;
     if (!e) {
         char text[256];
-        snprintf(text, sizeof text,
-                 cs(app) && cs(app)->tab ? "%s is gone."
-                                         : "%s: open the Containers tab to follow it.",
-                 d->name);
+        const char *tab = d->owner->engine_kind == CONTAINER_PODMAN ? "Podman" : "Containers";
+        if (d->owner->tab)
+            snprintf(text, sizeof text, "%s is gone.", d->name);
+        else
+            snprintf(text, sizeof text, "%s: open the %s tab to follow it.", d->name, tab);
         draw_text(r, fs, str_from_cstr(text), area.x + pad, area.y + pad + m.baseline, g_theme.dim,
                   area.x, area.x + area.w);
         memset(d->buttons, 0, sizeof d->buttons);
@@ -600,7 +605,7 @@ static void copy_env(App *app, const DockerEntry *e, const ContainerDetail *d) {
 void detail_mouse_down(App *app, Tab *t, const Event *ev) {
     ContainerDetail *d = t->cdetail;
     if (!d) return;
-    DockerEntry *e = entry_of(app, d);
+    DockerEntry *e = entry_of(d);
     if (!e) return;
     for (int i = 0; i < VIEW_COUNT; i++)
         if (rect_contains(d->tabs[i], ev->x, ev->y)) {
@@ -639,9 +644,8 @@ void detail_scroll(App *app, Tab *t, const Event *ev) {
     app->dirty = true;
 }
 
-void detail_set_view(App *app, int view) {
-    Tab *t = active_detail(app);
-    Containers *c = cs(app);
+void detail_set_view(App *app, Containers *c, int view) {
+    Tab *t = active_detail(app, c);
     if (!t && c)
         for (usize i = 0; i < c->details.len && !t; i++)
             if (!c->details.items[i]->pinned) t = c->details.items[i];
@@ -651,17 +655,21 @@ void detail_set_view(App *app, int view) {
     app->dirty = true;
 }
 
-Str detail_state_text(App *app, Arena *arena) {
-    Containers *c = cs(app);
-    if (!c) return S("");
+Str detail_state_text(App *app, Containers *c, Arena *arena) {
     ByteBuf out = {0};
     ArenaMark scratch = scratch_begin(arena);
     for (usize i = 0; i < c->details.len; i++) {
         ContainerDetail *d = c->details.items[i]->cdetail;
-        DockerEntry *e = entry_of(app, d);
+        DockerEntry *e = entry_of(d);
         Str line = str_fmt(scratch.arena, "detail %s view=%s%s\n", d->name, k_views[d->view],
                            e ? "" : " gone");
         array_append(&out, line.ptr, line.len);
+        if (e) {
+            Str stats = str_fmt(scratch.arena, "stats %s readings=%u\nchart %s %s\nchart %s %s\n",
+                                d->name, e->ring_count, d->name, cpu_title(scratch.arena, e),
+                                d->name, memory_title(scratch.arena, e));
+            array_append(&out, stats.ptr, stats.len);
+        }
         // Names only, and whether each is masked: never a value.
         for (u32 k = 0; e && e->inspect && k < e->inspect->env_count; k++) {
             const DockerEnv *v = &e->inspect->env[k];

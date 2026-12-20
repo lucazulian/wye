@@ -1,0 +1,12 @@
+# Find ignores letter case in every script, not only for ASCII: Greek capitals find small
+# letters, final sigma included.
+project kinds
+open greek.txt
+---
+key cmd-f
+text σίσυφος
+expect find.count 2
+key cmd-a
+text straße
+expect find.count 1
+quit

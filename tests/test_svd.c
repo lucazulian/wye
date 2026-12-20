@@ -710,3 +710,21 @@ TEST(svd_field_value_takes_its_bits) {
     CHECK(svd_field_value(&top, 1ull << 63) == 1);
     CHECK(svd_field_value(&mid, 0xabcd) == 0xbc);
 }
+
+TEST(xml_keeps_blank_text_when_asked) {
+    Xml x;
+    xml_init(&x, S(" <a><b> </b>\n<c/></a> \n"));
+    x.keep_space = true;
+    CHECK_EQ(xml_next(&x), XML_OPEN);
+    CHECK_EQ(xml_next(&x), XML_OPEN);
+    CHECK_EQ(xml_next(&x), XML_TEXT);
+    CHECK_STR(x.text, S(" "));
+    CHECK_EQ(xml_next(&x), XML_CLOSE);
+    CHECK_EQ(xml_next(&x), XML_TEXT);
+    CHECK_STR(x.text, S("\n"));
+    CHECK_EQ(xml_next(&x), XML_OPEN);
+    CHECK_EQ(xml_next(&x), XML_CLOSE);
+    CHECK_EQ(xml_next(&x), XML_CLOSE);
+    // Outside the document's element, white space is still nothing.
+    CHECK_EQ(xml_next(&x), XML_END);
+}

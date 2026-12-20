@@ -1,0 +1,44 @@
+# A breakpoint with a hit count stops only at that hit; a logpoint writes in the console instead
+# of stopping, its {expressions} replaced. Both show in the debugger's list and keep their
+# settings when edited again.
+project debugger
+open prog.c
+window 1100 800
+---
+key cmd-up
+key down
+key down
+action debug-edit-breakpoint
+expect picker.items 3
+text hit
+key enter
+text 2
+key enter
+expect-match debug ^break: prog.c:3 hit 2$
+expect-match status hit count set|Hit Count set
+key down
+key down
+key down
+action debug-add-logpoint
+text at {counter} in lap {lap}
+key enter
+expect-match debug ^break: prog.c:6 log at \{counter\} in lap \{lap\}$
+# Edited again, the field holds what it had.
+key up
+key up
+key up
+action debug-edit-breakpoint
+text hit
+key enter
+expect picker.text 2
+key escape
+key f5
+key enter
+wait-debug mark: prog.c:3
+expect-match debug ^break: prog.c:3 placed hit 2$
+expect-match debug at 6 in lap 1
+expect-no-match debug in lap 2
+key f5
+wait-debug state: exited
+expect-match debug at 6 in lap 3
+quit

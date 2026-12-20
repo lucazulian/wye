@@ -12,7 +12,9 @@ static void poke(int *p, int value) {
 
 static int fill(Point *pt, int count) {
     int total = 0; // break here
-    for (int i = 0; i < count; i++) total += i;
+    for (int i = 0; i < count; i++) {
+        total += i; // the loop
+    }
     pt->x = total;
     poke(count > 2 ? NULL : &pt->y, total);
     return total;

@@ -1,4 +1,4 @@
-# Agent threads: kept, watched, in worktrees, running commands, driven from scripts
+# Agent threads: kept, watched, in worktrees, running commands, plans, delegation, scripts
 
 ![Three threads, each in a worktree of its own: one asks before it runs make test](screenshots/agent-threads.png)
 
@@ -15,6 +15,10 @@ This page covers what the agent panel ([ai-agent.md](ai-agent.md)) does with man
 - **Agents can run commands**, in a folder you trusted, after your yes or confined by a sandbox,
   and a thread can be put in **plan mode**, where nothing is changed or run. Rules of yours let
   some commands run without asking and refuse others.
+- **A plan is reviewed before anything changes**: in plan mode Wye Agent writes its plan as a
+  document, you comment on its steps, send it back to be revised, and say when to proceed.
+- **An agent can delegate** parts of its work to threads of its own, which run at the same time
+  and come back with their results.
 - **Scripts and other agents drive Wye** through its control socket, with `wye ctl`.
 
 Keys are written for macOS. On Linux, Cmd is Control.
@@ -232,6 +236,61 @@ An external agent asks its own permissions as well, with its own options; in ask
 asks again before the command runs. Its plan, when it sends one, is shown as a list that each
 new plan replaces.
 
+## Plans to review
+
+In plan mode ([above](#commands-permission-modes-and-plan-mode)) Wye Agent has one more tool,
+`write_plan`, and is asked to use it: the plan is written as a Markdown document for you to
+review, not as an answer that scrolls away. It shows as a card under the call that wrote it:
+
+![A plan in the agent panel, with a comment on its first step](screenshots/agent-plan.png)
+
+- **Steps.** Each line that starts a numbered item at the left margin (`1. Rename parse`) or a
+  heading (`## Tests`) begins a step, outside code blocks. Under each step the card has
+  **Comment**, at its end **Comment on the plan**.
+- **Comments.** A comment is asked for in a field and shown under its step, as a quote with
+  **Remove**. Comments are kept with the thread until they are sent.
+- **Revise** (shown once there is a comment) sends the comments back: the agent writes the plan
+  again with `write_plan`, as version 2, 3... The thread stays in plan mode. A comment whose step
+  begins the same way in the new version stays under it; one on a step that is gone is listed as
+  on an earlier version.
+- **Proceed** approves the plan: the thread leaves plan mode for the default mode
+  (`ai.permission_mode`, or ask when that is plan), and the agent is told to carry the plan out,
+  with the comments not sent yet. The card then says "approved" and takes no more comments.
+- **Proceed in threads** does the same, and asks the agent to give the steps that do not depend
+  on one another to delegated threads (see below), all at once. It is there only where the
+  thread can delegate.
+- **Open as a document** opens the plan in a tab of its own, read as Markdown, so that a Mermaid
+  diagram in it is drawn. The tab is read-only: comments are written in the panel.
+
+The plan, its version and the comments not sent are kept in the thread's file and come back
+with it. External agents send their own plans, which stay a list in the conversation.
+
+## Delegated threads
+
+Wye Agent has a tool `delegate` that gives a task to a thread of its own. Two or more delegate
+calls in one answer run at the same time, so an agent can split work whose parts do not depend
+on one another and wait for all of them. The thread that asked waits for each result: the
+delegated thread's last answer, the files whose changes it proposed, and its worktree's branch
+when it has one.
+
+![A thread that delegated two tasks, and the two threads it opened](screenshots/agent-delegate.png)
+
+- A delegated thread is a thread like the others: a tab of the panel, its name the title the
+  agent gave and an arrow before it (`↳ Parser`), with its own conversation and changes to
+  review. Its questions are asked to you as any thread's are.
+- It talks to Wye Agent with the model of the thread that asked.
+- Its permission mode is the one the agent asked for, but never more permissive than the asking
+  thread's: plan, then ask, then auto. A thread in plan mode delegates threads in plan mode,
+  which read the project for it at the same time.
+- With `worktree`, the thread works in a git worktree of its own, as one made by New Thread in
+  Worktree… is: parallel threads then do not change the same files. Not in plan mode, which
+  changes nothing of the repository.
+- A delegated thread cannot delegate in turn: one level only.
+- At most `ai.max_delegates` delegated threads of one thread are at work at once (default 4, up
+  to 8); 0 takes the tool away. The Ask and Minimal profiles do not offer it.
+- Stopping the thread that asked stops the turns of the threads it is waiting for. Closing a
+  delegated thread answers the call as not finished, and so does stopping it.
+
 ## Driving Wye from scripts: `wye ctl`
 
 Each open project listens on a socket that only you can use (mode 0600, in
@@ -293,11 +352,17 @@ sandbox keeps them off local sockets on macOS.
 | `agent-permission-mode` | | Agent > Permission Mode… | Ask, Auto or Plan for the thread shown |
 | `agent-toggle-plan-mode` | Shift+Tab (in the message box) | Agent > Plan Mode On/Off | Plan mode on or off |
 | `agent-trust-folder` | | Agent > Let Agents Run Commands Here… | Trust the project's folder |
+| `agent-plan-comment` | | Agent > Comment on Plan… | Choose a step of the plan, or the whole plan, and comment on it |
+| `agent-plan-revise` | | Agent > Revise Plan | Send the comments back for a new version of the plan |
+| `agent-plan-proceed` | | Agent > Proceed with Plan | Leave plan mode and have the plan carried out |
+| `agent-plan-proceed-in-threads` | | Agent > Proceed with Plan in Threads | The same, its independent steps in delegated threads |
+| `agent-plan-open` | | Agent > Open Plan | The plan in a tab of its own, read as Markdown |
 
 The Agent menu also has Agent Panel, New Thread, Rename Thread…, Copy Thread, Close Thread,
 Review Agent Changes, Accept All Changes and Reject All Changes. The panel's context menu has
 Threads…, Next Thread Needing You, Delete Thread…, New Thread in Worktree…, Review Thread's
-Branch, Take Thread's Work…, Permission Mode… and Plan Mode On/Off.
+Branch, Take Thread's Work…, Permission Mode…, Plan Mode On/Off, Comment on Plan…, Proceed
+with Plan and Open Plan.
 
 ## Settings
 
@@ -326,6 +391,9 @@ Branch, Take Thread's Work…, Permission Mode… and Plan Mode On/Off.
         // Commands refused in every mode: these words one after the other anywhere in them.
         // Default: []
         "denied_commands": ["git push"],
+        // Delegated threads one thread may have at work at once, 0..8; 0 takes the delegate
+        // tool away. Default: 4
+        "max_delegates": 4,
     },
 }
 ```
@@ -371,6 +439,16 @@ Branch, Take Thread's Work…, Permission Mode… and Plan Mode On/Off.
 - Allow and deny rules read the command's words, not what the shell will do: see Rules for
   commands. A project's allow rules can be removed only by editing `command_rules.json`.
 - In ask mode an external agent's command may be asked twice: by the agent, then by Wye.
+- A plan is commented on step by step, not line by line, and only in the panel: the tab of Open
+  Plan is read-only. Only Wye Agent writes plans for review; an external agent's plan is a list
+  in the conversation. The card's links are drawn in the conversation's text; no test checks
+  their look, only what they do.
+- A delegated thread starts from its task alone: it is not given the conversation of the thread
+  that asked. Its result is its last answer, cut at 256 KB. Delegation is not offered to external
+  agents, nor by them. A delegated thread that waits for your answer holds the thread that asked
+  until you answer. A delegated thread whose worktree could not be made answers the call as
+  failed. When Wye quits while a call waits, the call is answered as not finished at the next
+  start, and the delegated thread is kept as any thread.
 - `wye ctl` cannot name one window among several on a project: a request that acts in a
   window acts in the one used last. The socket is not given to terminals as `WYE_SOCKET`.
 - The control socket was checked on macOS only. The sandbox was checked on macOS and, by the unit

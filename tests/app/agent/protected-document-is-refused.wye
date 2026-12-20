@@ -1,0 +1,12 @@
+# A document kept behind a password cannot be read: it is not attached, and the status bar says
+# why.
+project attachments
+model
+---
+action agent-panel
+action agent-add-file
+text locked.docx
+key enter
+expect agent.attached 
+expect status cannot read locked.docx (Office document protected by a password): it is protected by a password
+quit

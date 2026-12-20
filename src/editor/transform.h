@@ -16,6 +16,7 @@ typedef enum TextCase {
     CASE_SNAKE, // snake_case
     CASE_CAMEL, // camelCase
     CASE_KEBAB, // kebab-case
+    CASE_SWAP,  // small letters capital, capitals small
 } TextCase;
 
 // For snake, camel and kebab case, words are found in each run of letters, digits, "_", "-"
@@ -33,5 +34,22 @@ typedef enum LineOrder {
 
 // s is lines separated by "\n", without a final one.
 Str text_order_lines(Arena *arena, Str s, LineOrder order);
+
+typedef struct WrapOptions {
+    u32 width;     // columns a line may fill, prefix included; at least 1
+    u32 tab_width; // columns of a tab, 1..16
+    Str comment;   // the language's line comment ("//", "#"), or empty
+    bool stars;    // block comments are "/* */": a line may go on one with " * "
+} WrapOptions;
+
+// Fills paragraphs: s is lines separated by "\n" (a "\r" before each kept), without a final
+// one. A paragraph is a run of lines that have text after their prefix; the prefix of a line is
+// its indentation, then any of the comment marker (repeated: "///", "##"), "*" when stars, and
+// ">", each with the blanks after it, then a list item's marker ("-", "*", "+", "1." or "1)" and
+// a blank). The words of a paragraph are laid out again on lines of at most `width` columns
+// (a longer word gets a line of its own): the first line keeps the first line's prefix, the
+// others take the second line's, or for a paragraph of one line the first one's with the list
+// marker turned into blanks. Lines that have only a prefix are left as they are.
+Str text_wrap_paragraphs(Arena *arena, Str s, WrapOptions options);
 
 #endif

@@ -10,9 +10,12 @@
 #include "platform/os.h"
 #include "text/markdown.h"
 
+#include <errno.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <time.h>
 #include <sys/stat.h>
 
 #define NO_EXTRA ((LspExtra){0})
@@ -252,10 +255,9 @@ static void on_symbols(void *user, u64 tag, LspReply *reply) {
 
 Str assist_cursor_message(App *app, Arena *arena) {
     Tab *t = app_text_tab(app);
-    if (!t || (!t->od->lsp && !collab_is_remote(t->od))) return S("");
+    if (!t) return S("");
     LspDiagnostic *d;
-    u32 n = t->od->lsp ? lsp_diagnostics(t->od->lsp, arena, &d)
-                       : collab_diagnostics(t->od, arena, &d); // the host's server found them
+    u32 n = app_diagnostics(app, t->od, t->od->lsp, arena, &d);
     u32 head = head_of(t);
     const Rope *rope = buf_text(t->od->doc->buf);
     u32 row = rope_offset_to_point(rope, head).row;
@@ -423,8 +425,7 @@ static void next_problem(App *app, bool backward) {
     if (!t) return;
     ArenaMark scratch = scratch_begin(NULL);
     LspDiagnostic *d;
-    u32 n = t->od->lsp ? lsp_diagnostics(t->od->lsp, scratch.arena, &d)
-                       : collab_diagnostics(t->od, scratch.arena, &d);
+    u32 n = app_diagnostics(app, t->od, t->od->lsp, scratch.arena, &d);
     u32 head = head_of(t), target = UINT32_MAX;
     u32 wrap = n ? (backward ? 0 : UINT32_MAX) : 0;
     for (u32 i = 0; i < n; i++) {
@@ -447,70 +448,182 @@ static void next_problem(App *app, bool backward) {
 
 // --- edits over several files -----------------------------------------------------
 
-// All files or none: every edit is checked before the first one is made.
-static bool apply_workspace_edit(App *app, const LspWorkspaceEdit *we, u32 *places) {
-    *places = 0;
-    if (we->unsupported) {
-        app_set_status(app, "this change also creates or moves files, which Wye cannot do yet");
+static LspPathState disk_state(void *user, Str path) {
+    UNUSED(user);
+    ArenaMark scratch = scratch_begin(NULL);
+    FileInfo info = os_file_info(str_cstr(scratch.arena, path));
+    scratch_end(scratch);
+    return (LspPathState){info.exists, info.is_dir};
+}
+
+static bool in_project(App *app, Arena *arena, Str path) {
+    return !str_eq(project_rel_path(app->project, app->root, arena, path), path);
+}
+
+// Every path the edit names is inside the project: a server does not reach elsewhere.
+static bool edit_stays_inside(App *app, const LspWorkspaceEdit *we, Arena *arena) {
+    for (u32 i = 0; i < we->op_count; i++) {
+        const LspFileOp *op = &we->ops[i];
+        Str outside = !in_project(app, arena, op->path)               ? op->path
+                      : op->to.len && !in_project(app, arena, op->to) ? op->to
+                                                                      : (Str){0};
+        if (!outside.len) continue;
+        app_set_status(app, "this change reaches %.*s, outside the project; nothing was changed",
+                       STR_ARG(outside));
         return false;
     }
-    if (!we->count) return true;
+    return true;
+}
+
+// The parents of a file the edit creates.
+static bool make_parents(const char *path) {
+    char dir[4096];
+    snprintf(dir, sizeof dir, "%s", path);
+    for (char *slash = strchr(dir + 1, '/'); slash; slash = strchr(slash + 1, '/')) {
+        *slash = 0;
+        bool ok = os_file_info(dir).is_dir || os_make_dir(dir);
+        *slash = '/';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+// Creates, renames or deletes a file as one step of an edit. A file replaced or deleted goes
+// to the Trash, as from the file tree.
+static bool run_file_op(App *app, const LspFileOp *op, Arena *arena) {
+    char *path = str_cstr(arena, op->path), *to = op->to.len ? str_cstr(arena, op->to) : NULL;
+    char *replaced = op->kind == LSP_OP_RENAME ? to : op->kind == LSP_OP_CREATE ? path : NULL;
+    if (replaced && os_file_info(replaced).exists) {
+        localhist_trashing(app, replaced);
+        if (!platform_trash(replaced)) return false;
+    }
+    switch (op->kind) {
+    case LSP_OP_CREATE: {
+        OpenDoc *od = app_find_doc(app, path);
+        if (!make_parents(path) || !os_write_file(path, S(""))) return false;
+        // A file open in Wye that was replaced starts empty too.
+        u32 len = od ? rope_len(buf_text(od->doc->buf)) : 0;
+        if (len) app_edit_doc(app, od, &(Replacement){0, len, S("")}, 1);
+        return true;
+    }
+    case LSP_OP_RENAME: {
+        bool folder = os_file_info(path).is_dir;
+        if (!make_parents(to) || rename(path, to) != 0) return false;
+        lspx_did_rename(app, path, to, folder);
+        app_path_renamed(app, path, to);
+        return true;
+    }
+    case LSP_OP_DELETE:
+        localhist_trashing(app, path);
+        return platform_trash(path);
+    }
+    return false;
+}
+
+// Places the text edits made in files nobody is looking at, to show them.
+static void show_hidden_changes(App *app, const LspWorkspaceEdit *we, OpenDoc **ods,
+                                Replacement **edits, u32 places, Arena *arena) {
+    MultiPlace *changed = arena_alloc_n(arena, MultiPlace, places + 1);
+    u32 n = 0;
+    for (u32 i = 0; i < we->count; i++) {
+        if (!ods[i]) continue;
+        i64 shift = 0;
+        for (u32 k = 0; k < we->files[i].count; k++) {
+            Replacement e = edits[i][k];
+            const Rope *rope = buf_text(ods[i]->doc->buf);
+            u32 at = (u32)((i64)e.start + shift);
+            TextPoint a = rope_offset_to_point(rope, at);
+            TextPoint z = rope_offset_to_point(rope, at + (u32)e.text.len);
+            shift += (i64)e.text.len - (i64)(e.end - e.start);
+            changed[n++] = (MultiPlace){
+                str_from_cstr(ods[i]->path), {a.row, a.col, true}, {z.row, z.col, true}, S("")};
+        }
+    }
+    multi_show_places(app, "Changes", changed, n);
+}
+
+// Every step is checked before the first one is made: the files created, renamed and deleted
+// in order, and the text edits against the text each file has at that point. Then they are
+// made in order; a step the disk refuses stops the rest.
+static bool apply_workspace_edit(App *app, const LspWorkspaceEdit *we, u32 *places) {
+    *places = 0;
+    if (!we->step_count) return true;
     ArenaMark scratch = scratch_begin(NULL);
-    OpenDoc **ods = arena_alloc_n(scratch.arena, OpenDoc *, we->count);
-    Replacement **edits = arena_alloc_n(scratch.arena, Replacement *, we->count);
-    bool ok = true, hidden = false;
+    LspEditPlan plan;
+    Str error = {0};
+    if (!edit_stays_inside(app, we, scratch.arena) ||
+        !lsp_plan_workspace_edit(we, disk_state, NULL, scratch.arena, &plan, &error)) {
+        if (error.len) app_set_status(app, "%.*s; nothing was changed", STR_ARG(error));
+        scratch_end(scratch);
+        return false;
+    }
+    // The text edits, resolved against the text each file will have: a new file's is empty.
+    OpenDoc **ods = arena_alloc_n(scratch.arena, OpenDoc *, MAX(we->count, 1));
+    Replacement **edits = arena_alloc_n(scratch.arena, Replacement *, MAX(we->count, 1));
+    bool ok = true;
+    Rope empty = rope_new();
     for (u32 i = 0; i < we->count && ok; i++) {
         const LspFileEdit *f = &we->files[i];
-        ods[i] = app_load_doc(app, str_cstr(scratch.arena, f->path));
+        bool is_new = !plan.origin[i].len;
+        OpenDoc *from = is_new ? NULL : app_load_doc(app, str_cstr(scratch.arena, plan.origin[i]));
         // Two names for one file would apply the edits to moved text.
-        for (u32 k = 0; k < i; k++) ok &= ods[k] != ods[i];
-        ok = ok && ods[i] &&
-             lsp_resolve_edits(buf_text(ods[i]->doc->buf), f->edits, f->count, scratch.arena,
-                               &edits[i]);
+        for (u32 k = 0; k < i && from; k++) ok &= ods[k] != from;
+        ok = ok && (from || is_new) &&
+             lsp_resolve_edits(from ? buf_text(from->doc->buf) : &empty, f->edits, f->count,
+                               scratch.arena, &edits[i]);
+        ods[i] = from;
         if (!ok) app_set_status(app, "cannot change %.*s; nothing was changed", STR_ARG(f->path));
     }
-    if (ok) {
-        EditGroup group = {calloc(we->count, sizeof *group.parts), we->count};
-        ASSERT(group.parts);
-        for (u32 i = 0; i < we->count; i++) {
-            hidden |= ods[i]->views == 0;
-            app_edit_doc(app, ods[i], edits[i], we->files[i].count);
-            group.parts[i].od = ods[i];
-            group.parts[i].undo_id = buf_undo_id(ods[i]->doc->buf);
-            *places += we->files[i].count;
-        }
-        // Files nobody is looking at: show what happened to them.
-        if (hidden) {
-            MultiPlace *changed = arena_alloc_n(scratch.arena, MultiPlace, *places + 1);
-            u32 n = 0;
-            for (u32 i = 0; i < we->count; i++) {
-                i64 shift = 0;
-                for (u32 k = 0; k < we->files[i].count; k++) {
-                    Replacement e = edits[i][k];
-                    const Rope *rope = buf_text(ods[i]->doc->buf);
-                    u32 at = (u32)((i64)e.start + shift);
-                    TextPoint a = rope_offset_to_point(rope, at);
-                    TextPoint z = rope_offset_to_point(rope, at + (u32)e.text.len);
-                    shift += (i64)e.text.len - (i64)(e.end - e.start);
-                    changed[n++] = (MultiPlace){str_from_cstr(ods[i]->path),
-                                                {a.row, a.col, true},
-                                                {z.row, z.col, true},
-                                                S("")};
-                }
-            }
-            multi_show_places(app, "Changes", changed, n);
-        }
-        if (group.count > 1)
-            array_push(&app->assist.groups, group);
-        else
-            free(group.parts);
-    } else {
+    rope_free(&empty);
+    if (!ok) {
         for (u32 i = 0; i < we->count; i++) {
             bool again = false;
             for (u32 k = 0; k < i; k++) again |= ods[k] == ods[i];
             if (ods[i] && !again && ods[i]->views == 0) app_drop_doc(app, ods[i]);
         }
+        scratch_end(scratch);
+        return false;
     }
+    EditGroup group = {calloc(MAX(we->count, 1), sizeof *group.parts), 0};
+    ASSERT(group.parts);
+    bool hidden = false;
+    u32 ops_done = 0;
+    for (u32 s = 0; s < we->step_count && ok; s++) {
+        LspEditStep step = we->steps[s];
+        if (plan.skip[s]) continue;
+        if (step.is_op) {
+            ok = run_file_op(app, &we->ops[step.index], scratch.arena);
+            if (!ok)
+                app_set_status(app, "cannot %s %.*s: %s; the steps before it were made",
+                               we->ops[step.index].kind == LSP_OP_CREATE   ? "create"
+                               : we->ops[step.index].kind == LSP_OP_RENAME ? "rename"
+                                                                           : "delete",
+                               STR_ARG(we->ops[step.index].path), strerror(errno));
+            ops_done += ok;
+            continue;
+        }
+        // The file is at its own name by now (created, or moved there).
+        const LspFileEdit *f = &we->files[step.index];
+        OpenDoc *od = app_load_doc(app, str_cstr(scratch.arena, f->path));
+        ok = od != NULL;
+        if (!ok) {
+            app_set_status(app, "cannot open %.*s; the steps before it were made",
+                           STR_ARG(f->path));
+            continue;
+        }
+        ods[step.index] = od;
+        hidden |= od->views == 0;
+        app_edit_doc(app, od, edits[step.index], f->count);
+        group.parts[group.count].od = od;
+        group.parts[group.count++].undo_id = buf_undo_id(od->doc->buf);
+        *places += f->count;
+    }
+    if (hidden) show_hidden_changes(app, we, ods, edits, *places, scratch.arena);
+    if (group.count > 1)
+        array_push(&app->assist.groups, group);
+    else
+        free(group.parts);
+    if (ops_done) app_rescan(app);
     scratch_end(scratch);
     app->dirty = true;
     return ok;
@@ -634,47 +747,108 @@ static void on_action_resolved(void *user, u64 tag, LspReply *reply) {
 static void action_answer(App *app, const PickItem *item, Str text) {
     UNUSED(text);
     Assist *as = &app->assist;
-    const JsonValue *action = json_at(as->actions, item->ref);
-    if (!action || !as->actions_od) return;
+    if (item->ref >= as->actions.len || !as->actions_od) return;
     if (buf_text_edit_count(as->actions_od->doc->buf) != as->actions_edits) {
         app_set_status(app, "the text changed; try again");
         return;
     }
-    LspDoc *doc = as->actions_od->lsp;
-    const JsonValue *command = json_get(action, "command");
-    bool complete = json_get(action, "edit") || command;
-    if (!complete && lsp_doc_can(doc, "codeActionProvider.resolveProvider"))
-        lsp_request_value(doc, "codeAction/resolve", action, on_action_resolved, app, 0);
+    CodeAction ca = as->actions.items[item->ref];
+    const JsonValue *command = json_get(ca.action, "command");
+    bool complete = json_get(ca.action, "edit") || command;
+    // Resolved by the server that offered it.
+    if (!complete && lsp_doc_can(ca.doc, "codeActionProvider.resolveProvider"))
+        lsp_request_to(ca.doc, "codeAction/resolve", ca.action, on_action_resolved, app, 0);
     else
-        run_code_action(app, doc, action);
+        run_code_action(app, ca.doc, ca.action);
+}
+
+static void actions_clear(Assist *as) {
+    for (usize i = 0; i < as->actions_arenas.len; i++) arena_free(as->actions_arenas.items[i]);
+    array_clear(&as->actions_arenas);
+    array_clear(&as->actions);
+}
+
+static int by_server(const void *a, const void *b) {
+    const CodeAction *x = a, *y = b;
+    return (x->server > y->server) - (x->server < y->server);
+}
+
+// Once every server has answered: one list, the file's own server's actions first, each
+// named with its server when there are several.
+static void list_actions(App *app) {
+    Assist *as = &app->assist;
+    if (!as->actions.len) {
+        if (!app->win->status[0]) app_set_status(app, "no actions here");
+        return;
+    }
+    // A stable order: the replies came in any order, each server's actions in its own.
+    for (usize i = 1; i < as->actions.len; i++)
+        for (usize k = i; k > 0 && by_server(&as->actions.items[k - 1], &as->actions.items[k]) > 0;
+             k--) {
+            CodeAction tmp = as->actions.items[k];
+            as->actions.items[k] = as->actions.items[k - 1];
+            as->actions.items[k - 1] = tmp;
+        }
+    bool several = as->actions.items[0].server != as->actions.items[as->actions.len - 1].server;
+    array_clear(&app->win->picker.all);
+    for (usize i = 0; i < as->actions.len; i++) {
+        const JsonValue *a = as->actions.items[i].action;
+        PickItem item = {.ref = (u32)i};
+        Str title = json_str(json_get(a, "title"), S(""));
+        snprintf(item.label, sizeof item.label, "%.*s", (int)MIN(title.len, 300), title.ptr);
+        Str kind = json_str(json_get(a, "kind"), S(""));
+        const LspDoc *from = as->actions.items[i].doc;
+        const char *server = !several ? "" : from ? lsp_doc_server_name(from) : "wye";
+        snprintf(item.detail, sizeof item.detail, "%.*s%s%.40s", (int)MIN(kind.len, 40), kind.ptr,
+                 kind.len && *server ? " · " : "", server);
+        array_push(&app->win->picker.all, item);
+    }
+    picker_open_list(app, "Code actions", action_answer);
 }
 
 static void on_code_actions(void *user, u64 tag, LspReply *reply) {
     App *app = user;
     Assist *as = &app->assist;
-    Tab *t = tab_from(app, tag);
-    if (!t || failed(app, reply, "no actions here")) return;
-    if (reply->result->type != JSON_ARRAY || !reply->result->item_count) {
-        app_set_status(app, "no actions here");
-        return;
+    if (tag >> 8 != as->actions_round || !as->actions_waiting) return; // an earlier round's
+    as->actions_waiting--;
+    Tab *t = app_tab_open(app, as->actions_tab, false) ? as->actions_tab : NULL;
+    if (t && !failed(app, reply, "") && reply->result->type == JSON_ARRAY) {
+        if (!reply->doc_unchanged) as->actions_edits = (usize)-1;
+        for (u32 i = 0; i < reply->result->item_count; i++) {
+            const JsonValue *a = reply->result->items[i];
+            if (!json_str(json_get(a, "title"), S("")).len || json_get(a, "disabled")) continue;
+            array_push(&as->actions, ((CodeAction){a, reply->doc, (u32)(tag & 0xff)}));
+        }
+        array_push(&as->actions_arenas, lsp_reply_keep(reply));
     }
-    as->actions = reply->result;
+    if (!as->actions_waiting && t) list_actions(app);
+}
+
+static void request_code_actions(App *app, Tab *t, LspDoc *doc) {
+    Assist *as = &app->assist;
+    actions_clear(as);
+    SelRange sel = editor_primary(t->ed);
+    as->actions_tab = t;
     as->actions_od = t->od;
-    as->actions_edits = reply->doc_unchanged ? buf_text_edit_count(t->od->doc->buf) : (usize)-1;
-    array_clear(&app->win->picker.all);
-    for (u32 i = 0; i < reply->result->item_count; i++) {
-        const JsonValue *a = reply->result->items[i];
-        Str title = json_str(json_get(a, "title"), S(""));
-        if (!title.len || json_get(a, "disabled")) continue;
-        PickItem item = {.ref = i};
-        snprintf(item.label, sizeof item.label, "%.*s", (int)MIN(title.len, 300), title.ptr);
-        Str kind = json_str(json_get(a, "kind"), S(""));
-        snprintf(item.detail, sizeof item.detail, "%.*s", (int)MIN(kind.len, 40), kind.ptr);
-        array_push(&app->win->picker.all, item);
-    }
-    if (as->actions_arena) arena_free(as->actions_arena);
-    as->actions_arena = lsp_reply_keep(reply);
-    picker_open_list(app, "Code actions", action_answer);
+    as->actions_edits = buf_text_edit_count(t->od->doc->buf);
+    app->win->status[0] = 0;
+    // The fixes of Wye's own inspections, listed after the servers' actions.
+    Arena *own = arena_new(0);
+    const JsonValue *fixes[64];
+    u32 n = refactor_code_actions(app, t, sel.start, sel.end, own, fixes, ARRAY_LEN(fixes));
+    for (u32 i = 0; i < n; i++) array_push(&as->actions, ((CodeAction){fixes[i], NULL, 0x100}));
+    array_push(&as->actions_arenas, own);
+    as->actions_round++;
+    bool asks = lsp_doc_ready(doc) && lsp_doc_can(doc, "codeActionProvider");
+    as->actions_waiting = asks ? lsp_request_code_actions(doc, sel.start, sel.end, on_code_actions,
+                                                          app, as->actions_round << 8)
+                               : 0;
+    if (as->actions_waiting) return;
+    if (n || !doc || asks)
+        list_actions(app);
+    else
+        app_set_status(app, lsp_doc_ready(doc) ? "the language server does not offer this"
+                                               : "the language server is not ready yet");
 }
 
 // --- formatting -------------------------------------------------------------------
@@ -846,9 +1020,14 @@ static const UserSnippets *user_snippets(App *app) {
     if (user_snippets_stamp(dirs, n) != set->stamp) {
         user_snippets_load(set, dirs, n);
         if (set->failed) app_set_status(app, "snippets not read: %.*s", STR_ARG(set->error));
+        user_snippets_add_builtin(set);
     }
     scratch_end(scratch);
     return set;
+}
+
+const UserSnippets *assist_snippets(App *app) {
+    return user_snippets(app);
 }
 
 static bool has_user_snippets(App *app, const Tab *t) {
@@ -873,6 +1052,25 @@ static void add_snippet_items(App *app, const Tab *t, const Rope *text, u32 at, 
     UserSnippetMatch *m = arena_alloc_n(scratch.arena, UserSnippetMatch, MAX_SNIPPET_ITEMS);
     u32 n = user_snippets_match(set, tab_language(t), before, (u32)before.len - word, m,
                                 MAX_SNIPPET_ITEMS);
+    // Templates with a context (refactor.c) only where it holds; postfix ones after a dot.
+    bool python = str_eq(tab_language(t), S("python"));
+    Str whole = python ? rope_to_str(text, scratch.arena) : S("");
+    bool contexts = false;
+    for (u32 i = 0; i < n; i++) contexts |= m[i].snippet->context != 0;
+    u32 word_at = at - ((u32)before.len - word), kept = 0;
+    u32 here = contexts ? templates_context(app, (Tab *)t, whole, word_at) : 0;
+    for (u32 i = 0; i < n; i++)
+        if (user_snippet_in_context(m[i].snippet, here)) m[kept++] = m[i];
+    n = kept;
+    LspCompletionItem *postfix = NULL;
+    u32 np = python ? templates_postfix(app, (Tab *)t, whole, at, arena, &postfix) : 0;
+    if (np) {
+        LspCompletionItem *all = arena_alloc_n(arena, LspCompletionItem, *count + np);
+        if (*count) memcpy(all, *items, *count * sizeof *all);
+        memcpy(all + *count, postfix, np * sizeof *all);
+        *items = all;
+        *count += np;
+    }
     if (n) {
         LspCompletionItem *all = arena_alloc_n(arena, LspCompletionItem, *count + n);
         if (*count) memcpy(all, *items, *count * sizeof *all);
@@ -1140,6 +1338,42 @@ static void on_accept_resolved(void *user, u64 tag, LspReply *reply) {
                          lsp_doc_utf8(reply->doc));
 }
 
+// What the variables of a snippet are worth in the tab: its file, the project, the clipboard,
+// the comments of its language, and the time and a seed for the random ones.
+static SnippetContext snippet_context(App *app, Tab *t, Arena *arena) {
+    SnippetContext ctx = {0};
+    if (t->od->path) {
+        ctx.file_path = str_from_cstr(t->od->path);
+        ctx.relative_path = app_display_path(app, t->od, arena);
+    }
+    ctx.workspace_folder = str_from_cstr(app->root);
+    ctx.clipboard = clipboard_get(arena);
+    const Language *lang = app_doc_language(app, t->od);
+    if (lang) {
+        LanguageSettings ls = language_settings(lang);
+        ctx.line_comment = str_dup(arena, str_from_cstr(ls.line_comment));
+        ctx.block_comment_start = str_dup(arena, str_from_cstr(ls.block_comment[0]));
+        ctx.block_comment_end = str_dup(arena, str_from_cstr(ls.block_comment[1]));
+    }
+    i64 ms = os_wall_ms();
+    time_t now = (time_t)(ms / 1000);
+    struct tm local;
+    ctx.time = (i64)now;
+    if (localtime_r(&now, &local)) ctx.utc_offset = (i32)local.tm_gmtoff;
+    ctx.random = (u64)ms ^ app->now_ns;
+    return ctx;
+}
+
+void assist_insert_snippet(App *app, Tab *t, u32 before, Str body) {
+    ArenaMark scratch = scratch_begin(NULL);
+    SnippetContext ctx = snippet_context(app, t, scratch.arena);
+    Snippet sn = editor_expand_snippet(t->ed, scratch.arena, body, &ctx);
+    buf_transaction_begin(editor_buffer(t->ed));
+    editor_complete(t->ed, before, 0, &sn);
+    buf_transaction_end(editor_buffer(t->ed));
+    scratch_end(scratch);
+}
+
 static void accept_completion(App *app, bool enter) {
     Completion *m = &app->assist.menu;
     LspCompletionItem *it = selected_item(m);
@@ -1164,7 +1398,10 @@ static void accept_completion(App *app, bool enter) {
                           tag_of(t));
     BufferSnapshot at = buf_snapshot(editor_buffer(t->ed));
     Snippet sn = {.text = it->insert};
-    if (it->snippet) sn = editor_expand_snippet(t->ed, scratch.arena, it->insert);
+    if (it->snippet) {
+        SnippetContext ctx = snippet_context(app, t, scratch.arena);
+        sn = editor_expand_snippet(t->ed, scratch.arena, it->insert, &ctx);
+    }
     buf_transaction_begin(editor_buffer(t->ed)); // one undo step with the edits that come along
     editor_complete(t->ed, before, after, &sn);
     apply_additional(app, t, it->additional, &at, lsp_doc_utf8(doc));
@@ -1213,7 +1450,7 @@ static void resolve_selected(App *app) {
 // --- hover and signature help -------------------------------------------------------
 
 static void popup_close(App *app, Popup *p) {
-    if (p->tab) lsp_cancel(p->tab->od->lsp, p->request);
+    if (p->tab && !p->debug) lsp_cancel(p->tab->od->lsp, p->request);
     if (p->open) app->dirty = true;
     p->open = false;
     p->box = (RectF){0};
@@ -1272,12 +1509,83 @@ void assist_remote_hover(App *app, u64 request, Str text) {
     scratch_end(scratch);
 }
 
+// What to ask the debugger about: the word, after the members it is reached through, as in
+// `point.x` or `node->next`.
+static Str hover_expression(const Rope *rope, Arena *arena, u32 start, u32 end) {
+    u32 from = start;
+    while (start - from < 256) {
+        char two[2];
+        u32 at = from, word;
+        if (at >= 1 && rope_read(rope, at - 1, at, two) == 1 && two[0] == '.')
+            at -= 1;
+        else if (at >= 2 && rope_read(rope, at - 2, at, two) == 2 && two[0] == '-' && two[1] == '>')
+            at -= 2;
+        else
+            break;
+        for (word = at;
+             word > 0 && rope_read(rope, word - 1, word, two) == 1 && is_word_byte((u8)two[0]);
+             word--) {
+        }
+        if (word == at) break;
+        from = word;
+    }
+    return read_text(rope, arena, from, end);
+}
+
+static void on_debug_hover(void *user, bool ok, Str result) {
+    App *app = user;
+    Assist *as = &app->assist;
+    Popup *p = &as->hover;
+    if (++as->debug_hovers_answered != as->debug_hovers_asked || !p->tab || !p->debug) return;
+    if (!ok || !result.len) {
+        if (!p->by_mouse) app_set_status(app, "nothing known about this");
+        popup_close(app, p);
+        return;
+    }
+    ArenaMark scratch = scratch_begin(NULL);
+    Str expr = hover_expression(buf_text(p->tab->od->doc->buf), scratch.arena, p->start, p->end);
+    set_text(&p->text, str_fmt(scratch.arena, "%.*s = %.*s", STR_ARG(expr), STR_ARG(result)));
+    p->markdown = false;
+    p->strong_start = 0;
+    p->strong_end = (u32)expr.len;
+    p->open = true;
+    p->seen_revision = editor_revision(p->tab->ed);
+    app->dirty = true;
+    scratch_end(scratch);
+}
+
+// While the program is stopped, the value of what is under the pointer comes from it.
+static bool request_debug_hover(App *app, Tab *t, u32 start, u32 end, bool by_mouse) {
+    Assist *as = &app->assist;
+    Popup *p = &as->hover;
+    ArenaMark scratch = scratch_begin(NULL);
+    Str expr = hover_expression(buf_text(t->od->doc->buf), scratch.arena, start, end);
+    // Set before asking: the answer may come at once.
+    *p = (Popup){.tab = t,
+                 .text = p->text,
+                 .at = buf_anchor_at(editor_buffer(t->ed), start, BIAS_LEFT),
+                 .start = start,
+                 .end = end,
+                 .by_mouse = by_mouse,
+                 .debug = true};
+    as->debug_hovers_asked++;
+    bool asked = debug_hover(app, t->od, expr, on_debug_hover, app);
+    if (!asked) {
+        as->debug_hovers_asked--;
+        popup_close(app, p);
+        p->debug = false;
+    }
+    scratch_end(scratch);
+    return asked;
+}
+
 static void request_hover(App *app, Tab *t, u32 offset, bool by_mouse) {
     Popup *p = &app->assist.hover;
     const Rope *rope = buf_text(t->od->doc->buf);
     u32 start = editor_word_start(t->ed, offset), end = word_end(rope, offset);
     if (p->tab == t && p->start == start && p->end == end) return; // already there
     popup_close(app, p);
+    if (request_debug_hover(app, t, start, end, by_mouse)) return;
     u64 id = collab_is_remote(t->od) ? collab_lsp_request(app, t, SLSP_HOVER, offset, 0)
                                      : lsp_request_at(t->od->lsp, "textDocument/hover", offset,
                                                       NO_EXTRA, on_hover, app, tag_of(t));
@@ -1335,7 +1643,7 @@ static void hover_tick(App *app) {
     if (app->now_ns - as->mouse_ns < MOUSE_REST_NS) return;
     as->mouse_ns = 0; // once per rest
     if (over && !as->menu.open &&
-        (lsp_doc_can(t->od->lsp, "hoverProvider") || collab_is_remote(t->od)))
+        (lsp_doc_can(t->od->lsp, "hoverProvider") || collab_is_remote(t->od) || debug_running(app)))
         request_hover(app, t, at, true);
 }
 
@@ -1386,9 +1694,10 @@ void assist_typed(App *app, Str text) {
     // Which characters ask the host's server is not known here: these do.
     bool remote = t && collab_is_remote(t->od) && text.len;
     bool sql = !remote && sql_completes(app, t);
-    // Where no server completes, a word may still begin one of the person's snippets.
+    // Where no server completes, a word may still begin one of the person's snippets (or a
+    // postfix template's key); anything else typed closes their list.
     bool snippets = t && !remote && !sql && text.len && !t->od->multi &&
-                    is_word_byte((u8)text.ptr[0]) &&
+                    (is_word_byte((u8)text.ptr[0]) || m->open) &&
                     !lsp_doc_can(t->od->lsp, "completionProvider") && has_user_snippets(app, t);
     if (!t || (!t->od->lsp && !remote && !sql && !snippets) || text.len == 0) return;
     char c = text.ptr[0];
@@ -1422,6 +1731,15 @@ void assist_close(App *app) {
 
 bool assist_mouse_down(App *app, const Event *ev) {
     Completion *m = &app->assist.menu;
+    for (usize i = 0; i < app->assist.links.len; i++) {
+        const DocLink *link = &app->assist.links.items[i];
+        if (!rect_contains(link->rect, ev->x, ev->y)) continue;
+        char href[sizeof link->href];
+        memcpy(href, link->href, sizeof href);
+        assist_close(app);
+        lspx_open_target(app, str_from_cstr(href));
+        return true;
+    }
     if (m->open && rect_contains(m->list, ev->x, ev->y)) {
         u32 row = m->first_visible + (u32)((ev->y - m->list.y) / m->row_h);
         if (row < m->shown.len) {
@@ -1435,6 +1753,44 @@ bool assist_mouse_down(App *app, const Event *ev) {
     if (h->open && rect_contains(h->box, ev->x, ev->y)) return true;
     assist_close(app);
     return false;
+}
+
+static void doc_link_answer(App *app, const PickItem *item, Str text) {
+    UNUSED(text);
+    Assist *as = &app->assist;
+    if (item->ref >= as->link_choices.len) return;
+    char href[sizeof as->link_choices.items[0].href];
+    memcpy(href, as->link_choices.items[item->ref].href, sizeof href);
+    assist_close(app);
+    lspx_open_target(app, str_from_cstr(href));
+}
+
+bool assist_open_doc_link(App *app) {
+    Assist *as = &app->assist;
+    // The links drawn change with every frame: those to choose from are kept apart. A link
+    // cut over two lines is drawn twice: one entry per target.
+    array_clear(&as->link_choices);
+    for (usize i = 0; i < as->links.len; i++) {
+        bool seen = false;
+        for (usize k = 0; k < as->link_choices.len && !seen; k++)
+            seen = !strcmp(as->link_choices.items[k].href, as->links.items[i].href);
+        if (!seen) array_push(&as->link_choices, as->links.items[i]);
+    }
+    usize n = as->link_choices.len;
+    if (!n) return false;
+    if (n == 1) {
+        doc_link_answer(app, &(PickItem){.ref = 0}, S(""));
+        return true;
+    }
+    array_clear(&app->win->picker.all);
+    for (usize i = 0; i < n; i++) {
+        PickItem item = {.ref = (u32)i};
+        snprintf(item.label, sizeof item.label, "%s", as->link_choices.items[i].href);
+        snprintf(item.detail, sizeof item.detail, "%s", as->link_choices.items[i].text);
+        array_push(&app->win->picker.all, item);
+    }
+    picker_open_list(app, "Links in the documentation", doc_link_answer);
+    return true;
 }
 
 bool assist_scroll(App *app, const Event *ev) {
@@ -1731,7 +2087,12 @@ void assist_configure(App *app, const JsonValue *settings) {
 }
 
 void assist_tick(App *app) {
-    if (!app->lsp) return;
+    if (!app->lsp) {
+        // Without language servers, hover still shows what the debugger knows.
+        if (app->win->focus != FOCUS_EDITOR) assist_close(app);
+        hover_tick(app);
+        return;
+    }
     Assist *as = &app->assist;
     follow_folders(app);
     bool heard = lsp_poll(app->lsp);
@@ -1780,7 +2141,13 @@ void assist_shutdown(App *app) {
     user_snippets_free(&as->snippets);
     free(as->hover.text);
     free(as->signature.text);
-    if (as->actions_arena) arena_free(as->actions_arena);
+    actions_clear(as);
+    array_free(&as->actions_arenas);
+    array_free(&as->actions);
+    array_free(&as->links);
+    array_free(&as->link_choices);
+    for (usize i = 0; i < as->code_styles.len; i++) free(as->code_styles.items[i].styles);
+    array_free(&as->code_styles);
 }
 
 // --- actions ----------------------------------------------------------------------
@@ -1819,6 +2186,17 @@ void act_lsp(App *app, int what, int b) {
     }
     // A file of a shared project: the host's server is asked, for what the
     // session carries.
+    // While a program is stopped, hover asks it first, with or without a language server.
+    Tab *shown = app_text_tab(app);
+    if (what == LSP_HOVER && shown && debug_running(app) && !shown->od->multi &&
+        !collab_is_remote(shown->od)) {
+        popup_close(app, &app->assist.hover);
+        u32 head = head_of(shown);
+        const Rope *rope = buf_text(shown->od->doc->buf);
+        if (request_debug_hover(app, shown, editor_word_start(shown->ed, head),
+                                word_end(rope, head), false))
+            return;
+    }
     Tab *guest = app_text_tab(app);
     if (guest && collab_is_remote(guest->od) && what != LSP_RESTART && what != LSP_TRUST &&
         what != LSP_PROBLEMS && what != LSP_PROJECT_SYMBOLS) {
@@ -1842,6 +2220,16 @@ void act_lsp(App *app, int what, int b) {
         ask_trust(app);
         return;
     }
+    // Wye's own problems and their fixes are there without language servers.
+    Tab *own = app_text_tab(app);
+    if (own && what == LSP_PROBLEM_NEXT) {
+        next_problem(app, b != 0);
+        return;
+    }
+    if (own && what == LSP_CODE_ACTION && !own->od->multi && !app->lsp) {
+        request_code_actions(app, own, NULL);
+        return;
+    }
     if (!app->lsp) {
         app_set_status(app, "language servers are off");
         return;
@@ -1862,12 +2250,8 @@ void act_lsp(App *app, int what, int b) {
             app_set_status(app, "no language server to ask: open a source file first");
         return;
     }
-    Tab *t = app_text_tab(app);
+    Tab *t = own;
     if (!t) return;
-    if (what == LSP_PROBLEM_NEXT) {
-        next_problem(app, b != 0);
-        return;
-    }
     // In excerpts, questions about a name go to the file it is in.
     u32 head;
     OpenDoc *source = multi_source_at(app, t, head_of(t), &head);
@@ -1883,6 +2267,11 @@ void act_lsp(App *app, int what, int b) {
         assist_attach(app, source);
     }
     LspDoc *doc = source->lsp;
+    // Wye's own fixes do not wait for a server.
+    if (what == LSP_CODE_ACTION && source == t->od) {
+        request_code_actions(app, t, doc);
+        return;
+    }
     if (!lsp_doc_ready(doc)) {
         app_set_status(app, doc ? "the language server is not ready yet"
                                 : "no language server for this file");
@@ -1909,7 +2298,6 @@ void act_lsp(App *app, int what, int b) {
         app_set_status(app, "the language server does not offer this");
         return;
     }
-    SelRange sel = editor_primary(t->ed);
     if (jump) {
         lsp_request_at(doc, jumps[what].method, head, NO_EXTRA, on_definition, app, 0);
     } else if (what == LSP_REFERENCES) {
@@ -1922,7 +2310,7 @@ void act_lsp(App *app, int what, int b) {
         popup_close(app, &app->assist.hover);
         request_hover(app, t, head, false);
     } else if (what == LSP_CODE_ACTION) {
-        lsp_request_code_actions(doc, sel.start, sel.end, on_code_actions, app, tag_of(t));
+        request_code_actions(app, t, doc);
     } else if (what == LSP_FORMAT) {
         request_format(app, t->od, false);
     } else if (what == LSP_SIGNATURE) {
@@ -2007,13 +2395,14 @@ static void draw_lines(App *app, const TextLine *lines, u32 n, f32 x, f32 y, f32
 
 // --- Markdown in a box ------------------------------------------------------------
 // Hovers and documentation come as Markdown. It is laid out for a small box
-// of monospace text: headings in bold, code set apart, lists with their
-// marks, links by their text.
+// of monospace text: headings in bold, code set apart and colored by its language, lists
+// with their marks, links by their text, which a click follows.
 
 typedef struct RichRun {
     Str text;
     Color color;
     u8 style;
+    Str href; // a link's target, or empty
 } RichRun;
 
 typedef struct RichLine {
@@ -2022,6 +2411,8 @@ typedef struct RichLine {
 } RichLine;
 
 typedef struct Rich {
+    App *app;
+    Str language; // of the code blocks that do not name theirs
     Arena *arena;
     Array(RichRun) runs;
     Array(RichLine) lines;
@@ -2041,12 +2432,16 @@ static bool rich_line(Rich *r, bool code) {
     return true;
 }
 
-static void rich_put(Rich *r, Str text, Color color, u8 style) {
+static void rich_put_link(Rich *r, Str text, Color color, u8 style, Str href) {
     if (!r->lines.len || r->cut || !text.len) return;
-    RichRun run = {text, color, style};
+    RichRun run = {text, color, style, href};
     array_push(&r->runs, run);
     array_last(&r->lines).count++;
     r->col += (u32)utf8_count(text);
+}
+
+static void rich_put(Rich *r, Str text, Color color, u8 style) {
+    rich_put_link(r, text, color, style, (Str){0});
 }
 
 static void rich_indent(Rich *r) {
@@ -2055,7 +2450,7 @@ static void rich_indent(Rich *r) {
 }
 
 // Text that wraps between words.
-static void rich_flow(Rich *r, Str text, Color color, u8 style) {
+static void rich_flow(Rich *r, Str text, Color color, u8 style, Str href) {
     usize i = 0;
     while (i < text.len && !r->cut) {
         usize j = i;
@@ -2064,14 +2459,14 @@ static void rich_flow(Rich *r, Str text, Color color, u8 style) {
         Str part = str_sub(text, i, j);
         i = j;
         if (space) {
-            if (r->col > r->indent) rich_put(r, S(" "), color, style);
+            if (r->col > r->indent) rich_put_link(r, S(" "), color, style, href);
             continue;
         }
         if (r->col > r->indent && r->col + utf8_count(part) > r->cols) {
             if (!rich_line(r, false)) return;
             rich_indent(r);
         }
-        rich_put(r, part, color, style);
+        rich_put_link(r, part, color, style, href);
     }
 }
 
@@ -2085,8 +2480,8 @@ static void rich_spans(Rich *r, MdSpans spans, Color color, u8 style) {
         u8 st = style;
         if (sp->flags & MD_BOLD) st |= FONT_BOLD;
         if (sp->flags & MD_ITALIC) st |= FONT_ITALIC;
-        Color c = sp->flags & MD_CODE ? g_theme.syn_string : sp->href.len ? g_theme.accent : color;
-        rich_flow(r, sp->text, c, st);
+        Color c = sp->href.len ? g_theme.accent : sp->flags & MD_CODE ? g_theme.syn_string : color;
+        rich_flow(r, sp->text, c, st, sp->href);
     }
 }
 
@@ -2095,6 +2490,50 @@ static void rich_plain(Rich *r, Str text, Color color) {
     TextLine lines[POPUP_ROWS];
     u32 n = wrap_lines(text, r->cols, lines, POPUP_ROWS);
     for (u32 i = 0; i < n && rich_line(r, false); i++) rich_put(r, lines[i].text, color, 0);
+}
+
+#define DOC_CODE_KEPT 16 // code blocks whose colors are kept
+
+// The colors of a code block, worked out once while it is shown: by its fence's language,
+// else by the file's.
+static const u8 *code_styles(Rich *r, Str language, Str code) {
+    Assist *as = &r->app->assist;
+    u64 key = str_hash(code) ^ hash_u64(str_hash(language));
+    for (usize i = 0; i < as->code_styles.len; i++)
+        if (as->code_styles.items[i].key == key) return as->code_styles.items[i].styles;
+    if (as->code_styles.len == DOC_CODE_KEPT) {
+        free(as->code_styles.items[0].styles);
+        array_remove(&as->code_styles, 0);
+    }
+    u8 *styles = calloc(code.len + 1, 1);
+    ASSERT(styles);
+    markdown_code_styles(r->app, language, code, styles);
+    array_push(&as->code_styles, ((DocCodeStyles){key, styles}));
+    return styles;
+}
+
+// A code block: its lines wrapped, each in runs of one color.
+static void rich_code(Rich *r, const MdBlock *b) {
+    Str code = b->code;
+    while (code.len && code.ptr[code.len - 1] == '\n') code.len--;
+    const u8 *styles = code_styles(r, b->language.len ? b->language : r->language, code);
+    TextLine lines[RICH_ROWS];
+    u32 n = wrap_lines(code, r->cols - r->indent, lines, RICH_ROWS);
+    for (u32 k = 0; k < n && rich_line(r, true); k++) {
+        rich_indent(r);
+        Str line = lines[k].text;
+        usize base = (usize)(line.ptr - code.ptr);
+        for (usize at = 0; at < line.len;) {
+            usize end = at + 1;
+            while (end < line.len && styles[base + end] == styles[base + at]) end++;
+            while (end < line.len && !utf8_is_boundary((u8)line.ptr[end])) end++;
+            u8 style = styles[base + at];
+            r->app->assist.code_colored += style != 0;
+            rich_put(r, str_sub(line, at, end), style ? theme_syntax(style) : g_theme.text,
+                     (u8)theme_font_style(style));
+            at = end;
+        }
+    }
 }
 
 static void rich_markdown(Rich *r, Str text) {
@@ -2106,14 +2545,7 @@ static void rich_markdown(Rich *r, Str text) {
         if (r->lines.len && !b->tight && !rich_line(r, false)) break;
         r->indent = MIN((u32)b->quote * 2 + (u32)b->indent * 2, r->cols / 2);
         if (b->kind == MD_CODE_BLOCK) {
-            Str code = b->code;
-            while (code.len && code.ptr[code.len - 1] == '\n') code.len--;
-            TextLine lines[RICH_ROWS];
-            u32 n = wrap_lines(code, r->cols - r->indent, lines, RICH_ROWS);
-            for (u32 k = 0; k < n && rich_line(r, true); k++) {
-                rich_indent(r);
-                rich_put(r, lines[k].text, g_theme.text, 0);
-            }
+            rich_code(r, b);
             continue;
         }
         if (!rich_line(r, false)) break;
@@ -2158,6 +2590,30 @@ static void rich_free(Rich *r) {
     arena_free(r->arena);
 }
 
+#define DOC_LINKS_MAX 64
+
+// A link's run as drawn, where it shows inside the box: the runs of one link, word by word,
+// are each a place to click.
+static void keep_link(App *app, const RichRun *run, f32 x0, f32 x1, f32 y, f32 h, RectF inner) {
+    Assist *as = &app->assist;
+    f32 top = MAX(y, inner.y), bottom = MIN(y + h, inner.y + inner.h);
+    if (x1 <= x0 || bottom <= top) return;
+    // The next word of the same link on the same line widens it.
+    DocLink *last = as->links.len ? &array_last(&as->links) : NULL;
+    if (last && last->rect.y == top && !strncmp(last->href, run->href.ptr, run->href.len) &&
+        !last->href[run->href.len]) {
+        last->rect.w = x1 - last->rect.x;
+        usize len = strlen(last->text);
+        snprintf(last->text + len, sizeof last->text - len, "%.*s", STR_ARG(run->text));
+        return;
+    }
+    if (as->links.len >= DOC_LINKS_MAX) return;
+    DocLink link = {.rect = {x0, top, x1 - x0, bottom - top}};
+    snprintf(link.text, sizeof link.text, "%.*s", STR_ARG(run->text));
+    snprintf(link.href, sizeof link.href, "%.*s", STR_ARG(run->href));
+    array_push(&as->links, link);
+}
+
 static f32 rich_width(App *app, const Rich *r) {
     f32 w = 0;
     for (usize i = 0; i < r->lines.len; i++) {
@@ -2170,7 +2626,8 @@ static f32 rich_width(App *app, const Rich *r) {
     return w;
 }
 
-// Draws the lines from `scroll` pixels down; `inner` is what shows of them.
+// Draws the lines from `scroll` pixels down; `inner` is what shows of them. The links that
+// show are kept, for a click to follow.
 static void rich_draw(App *app, const Rich *r, RectF inner, f64 scroll) {
     FontMetrics m = fontset_metrics(app->win->fonts);
     f32 y = inner.y - (f32)floor(scroll), right = inner.x + inner.w;
@@ -2186,11 +2643,20 @@ static void rich_draw(App *app, const Rich *r, RectF inner, f64 scroll) {
         f32 x = inner.x;
         for (u32 k = 0; k < line->count; k++) {
             const RichRun *run = &r->runs.items[line->first + k];
+            f32 from = x;
             x = draw_text_styled(app->win->renderer, app->win->fonts, run->text, x, y + m.baseline,
                                  run->color, inner.x, right, run->style);
+            if (run->href.len) keep_link(app, run, from, MIN(x, right), y, m.line_height, inner);
         }
     }
     gfx_clip(app->win->renderer, NULL);
+}
+
+// The language of the file documentation is about: the code blocks that name none are in it.
+static Str doc_language(const Tab *t) {
+    const OpenDoc *od = t ? t->od : NULL;
+    const Language *lang = !od ? NULL : od->syntax ? syntax_language(od->syntax) : od->language;
+    return lang ? language_name(lang) : S("");
 }
 
 // A hover whose text is Markdown: the problems first, as they are, then the
@@ -2198,7 +2664,9 @@ static void rich_draw(App *app, const Rich *r, RectF inner, f64 scroll) {
 static void draw_rich_popup(App *app, Popup *p, f32 x, f32 y, Color strong) {
     FontMetrics m = fontset_metrics(app->win->fonts);
     f32 pad = px(app, UI_PAD), max_w = MIN(px(app, 620), app->win->panes_rect.w - 2 * pad);
-    Rich r = {.arena = arena_new(0),
+    Rich r = {.app = app,
+              .language = doc_language(p->tab),
+              .arena = arena_new(0),
               .cols = (u32)MAX((max_w - 2 * pad) / m.space_width, 10),
               .max_lines = RICH_LINES};
     Str text = str_from_cstr(p->text);
@@ -2317,7 +2785,9 @@ static void draw_menu(App *app) {
     if (dx + dw > right) dx = x - dw - px(app, 4);
     if (dx < app->win->panes_rect.x) return;
     if (it->doc_markdown) {
-        Rich rich = {.arena = arena_new(0),
+        Rich rich = {.app = app,
+                     .language = doc_language(c->tab),
+                     .arena = arena_new(0),
                      .cols = (u32)MAX((dw - 2 * pad) / m.space_width, 10),
                      .max_lines = RICH_ROWS};
         rich_markdown(&rich, it->documentation);
@@ -2338,6 +2808,8 @@ static void draw_menu(App *app) {
 
 void assist_draw(App *app) {
     Assist *as = &app->assist;
+    array_clear(&as->links);
+    as->code_colored = 0;
     if (as->signature.open)
         draw_popup(app, &as->signature,
                    buf_anchor_offset(editor_buffer(as->signature.tab->ed), as->signature.at),

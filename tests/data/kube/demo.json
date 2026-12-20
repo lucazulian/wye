@@ -1,0 +1,1784 @@
+{
+ "contexts": [
+  {
+   "name": "kind-dev",
+   "cluster": "kind-dev",
+   "user": "kind-dev",
+   "namespace": "shop"
+  },
+  {
+   "name": "prod-eu",
+   "cluster": "prod-eu",
+   "user": "prod-eu"
+  }
+ ],
+ "current": "kind-dev",
+ "version": "v1.31.2",
+ "forbidden": [
+  "Node"
+ ],
+ "objects": [
+  {
+   "kind": "Namespace",
+   "metadata": {
+    "name": "default",
+    "uid": "uid--default",
+    "creationTimestamp": "2026-12-01T10:00:00Z"
+   },
+   "status": {
+    "phase": "Active"
+   }
+  },
+  {
+   "kind": "Namespace",
+   "metadata": {
+    "name": "shop",
+    "uid": "uid--shop",
+    "creationTimestamp": "2026-12-01T10:00:00Z"
+   },
+   "status": {
+    "phase": "Active"
+   }
+  },
+  {
+   "kind": "Namespace",
+   "metadata": {
+    "name": "auth",
+    "uid": "uid--auth",
+    "creationTimestamp": "2026-12-01T10:00:00Z"
+   },
+   "status": {
+    "phase": "Active"
+   }
+  },
+  {
+   "kind": "Namespace",
+   "metadata": {
+    "name": "monitoring",
+    "uid": "uid--monitoring",
+    "creationTimestamp": "2026-12-01T10:00:00Z"
+   },
+   "status": {
+    "phase": "Active"
+   }
+  },
+  {
+   "kind": "Namespace",
+   "metadata": {
+    "name": "kube-system",
+    "uid": "uid--kube-system",
+    "creationTimestamp": "2026-12-01T10:00:00Z"
+   },
+   "status": {
+    "phase": "Active"
+   }
+  },
+  {
+   "kind": "Node",
+   "metadata": {
+    "name": "node-1",
+    "uid": "uid--node-1",
+    "creationTimestamp": "2026-12-01T10:00:00Z"
+   },
+   "status": {
+    "conditions": [
+     {
+      "type": "Ready",
+      "status": "True"
+     }
+    ],
+    "nodeInfo": {
+     "kubeletVersion": "v1.31.2"
+    }
+   }
+  },
+  {
+   "kind": "Deployment",
+   "metadata": {
+    "name": "frontend",
+    "uid": "uid-shop-frontend",
+    "creationTimestamp": "2026-12-01T10:00:00Z",
+    "namespace": "shop",
+    "labels": {
+     "app": "frontend"
+    }
+   },
+   "spec": {
+    "replicas": 2,
+    "selector": {
+     "matchLabels": {
+      "app": "frontend"
+     }
+    },
+    "template": {
+     "metadata": {
+      "labels": {
+       "app": "frontend"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "name": "app",
+        "image": "ghcr.io/acme/shop-frontend:2.3"
+       }
+      ]
+     }
+    }
+   },
+   "status": {
+    "replicas": 2,
+    "readyReplicas": 2,
+    "updatedReplicas": 2,
+    "availableReplicas": 2,
+    "conditions": [
+     {
+      "type": "Available",
+      "status": "True",
+      "reason": "MinimumReplicasAvailable"
+     }
+    ]
+   }
+  },
+  {
+   "kind": "ReplicaSet",
+   "metadata": {
+    "name": "frontend-7c9f8d",
+    "uid": "uid-shop-frontend-7c9f8d",
+    "creationTimestamp": "2026-12-01T10:00:00Z",
+    "namespace": "shop",
+    "labels": {
+     "app": "frontend"
+    },
+    "ownerReferences": [
+     {
+      "kind": "Deployment",
+      "name": "frontend",
+      "controller": true,
+      "apiVersion": "v1",
+      "uid": "x"
+     }
+    ]
+   },
+   "spec": {
+    "replicas": 2,
+    "selector": {
+     "matchLabels": {
+      "app": "frontend"
+     }
+    },
+    "template": {
+     "metadata": {
+      "labels": {
+       "app": "frontend"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "name": "app",
+        "image": "ghcr.io/acme/shop-frontend:2.3"
+       }
+      ]
+     }
+    }
+   },
+   "status": {
+    "readyReplicas": 2
+   }
+  },
+  {
+   "kind": "Pod",
+   "metadata": {
+    "name": "frontend-7c9f8d-ax9q",
+    "uid": "uid-shop-frontend-7c9f8d-ax9q",
+    "creationTimestamp": "2026-12-01T10:00:00Z",
+    "namespace": "shop",
+    "labels": {
+     "app": "frontend"
+    },
+    "ownerReferences": [
+     {
+      "kind": "ReplicaSet",
+      "name": "frontend-7c9f8d",
+      "controller": true,
+      "apiVersion": "v1",
+      "uid": "x"
+     }
+    ]
+   },
+   "spec": {
+    "nodeName": "node-1",
+    "containers": [
+     {
+      "name": "app",
+      "image": "ghcr.io/acme/shop-frontend:2.3"
+     }
+    ]
+   },
+   "status": {
+    "phase": "Running",
+    "podIP": "10.0.0.8",
+    "containerStatuses": [
+     {
+      "name": "app",
+      "ready": true,
+      "restartCount": 0,
+      "image": "ghcr.io/acme/shop-frontend:2.3",
+      "state": {
+       "running": {
+        "startedAt": "2026-12-01T10:00:00Z"
+       }
+      }
+     }
+    ],
+    "conditions": [
+     {
+      "type": "Ready",
+      "status": "True"
+     }
+    ]
+   }
+  },
+  {
+   "kind": "Pod",
+   "metadata": {
+    "name": "frontend-7c9f8d-bx9q",
+    "uid": "uid-shop-frontend-7c9f8d-bx9q",
+    "creationTimestamp": "2026-12-01T10:00:00Z",
+    "namespace": "shop",
+    "labels": {
+     "app": "frontend"
+    },
+    "ownerReferences": [
+     {
+      "kind": "ReplicaSet",
+      "name": "frontend-7c9f8d",
+      "controller": true,
+      "apiVersion": "v1",
+      "uid": "x"
+     }
+    ]
+   },
+   "spec": {
+    "nodeName": "node-1",
+    "containers": [
+     {
+      "name": "app",
+      "image": "ghcr.io/acme/shop-frontend:2.3"
+     }
+    ]
+   },
+   "status": {
+    "phase": "Running",
+    "podIP": "10.0.0.9",
+    "containerStatuses": [
+     {
+      "name": "app",
+      "ready": true,
+      "restartCount": 0,
+      "image": "ghcr.io/acme/shop-frontend:2.3",
+      "state": {
+       "running": {
+        "startedAt": "2026-12-01T10:00:00Z"
+       }
+      }
+     }
+    ],
+    "conditions": [
+     {
+      "type": "Ready",
+      "status": "True"
+     }
+    ]
+   }
+  },
+  {
+   "kind": "Deployment",
+   "metadata": {
+    "name": "backend",
+    "uid": "uid-shop-backend",
+    "creationTimestamp": "2026-12-01T10:00:00Z",
+    "namespace": "shop",
+    "labels": {
+     "app": "backend"
+    }
+   },
+   "spec": {
+    "replicas": 3,
+    "selector": {
+     "matchLabels": {
+      "app": "backend"
+     }
+    },
+    "template": {
+     "metadata": {
+      "labels": {
+       "app": "backend"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "name": "app",
+        "image": "ghcr.io/acme/shop-backend:1.4"
+       }
+      ]
+     }
+    }
+   },
+   "status": {
+    "replicas": 3,
+    "readyReplicas": 2,
+    "updatedReplicas": 3,
+    "availableReplicas": 2,
+    "conditions": [
+     {
+      "type": "Available",
+      "status": "False",
+      "reason": "MinimumReplicasAvailable"
+     }
+    ]
+   }
+  },
+  {
+   "kind": "ReplicaSet",
+   "metadata": {
+    "name": "backend-7c9f8d",
+    "uid": "uid-shop-backend-7c9f8d",
+    "creationTimestamp": "2026-12-01T10:00:00Z",
+    "namespace": "shop",
+    "labels": {
+     "app": "backend"
+    },
+    "ownerReferences": [
+     {
+      "kind": "Deployment",
+      "name": "backend",
+      "controller": true,
+      "apiVersion": "v1",
+      "uid": "x"
+     }
+    ]
+   },
+   "spec": {
+    "replicas": 3,
+    "selector": {
+     "matchLabels": {
+      "app": "backend"
+     }
+    },
+    "template": {
+     "metadata": {
+      "labels": {
+       "app": "backend"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "name": "app",
+        "image": "ghcr.io/acme/shop-backend:1.4"
+       }
+      ]
+     }
+    }
+   },
+   "status": {
+    "readyReplicas": 2
+   }
+  },
+  {
+   "kind": "Pod",
+   "metadata": {
+    "name": "backend-7c9f8d-ax9q",
+    "uid": "uid-shop-backend-7c9f8d-ax9q",
+    "creationTimestamp": "2026-12-01T10:00:00Z",
+    "namespace": "shop",
+    "labels": {
+     "app": "backend"
+    },
+    "ownerReferences": [
+     {
+      "kind": "ReplicaSet",
+      "name": "backend-7c9f8d",
+      "controller": true,
+      "apiVersion": "v1",
+      "uid": "x"
+     }
+    ]
+   },
+   "spec": {
+    "nodeName": "node-1",
+    "containers": [
+     {
+      "name": "app",
+      "image": "ghcr.io/acme/shop-backend:1.4"
+     }
+    ]
+   },
+   "status": {
+    "phase": "Running",
+    "podIP": "10.0.0.12",
+    "containerStatuses": [
+     {
+      "name": "app",
+      "ready": false,
+      "restartCount": 7,
+      "image": "ghcr.io/acme/shop-backend:1.4",
+      "state": {
+       "waiting": {
+        "reason": "CrashLoopBackOff"
+       }
+      }
+     }
+    ],
+    "conditions": [
+     {
+      "type": "Ready",
+      "status": "False"
+     }
+    ]
+   }
+  },
+  {
+   "kind": "Pod",
+   "metadata": {
+    "name": "backend-7c9f8d-bx9q",
+    "uid": "uid-shop-backend-7c9f8d-bx9q",
+    "creationTimestamp": "2026-12-01T10:00:00Z",
+    "namespace": "shop",
+    "labels": {
+     "app": "backend"
+    },
+    "ownerReferences": [
+     {
+      "kind": "ReplicaSet",
+      "name": "backend-7c9f8d",
+      "controller": true,
+      "apiVersion": "v1",
+      "uid": "x"
+     }
+    ]
+   },
+   "spec": {
+    "nodeName": "node-1",
+    "containers": [
+     {
+      "name": "app",
+      "image": "ghcr.io/acme/shop-backend:1.4"
+     }
+    ]
+   },
+   "status": {
+    "phase": "Running",
+    "podIP": "10.0.0.13",
+    "containerStatuses": [
+     {
+      "name": "app",
+      "ready": true,
+      "restartCount": 0,
+      "image": "ghcr.io/acme/shop-backend:1.4",
+      "state": {
+       "running": {
+        "startedAt": "2026-12-01T10:00:00Z"
+       }
+      }
+     }
+    ],
+    "conditions": [
+     {
+      "type": "Ready",
+      "status": "True"
+     }
+    ]
+   }
+  },
+  {
+   "kind": "Pod",
+   "metadata": {
+    "name": "backend-7c9f8d-cx9q",
+    "uid": "uid-shop-backend-7c9f8d-cx9q",
+    "creationTimestamp": "2026-12-01T10:00:00Z",
+    "namespace": "shop",
+    "labels": {
+     "app": "backend"
+    },
+    "ownerReferences": [
+     {
+      "kind": "ReplicaSet",
+      "name": "backend-7c9f8d",
+      "controller": true,
+      "apiVersion": "v1",
+      "uid": "x"
+     }
+    ]
+   },
+   "spec": {
+    "nodeName": "node-1",
+    "containers": [
+     {
+      "name": "app",
+      "image": "ghcr.io/acme/shop-backend:1.4"
+     }
+    ]
+   },
+   "status": {
+    "phase": "Running",
+    "podIP": "10.0.0.14",
+    "containerStatuses": [
+     {
+      "name": "app",
+      "ready": true,
+      "restartCount": 0,
+      "image": "ghcr.io/acme/shop-backend:1.4",
+      "state": {
+       "running": {
+        "startedAt": "2026-12-01T10:00:00Z"
+       }
+      }
+     }
+    ],
+    "conditions": [
+     {
+      "type": "Ready",
+      "status": "True"
+     }
+    ]
+   }
+  },
+  {
+   "kind": "Deployment",
+   "metadata": {
+    "name": "worker",
+    "uid": "uid-shop-worker",
+    "creationTimestamp": "2026-12-01T10:00:00Z",
+    "namespace": "shop",
+    "labels": {
+     "app": "worker"
+    }
+   },
+   "spec": {
+    "replicas": 0,
+    "selector": {
+     "matchLabels": {
+      "app": "worker"
+     }
+    },
+    "template": {
+     "metadata": {
+      "labels": {
+       "app": "worker"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "name": "app",
+        "image": "ghcr.io/acme/shop-worker:1.4"
+       }
+      ]
+     }
+    }
+   },
+   "status": {
+    "replicas": 0,
+    "readyReplicas": 0,
+    "updatedReplicas": 0,
+    "availableReplicas": 0,
+    "conditions": [
+     {
+      "type": "Available",
+      "status": "True",
+      "reason": "MinimumReplicasAvailable"
+     }
+    ]
+   }
+  },
+  {
+   "kind": "ReplicaSet",
+   "metadata": {
+    "name": "worker-7c9f8d",
+    "uid": "uid-shop-worker-7c9f8d",
+    "creationTimestamp": "2026-12-01T10:00:00Z",
+    "namespace": "shop",
+    "labels": {
+     "app": "worker"
+    },
+    "ownerReferences": [
+     {
+      "kind": "Deployment",
+      "name": "worker",
+      "controller": true,
+      "apiVersion": "v1",
+      "uid": "x"
+     }
+    ]
+   },
+   "spec": {
+    "replicas": 0,
+    "selector": {
+     "matchLabels": {
+      "app": "worker"
+     }
+    },
+    "template": {
+     "metadata": {
+      "labels": {
+       "app": "worker"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "name": "app",
+        "image": "ghcr.io/acme/shop-worker:1.4"
+       }
+      ]
+     }
+    }
+   },
+   "status": {
+    "readyReplicas": 0
+   }
+  },
+  {
+   "kind": "StatefulSet",
+   "metadata": {
+    "name": "postgres",
+    "uid": "uid-shop-postgres",
+    "creationTimestamp": "2026-12-01T10:00:00Z",
+    "namespace": "shop",
+    "labels": {
+     "app": "postgres"
+    }
+   },
+   "spec": {
+    "replicas": 1,
+    "serviceName": "postgres",
+    "selector": {
+     "matchLabels": {
+      "app": "postgres"
+     }
+    },
+    "template": {
+     "metadata": {
+      "labels": {
+       "app": "postgres"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "name": "app",
+        "image": "postgres:16"
+       }
+      ]
+     }
+    }
+   },
+   "status": {
+    "readyReplicas": 1,
+    "replicas": 1
+   }
+  },
+  {
+   "kind": "Pod",
+   "metadata": {
+    "name": "postgres-0",
+    "uid": "uid-shop-postgres-0",
+    "creationTimestamp": "2026-12-01T10:00:00Z",
+    "namespace": "shop",
+    "labels": {
+     "app": "postgres"
+    },
+    "ownerReferences": [
+     {
+      "kind": "StatefulSet",
+      "name": "postgres",
+      "controller": true,
+      "apiVersion": "v1",
+      "uid": "x"
+     }
+    ]
+   },
+   "spec": {
+    "nodeName": "node-1",
+    "containers": [
+     {
+      "name": "app",
+      "image": "postgres:16"
+     }
+    ]
+   },
+   "status": {
+    "phase": "Running",
+    "podIP": "10.0.0.18",
+    "containerStatuses": [
+     {
+      "name": "app",
+      "ready": true,
+      "restartCount": 0,
+      "image": "postgres:16",
+      "state": {
+       "running": {
+        "startedAt": "2026-12-01T10:00:00Z"
+       }
+      }
+     }
+    ],
+    "conditions": [
+     {
+      "type": "Ready",
+      "status": "True"
+     }
+    ]
+   }
+  },
+  {
+   "kind": "Service",
+   "metadata": {
+    "name": "frontend",
+    "uid": "uid-shop-frontend",
+    "creationTimestamp": "2026-12-01T10:00:00Z",
+    "namespace": "shop"
+   },
+   "spec": {
+    "type": "ClusterIP",
+    "clusterIP": "10.96.0.29",
+    "ports": [
+     {
+      "name": "http",
+      "protocol": "TCP",
+      "port": 80,
+      "targetPort": 8080
+     }
+    ],
+    "selector": {
+     "app": "frontend"
+    }
+   }
+  },
+  {
+   "kind": "Service",
+   "metadata": {
+    "name": "backend",
+    "uid": "uid-shop-backend",
+    "creationTimestamp": "2026-12-01T10:00:00Z",
+    "namespace": "shop"
+   },
+   "spec": {
+    "type": "ClusterIP",
+    "clusterIP": "10.96.0.30",
+    "ports": [
+     {
+      "name": "http",
+      "protocol": "TCP",
+      "port": 8080,
+      "targetPort": 8080
+     }
+    ],
+    "selector": {
+     "app": "backend"
+    }
+   }
+  },
+  {
+   "kind": "Service",
+   "metadata": {
+    "name": "postgres",
+    "uid": "uid-shop-postgres",
+    "creationTimestamp": "2026-12-01T10:00:00Z",
+    "namespace": "shop"
+   },
+   "spec": {
+    "type": "ClusterIP",
+    "clusterIP": "10.96.0.31",
+    "ports": [
+     {
+      "name": "http",
+      "protocol": "TCP",
+      "port": 5432,
+      "targetPort": 5432
+     }
+    ],
+    "selector": {
+     "app": "postgres"
+    }
+   }
+  },
+  {
+   "kind": "Service",
+   "metadata": {
+    "name": "search",
+    "uid": "uid-shop-search",
+    "creationTimestamp": "2026-12-01T10:00:00Z",
+    "namespace": "shop"
+   },
+   "spec": {
+    "type": "ClusterIP",
+    "clusterIP": "10.96.0.32",
+    "ports": [
+     {
+      "name": "http",
+      "protocol": "TCP",
+      "port": 9200,
+      "targetPort": 9200
+     }
+    ],
+    "selector": {
+     "app": "search"
+    }
+   }
+  },
+  {
+   "kind": "Ingress",
+   "metadata": {
+    "name": "shop",
+    "uid": "uid-shop-shop",
+    "creationTimestamp": "2026-12-01T10:00:00Z",
+    "namespace": "shop"
+   },
+   "spec": {
+    "rules": [
+     {
+      "host": "shop.example.com",
+      "http": {
+       "paths": [
+        {
+         "path": "/",
+         "pathType": "Prefix",
+         "backend": {
+          "service": {
+           "name": "frontend",
+           "port": {
+            "number": 80
+           }
+          }
+         }
+        },
+        {
+         "path": "/api",
+         "pathType": "Prefix",
+         "backend": {
+          "service": {
+           "name": "backend",
+           "port": {
+            "number": 8080
+           }
+          }
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "kind": "CronJob",
+   "metadata": {
+    "name": "nightly-report",
+    "uid": "uid-shop-nightly-report",
+    "creationTimestamp": "2026-12-01T10:00:00Z",
+    "namespace": "shop"
+   },
+   "spec": {
+    "schedule": "0 2 * * *",
+    "suspend": false,
+    "jobTemplate": {
+     "spec": {
+      "template": {
+       "spec": {
+        "containers": [
+         {
+          "name": "report",
+          "image": "ghcr.io/acme/report:1.0"
+         }
+        ]
+       }
+      }
+     }
+    }
+   },
+   "status": {}
+  },
+  {
+   "kind": "Job",
+   "metadata": {
+    "name": "nightly-report-29000000",
+    "uid": "uid-shop-nightly-report-29000000",
+    "creationTimestamp": "2026-12-01T10:00:00Z",
+    "namespace": "shop",
+    "labels": {
+     "job-name": "nightly-report-29000000"
+    },
+    "ownerReferences": [
+     {
+      "kind": "CronJob",
+      "name": "nightly-report",
+      "controller": true,
+      "apiVersion": "v1",
+      "uid": "x"
+     }
+    ]
+   },
+   "spec": {
+    "completions": 1,
+    "selector": {
+     "matchLabels": {
+      "job-name": "nightly-report-29000000"
+     }
+    },
+    "template": {
+     "metadata": {
+      "labels": {
+       "job-name": "nightly-report-29000000"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "name": "app",
+        "image": "ghcr.io/acme/report:1.0"
+       }
+      ]
+     }
+    }
+   },
+   "status": {
+    "succeeded": 1,
+    "conditions": [
+     {
+      "type": "Complete",
+      "status": "True"
+     }
+    ]
+   }
+  },
+  {
+   "kind": "Pod",
+   "metadata": {
+    "name": "nightly-report-29000000-x1",
+    "uid": "uid-shop-nightly-report-29000000-x1",
+    "creationTimestamp": "2026-12-01T10:00:00Z",
+    "namespace": "shop",
+    "labels": {
+     "job-name": "nightly-report-29000000"
+    },
+    "ownerReferences": [
+     {
+      "kind": "Job",
+      "name": "nightly-report-29000000",
+      "controller": true,
+      "apiVersion": "v1",
+      "uid": "x"
+     }
+    ]
+   },
+   "spec": {
+    "nodeName": "node-1",
+    "containers": [
+     {
+      "name": "app",
+      "image": "ghcr.io/acme/report:1.0"
+     }
+    ]
+   },
+   "status": {
+    "phase": "Succeeded",
+    "podIP": "10.0.0.26",
+    "containerStatuses": [
+     {
+      "name": "app",
+      "ready": false,
+      "restartCount": 0,
+      "image": "ghcr.io/acme/report:1.0",
+      "state": {
+       "running": {
+        "startedAt": "2026-12-01T10:00:00Z"
+       }
+      }
+     }
+    ],
+    "conditions": [
+     {
+      "type": "Ready",
+      "status": "False"
+     }
+    ]
+   }
+  },
+  {
+   "kind": "Deployment",
+   "metadata": {
+    "name": "keycloak",
+    "uid": "uid-auth-keycloak",
+    "creationTimestamp": "2026-12-01T10:00:00Z",
+    "namespace": "auth",
+    "labels": {
+     "app": "keycloak"
+    }
+   },
+   "spec": {
+    "replicas": 1,
+    "selector": {
+     "matchLabels": {
+      "app": "keycloak"
+     }
+    },
+    "template": {
+     "metadata": {
+      "labels": {
+       "app": "keycloak"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "name": "app",
+        "image": "quay.io/keycloak/keycloak:26.0"
+       }
+      ]
+     }
+    }
+   },
+   "status": {
+    "replicas": 1,
+    "readyReplicas": 1,
+    "updatedReplicas": 1,
+    "availableReplicas": 1,
+    "conditions": [
+     {
+      "type": "Available",
+      "status": "True",
+      "reason": "MinimumReplicasAvailable"
+     }
+    ]
+   }
+  },
+  {
+   "kind": "ReplicaSet",
+   "metadata": {
+    "name": "keycloak-7c9f8d",
+    "uid": "uid-auth-keycloak-7c9f8d",
+    "creationTimestamp": "2026-12-01T10:00:00Z",
+    "namespace": "auth",
+    "labels": {
+     "app": "keycloak"
+    },
+    "ownerReferences": [
+     {
+      "kind": "Deployment",
+      "name": "keycloak",
+      "controller": true,
+      "apiVersion": "v1",
+      "uid": "x"
+     }
+    ]
+   },
+   "spec": {
+    "replicas": 1,
+    "selector": {
+     "matchLabels": {
+      "app": "keycloak"
+     }
+    },
+    "template": {
+     "metadata": {
+      "labels": {
+       "app": "keycloak"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "name": "app",
+        "image": "quay.io/keycloak/keycloak:26.0"
+       }
+      ]
+     }
+    }
+   },
+   "status": {
+    "readyReplicas": 1
+   }
+  },
+  {
+   "kind": "Pod",
+   "metadata": {
+    "name": "keycloak-7c9f8d-ax9q",
+    "uid": "uid-auth-keycloak-7c9f8d-ax9q",
+    "creationTimestamp": "2026-12-01T10:00:00Z",
+    "namespace": "auth",
+    "labels": {
+     "app": "keycloak"
+    },
+    "ownerReferences": [
+     {
+      "kind": "ReplicaSet",
+      "name": "keycloak-7c9f8d",
+      "controller": true,
+      "apiVersion": "v1",
+      "uid": "x"
+     }
+    ]
+   },
+   "spec": {
+    "nodeName": "node-1",
+    "containers": [
+     {
+      "name": "app",
+      "image": "quay.io/keycloak/keycloak:26.0"
+     }
+    ]
+   },
+   "status": {
+    "phase": "Running",
+    "podIP": "10.0.0.29",
+    "containerStatuses": [
+     {
+      "name": "app",
+      "ready": true,
+      "restartCount": 0,
+      "image": "quay.io/keycloak/keycloak:26.0",
+      "state": {
+       "running": {
+        "startedAt": "2026-12-01T10:00:00Z"
+       }
+      }
+     }
+    ],
+    "conditions": [
+     {
+      "type": "Ready",
+      "status": "True"
+     }
+    ]
+   }
+  },
+  {
+   "kind": "Service",
+   "metadata": {
+    "name": "keycloak",
+    "uid": "uid-auth-keycloak",
+    "creationTimestamp": "2026-12-01T10:00:00Z",
+    "namespace": "auth"
+   },
+   "spec": {
+    "type": "ClusterIP",
+    "clusterIP": "10.96.0.40",
+    "ports": [
+     {
+      "name": "http",
+      "protocol": "TCP",
+      "port": 8080,
+      "targetPort": 8080
+     }
+    ],
+    "selector": {
+     "app": "keycloak"
+    }
+   }
+  },
+  {
+   "kind": "Deployment",
+   "metadata": {
+    "name": "grafana",
+    "uid": "uid-monitoring-grafana",
+    "creationTimestamp": "2026-12-01T10:00:00Z",
+    "namespace": "monitoring",
+    "labels": {
+     "app": "grafana"
+    }
+   },
+   "spec": {
+    "replicas": 1,
+    "selector": {
+     "matchLabels": {
+      "app": "grafana"
+     }
+    },
+    "template": {
+     "metadata": {
+      "labels": {
+       "app": "grafana"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "name": "app",
+        "image": "grafana/grafana:11.3"
+       }
+      ]
+     }
+    }
+   },
+   "status": {
+    "replicas": 1,
+    "readyReplicas": 1,
+    "updatedReplicas": 1,
+    "availableReplicas": 1,
+    "conditions": [
+     {
+      "type": "Available",
+      "status": "True",
+      "reason": "MinimumReplicasAvailable"
+     }
+    ]
+   }
+  },
+  {
+   "kind": "ReplicaSet",
+   "metadata": {
+    "name": "grafana-7c9f8d",
+    "uid": "uid-monitoring-grafana-7c9f8d",
+    "creationTimestamp": "2026-12-01T10:00:00Z",
+    "namespace": "monitoring",
+    "labels": {
+     "app": "grafana"
+    },
+    "ownerReferences": [
+     {
+      "kind": "Deployment",
+      "name": "grafana",
+      "controller": true,
+      "apiVersion": "v1",
+      "uid": "x"
+     }
+    ]
+   },
+   "spec": {
+    "replicas": 1,
+    "selector": {
+     "matchLabels": {
+      "app": "grafana"
+     }
+    },
+    "template": {
+     "metadata": {
+      "labels": {
+       "app": "grafana"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "name": "app",
+        "image": "grafana/grafana:11.3"
+       }
+      ]
+     }
+    }
+   },
+   "status": {
+    "readyReplicas": 1
+   }
+  },
+  {
+   "kind": "Pod",
+   "metadata": {
+    "name": "grafana-7c9f8d-ax9q",
+    "uid": "uid-monitoring-grafana-7c9f8d-ax9q",
+    "creationTimestamp": "2026-12-01T10:00:00Z",
+    "namespace": "monitoring",
+    "labels": {
+     "app": "grafana"
+    },
+    "ownerReferences": [
+     {
+      "kind": "ReplicaSet",
+      "name": "grafana-7c9f8d",
+      "controller": true,
+      "apiVersion": "v1",
+      "uid": "x"
+     }
+    ]
+   },
+   "spec": {
+    "nodeName": "node-1",
+    "containers": [
+     {
+      "name": "app",
+      "image": "grafana/grafana:11.3"
+     }
+    ]
+   },
+   "status": {
+    "phase": "Running",
+    "podIP": "10.0.0.33",
+    "containerStatuses": [
+     {
+      "name": "app",
+      "ready": true,
+      "restartCount": 0,
+      "image": "grafana/grafana:11.3",
+      "state": {
+       "running": {
+        "startedAt": "2026-12-01T10:00:00Z"
+       }
+      }
+     }
+    ],
+    "conditions": [
+     {
+      "type": "Ready",
+      "status": "True"
+     }
+    ]
+   }
+  },
+  {
+   "kind": "DaemonSet",
+   "metadata": {
+    "name": "node-exporter",
+    "uid": "uid-monitoring-node-exporter",
+    "creationTimestamp": "2026-12-01T10:00:00Z",
+    "namespace": "monitoring",
+    "labels": {
+     "app": "node-exporter"
+    }
+   },
+   "spec": {
+    "selector": {
+     "matchLabels": {
+      "app": "node-exporter"
+     }
+    },
+    "template": {
+     "metadata": {
+      "labels": {
+       "app": "node-exporter"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "name": "app",
+        "image": "prom/node-exporter:1.8"
+       }
+      ]
+     }
+    }
+   },
+   "status": {
+    "desiredNumberScheduled": 1,
+    "numberReady": 1,
+    "updatedNumberScheduled": 1,
+    "numberAvailable": 1
+   }
+  },
+  {
+   "kind": "Pod",
+   "metadata": {
+    "name": "node-exporter-q2w",
+    "uid": "uid-monitoring-node-exporter-q2w",
+    "creationTimestamp": "2026-12-01T10:00:00Z",
+    "namespace": "monitoring",
+    "labels": {
+     "app": "node-exporter"
+    },
+    "ownerReferences": [
+     {
+      "kind": "DaemonSet",
+      "name": "node-exporter",
+      "controller": true,
+      "apiVersion": "v1",
+      "uid": "x"
+     }
+    ]
+   },
+   "spec": {
+    "nodeName": "node-1",
+    "containers": [
+     {
+      "name": "app",
+      "image": "prom/node-exporter:1.8"
+     }
+    ]
+   },
+   "status": {
+    "phase": "Running",
+    "podIP": "10.0.0.35",
+    "containerStatuses": [
+     {
+      "name": "app",
+      "ready": true,
+      "restartCount": 0,
+      "image": "prom/node-exporter:1.8",
+      "state": {
+       "running": {
+        "startedAt": "2026-12-01T10:00:00Z"
+       }
+      }
+     }
+    ],
+    "conditions": [
+     {
+      "type": "Ready",
+      "status": "True"
+     }
+    ]
+   }
+  },
+  {
+   "kind": "Service",
+   "metadata": {
+    "name": "grafana",
+    "uid": "uid-monitoring-grafana",
+    "creationTimestamp": "2026-12-01T10:00:00Z",
+    "namespace": "monitoring"
+   },
+   "spec": {
+    "type": "ClusterIP",
+    "clusterIP": "10.96.0.46",
+    "ports": [
+     {
+      "name": "http",
+      "protocol": "TCP",
+      "port": 3000,
+      "targetPort": 3000
+     }
+    ],
+    "selector": {
+     "app": "grafana"
+    }
+   }
+  },
+  {
+   "kind": "Pod",
+   "metadata": {
+    "name": "debug-shell",
+    "uid": "uid-default-debug-shell",
+    "creationTimestamp": "2026-12-01T10:00:00Z",
+    "namespace": "default",
+    "labels": {
+     "run": "debug-shell"
+    }
+   },
+   "spec": {
+    "nodeName": "node-1",
+    "containers": [
+     {
+      "name": "app",
+      "image": "busybox:1.36"
+     }
+    ]
+   },
+   "status": {
+    "phase": "Running",
+    "podIP": "10.0.0.37",
+    "containerStatuses": [
+     {
+      "name": "app",
+      "ready": true,
+      "restartCount": 0,
+      "image": "busybox:1.36",
+      "state": {
+       "running": {
+        "startedAt": "2026-12-01T10:00:00Z"
+       }
+      }
+     }
+    ],
+    "conditions": [
+     {
+      "type": "Ready",
+      "status": "True"
+     }
+    ]
+   }
+  },
+  {
+   "kind": "Deployment",
+   "metadata": {
+    "name": "coredns",
+    "uid": "uid-kube-system-coredns",
+    "creationTimestamp": "2026-12-01T10:00:00Z",
+    "namespace": "kube-system",
+    "labels": {
+     "app": "coredns"
+    }
+   },
+   "spec": {
+    "replicas": 2,
+    "selector": {
+     "matchLabels": {
+      "app": "coredns"
+     }
+    },
+    "template": {
+     "metadata": {
+      "labels": {
+       "app": "coredns"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "name": "app",
+        "image": "registry.k8s.io/coredns/coredns:v1.11.3"
+       }
+      ]
+     }
+    }
+   },
+   "status": {
+    "replicas": 2,
+    "readyReplicas": 2,
+    "updatedReplicas": 2,
+    "availableReplicas": 2,
+    "conditions": [
+     {
+      "type": "Available",
+      "status": "True",
+      "reason": "MinimumReplicasAvailable"
+     }
+    ]
+   }
+  },
+  {
+   "kind": "ReplicaSet",
+   "metadata": {
+    "name": "coredns-7c9f8d",
+    "uid": "uid-kube-system-coredns-7c9f8d",
+    "creationTimestamp": "2026-12-01T10:00:00Z",
+    "namespace": "kube-system",
+    "labels": {
+     "app": "coredns"
+    },
+    "ownerReferences": [
+     {
+      "kind": "Deployment",
+      "name": "coredns",
+      "controller": true,
+      "apiVersion": "v1",
+      "uid": "x"
+     }
+    ]
+   },
+   "spec": {
+    "replicas": 2,
+    "selector": {
+     "matchLabels": {
+      "app": "coredns"
+     }
+    },
+    "template": {
+     "metadata": {
+      "labels": {
+       "app": "coredns"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "name": "app",
+        "image": "registry.k8s.io/coredns/coredns:v1.11.3"
+       }
+      ]
+     }
+    }
+   },
+   "status": {
+    "readyReplicas": 2
+   }
+  },
+  {
+   "kind": "Pod",
+   "metadata": {
+    "name": "coredns-7c9f8d-ax9q",
+    "uid": "uid-kube-system-coredns-7c9f8d-ax9q",
+    "creationTimestamp": "2026-12-01T10:00:00Z",
+    "namespace": "kube-system",
+    "labels": {
+     "app": "coredns"
+    },
+    "ownerReferences": [
+     {
+      "kind": "ReplicaSet",
+      "name": "coredns-7c9f8d",
+      "controller": true,
+      "apiVersion": "v1",
+      "uid": "x"
+     }
+    ]
+   },
+   "spec": {
+    "nodeName": "node-1",
+    "containers": [
+     {
+      "name": "app",
+      "image": "registry.k8s.io/coredns/coredns:v1.11.3"
+     }
+    ]
+   },
+   "status": {
+    "phase": "Running",
+    "podIP": "10.0.0.40",
+    "containerStatuses": [
+     {
+      "name": "app",
+      "ready": true,
+      "restartCount": 0,
+      "image": "registry.k8s.io/coredns/coredns:v1.11.3",
+      "state": {
+       "running": {
+        "startedAt": "2026-12-01T10:00:00Z"
+       }
+      }
+     }
+    ],
+    "conditions": [
+     {
+      "type": "Ready",
+      "status": "True"
+     }
+    ]
+   }
+  },
+  {
+   "kind": "Pod",
+   "metadata": {
+    "name": "coredns-7c9f8d-bx9q",
+    "uid": "uid-kube-system-coredns-7c9f8d-bx9q",
+    "creationTimestamp": "2026-12-01T10:00:00Z",
+    "namespace": "kube-system",
+    "labels": {
+     "app": "coredns"
+    },
+    "ownerReferences": [
+     {
+      "kind": "ReplicaSet",
+      "name": "coredns-7c9f8d",
+      "controller": true,
+      "apiVersion": "v1",
+      "uid": "x"
+     }
+    ]
+   },
+   "spec": {
+    "nodeName": "node-1",
+    "containers": [
+     {
+      "name": "app",
+      "image": "registry.k8s.io/coredns/coredns:v1.11.3"
+     }
+    ]
+   },
+   "status": {
+    "phase": "Running",
+    "podIP": "10.0.0.41",
+    "containerStatuses": [
+     {
+      "name": "app",
+      "ready": true,
+      "restartCount": 0,
+      "image": "registry.k8s.io/coredns/coredns:v1.11.3",
+      "state": {
+       "running": {
+        "startedAt": "2026-12-01T10:00:00Z"
+       }
+      }
+     }
+    ],
+    "conditions": [
+     {
+      "type": "Ready",
+      "status": "True"
+     }
+    ]
+   }
+  },
+  {
+   "kind": "Event",
+   "metadata": {
+    "name": "backend-7c9f8d-ax9q.1",
+    "uid": "uid-shop-backend-7c9f8d-ax9q.1",
+    "creationTimestamp": "2026-12-01T10:00:00Z",
+    "namespace": "shop"
+   },
+   "involvedObject": {
+    "kind": "Pod",
+    "name": "backend-7c9f8d-ax9q",
+    "namespace": "shop"
+   },
+   "type": "Warning",
+   "reason": "BackOff",
+   "message": "Back-off restarting failed container app in pod backend-7c9f8d-ax9q",
+   "count": 7,
+   "lastTimestamp": "2026-12-01T10:05:00Z"
+  },
+  {
+   "kind": "Event",
+   "metadata": {
+    "name": "backend.1",
+    "uid": "uid-shop-backend.1",
+    "creationTimestamp": "2026-12-01T10:00:00Z",
+    "namespace": "shop"
+   },
+   "involvedObject": {
+    "kind": "Deployment",
+    "name": "backend",
+    "namespace": "shop"
+   },
+   "type": "Normal",
+   "reason": "ScalingReplicaSet",
+   "message": "Scaled up replica set backend-7c9f8d to 3",
+   "count": 1,
+   "lastTimestamp": "2026-12-01T10:05:00Z"
+  }
+ ],
+ "watch": [
+  {
+   "after_ms": 1500,
+   "type": "MODIFIED",
+   "object": {
+    "kind": "Deployment",
+    "metadata": {
+     "name": "worker",
+     "uid": "uid-shop-worker",
+     "creationTimestamp": "2026-12-01T10:00:00Z",
+     "namespace": "shop",
+     "labels": {
+      "app": "worker"
+     }
+    },
+    "spec": {
+     "replicas": 1,
+     "selector": {
+      "matchLabels": {
+       "app": "worker"
+      }
+     },
+     "template": {
+      "metadata": {
+       "labels": {
+        "app": "worker"
+       }
+      },
+      "spec": {
+       "containers": [
+        {
+         "name": "app",
+         "image": "ghcr.io/acme/shop-worker:1.4"
+        }
+       ]
+      }
+     }
+    },
+    "status": {
+     "replicas": 1,
+     "readyReplicas": 1,
+     "updatedReplicas": 1,
+     "availableReplicas": 1
+    }
+   }
+  }
+ ],
+ "logs": [
+  "2026-12-01T10:00:01Z backend listening on :8080",
+  "2026-12-01T10:00:02Z connected to postgres"
+ ]
+}

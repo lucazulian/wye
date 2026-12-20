@@ -1,0 +1,10 @@
+# A postfix template wraps the expression before the dot: .if makes it a condition.
+project refactoring
+open post.py
+---
+key cmd-down
+text items.if
+expect-match completion \.if
+key enter
+expect line 2 if items:
+quit

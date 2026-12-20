@@ -193,7 +193,7 @@ void status_bar_draw(App *app) {
     for (usize i = 0; i < ARRAY_LEN(k_panel_buttons) && !app->no_project; i++)
         if (!right_side[i]) x = panel_item(app, x, i, plain, on);
     if (!app->no_project) {
-        bool graph = tab && (tab->kind == TAB_CONTAINERS || tab->kind == TAB_CONTAINER);
+        bool graph = containers_tab_engine(app, tab) == CONTAINER_DOCKER;
         x = icon_item(app, x, UI_CONTAINER, graph ? on : plain, "containers-show", "Containers");
         x = icon_item(app, x, UI_SEARCH, tab && tab->od->search_results ? on : plain,
                       "find-in-project", "Find in Project");
@@ -287,8 +287,10 @@ void status_bar_draw(App *app) {
                              "macro-toggle-recording", "Stop Recording the Macro");
     char text[160];
     // Once the Containers tab has been opened: running over all, and a way back to it.
-    if (containers_status_text(app, text, sizeof text))
+    if (containers_status_text(app, CONTAINER_DOCKER, text, sizeof text))
         right = text_item(app, right, min_x, str_from_cstr(text), "containers-show", "Containers");
+    if (containers_status_text(app, CONTAINER_PODMAN, text, sizeof text))
+        right = text_item(app, right, min_x, str_from_cstr(text), "podman-show", "Podman");
     if (tab &&
         (tab->kind == TAB_GRID || tab->kind == TAB_CONTAINERS || tab->kind == TAB_CONTAINER ||
          tab->kind == TAB_STATS || tab->kind == TAB_SETTINGS || tab->kind == TAB_NOTEBOOK)) {
@@ -460,91 +462,6 @@ bool perf_mouse_down(App *app, f32 x, f32 y) {
     app->perf_open = false;
     app->dirty = true;
     return false;
-}
-
-typedef struct Chart {
-    const char *title, *unit;
-    const f32 *series, *peaks; // peaks may be NULL: drawn behind, fainter
-    f32 floor_full;            // the scale is at least this
-    f32 budget;                // a line across, 0 for none
-    Color color;
-    u32 decimals;
-} Chart;
-
-static void format_value(char *out, usize cap, f32 v, const Chart *c) {
-    if (!strcmp(c->unit, "MB") && v >= 1024)
-        snprintf(out, cap, "%.2f GB", (double)v / 1024);
-    else
-        snprintf(out, cap, "%.*f%s%s", (int)c->decimals, (double)v, strcmp(c->unit, "%") ? " " : "",
-                 c->unit);
-}
-
-static void draw_chart(App *app, const Chart *c, RectF box) {
-    Renderer *r = app->win->renderer;
-    FontMetrics m = fontset_metrics(app->win->ui_fonts);
-    const UsageMeter *u = &app->usage;
-    u32 n = u->count;
-    f32 now = n ? usage_at(u, c->series, n, n - 1) : 0, sum = 0, peak = 0;
-    for (u32 i = 0; i < n; i++) {
-        f32 v = usage_at(u, c->series, n, i);
-        sum += v;
-        peak = MAX(peak, c->peaks ? usage_at(u, c->peaks, n, i) : v);
-    }
-    // Title and the value now on the first line, average and peak dim after it.
-    char value[48], avg[48], top[48], line[160];
-    format_value(value, sizeof value, now, c);
-    format_value(avg, sizeof avg, n ? sum / (f32)n : 0, c);
-    format_value(top, sizeof top, peak, c);
-    f32 baseline = box.y + m.baseline;
-    f32 x = draw_text(r, app->win->ui_fonts, str_from_cstr(c->title), box.x, baseline, g_theme.text,
-                      box.x, box.x + box.w);
-    x = draw_text(r, app->win->ui_fonts, str_from_cstr(value), x + px(app, 10), baseline, c->color,
-                  box.x, box.x + box.w);
-    snprintf(line, sizeof line, "average %s   peak %s", avg, top);
-    f32 lw = text_width(app->win->ui_fonts, str_from_cstr(line));
-    draw_text(r, app->win->ui_fonts, str_from_cstr(line), box.x + box.w - lw, baseline, g_theme.dim,
-              x, box.x + box.w);
-    // The plot: bars over a faint ground, scaled so the peak fits.
-    RectF plot = {box.x, box.y + m.line_height + px(app, 4), box.w,
-                  box.h - m.line_height - px(app, 4)};
-    gfx_rect_styled(r, plot, color_alpha(g_theme.background, 0.6f), px(app, UI_RADIUS),
-                    ui_hair(app), g_theme.panel_border);
-    f32 full = MAX(c->floor_full, peak * 1.1f);
-    if (c->budget > 0) full = MAX(full, c->budget * 1.25f);
-    f32 inner_h = plot.h - px(app, 8), base = plot.y + plot.h - px(app, 4);
-    f32 bar_w = (plot.w - px(app, 8)) / (f32)USAGE_HISTORY;
-    f32 x0 = plot.x + px(app, 4) + (f32)(USAGE_HISTORY - n) * bar_w;
-    for (u32 i = 0; i < n; i++) {
-        f32 bx = floorf(x0 + (f32)i * bar_w), bw = MAX(1, floorf(x0 + (f32)(i + 1) * bar_w) - bx);
-        if (c->peaks) {
-            f32 ph = roundf(inner_h * CLAMP(usage_at(u, c->peaks, n, i) / full, 0, 1));
-            if (ph > 0) gfx_rect(r, (RectF){bx, base - ph, bw, ph}, color_alpha(c->color, 0.3f));
-        }
-        f32 bh = roundf(inner_h * CLAMP(usage_at(u, c->series, n, i) / full, 0, 1));
-        bh = MAX(bh, 1);
-        Color col =
-            c->budget > 0 && usage_at(u, c->series, n, i) > c->budget ? g_theme.bad : c->color;
-        gfx_rect(r, (RectF){bx, base - bh, bw, bh}, col);
-    }
-    // Lines at half and at the top of the scale, and the budget, with their values.
-    f32 marks[3] = {full * 0.5f, full, c->budget};
-    // The half line gives way to the budget when their labels would collide.
-    if (c->budget > 0 && fabsf(marks[0] - c->budget) * inner_h / full < m.line_height * 1.2f)
-        marks[0] = 0;
-    for (int i = 0; i < 3; i++) {
-        if (marks[i] <= 0) continue;
-        f32 y = roundf(base - inner_h * marks[i] / full);
-        Color lc =
-            i == 2 ? color_alpha(g_theme.warn, 0.8f) : color_alpha(g_theme.panel_border, 0.9f);
-        gfx_rect(r, (RectF){plot.x + px(app, 4), y, plot.w - px(app, 8), ui_hair(app)}, lc);
-        char label[48];
-        format_value(label, sizeof label, marks[i], c);
-        if (i == 2) snprintf(label + strlen(label), sizeof label - strlen(label), " budget");
-        // Under its line, inside the plot.
-        draw_text(r, app->win->ui_fonts, str_from_cstr(label), plot.x + px(app, 8),
-                  y + m.baseline + px(app, 1), i == 2 ? g_theme.warn : g_theme.dim, plot.x,
-                  plot.x + plot.w);
-    }
 }
 
 // The rows of "CPU by part" and "Memory by part": at most this many each.
@@ -735,12 +652,19 @@ void perf_draw(App *app) {
     FontMetrics m = fontset_metrics(app->win->ui_fonts);
     UsageMeter *u = &app->usage;
     f32 pad = px(app, UI_CARD_PAD), chart_h = px(app, 92), gap = px(app, 14);
-    const Chart charts[] = {
-        {"Frame time", "ms", u->frame_ms, u->frame_max_ms, FRAME_BUDGET_MS * 0.5f, FRAME_BUDGET_MS,
-         g_theme.good, 2},
-        {"Frames per second", "fps", u->fps, NULL, 60, 0, g_theme.syn_function, 0},
-        {"CPU", "%", u->cpu, NULL, 100, 0, g_theme.accent, 0},
-        {"Memory", "MB", u->memory, NULL, 64, 0, g_theme.syn_type, 0},
+    // The meter's rings, oldest first.
+    u32 n = u->count;
+    f32 series[5][USAGE_HISTORY];
+    const f32 *rings[5] = {u->frame_ms, u->frame_max_ms, u->fps, u->cpu, u->memory};
+    for (u32 k = 0; k < 5; k++)
+        for (u32 i = 0; i < n; i++) series[k][i] = usage_at(u, rings[k], n, i);
+    const UiChart charts[] = {
+        {"Frame time", "ms", series[0], series[1], n, USAGE_HISTORY, FRAME_BUDGET_MS * 1.25f,
+         FRAME_BUDGET_MS, "budget", g_theme.good, 2},
+        {"Frames per second", "fps", series[2], NULL, n, USAGE_HISTORY, 60, 0, NULL,
+         g_theme.syn_function, 0},
+        {"CPU", "%", series[3], NULL, n, USAGE_HISTORY, 100, 0, NULL, g_theme.accent, 0},
+        {"Memory", "MB", series[4], NULL, n, USAGE_HISTORY, 64, 0, NULL, g_theme.syn_type, 0},
     };
     u32 count = ARRAY_LEN(charts);
     f32 w = MIN(px(app, 720), (f32)app->win->fb_w - px(app, 16));
@@ -769,7 +693,7 @@ void perf_draw(App *app) {
               g_theme.dim, x, x + w);
     cy += m.line_height + px(app, 8);
     for (u32 i = 0; i < count; i++) {
-        draw_chart(app, &charts[i], (RectF){x + pad, cy, w - 2 * pad, chart_h});
+        ui_chart(app, &charts[i], (RectF){x + pad, cy, w - 2 * pad, chart_h});
         cy += chart_h + gap;
     }
     // The time axis, under the last chart.

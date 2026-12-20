@@ -80,6 +80,8 @@ typedef void (*SseFn)(void *user, Str event, Str data);
 typedef struct SseParser {
     ByteBuf line, data;
     char event[64];
+    char last_id[128]; // the last "id" field, which outlives its event (a reconnection sends it)
+    u32 retry_ms;      // the last "retry" field: how long to wait before reconnecting; 0: unsaid
     usize limit;
     bool after_cr, has_data, failed;
 } SseParser;

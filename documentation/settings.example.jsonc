@@ -70,13 +70,16 @@
                                         // default: false
         "pull": "ff-only",              // Git > Pull when both sides moved: "ff-only"
                                         // (default), "rebase" or "merge"
-        "hosting": "github",            // pull requests, their comments and checks:
-                                        // "github" (default: through the GitHub CLI,
-                                        // `gh`, asked only for a repository hosted
-                                        // there) or "none" (nothing is asked of any
-                                        // service)
+        "hosting": "github",            // pull requests (merge requests), their comments
+                                        // and checks. github.com, gitlab.com and
+                                        // bitbucket.org are always their own services;
+                                        // this names the service of any other host:
+                                        // "github" (default: GitHub Enterprise Server),
+                                        // "gitlab" (an installation of GitLab) or "none"
+                                        // (nothing is asked of any service)
         "hosting_api": "",              // the API of an installation of one's own, such as
-                                        // "https://github.example.com/api/v3"; default: ""
+                                        // "https://github.example.com/api/v3" or
+                                        // "https://gitlab.example.com/api/v4"; default: ""
                                         // (the service's own)
     },
     "vertical_scroll_margin": 3,        // lines kept between the cursor and the top or
@@ -137,6 +140,11 @@
     "preview_tabs": {
         "enabled": true,                // default: true
     },
+    // The Markdown preview draws a fenced block of `mermaid` as the diagram it describes, of
+    // any kind it reads (see documentation/previews.md); false shows the block's source.
+    "markdown": {
+        "mermaid": true,                // default: true
+    },
     // How opaque the whole window is, text included, 0.3..1: below 1 what is behind the
     // window shows through. Default: 1.
     "window": {
@@ -170,6 +178,13 @@
     // end_of_line, charset, trim_trailing_whitespace,
     // insert_final_newline, max_line_length) win over these settings for it. Default: true.
     "editorconfig": true,
+    // Typing (, [ or { writes its closer after the cursor, and so does a quote the language
+    // pairs: " and ' in most, the backtick ` too in Markdown, JavaScript, TypeScript, shell, Go
+    // and others. A closer already there is stepped over. Default: true.
+    "auto_close_brackets": true,
+    // The column Wrap Paragraph (Alt+Q) fills lines up to, 10..1000; an .editorconfig
+    // max_line_length wins for its files. Default: 80.
+    "paragraph_width": 80,
     // Typing the '>' of an HTML, XML or JSX tag writes its closing tag. Default: true.
     "auto_close_tags": true,
     // Renaming a tag renames the tag it pairs with as the name is typed. Default: true.
@@ -177,6 +192,12 @@
     "emmet": {
         // Tab expands an Emmet abbreviation before the cursor in HTML, JSX and stylesheets
         // (emmet-expand does it whatever this says). Default: true.
+        "expand_with_tab": true,
+    },
+    "snippets": {
+        // Tab after a snippet's whole prefix expands it, as a live template's abbreviation,
+        // where the snippet's context allows (expand-template does it whatever this says).
+        // Default: true.
         "expand_with_tab": true,
     },
     "inlay_hints": true,                // default: false
@@ -653,13 +674,13 @@
             "initialization_options": {},                       // sent with initialize
             // More servers for the language, at most 8; each takes the same keys as above
             // but "additional_servers", plus "features": what it is asked first for. Without
-            // "features", it answers only what the others lack. Problems come from all.
-            // Features: completion, hover, signature_help, definition, type_definition,
-            // implementation, references, symbols, rename, formatting, code_actions,
+            // "features", it answers only what the others lack. Problems and code actions
+            // come from all. Features: completion, hover, signature_help, definition,
+            // type_definition, implementation, references, symbols, rename, formatting,
             // inlay_hints, semantic_tokens, highlights, code_lens, links, folding, selection,
             // hierarchy. Default: none.
             "additional_servers": [
-                { "command": ["ruff", "server"], "features": ["formatting", "code_actions"] },
+                { "command": ["ruff", "server"], "features": ["formatting"] },
             ],
         },
         "typescript": { "enabled": false },
@@ -711,22 +732,28 @@
     // --- AI ------------------------------------------------------------------------
 
     "ai": {
-        // "anthropic" (default), or "openai" / "openai-compatible" / "ollama"
-        // for a chat-completions server (default base_url http://localhost:11434/v1).
+        // "anthropic" (default), "gemini" (Google's Gemini API), or "openai" /
+        // "openai-compatible" / "ollama" for a chat-completions server (default base_url
+        // http://localhost:11434/v1).
         "provider": "anthropic",
-        // The agent. Default: claude-fable-5-2 for anthropic; none for the others, where
-        // it must be given, as the server names its models.
+        // The agent. Default: claude-fable-5-2 for anthropic, gemini-3.8-flash for gemini;
+        // none for the others, where it must be given, as the server names its models.
         "model": "claude-fable-5-2",
-        // Inline completions. Default: claude-haiku-5-5; for the others, the same as "model".
+        // Inline completions. Default: claude-haiku-5-5, gemini-3.5-flash-lite for gemini; for
+        // the others, the same as "model".
         "completion_model": "claude-haiku-5-5",
-        // Default: https://api.anthropic.com, or http://localhost:11434/v1 for the others.
+        // Default: https://api.anthropic.com, https://generativelanguage.googleapis.com for
+        // gemini, or http://localhost:11434/v1 for the others.
         "base_url": "https://api.anthropic.com",
         // The key is read ONLY from this environment variable, never from this file.
-        // Default: ANTHROPIC_API_KEY (OPENAI_API_KEY for the other providers).
+        // Default: ANTHROPIC_API_KEY (GEMINI_API_KEY for gemini, OPENAI_API_KEY for the
+        // others).
         // Example: op run --env-file=.env.tpl -- wye   with .env.tpl containing
         //   ANTHROPIC_API_KEY=op://Private/Anthropic/api-key
         "api_key_env": "ANTHROPIC_API_KEY",
-        // "", low, medium, high, xhigh, max; "" sends none (the model's default); default: ""
+        // How hard the agent's model thinks: "", low, medium, high, xhigh, max; "" sends none
+        // (the model's default). Sent as Anthropic's effort, OpenAI's reasoning_effort, or
+        // Gemini's thinking level (Gemini 3+) or budget (Gemini 2); default: ""
         "effort": "high",
         "refusal_fallback": true,               // default: true
         // 256..128000; a value outside keeps the default: 64000 (8192 for the others).
@@ -737,6 +764,25 @@
         // The alert sound then: "never" (default), "when_hidden" (only while the window is
         // not the active one), "always"
         "notify_sound": "never",
+        // The MCP servers' tools: "auto" (whole while they take up to 32 KB, else loaded by the
+        // model with load_mcp_tools), "all" (always whole), "on_demand"; default: "auto"
+        "mcp_tool_loading": "auto",
+        // The views of MCP Apps, opened in the browser: "link" (a link in the thread), "open"
+        // (at once), "off" (servers are not told Wye shows them); default: "link"
+        "mcp_apps": "link",
+        // Pictures (the generate_image tool): "none" (no tool), "gemini", "openai";
+        // default: "none"
+        "image_provider": "gemini",
+        // Default: gemini-3.1-flash-image for gemini, gpt-image-2.6-flare for openai
+        "image_model": "gemini-3.1-flash-image",
+        // Default: https://generativelanguage.googleapis.com, https://api.openai.com/v1 for openai
+        "image_base_url": "https://generativelanguage.googleapis.com",
+        // The key's variable. Default: the agent's when provider is gemini too, else
+        // GEMINI_API_KEY; OPENAI_API_KEY for openai
+        "image_api_key_env": "GEMINI_API_KEY",
+        // The shape when the agent gives none: 1:1, 2:3, 3:2, 3:4, 4:3, 4:5, 5:4, 9:16, 16:9,
+        // 21:9; default: "1:1"
+        "image_aspect_ratio": "1:1",
         // A command of yours run when a thread finishes, fails or asks: a list of words where
         // {event} (done, failed, asking), {title}, {thread} (its id) and {project} are replaced.
         // Only from this file: a project cannot set it. Default: none
@@ -768,6 +814,9 @@
         // Commands refused in every mode, when these words appear one after the other in any
         // of the commands they hold. A list of words; default: []
         "denied_commands": ["git push"],
+        // Delegated threads (the delegate tool) one thread may have at work at once, 0..8;
+        // 0 takes the tool away; default: 4
+        "max_delegates": 4,
         // Profiles: the tools Wye Agent is offered. Built in: "write" (every tool), "ask"
         // (list_files, read_file, search) and "minimal" (none). The panel's Profile… picks one
         // for the run; this is the one a run starts with. Default: "write"
@@ -862,12 +911,26 @@
         },
     },
 
-    // MCP servers the agent can use, by name. "command" is a list of words; "env" values
-    // starting with "$" are read from Wye's own environment, others are given as written.
+    // MCP servers the agent can use, by name, as many as you like. "command" is a list of
+    // words, or "url" an address (https://, or http:// on this computer); "env" and "headers"
+    // values starting with "$" are read from Wye's own environment, others are given as
+    // written. "permission" for every tool and "tools" for one by name: "ask" (default),
+    // "allow", "deny" (not offered).
     "mcp_servers": {
         "github": {
             "command": ["npx", "-y", "@modelcontextprotocol/server-github"],
             "env": { "GITHUB_PERSONAL_ACCESS_TOKEN": "$GITHUB_TOKEN" },
+            "permission": "ask",
+            "tools": { "get_issue": "allow", "delete_repository": "deny" },
+        },
+        "remote": {
+            "url": "https://mcp.example.com/mcp",
+            "headers": { "X-Team": "$TEAM_ID" },               // default: none
+            // OAuth: a client you registered (default: Wye registers one), its secret, the
+            // scopes (default: what the server says), the port the browser comes back to
+            // (default: any free one). Tokens are kept in <data>/mcp-auth.
+            "oauth": { "client_id": "", "client_secret": "", "scope": "", "callback_port": 0 },
+            "apps": true,                                       // MCP Apps views; default: true
         },
         "filesystem": {
             "command": ["npx", "-y", "@modelcontextprotocol/server-filesystem", "/Users/me/notes"],
@@ -893,13 +956,16 @@
     // A source with a mistake stays in the panel, in red, with the reason.
     "data_sources": {
         "app-dev": {
-            "driver": "postgres",           // "postgres" or "postgresql", the only one;
+            "driver": "postgres",           // "postgres" (or "postgresql"), "mysql",
+                                            // "mariadb", "sqlserver", "sqlite";
                                             // default: "postgres"
-            "host": "localhost",            // a name, an address, or a Unix socket folder;
-                                            // default: "localhost"
-            "port": 5432,                   // 1..65535; default: 5432
-            "database": "app",              // default: the same as "user"
-            "user": "readonly",             // default: $USER
+            "host": "localhost",            // a name, an address, or a Unix socket (PostgreSQL:
+                                            // its folder; MySQL: the file); default: "localhost"
+            "port": 5432,                   // 1..65535; default: 5432, MySQL 3306,
+                                            // SQL Server 1433
+            "database": "app",              // default: PostgreSQL the same as "user", the
+                                            // others the login's default
+            "user": "readonly",             // default: $USER; required for SQL Server
             // "op://Vault/Item/field" or "$VARIABLE"; anything else is refused. Default: none.
             "password": "op://Company/Postgres dev/password",
             "sslmode": "verify-full",       // disable, allow, prefer, require, verify-ca,
@@ -928,6 +994,16 @@
             "sslmode": "verify-full",
             "production": true,
         },
+        // MySQL and MariaDB take the same keys as PostgreSQL; ~/.pgpass is not read.
+        "shop": { "driver": "mysql", "host": "db.example.com", "database": "shop",
+                  "user": "reader", "password": "$SHOP_PASSWORD", "sslmode": "require" },
+        // SQL Server: a SQL Server login (no Windows logins); "sslmode" as above, TLS inside
+        // the protocol's PRELOGIN as SQL Server does it.
+        "erp": { "driver": "sqlserver", "host": "sql.example.com", "database": "erp",
+                 "user": "reader", "password": "op://Company/ERP/password" },
+        // SQLite: a file, relative to the project or absolute, opened by the sqlite3 program;
+        // "file" is required, and host, port, user, password, sslmode and ssh do not apply.
+        "local": { "driver": "sqlite", "file": "data/app.db", "read_only": false },
     },
 
     // What the editor measures about itself; nothing leaves the machine.
@@ -969,6 +1045,30 @@
                      "PRIVATE"],
     },
 
+    // The Kubernetes tab, read only. See documentation/kubernetes.md. Nothing talks to a
+    // cluster before the tab is opened.
+    "kubernetes": {
+        // The kubectl program; "" is kubectl on the PATH. Read from your own settings
+        // only, never a project's: it is a program Wye runs.
+        "kubectl": "",              // default: ""
+        // The context to follow; "" is kubectl's current context.
+        "context": "",              // default: ""
+        // Show kube-system, kube-public and kube-node-lease.
+        "system_namespaces": false, // default: false
+    },
+
+    // The Podman tab. See documentation/podman.md. Stats, actions, stopped containers and
+    // masked names follow "containers".
+    "podman": {
+        // The podman program; "" is podman on the PATH. Read from your own settings only,
+        // never a project's: it is a program Wye runs.
+        "program": "",              // default: ""
+        // Where Podman listens: "unix:///path". "" finds it: CONTAINER_HOST, the usual
+        // sockets, then the podman program (a running machine, else podman system service
+        // for as long as the tab is open). Another scheme is refused, the previous value kept.
+        "host": "",                 // default: ""
+    },
+
     // Request files (.http, .rest): Run > Send HTTP Request, Cmd+Enter in the file.
     "http_client": {
         // Nothing arrives for this long: the request fails. 1000..600000 (clamped).
@@ -990,6 +1090,18 @@
         // Terminals, tasks and the ▶ of the gutter run in the environment: VIRTUAL_ENV
         // set and its bin first in PATH. true or false.
         "activate_in_terminal": true,   // default: true
+        // Wye's own inspections of Python code, each true or false (all default: true).
+        // Their problems end with [wye NAME]. See refactoring.md.
+        "inspections": {
+            "unused_import": true,      // imports nothing reads (not in __init__.py)
+            "unused_variable": true,    // local variables assigned and never read
+            "unreachable_code": true,   // statements after return, raise, break, continue
+            "redeclared": true,         // a function or class defined again before any use
+            "mutable_default": true,    // a list, dict or set as a default argument
+            "none_comparison": true,    // == None, != None
+            "shadowed_builtin": true,   // a name that hides a built-in: list, id, type...
+            "undefined_name": true,     // a name defined nowhere the tree can see
+        },
     },
 
     // Open Remote Project (File menu): a folder over ssh or in a container. The far side

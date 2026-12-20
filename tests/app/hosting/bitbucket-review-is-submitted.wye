@@ -1,0 +1,30 @@
+# On Bitbucket Cloud a review is its comments posted one by one, the summary as a comment, then
+# the approval.
+project hosting
+bitbucket
+settings {"git": {"hosting_api": "@GITHUB@"}}
+open README.md
+---
+action hosting-pull-requests
+key enter
+action review-next-file
+action review-next-change
+action review-comment
+text Please keep the old name.
+key cmd-enter
+expect review.threads 4
+action hosting-submit-review
+expect-match picker ^Send the review of #15, with 1 comment written here, as
+key down
+key down
+expect-match picker.item 3 ^Approve
+key enter
+expect-match picker ^A summary of the review
+text Fine by me.
+key enter
+expect-match status ^#15: review sent: approved
+expect-match file .git/fake-bitbucket.log POST /repositories/acme/widgets/pullrequests/15/comments auth=yes \{"content":\{"raw":"Please keep the old name."\},"inline":\{"path":"src/collab/session.c"
+expect-match file .git/fake-bitbucket.log POST /repositories/acme/widgets/pullrequests/15/comments auth=yes \{"content":\{"raw":"Fine by me."\}\}
+expect-match file .git/fake-bitbucket.log POST /repositories/acme/widgets/pullrequests/15/approve auth=yes
+expect-match review.thread 4 ada: Please keep the old name. \[service\]$
+quit

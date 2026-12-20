@@ -2,11 +2,13 @@
 #include "base/array.h"
 #include "term/term.h"
 
+#include <string.h>
+
 static u64 g_replies;
 
 static void on_write(void *user, const u8 *data, usize len) {
     UNUSED(user);
-    ASSERT(data && len > 0 && len < 64);
+    ASSERT(data && len > 0 && len < 128);
     g_replies++;
 }
 
@@ -49,6 +51,13 @@ static void check(const Term *t, ByteBuf *text) {
             if (tail) ASSERT(c->cp == 0 && x > 0 && (row[x - 1].attrs & TERM_WIDE));
             if (c->combining[1]) ASSERT(c->combining[0]);
             if (c->combining[0]) ASSERT(c->cp && !tail);
+            // A cell a picture lies over names one the terminal still holds, at a cell of it.
+            TermImage im;
+            if (c->image) {
+                ASSERT(term_image(t, c->image, &im));
+                ASSERT(im.rgba && im.width >= 1 && im.height >= 1);
+                ASSERT(c->image_col < im.cols + 1 && c->image_row < im.rows + 1);
+            }
         }
     }
     // Every match of a search is inside what the terminal holds, and in order.
@@ -85,6 +94,29 @@ int LLVMFuzzerTestOneInput(const u8 *data, usize size) {
     u64 gen = term_generation(t);
     while (off < size) {
         u8 op = data[off++];
+        // Pieces of picture sequences, which random bytes would almost never spell.
+        static const char *const k_pieces[] = {"\x1bPq",
+                                               "\x1bP0;1q",
+                                               "\x1bP;;9q\"1;1;30;20",
+                                               "#1;2;50;0;100",
+                                               "#2;1;120;50;100",
+                                               "!12~",
+                                               "~~@?$-",
+                                               "\x1b\\",
+                                               "\x1b_Ga=T,f=24,s=2,v=2;AAAAAAAAAAAAAAAA",
+                                               "\x1b_Ga=t,i=3,f=32,s=1,v=1,m=1;",
+                                               "AAAAAA==",
+                                               "\x1b_Gm=0;",
+                                               "\x1b_Ga=p,i=3,c=3,r=2,C=1",
+                                               "\x1b_Ga=d,d=A",
+                                               "\x1b_Ga=q,i=9,s=1,v=1;AAAA",
+                                               "\x1b_Ga=T,f=100,o=z;eJw="};
+        if (op >= 0xE0 && op < 0xF0) {
+            const char *piece = k_pieces[op & 15];
+            term_feed(t, (const u8 *)piece, strlen(piece));
+            if ((op & 7) == 7) term_set_cell_size(t, 1 + op, 2 + op / 4);
+            continue;
+        }
         if (op >= 0xF0 && size - off >= 2) {
             term_resize(t, data[off] % 28, data[off + 1] % 12);
             off += 2;

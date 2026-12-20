@@ -25,7 +25,7 @@ int LLVMFuzzerTestOneInput(const u8 *data, usize size) {
         ASSERT(s->prefix_count >= 1 && s->prefix_count <= USER_SNIPPETS_MAX_PREFIXES);
         for (u32 k = 0; k < s->prefix_count; k++) ASSERT(s->prefixes[k].len);
         if (i < 32) {
-            Snippet sn = snippet_parse(a, s->body, S("  "), S("    "));
+            Snippet sn = snippet_parse(a, s->body, S("  "), S("    "), NULL);
             ASSERT(sn.count >= 1);
             for (u32 k = 0; k < sn.count; k++)
                 ASSERT(sn.stops[k].start <= sn.stops[k].end && sn.stops[k].end <= sn.text.len);

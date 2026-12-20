@@ -1,0 +1,20 @@
+# An external agent gets a document as its text too, not its bytes as a resource: the same
+# message whoever answers.
+project attachments
+settings {"agents": {"Scripted": {"command": ["@BIN@/fake_acp"]}}}
+---
+action agent-panel
+action agent-choose-model
+text Scripted
+key enter
+action agent-add-file
+text report.docx
+key enter
+expect agent.attached report.docx
+expect-match agent.attached-text ^From report\.docx \(Word document, as text\):\n```markdown\n# Quarterly report
+text what is it
+key enter
+expect agent.state idle
+expect-match agent.transcript what is it\n\[report\.docx\]
+expect-no-match agent.transcript a resource
+quit

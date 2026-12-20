@@ -1,0 +1,24 @@
+# Two tasks delegated at once open two threads, named by the agent and marked as delegated;
+# each comes back with its last answer and the files it proposed, and none is more permissive
+# than the thread that asked.
+project lines
+model
+---
+action agent-panel
+text delegate two\n
+expect agent.threads 3
+expect-match agent.last ^delegated: The thread "Parser" finished\. It proposed changes to a\.txt, sub/b\.txt, c\.txt, which the person reviews
+expect-match agent.last \| The thread "Tests" finished\.\n\nIts last answer:\n\nHello, wörld ✓$
+expect agent.delegations 0
+expect agent.thread:2 Parser
+expect agent.parent:2 delegate two
+expect agent.last:2 Done: three files changed.
+expect agent.changes:2 a.txt,sub/b.txt,c.txt
+expect agent.mode:3 ask
+expect agent.parent:1 
+# A delegated thread delegates nothing.
+action agent-next-thread
+action agent-next-thread
+text which tools\n
+expect agent.last tools: list_files,read_file,search,edit_file,write_file,delete_file,rename_file
+quit

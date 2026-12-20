@@ -295,7 +295,38 @@ static bool add_file_edits(LspWorkspaceEdit *we, Str uri, i64 version, const Jso
         have->count += f.count;
         return true;
     }
+    we->steps[we->step_count++] = (LspEditStep){false, we->count};
     we->files[we->count++] = f;
+    return true;
+}
+
+// A CreateFile, RenameFile or DeleteFile; false when it is malformed or not about files.
+static bool add_file_op(LspWorkspaceEdit *we, const JsonValue *d, Arena *arena) {
+    Str kind = json_str(json_get(d, "kind"), S(""));
+    const JsonValue *options = json_get(d, "options");
+    LspFileOp op = {
+        .overwrite = json_bool(json_get(options, "overwrite"), false),
+        .ignore_if_exists = json_bool(json_get(options, "ignoreIfExists"), false),
+        .recursive = json_bool(json_get(options, "recursive"), false),
+        .ignore_if_missing = json_bool(json_get(options, "ignoreIfNotExists"), false),
+    };
+    if (str_eq(kind, S("create"))) {
+        op.kind = LSP_OP_CREATE;
+    } else if (str_eq(kind, S("rename"))) {
+        op.kind = LSP_OP_RENAME;
+        op.path = lsp_uri_to_path(arena, json_str(json_get(d, "oldUri"), S("")));
+        op.to = lsp_uri_to_path(arena, json_str(json_get(d, "newUri"), S("")));
+        if (!op.path.len || !op.to.len) return false;
+    } else if (str_eq(kind, S("delete"))) {
+        op.kind = LSP_OP_DELETE;
+    } else {
+        return false;
+    }
+    if (op.kind != LSP_OP_RENAME)
+        op.path = lsp_uri_to_path(arena, json_str(json_get(d, "uri"), S("")));
+    if (!op.path.len) return false;
+    we->steps[we->step_count++] = (LspEditStep){true, we->op_count};
+    we->ops[we->op_count++] = op;
     return true;
 }
 
@@ -305,24 +336,129 @@ bool lsp_parse_workspace_edit(const JsonValue *v, bool utf8, Arena *arena, LspWo
     const JsonValue *docs = as_array(json_get(v, "documentChanges"));
     const JsonValue *changes = json_get(v, "changes");
     if (docs) {
-        out->files = arena_alloc_n(arena, LspFileEdit, MAX(docs->item_count, 1));
+        u32 n = MAX(docs->item_count, 1);
+        out->files = arena_alloc_n(arena, LspFileEdit, n);
+        out->ops = arena_alloc_n(arena, LspFileOp, n);
+        out->steps = arena_alloc_n(arena, LspEditStep, n);
         for (u32 i = 0; i < docs->item_count; i++) {
             const JsonValue *d = docs->items[i];
-            if (json_get(d, "kind")) {
-                out->unsupported = true;
-                continue;
-            }
-            if (!add_file_edits(out, json_str(json_path(d, "textDocument.uri"), S("")),
-                                json_int(json_path(d, "textDocument.version"), -1),
-                                json_get(d, "edits"), utf8, arena))
-                return false;
+            bool ok = json_get(d, "kind")
+                          ? add_file_op(out, d, arena)
+                          : add_file_edits(out, json_str(json_path(d, "textDocument.uri"), S("")),
+                                           json_int(json_path(d, "textDocument.version"), -1),
+                                           json_get(d, "edits"), utf8, arena);
+            if (!ok) return false;
         }
     } else if (changes && changes->type == JSON_OBJECT) {
-        out->files = arena_alloc_n(arena, LspFileEdit, MAX(changes->member_count, 1));
+        u32 n = MAX(changes->member_count, 1);
+        out->files = arena_alloc_n(arena, LspFileEdit, n);
+        out->steps = arena_alloc_n(arena, LspEditStep, n);
         for (u32 i = 0; i < changes->member_count; i++)
             if (!add_file_edits(out, changes->members[i].key, -1, changes->members[i].value, utf8,
                                 arena))
                 return false;
+    }
+    return true;
+}
+
+// --- the steps of a workspace edit, played before they are made ---------------
+
+typedef enum PathEventKind { PATH_CREATED, PATH_REMOVED, PATH_MOVED } PathEventKind;
+typedef struct PathEvent {
+    PathEventKind kind;
+    Str path, to; // to: where PATH_MOVED moved it
+} PathEvent;
+
+// Whether path is under folder (and not folder itself).
+static bool path_under(Str path, Str folder) {
+    return path.len > folder.len && str_starts_with(path, folder) && path.ptr[folder.len] == '/';
+}
+
+// What is at path after the events so far, and in *origin where its text is on disk now:
+// the latest event that says wins, else the disk.
+static LspPathState plan_lookup(const PathEvent *events, u32 count, LspDiskFn disk, void *user,
+                                Arena *arena, Str path, Str *origin) {
+    const LspPathState none = {0};
+    for (u32 i = count; i-- > 0;) {
+        const PathEvent *e = &events[i];
+        if (e->kind == PATH_MOVED && (str_eq(path, e->to) || path_under(path, e->to))) {
+            // It was at its old name before this.
+            path = str_fmt(arena, "%.*s%.*s", STR_ARG(e->path),
+                           STR_ARG(str_sub(path, e->to.len, path.len)));
+        } else if (e->kind == PATH_MOVED) {
+            if (str_eq(path, e->path) || path_under(path, e->path)) return none;
+        } else if (path_under(path, e->path)) {
+            return none; // inside a file just made, or a folder removed
+        } else if (str_eq(path, e->path)) {
+            *origin = (Str){0};
+            return e->kind == PATH_CREATED ? (LspPathState){true, false} : none;
+        }
+    }
+    *origin = path;
+    return disk(user, path);
+}
+
+bool lsp_plan_workspace_edit(const LspWorkspaceEdit *we, LspDiskFn disk, void *user, Arena *arena,
+                             LspEditPlan *out, Str *error) {
+    out->skip = arena_alloc_n(arena, bool, MAX(we->step_count, 1));
+    out->origin = arena_alloc_n(arena, Str, MAX(we->count, 1));
+    // Each step adds two events at most.
+    PathEvent *events = arena_alloc_n(arena, PathEvent, 2 * (usize)we->step_count + 1);
+    u32 n = 0;
+    for (u32 i = 0; i < we->step_count; i++) {
+        LspEditStep step = we->steps[i];
+        Str origin;
+        if (!step.is_op) {
+            const LspFileEdit *f = &we->files[step.index];
+            LspPathState st = plan_lookup(events, n, disk, user, arena, f->path, &origin);
+            if (!st.exists || st.is_dir) {
+                *error = str_fmt(arena, "%.*s is not there to change", STR_ARG(f->path));
+                return false;
+            }
+            out->origin[step.index] = origin;
+            continue;
+        }
+        const LspFileOp *op = &we->ops[step.index];
+        LspPathState at = plan_lookup(events, n, disk, user, arena, op->path, &origin);
+        if (op->kind == LSP_OP_DELETE) {
+            if (!at.exists) {
+                out->skip[i] = op->ignore_if_missing;
+                if (out->skip[i]) continue;
+                *error = str_fmt(arena, "%.*s is not there to delete", STR_ARG(op->path));
+                return false;
+            }
+            if (at.is_dir && !op->recursive) {
+                *error = str_fmt(arena, "%.*s is a folder", STR_ARG(op->path));
+                return false;
+            }
+            events[n++] = (PathEvent){PATH_REMOVED, op->path, {0}};
+            continue;
+        }
+        Str target = op->kind == LSP_OP_RENAME ? op->to : op->path;
+        if (op->kind == LSP_OP_RENAME) {
+            if (!at.exists) {
+                *error = str_fmt(arena, "%.*s is not there to rename", STR_ARG(op->path));
+                return false;
+            }
+            if (str_eq(op->to, op->path) || path_under(op->to, op->path)) {
+                *error = str_fmt(arena, "%.*s cannot move into itself", STR_ARG(op->path));
+                return false;
+            }
+            at = plan_lookup(events, n, disk, user, arena, op->to, &origin);
+        }
+        if (at.exists && at.is_dir && op->kind == LSP_OP_CREATE && !op->ignore_if_exists) {
+            *error = str_fmt(arena, "%.*s is a folder", STR_ARG(target));
+            return false;
+        }
+        if (at.exists && (!op->overwrite || at.is_dir)) {
+            out->skip[i] = op->ignore_if_exists;
+            if (out->skip[i]) continue;
+            *error = str_fmt(arena, "%.*s already exists", STR_ARG(target));
+            return false;
+        }
+        if (at.exists) events[n++] = (PathEvent){PATH_REMOVED, target, {0}};
+        events[n++] = op->kind == LSP_OP_RENAME ? (PathEvent){PATH_MOVED, op->path, op->to}
+                                                : (PathEvent){PATH_CREATED, op->path, {0}};
     }
     return true;
 }

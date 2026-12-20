@@ -46,6 +46,7 @@ each key with its default and the values it takes. All the keys together are als
 | [Languages](languages.md) | Built-in languages, per-language settings, grammars of your own |
 | [Language servers](language-servers.md) | Completion, diagnostics, navigation, formatting; servers and their settings |
 | [Snippets](snippets.md) | Your own snippets in the `.code-snippets` format: files, prefixes, tab stops, several cursors |
+| [Python refactoring](refactoring.md) | Extract Method, Change Signature and Move for Python; inspections and their fixes; live and postfix templates |
 | [Spell checking](spell-checking.md) | Misspelled words in comments, strings and text; suggestions; dictionaries |
 
 ## Tools
@@ -66,6 +67,8 @@ each key with its default and the values it takes. All the keys together are als
 | [HTTP client](http-client.md) | Request files (`.http`, `.rest`): sending requests, variables, environments, the answer |
 | [Project statistics](project-statistics.md) | Files, languages, lines of code, comments and blank lines, folders and the longest files of the project or a folder |
 | [Containers](containers.md) | Docker containers as a graph by Compose project: state, links, stats, logs, actions |
+| [Podman](podman.md) | Podman's containers as a graph by pod and Compose project, in a tab of its own: the socket or the podman program |
+| [Kubernetes](kubernetes.md) | A cluster as a graph by namespace, read only, through kubectl: health, links, pods, events, logs |
 | [Telemetry](telemetry.md) | Local metrics, the event log, crash and hang reports, the telemetry panel |
 | [Updates](updates.md) | Being told of a newer release, or of new commits: the check, the status bar's item, the card |
 

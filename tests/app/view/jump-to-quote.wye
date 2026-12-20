@@ -1,0 +1,17 @@
+# Jump to bracket goes from a quote to the other end of its string, past an apostrophe inside.
+project kinds
+open quotes.py
+---
+expect syntax python
+click text 1:5
+action jump-to-bracket
+expect cursor 1:7
+click text 1:11
+action jump-to-bracket
+expect cursor 1:16
+action jump-to-bracket
+expect cursor 1:11
+click text 1:14
+action jump-to-bracket
+expect cursor 1:14
+quit

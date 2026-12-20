@@ -1,0 +1,17 @@
+# A ZIP archive goes as its listing, then the text of each entry that is text or a document;
+# a binary entry is only listed.
+project attachments
+model
+---
+action agent-panel
+action agent-add-file
+text archive.zip
+key enter
+expect agent.attached archive.zip
+expect-match agent.attached-text ^From archive\.zip \(ZIP archive, as text\):
+expect-match agent.attached-text A ZIP archive of 3 files and 0 folders\.
+expect-match agent.attached-text \| logo\.bin \| 256 \| 2024-03-15 12:00 \|
+expect-match agent.attached-text ## notes\.txt\n\n```\nRemember the milk\.\n```
+expect-match agent.attached-text ## report\.docx \(Word document\)\n\n# Quarterly report
+expect-no-match agent.attached-text ## logo\.bin
+quit

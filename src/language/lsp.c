@@ -731,11 +731,11 @@ u64 lsp_request_on_type(LspDoc *doc, u32 offset, char ch, Str options, LspCallba
     return request_end(doc, "textDocument/onTypeFormatting", &m, id, fn, user, tag);
 }
 
-u64 lsp_request_range(LspDoc *doc, const char *method, u32 start, u32 end, LspExtra extra,
-                      LspCallback fn, void *user, u64 tag) {
+// A request about a range, to this document's own server.
+static u64 range_request_to(LspDoc *doc, const char *method, u32 start, u32 end, LspExtra extra,
+                            LspCallback fn, void *user, u64 tag) {
     Message m;
     u64 id;
-    doc = route(doc, capability_of(method));
     if (!request_begin(doc, method, &m, &id)) return 0;
     json_begin_object(&m.w);
     begin_text_document(&m.w, doc);
@@ -744,6 +744,21 @@ u64 lsp_request_range(LspDoc *doc, const char *method, u32 start, u32 end, LspEx
     write_range(&m.w, buf_text(doc->buf), start, end, doc->server->utf8);
     write_extra(&m.w, extra);
     json_end_object(&m.w);
+    return request_end(doc, method, &m, id, fn, user, tag);
+}
+
+u64 lsp_request_range(LspDoc *doc, const char *method, u32 start, u32 end, LspExtra extra,
+                      LspCallback fn, void *user, u64 tag) {
+    return range_request_to(route(doc, capability_of(method)), method, start, end, extra, fn, user,
+                            tag);
+}
+
+u64 lsp_request_to(LspDoc *doc, const char *method, const JsonValue *params, LspCallback fn,
+                   void *user, u64 tag) {
+    Message m;
+    u64 id;
+    if (!request_begin(doc, method, &m, &id)) return 0;
+    json_write_value(&m.w, params);
     return request_end(doc, method, &m, id, fn, user, tag);
 }
 
@@ -950,9 +965,7 @@ u32 lsp_problems(const LspManager *mgr, Arena *arena, LspProblem **out) {
     return n;
 }
 
-u64 lsp_request_code_actions(LspDoc *doc, u32 start, u32 end, LspCallback fn, void *user, u64 tag) {
-    doc = route(doc, "codeActionProvider");
-    if (!doc) return 0;
+static bool code_actions_to(LspDoc *doc, u32 start, u32 end, LspCallback fn, void *user, u64 tag) {
     ByteBuf b = {0};
     JsonWriter w = json_writer(&b);
     json_begin_object(&w);
@@ -979,11 +992,25 @@ u64 lsp_request_code_actions(LspDoc *doc, u32 start, u32 end, LspCallback fn, vo
     }
     json_end_array(&w);
     json_end_object(&w);
-    u64 id =
-        lsp_request_range(doc, "textDocument/codeAction", start, end,
-                          (LspExtra){"context", {(const char *)b.items, b.len}}, fn, user, tag);
+    u64 id = range_request_to(doc, "textDocument/codeAction", start, end,
+                              (LspExtra){"context", {(const char *)b.items, b.len}}, fn, user, tag);
     array_free(&b);
-    return id;
+    return id != 0;
+}
+
+u32 lsp_request_code_actions(LspDoc *doc, u32 start, u32 end, LspCallback fn, void *user, u64 tag) {
+    LspDoc *top = doc && doc->primary ? doc->primary : doc;
+    u32 sent = 0;
+    for (usize i = 0; top && i <= top->extras.len && i < 256; i++) {
+        LspDoc *d = i ? top->extras.items[i - 1] : top;
+        if (server_can(d, "codeActionProvider"))
+            sent += code_actions_to(d, start, end, fn, user, tag + i);
+    }
+    return sent;
+}
+
+const char *lsp_doc_server_name(const LspDoc *doc) {
+    return doc ? doc->server->name : "";
 }
 
 // --- server life ----------------------------------------------------------------
@@ -994,7 +1021,8 @@ static const char k_client_capabilities[] =
     "\"offsetEncoding\":[\"utf-8\",\"utf-16\"]," // clangd's older name for it
     "\"window\":{\"workDoneProgress\":true},"
     "\"workspace\":{\"applyEdit\":true,\"configuration\":true,\"workspaceFolders\":true,"
-    "\"workspaceEdit\":{\"documentChanges\":true},"
+    "\"workspaceEdit\":{\"documentChanges\":true,"
+    "\"resourceOperations\":[\"create\",\"rename\",\"delete\"],\"failureHandling\":\"abort\"},"
     "\"didChangeWatchedFiles\":{\"dynamicRegistration\":true,\"relativePatternSupport\":true},"
     "\"fileOperations\":{\"willRename\":true,\"didRename\":true}},"
     "\"textDocument\":{"
@@ -1311,7 +1339,7 @@ static void on_request(LspServer *s, const JsonValue *id, Str method, const Json
     if (str_eq(method, S("workspace/applyEdit"))) {
         LspWorkspaceEdit edit;
         bool ok = lsp_parse_workspace_edit(json_get(params, "edit"), s->utf8, arena, &edit) &&
-                  !edit.unsupported && edit_is_current(s->mgr, &edit) && s->mgr->host.apply_edit &&
+                  edit_is_current(s->mgr, &edit) && s->mgr->host.apply_edit &&
                   s->mgr->host.apply_edit(s->mgr->host.user, &edit);
         json_key(&m.w, "result");
         json_begin_object(&m.w);

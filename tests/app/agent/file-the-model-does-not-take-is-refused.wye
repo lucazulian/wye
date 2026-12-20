@@ -1,12 +1,12 @@
-# A file that is not text, a picture or a PDF is not attached for Wye's own agent: the status
-# bar says what it is and who would take it.
+# A file that is not text, a document, a picture or a PDF is not attached for Wye's own agent:
+# the status bar says what it is and who would take it.
 project attachments
 model
 ---
 action agent-panel
 action agent-add-file
-text archive.zip
+text blob.bin
 key enter
 expect agent.attached 
-expect-match status ^archive\.zip is application/zip: the model takes text, images and PDF files
+expect-match status ^blob\.bin is application/octet-stream: the model takes text, images and PDF files
 quit

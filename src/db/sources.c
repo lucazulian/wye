@@ -35,6 +35,23 @@ u32 sources_color(Str text) {
     return 0;
 }
 
+bool sources_driver_parse(Str name, SqlDialect *out) {
+    static const struct {
+        const char *name;
+        SqlDialect dialect;
+    } k_drivers[] = {
+        {"postgres", SQL_POSTGRES}, {"postgresql", SQL_POSTGRES}, {"mysql", SQL_MYSQL},
+        {"mariadb", SQL_MYSQL},     {"sqlserver", SQL_SQLSERVER}, {"sqlite", SQL_SQLITE},
+    };
+    for (usize i = 0; i < ARRAY_LEN(k_drivers); i++) {
+        if (str_eq(name, str_from_cstr(k_drivers[i].name))) {
+            *out = k_drivers[i].dialect;
+            return true;
+        }
+    }
+    return false;
+}
+
 static void copy_str(char *dst, usize cap, const JsonValue *v) {
     Str s = json_str(v, S(""));
     snprintf(dst, cap, "%.*s", (int)MIN(s.len, cap - 1), s.ptr);
@@ -53,20 +70,34 @@ static void load_one(DataSource *d, Str name, const JsonValue *v, bool project) 
         return;
     }
     Str driver = json_str(json_get(v, "driver"), S("postgres"));
-    if (!str_eq(driver, S("postgres")) && !str_eq(driver, S("postgresql"))) {
-        snprintf(d->error, sizeof d->error, "driver \"%.*s\" is not supported (only \"postgres\")",
+    if (!sources_driver_parse(driver, &d->driver)) {
+        snprintf(d->error, sizeof d->error,
+                 "driver \"%.*s\" is not one of postgres, mysql, mariadb, sqlserver, sqlite",
                  (int)MIN(driver.len, 40), driver.ptr);
     }
+    if (d->driver == SQL_SQLITE) {
+        copy_str(d->file, sizeof d->file, json_get(v, "file"));
+        if (!d->file[0] && !d->error[0])
+            snprintf(d->error, sizeof d->error,
+                     "a SQLite source needs \"file\": the database file");
+    }
     if (json_get(v, "host")) copy_str(d->host, sizeof d->host, json_get(v, "host"));
-    i64 port = json_int(json_get(v, "port"), 5432);
+    u16 default_port = d->driver == SQL_MYSQL ? 3306 : d->driver == SQL_SQLSERVER ? 1433 : 5432;
+    i64 port = json_int(json_get(v, "port"), default_port);
     d->port = (u16)CLAMP(port, 1, 65535);
     copy_str(d->database, sizeof d->database, json_get(v, "database"));
     copy_str(d->user, sizeof d->user, json_get(v, "user"));
+    if (!d->user[0] && d->driver == SQL_SQLSERVER && !d->error[0])
+        snprintf(d->error, sizeof d->error,
+                 "a SQL Server source needs \"user\": a SQL Server login (Windows logins are "
+                 "not supported)");
     if (!d->user[0]) {
         const char *who = getenv("USER");
         snprintf(d->user, sizeof d->user, "%s", who ? who : "postgres");
     }
-    if (!d->database[0]) snprintf(d->database, sizeof d->database, "%s", d->user);
+    // libpq's default; the other servers have a default database of the login's own.
+    if (!d->database[0] && d->driver == SQL_POSTGRES)
+        snprintf(d->database, sizeof d->database, "%s", d->user);
     Str password = json_str(json_get(v, "password"), S(""));
     if (str_starts_with(password, S("op://"))) {
         d->secret = SECRET_OP;
@@ -144,9 +175,10 @@ i32 sources_find(const DataSources *s, Str name) {
 
 DbConnect sources_connect_options(const DataSource *s) {
     DbConnect o = {0};
+    o.driver = s->driver;
     o.host = s->host;
     o.port = s->port;
-    o.database = s->database;
+    o.database = s->driver == SQL_SQLITE ? s->file : s->database;
     o.user = s->user;
     o.application_name = "Wye";
     o.sslmode = s->sslmode;
@@ -282,6 +314,7 @@ SecretStatus sources_resolve(const DataSource *s, char *out, usize cap, char *er
         char path[1024];
         const char *warning = NULL;
         sources_pgpass_path(path, sizeof path);
+        if (s->driver != SQL_POSTGRES) return SECRET_MISSING; // the password file is libpq's
         if (sources_pgpass(path, s->host, s->port, s->database, s->user, out, cap, &warning))
             return SECRET_FOUND;
         if (warning) snprintf(error, error_cap, "%s: %s", path, warning);

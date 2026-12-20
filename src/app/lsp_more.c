@@ -437,7 +437,7 @@ static void on_links(void *user, u64 tag, LspReply *reply) {
     m->link_raw = links;
 }
 
-static void open_target(App *app, Str target) {
+void lspx_open_target(App *app, Str target) {
     ArenaMark scratch = scratch_begin(NULL);
     Str path = lsp_uri_to_path(scratch.arena, target);
     if (path.len) {
@@ -470,7 +470,7 @@ static void on_link_resolved(void *user, u64 tag, LspReply *reply) {
     UNUSED(tag);
     Str target = json_str(json_get(reply->result, "target"), S(""));
     if (target.len)
-        open_target(user, target);
+        lspx_open_target(user, target);
     else
         app_set_status(user, "the language server gave the link no target");
 }
@@ -485,7 +485,7 @@ bool lspx_open_link_at(App *app, Tab *t, u32 offset) {
         u32 s = buf_anchor_offset(buf, l->start), e = buf_anchor_offset(buf, l->end);
         if (offset < s || offset > e) continue;
         if (l->target) {
-            open_target(app, str_from_cstr(l->target));
+            lspx_open_target(app, str_from_cstr(l->target));
         } else if (!lsp_request_value(od->lsp, "documentLink/resolve", m->link_raw[l->index].raw,
                                       on_link_resolved, app, 0)) {
             app_set_status(app, "the language server is not ready");
@@ -921,7 +921,8 @@ void act_lspx(App *app, int what, int b) {
     OpenDoc *od = multi_source_at(app, t, head_of(t), &head);
     if (!od) return;
     if (what == LSPX_OPEN_LINK) {
-        if (!lspx_open_link_at(app, t, head_of(t))) app_set_status(app, "no link here");
+        if (!assist_open_doc_link(app) && !lspx_open_link_at(app, t, head_of(t)))
+            app_set_status(app, "no link here");
         return;
     }
     if (!lsp_doc_ready(od->lsp)) {

@@ -20,7 +20,8 @@
 typedef enum XmlEvent {
     XML_OPEN,  // <name ...>: name and attrs are set; <name/> gives XML_OPEN then XML_CLOSE
     XML_CLOSE, // </name>: name is set
-    XML_TEXT,  // text between tags, as written (see xml_decode); never only white space
+    XML_TEXT,  // text between tags, as written (see xml_decode); never only white space,
+               // unless keep_space is set
     XML_END,   // the document is over
     XML_ERROR, // it is not well formed; error says how
 } XmlEvent;
@@ -32,6 +33,9 @@ typedef struct Xml {
     Str attrs; // what follows the name inside an opening tag
     Str text;
     bool cdata; // the text came from a CDATA section: it is not to be decoded
+    // Set by the caller: XML_TEXT also for text that is only white space, inside the
+    // document's element, where a format gives it a meaning (a space between two runs).
+    bool keep_space;
     const char *error;
     u32 depth;         // of the element last opened and not yet closed
     bool closing_self; // the next event is the XML_CLOSE of a <name/>

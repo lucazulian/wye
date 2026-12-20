@@ -370,6 +370,18 @@ static void sse_line(SseParser *s, SseFn fn, void *user) {
             usize n = MIN(value.len, sizeof s->event - 1);
             memcpy(s->event, value.ptr, n);
             s->event[n] = 0;
+        } else if (str_eq(field, S("id")) && value.len < sizeof s->last_id &&
+                   str_find_char(value, 0) == STR_NPOS) {
+            memcpy(s->last_id, value.ptr, value.len);
+            s->last_id[value.len] = 0;
+        } else if (str_eq(field, S("retry")) && value.len && value.len <= 9) {
+            u32 ms = 0;
+            bool digits = true;
+            for (usize i = 0; i < value.len && digits; i++) {
+                digits = value.ptr[i] >= '0' && value.ptr[i] <= '9';
+                ms = ms * 10 + (u32)(value.ptr[i] - '0');
+            }
+            if (digits) s->retry_ms = ms;
         }
     }
     array_clear(&s->line);

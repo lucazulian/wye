@@ -166,10 +166,25 @@ TEST(regex_icase) {
         {"[A-C]+", "xabcx", 1, 4, REGEX_ICASE},    {"[^a]+", "Ab", 1, 2, REGEX_ICASE},
     };
     check_cases(cases, ARRAY_LEN(cases));
-    // Only ASCII is folded.
-    Regex *re = regex_compile(S("\xC3\xA9"), REGEX_ICASE, NULL);
-    CHECK(re && !regex_search(re, S("\xC3\x89"), 0, NULL, 0));
-    regex_free(re);
+    // Every script is folded: é and É, Σ and ς, k and the Kelvin sign.
+    static const Case unicode[] = {
+        {"\xC3\xA9t\xC3\xA9", "x\xC3\x89T\xC3\x89", 1, 6, REGEX_ICASE},
+        {"\xCF\x83", "\xCE\xA3\xCF\x82", 0, 2, REGEX_ICASE},
+        {"\xCF\x83+", "\xCE\xA3\xCF\x82", 0, 4, REGEX_ICASE},
+        {"k", "\xE2\x84\xAA", 0, 3, REGEX_ICASE},
+        {"[a-z]", "\xE2\x84\xAA", 0, 3, REGEX_ICASE},
+        {"[\xCE\xA3]", "\xCF\x82", 0, 2, REGEX_ICASE},
+        {"[^\xD0\xB4]+", "\xD0\x94x", 2, 3, REGEX_ICASE},
+        {"\xC3\xA9", "\xC3\x89", NONE, NONE, 0},
+        // A class takes the other code points of the same folding, and only those.
+        {"[\xCF\x82]", "\xCE\xA3", 0, 2, REGEX_ICASE},
+        {"[\xE2\x84\xAA]", "k", 0, 1, REGEX_ICASE},
+        {"[x]", "\xE2\x84\xAA", NONE, NONE, REGEX_ICASE},
+        {"[k]", "\xE2\x84\xAA", NONE, NONE, 0},
+        {"[k]", "K", NONE, NONE, 0},
+        {"[^k]", "\xE2\x84\xAA", NONE, NONE, REGEX_ICASE},
+    };
+    check_cases(unicode, ARRAY_LEN(unicode));
 }
 
 static void check_groups(const char *pattern, const char *text, const RegexMatch *want, u32 n) {

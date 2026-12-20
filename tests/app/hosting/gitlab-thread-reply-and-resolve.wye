@@ -1,0 +1,34 @@
+# A discussion of a GitLab merge request is resolved and another answered from the review; both
+# are there when the service is asked again.
+project hosting
+gitlab
+settings {"git": {"hosting_api": "@GITHUB@"}}
+open README.md
+---
+action hosting-pull-requests
+key enter
+expect review.comments 2
+action review-filter-all
+# The first file, src/collab/net.c, has the open discussion at its old line 40.
+action review-next-comment
+action review-comment-resolve
+expect-match status ^thread resolved
+expect review.comments 1
+expect-match file .git/fake-gitlab.log PUT /projects/acme%2Fwidgets/merge_requests/15/discussions/a+3\?resolved=true
+# Resolved, it folded: shown again, the stops are it, then in session.c the resolved
+# discussion at 88 and the open one at 124.
+action review-expand-all
+action review-next-comment
+action review-next-comment
+action review-next-comment
+action review-comment-reply
+text It should, after ten seconds.
+key cmd-enter
+expect-match status ^reply sent
+expect-match file .git/fake-gitlab.log POST /projects/acme%2Fwidgets/merge_requests/15/discussions/a+2/notes auth=yes \{"body":"It should, after ten seconds."\}
+action hosting-refresh
+expect-match status ^#15 is as the service has it
+expect review.comments 1
+expect-match review.thread 2 \| ada: I think so too. \| ada: It should, after ten seconds. \[service\]$
+expect review.thread 3 src/collab/net.c:40 (old) ada: Why was this check dropped? [resolved] [service]
+quit

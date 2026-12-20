@@ -1,0 +1,22 @@
+# The log of a failed step of Bitbucket Pipelines is read through the redirect Bitbucket answers
+# with; a step cannot be run again on its own, and the command says so.
+project hosting
+bitbucket
+settings {"git": {"hosting_api": "@GITHUB@"}}
+open README.md
+---
+action hosting-pull-requests
+key enter
+action hosting-checks
+expect-match picker ^Checks of b2b2b2b2b2: 2 passed, 1 failed
+expect picker.items 3
+expect picker.item 1 test
+expect picker.detail 1 failed
+key enter
+expect tab Check: test
+expect-match text tests/test_collab.c:214
+expect-match file .git/fake-bitbucket.log GET /blob/test auth=no
+action hosting-rerun-check
+expect status Bitbucket cannot run one step again: run the pipeline again there
+expect picker closed
+quit

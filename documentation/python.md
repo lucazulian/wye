@@ -13,6 +13,9 @@ DataFrame, an array or a list of a kernel or of a program stopped in the debugge
 
 The picture is of the scripted interpreter of the tests.
 
+Refactorings (Extract Method, Change Signature, Move), inspections with their fixes, and live
+and postfix templates are on their own page: [Python refactoring](refactoring.md).
+
 ## The project's interpreter
 
 The interpreter is looked for in this order. The first place that has one is the answer.

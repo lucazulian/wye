@@ -100,6 +100,7 @@ typedef struct DapLaunch {
     const char *cwd;      // for the adapter; may be NULL
     const char *log_path; // its stderr; may be NULL
     const char *adapter;  // its name, as the protocol's adapterID
+    const char *name;     // the session's, among several (a configuration's label); may be NULL
     bool attach;
     Str arguments; // JSON object, see dap_launch_arguments
 } DapLaunch;
@@ -160,6 +161,16 @@ void dap_run_to(DapSession *s, const char *path, u32 row);
 // Ends the program and the adapter. The session is DAP_OFF shortly after.
 void dap_stop(DapSession *s);
 
+// Sessions: this one (0) and the children the adapter asked for with startDebugging, each a
+// new instance of the adapter started the same way, with the configuration it gave. The
+// threads, frames, variables, steps and evaluations above are those of the session in focus:
+// the last that stopped, or the one chosen. Stopping stops them all.
+u32 dap_session_count(const DapSession *s);
+const char *dap_session_name(const DapSession *s, u32 index);
+DapState dap_session_state(const DapSession *s, u32 index);
+u32 dap_session_focus(const DapSession *s);
+void dap_session_select(DapSession *s, u32 index);
+
 u32 dap_thread_count(const DapSession *s);
 DapThread dap_thread(const DapSession *s, u32 index);
 i64 dap_current_thread(const DapSession *s);
@@ -176,6 +187,10 @@ u32 dap_var_count(const DapSession *s);
 DapVar dap_var(const DapSession *s, u32 index);
 // Shows or hides the members of a row; they are asked of the adapter then.
 void dap_var_toggle(DapSession *s, u32 index);
+// Gives the variable of a row a new value, written in the program's language. fn gets the
+// value the adapter shows then, or why it could not.
+bool dap_can_set_variable(const DapSession *s);
+void dap_var_set(DapSession *s, u32 index, Str value, DapEvalFn fn, void *user);
 
 // Watches are evaluated in the current frame at every stop.
 bool dap_watch_add(DapSession *s, Str expr);
@@ -188,6 +203,22 @@ void dap_evaluate(DapSession *s, Str expr, DapEvalFn fn, void *user);
 // The same for a value the editor reads itself: whole, where the adapter can give it so
 // (the "clipboard" context), rather than shortened for a console.
 void dap_evaluate_whole(DapSession *s, Str expr, DapEvalFn fn, void *user);
+// The value of an expression under the pointer, while the program is stopped.
+void dap_evaluate_hover(DapSession *s, Str expr, DapEvalFn fn, void *user);
+
+// The instructions around the current frame, for a frame without a source file or when asked.
+// dap_disassemble asks for them; they come with a new dap_disassembly_serial.
+typedef struct DapInstruction {
+    const char *address, *bytes, *text, *symbol; // "" when not given
+    bool current;                                // where the frame is
+} DapInstruction;
+bool dap_can_disassemble(const DapSession *s);
+bool dap_disassemble(DapSession *s);
+u32 dap_instruction_count(const DapSession *s);
+DapInstruction dap_instruction(const DapSession *s, u32 index);
+u64 dap_disassembly_serial(const DapSession *s);
+// Steps go one instruction at a time, where the adapter can, while this is on.
+void dap_step_by_instruction(DapSession *s, bool on);
 
 // --- breakpoints -----------------------------------------------------------------
 // Per file. While the file is open (dap_breaks_attach) they are Anchors in
@@ -212,6 +243,41 @@ u32 dap_break_file_count(const DapSession *s);
 const char *dap_break_file(const DapSession *s, u32 index);
 // Changes whenever a breakpoint was set, removed or moved to another row.
 u64 dap_breaks_serial(const DapSession *s);
+
+// What a breakpoint does besides stopping; empty for none. The adapter reads each in its own
+// language: the condition is an expression, the hit count something like "3" or ">= 5", the
+// log message text whose {expression} parts it evaluates. A breakpoint with a log message
+// logs instead of stopping. What the adapter does not take is ignored and said in the console.
+typedef struct DapBreakSettings {
+    Str condition, hit, log;
+} DapBreakSettings;
+// The settings of the breakpoint at a row; false when the row has none.
+bool dap_break_settings(DapSession *s, const char *path, u32 row, DapBreakSettings *out);
+// Puts a breakpoint on a row with these settings, replacing the ones it had. False when the
+// file has too many.
+bool dap_break_set(DapSession *s, const char *path, u32 row, const DapBreakSettings *settings);
+
+// Breakpoints on functions, by name, kept between runs. settings' log is not used.
+typedef struct DapFuncBreak {
+    const char *name, *condition, *hit; // "" for none
+    int verified;                       // 1, 0, or -1 when no adapter was asked
+} DapFuncBreak;
+bool dap_func_break_add(DapSession *s, Str name, const DapBreakSettings *settings);
+void dap_func_break_remove(DapSession *s, u32 index);
+u32 dap_func_break_count(const DapSession *s);
+DapFuncBreak dap_func_break(const DapSession *s, u32 index);
+
+// Breakpoints on data: the program stops when the variable of a row of the variables tree is
+// written. They last as long as the run. fn says what is watched, or why it cannot be.
+typedef struct DapDataBreak {
+    const char *description;
+    int verified;
+} DapDataBreak;
+bool dap_can_data_break(const DapSession *s);
+void dap_data_break_add(DapSession *s, u32 var_index, DapEvalFn fn, void *user);
+void dap_data_break_remove(DapSession *s, u32 index);
+u32 dap_data_break_count(const DapSession *s);
+DapDataBreak dap_data_break(const DapSession *s, u32 index);
 
 // Breakpoints and watches as JSON, to keep them between runs of the editor.
 void dap_save(DapSession *s, ByteBuf *out);

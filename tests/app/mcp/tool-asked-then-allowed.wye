@@ -1,0 +1,24 @@
+# A tool of an MCP server asks before it runs; allowed for the run, it no longer asks.
+project lines
+model
+settings {"ai": {"base_url": "@MODEL@"}, "mcp_servers": {"fake": {"command": ["@BIN@/fake_mcp"]}}}
+---
+action agent-panel
+text use mcp
+key enter
+expect agent.state asking
+expect picker Use echo of the fake server?
+expect picker.item 1 Refuse
+expect picker.item 2 Allow
+expect picker.item 3 Allow, and run echo without asking until the settings change
+key down
+key down
+key enter
+expect agent.last mcp said: echo: ping
+expect-match status echo now runs without asking
+# Asked again: it runs at once.
+text use mcp
+key enter
+expect-not agent.state asking
+expect agent.last mcp said: echo: ping
+quit

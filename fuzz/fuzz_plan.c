@@ -99,7 +99,7 @@ int LLVMFuzzerTestOneInput(const u8 *data, usize size) {
     if (plan_explain_sql(arena, text, size & 1, size & 2, &sql, &why)) {
         // What is sent is one statement, or three with the transaction around it.
         SqlRange ranges[8];
-        ASSERT(sql_split(sql, ranges, 8) == ((size & 2) ? 3u : 1u));
+        ASSERT(sql_split(SQL_POSTGRES, sql, ranges, 8) == ((size & 2) ? 3u : 1u));
     } else {
         ASSERT(why != NULL);
     }

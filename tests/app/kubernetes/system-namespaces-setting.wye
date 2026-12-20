@@ -1,0 +1,9 @@
+# kube-system is hidden unless "system_namespaces" is on.
+project basic
+kube demo
+settings {"kubernetes": {"kubectl": "@BIN@/fake_kube", "system_namespaces": true}}
+---
+action kube-show
+expect-match kube ^box kube-system cards=1$
+expect-match kube ^card Deployment/kube-system/coredns
+quit

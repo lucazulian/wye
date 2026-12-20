@@ -1,0 +1,13 @@
+# Expand Selection To > Brackets takes what is between the brackets around the cursor, then
+# the brackets themselves, then the next ones out.
+project code
+open main.c
+---
+click text 13:33
+menu Selection > Expand Selection To > Brackets
+expect selection values[i]
+menu Selection > Expand Selection To > Brackets
+expect selection (values[i])
+menu Selection > Expand Selection To > Brackets
+expect-match selection ^"%d.n", helper\(values\[i\]\)$
+quit

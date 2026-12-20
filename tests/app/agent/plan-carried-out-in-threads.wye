@@ -1,0 +1,15 @@
+# Proceed in Threads asks the agent to give the independent steps to delegated threads, and is
+# offered only where delegation is on.
+project lines
+model
+settings {"ai": {"base_url": "@MODEL@", "max_delegates": 0}}
+---
+action agent-panel
+action agent-toggle-plan-mode
+text write a plan\n
+expect-hidden agent link:wye-plan:delegate
+action agent-plan-proceed-in-threads
+expect status this thread cannot delegate (ai.max_delegates, or it was delegated)
+text which tools\n
+expect agent.last tools: list_files,read_file,search,write_plan
+quit

@@ -1,4 +1,5 @@
-// What a hosting service answers, a job's log and a remote's URL come from other people:
+// What a hosting service answers (GitHub, GitLab or Bitbucket), a job's log and a remote's URL
+// come from other people:
 //  - any bytes, JSON assembled from the keys and values the service uses, the same damaged,
 //    and text made of pieces of paths, times and URLs are read or refused by every parser, with
 //    counts inside their bounds, one-line names and nothing left behind by a failure;
@@ -9,6 +10,7 @@
 #include "base/arena.h"
 #include "base/array.h"
 #include "net/hosting.h"
+#include "net/hosting_wire.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -45,10 +47,166 @@ static void check_comment(const HostComment *c) {
     web(c->url);
 }
 
+// A comment of a service that may leave its path empty (one on no line).
+static void check_comment_lines(const HostComment *c) {
+    if (!c->id || c->body.len > HOST_MAX_TEXT || c->created < 0) abort();
+    if (c->start_line && c->start_line >= c->line) abort();
+    one_line(c->path), one_line(c->author), one_line(c->commit_id);
+    web(c->url);
+}
+
 static void check_note(const HostNote *n) {
     if (!n->id || n->body.len > HOST_MAX_TEXT || n->created < 0) abort();
     one_line(n->author);
     web(n->url);
+}
+
+static void check_checks(Arena *arena, const HostCheck *checks, u32 count) {
+    if (count > HOST_MAX_CHECKS) abort();
+    for (u32 i = 0; i < count; i++) {
+        if (!checks[i].name.len) abort();
+        one_line(checks[i].name), one_line(checks[i].status), one_line(checks[i].conclusion);
+        one_line(checks[i].job);
+        web(checks[i].url);
+    }
+    HostCheckSummary s = hosting_check_summary(checks, count);
+    if (s.passed + s.failed + s.pending + s.skipped != count) abort();
+    if (!hosting_check_summary_text(arena, s).len) abort();
+}
+
+// GitLab's answers, and lines found in any text taken as a diff.
+static void check_gitlab(Arena *arena, Str text) {
+    Str error = S(""), login;
+    u32 count;
+    if (gitlab_parse_user(arena, text, &login, &error))
+        one_line(login);
+    else if (login.len)
+        abort();
+    HostPull *pulls, pull;
+    if (gitlab_parse_pulls(arena, text, &pulls, &count, &error)) {
+        if (count > HOST_MAX_PULLS) abort();
+        for (u32 i = 0; i < count; i++) check_pull(&pulls[i]);
+    } else if (count || pulls) {
+        abort();
+    }
+    GitlabRefs refs;
+    if (gitlab_parse_pull(arena, text, &pull, &refs, &error)) {
+        check_pull(&pull);
+        one_line(refs.base_sha), one_line(refs.start_sha), one_line(refs.head_sha);
+    } else if (pull.number) {
+        abort();
+    }
+    u64 id;
+    gitlab_parse_pipelines(arena, text, &id, &error);
+    HostCheck *checks;
+    if (gitlab_parse_jobs(arena, text, &checks, &count, &error)) {
+        check_checks(arena, checks, count);
+        for (u32 i = 0; i < count; i++) {
+            if (!checks[i].id || !checks[i].job.len) abort();
+            if (checks[i].completed < 0 || checks[i].started < 0) abort();
+        }
+    } else if (count || checks) {
+        abort();
+    }
+    GitlabDiscussion *ds;
+    if (gitlab_parse_discussions(arena, text, S("b2b2b2b2"), &ds, &count, &error)) {
+        u32 notes = 0;
+        for (u32 i = 0; i < count; i++) {
+            one_line(ds[i].id);
+            for (u32 k = 0; k < ds[i].count; k++) {
+                check_comment_lines(&ds[i].notes[k]);
+                if (k && ds[i].notes[k].in_reply_to != ds[i].notes[0].id) abort();
+            }
+            notes += ds[i].count;
+        }
+        if (notes > HOST_MAX_COMMENTS) abort();
+    } else if (count || ds) {
+        abort();
+    }
+    HostComment note;
+    if (gitlab_parse_note(arena, text, &note, &error))
+        check_comment_lines(&note);
+    else if (note.id)
+        abort();
+    GitlabFileDiff *files;
+    if (gitlab_parse_diffs(arena, text, &files, &count, &error)) {
+        if (count > HOST_MAX_FILES) abort();
+        for (u32 i = 0; i < count; i++) one_line(files[i].new_path), one_line(files[i].old_path);
+    } else if (count || files) {
+        abort();
+    }
+    gitlab_parse_draft(arena, text, &id, &error);
+    // Any text as a diff: a line found is on its side, and a number of the other is never 0
+    // unless the line is added or removed.
+    for (u32 line = 1; line <= 6; line++) {
+        for (u32 side = 0; side < 2; side++) {
+            GitlabLine l;
+            if (!gitlab_diff_line(text, (HostSide)side, line, &l)) continue;
+            if ((side == HOST_SIDE_RIGHT ? l.new_line : l.old_line) != line) abort();
+            if (l.added && l.removed) abort();
+            if (!l.added && !l.removed && (!l.old_line || !l.new_line)) abort();
+            Str code = gitlab_line_code(arena, S("a.c"), &l);
+            if (code.len < 44) abort();
+        }
+    }
+}
+
+static void check_bitbucket(Arena *arena, Str text) {
+    Str error = S(""), login, uuid, hash;
+    u32 count;
+    bool more;
+    if (bitbucket_parse_user(arena, text, &login, &error))
+        one_line(login);
+    else if (login.len)
+        abort();
+    HostPull *pulls, pull;
+    if (bitbucket_parse_pulls(arena, text, &pulls, &count, &more, &error)) {
+        if (count > HOST_MAX_PULLS) abort();
+        for (u32 i = 0; i < count; i++) check_pull(&pulls[i]);
+    } else if (count || pulls) {
+        abort();
+    }
+    if (bitbucket_parse_pull(arena, text, &pull, &error))
+        check_pull(&pull);
+    else if (pull.number)
+        abort();
+    HostCheck *checks;
+    if (bitbucket_parse_statuses(arena, text, &checks, &count, &more, &error)) {
+        check_checks(arena, checks, count);
+        for (u32 i = 0; i < count; i++)
+            if (checks[i].job.len) abort();
+    } else if (count || checks) {
+        abort();
+    }
+    if (bitbucket_parse_pipelines(arena, text, &uuid, &error)) one_line(uuid);
+    if (bitbucket_parse_steps(arena, text, S("{1-2}"), &checks, &count, &more, &error)) {
+        check_checks(arena, checks, count);
+        for (u32 i = 0; i < count; i++) {
+            HostRequest req;
+            HostClient c = {.provider = HOST_BITBUCKET,
+                            .api_base = S("https://api.bitbucket.org/2.0"),
+                            .owner = S("acme"),
+                            .repo = S("widgets")};
+            // Every step's job asks for its log, at an address of the API.
+            if (!bitbucket_req_step_log(arena, &c, checks[i].job, &req) ||
+                !hosting_token_allowed(req.url, c.api_base))
+                abort();
+        }
+    } else if (count || checks) {
+        abort();
+    }
+    if (bitbucket_parse_commit(arena, text, &hash, &error) != (hash.len != 0)) abort();
+    BitbucketComment *comments, comment;
+    if (bitbucket_parse_comments(arena, text, &comments, &count, &more, &error)) {
+        if (count > HOST_MAX_COMMENTS) abort();
+        for (u32 i = 0; i < count; i++) check_comment_lines(&comments[i].c);
+    } else if (count || comments) {
+        abort();
+    }
+    if (bitbucket_parse_comment(arena, text, &comment, &error))
+        check_comment_lines(&comment.c);
+    else if (comment.c.id)
+        abort();
 }
 
 static void check(Arena *arena, Str text) {
@@ -56,7 +214,7 @@ static void check(Arena *arena, Str text) {
     Str error = S("");
 
     Str login;
-    if (hosting_parse_user(arena, text, &login, &error)) {
+    if (github_parse_user(arena, text, &login, &error)) {
         if (!login.len) abort();
         one_line(login);
     } else if (login.len || !error.len) {
@@ -65,20 +223,20 @@ static void check(Arena *arena, Str text) {
 
     HostPull *pulls, pull;
     u32 count;
-    if (hosting_parse_pulls(arena, text, &pulls, &count, &error)) {
+    if (github_parse_pulls(arena, text, &pulls, &count, &error)) {
         if (count > HOST_MAX_PULLS) abort();
         for (u32 i = 0; i < count; i++) check_pull(&pulls[i]);
     } else if (count || pulls) {
         abort();
     }
-    if (hosting_parse_pull(arena, text, &pull, &error))
+    if (github_parse_pull(arena, text, &pull, &error))
         check_pull(&pull);
     else if (pull.number)
         abort();
 
     HostCheck *checks;
     u32 total;
-    if (hosting_parse_checks(arena, text, &checks, &count, &total, &error)) {
+    if (github_parse_checks(arena, text, &checks, &count, &total, &error)) {
         if (count > HOST_MAX_CHECKS || total < count) abort();
         for (u32 i = 0; i < count; i++) {
             if (!checks[i].id || !checks[i].name.len) abort();
@@ -95,7 +253,7 @@ static void check(Arena *arena, Str text) {
     }
 
     HostComment *comments, comment;
-    if (hosting_parse_comments(arena, text, &comments, &count, &error)) {
+    if (github_parse_comments(arena, text, &comments, &count, &error)) {
         if (count > HOST_MAX_COMMENTS) abort();
         for (u32 i = 0; i < count; i++) check_comment(&comments[i]);
         HostThread *threads;
@@ -115,26 +273,26 @@ static void check(Arena *arena, Str text) {
     } else if (count || comments) {
         abort();
     }
-    if (hosting_parse_comment(arena, text, &comment, &error))
+    if (github_parse_comment(arena, text, &comment, &error))
         check_comment(&comment);
     else if (comment.id)
         abort();
 
     HostNote *notes, note;
-    if (hosting_parse_notes(arena, text, &notes, &count, &error)) {
+    if (github_parse_notes(arena, text, &notes, &count, &error)) {
         if (count > HOST_MAX_COMMENTS) abort();
         for (u32 i = 0; i < count; i++) check_note(&notes[i]);
     } else if (count || notes) {
         abort();
     }
-    if (hosting_parse_note(arena, text, &note, &error))
+    if (github_parse_note(arena, text, &note, &error))
         check_note(&note);
     else if (note.id)
         abort();
 
     HostThreadState *states;
     Str next, node;
-    if (hosting_parse_thread_states(arena, text, &states, &count, &next, &error)) {
+    if (github_parse_thread_states(arena, text, &states, &count, &next, &error)) {
         if (count > HOST_MAX_COMMENTS || next.len > HOST_MAX_NAME) abort();
         for (u32 i = 0; i < count; i++) {
             if (!states[i].node_id.len) abort();
@@ -144,7 +302,7 @@ static void check(Arena *arena, Str text) {
         abort();
     }
     HostFileView *files;
-    if (hosting_parse_viewed(arena, text, &files, &count, &node, &next, &error)) {
+    if (github_parse_viewed(arena, text, &files, &count, &node, &next, &error)) {
         if (count > HOST_MAX_FILES || next.len > HOST_MAX_NAME) abort();
         one_line(node);
         for (u32 i = 0; i < count; i++) {
@@ -155,8 +313,8 @@ static void check(Arena *arena, Str text) {
         abort();
     }
     u64 id;
-    if (hosting_parse_review(arena, text, &id, &error) != (id != 0)) abort();
-    hosting_parse_done(arena, text, &error);
+    if (github_parse_review(arena, text, &id, &error) != (id != 0)) abort();
+    github_parse_done(arena, text, &error);
 
     // The first bytes as a token the message must not repeat.
     Str token = str_sub(text, 0, MIN(size, (usize)8));
@@ -193,12 +351,23 @@ static void check(Arena *arena, Str text) {
                 !str_eq(again.repo, remote.repo))
                 abort();
         }
-        // What was accepted makes requests that can be sent.
-        HostClient c = {.api_base = hosting_api_base(arena, remote.host),
-                        .owner = remote.owner,
-                        .repo = remote.repo};
-        HostRequest req;
-        if (!hosting_req_pulls(arena, &c, 1, &req) || !hosting_token_allowed(req.url)) abort();
+        // What was accepted makes requests that can be sent, to the API of its service; GitHub
+        // and Bitbucket refuse an owner with groups.
+        bool groups = str_find_char(remote.owner, '/') != STR_NPOS;
+        for (u32 p = 0; p < HOST_PROVIDER_COUNT; p++) {
+            HostClient c = {.provider = (HostProvider)p,
+                            .api_base = hosting_api_base(arena, (HostProvider)p, remote.host),
+                            .owner = remote.owner,
+                            .repo = remote.repo};
+            HostRequest req;
+            bool made = p == HOST_GITHUB   ? github_req_pulls(arena, &c, 1, &req)
+                        : p == HOST_GITLAB ? gitlab_req_pulls(arena, &c, 1, &req)
+                                           : bitbucket_req_pulls(arena, &c, 1, &req);
+            bool can = c.api_base.len && (p == HOST_GITLAB || !groups);
+            if (made != can || (made && !hosting_token_allowed(req.url, c.api_base))) abort();
+        }
+        Str page = hosting_compare_url(arena, &remote, S("main"), S("a b"));
+        if (!str_starts_with(page, S("https://")) || str_find_char(page, ' ') != STR_NPOS) abort();
     } else if (remote.host.len || remote.owner.len || remote.repo.len) {
         abort();
     }
@@ -209,7 +378,9 @@ static void check(Arena *arena, Str text) {
     } else if (when) {
         abort();
     }
-    hosting_token_allowed(text);
+    hosting_token_allowed(text, S("https://api.github.com"));
+    check_gitlab(arena, text);
+    check_bitbucket(arena, text);
 }
 
 // --- text made from the bytes -------------------------------------------------------------
@@ -270,6 +441,64 @@ static const char *const k_keys[] = {
     "comments",
     "databaseId",
     "viewerViewedState",
+    // GitLab
+    "iid",
+    "source_branch",
+    "target_branch",
+    "author",
+    "username",
+    "web_url",
+    "description",
+    "reviewers",
+    "diff_refs",
+    "base_sha",
+    "start_sha",
+    "head_sha",
+    "allow_failure",
+    "finished_at",
+    "notes",
+    "system",
+    "resolvable",
+    "resolved",
+    "position",
+    "new_path",
+    "old_path",
+    "new_line",
+    "old_line",
+    "line_range",
+    "start",
+    "diff",
+    // Bitbucket
+    "values",
+    "next",
+    "source",
+    "destination",
+    "branch",
+    "commit",
+    "hash",
+    "nickname",
+    "links",
+    "html",
+    "href",
+    "updated_on",
+    "created_on",
+    "state",
+    "result",
+    "uuid",
+    "key",
+    "url",
+    "content",
+    "raw",
+    "inline",
+    "to",
+    "from",
+    "outdated",
+    "parent",
+    "deleted",
+    "pending",
+    "resolution",
+    "started_on",
+    "completed_on",
 };
 
 static const char *const k_strings[] = {
@@ -296,6 +525,20 @@ static const char *const k_strings[] = {
     "javascript:alert(1)",
     "\\ud83d\\ude42\\u00e9",
     "b2b2b2b2b2b2b2b2",
+    "opened",
+    "failed",
+    "canceled",
+    "manual",
+    "running",
+    "SUCCESSFUL",
+    "FAILED",
+    "INPROGRESS",
+    "COMPLETED",
+    "NOT_RUN",
+    "{1-2}",
+    "{ab-cd}",
+    "https://bitbucket.org/a/b/pipelines/results/3",
+    "@@ -1,3 +1,4 @@\n a\n-b\n+c\n+d\n e\n",
 };
 
 static void put(ByteBuf *out, const char *s) {

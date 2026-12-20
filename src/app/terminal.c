@@ -26,6 +26,12 @@ typedef struct TermPlace {
     u32 col;
 } TermPlace;
 
+typedef struct TermTexture {
+    u64 serial;
+    u32 texture;
+    bool drawn;
+} TermTexture;
+
 struct TermView {
     f32 scroll_rest; // the part of a line the wheel has turned and not yet scrolled
     Term *term;
@@ -68,6 +74,9 @@ struct TermView {
     bool mid_line;  // the last byte shown was not the end of a line
     bool after_cr;  // the last byte the board sent was a carriage return
     char said[200]; // what was last said about the port, not to say it twice
+    // The textures of the pictures the program showed, by their serial; those not drawn in a
+    // frame are let go at its end.
+    Array(TermTexture) textures;
 };
 
 // --- life -------------------------------------------------------------------------------
@@ -96,6 +105,9 @@ void terminal_free(Tab *t) {
     serial_close(v->serial);
     free(v->after);
     term_free(v->term);
+    for (usize i = 0; i < v->textures.len; i++)
+        gfx_texture_free(t->od->app->win->renderer, v->textures.items[i].texture);
+    array_free(&v->textures);
     free(v->hits);
     array_free(&v->pending);
     free(v->label);
@@ -626,6 +638,7 @@ void terminal_layout(App *app, Tab *t, RectF area) {
     t->view.area = area;
     u32 cols = (u32)CLAMP((area.w - px(app, 20)) / cw, 2, 1000);
     u32 rows = (u32)CLAMP((area.h - px(app, 8)) / ch, 1, 500);
+    term_set_cell_size(v->term, (u32)roundf(cw), (u32)roundf(ch));
     if (cols == v->cols && rows == v->rows) return;
     // A new width lays the lines out again: places in the old layout mean nothing now.
     if (cols != v->cols) v->has_selection = v->selecting = false, v->scroll = 0;
@@ -685,6 +698,29 @@ Str terminal_screen_text(const Tab *t, Arena *arena) {
     Str s = str_dup(arena, (Str){(char *)out.items, out.len});
     array_free(&out);
     return s;
+}
+
+Str terminal_pictures_text(const Tab *t, Arena *arena) {
+    if (!t || !t->term) return S("");
+    const Term *term = t->term->term;
+    Str out = S("");
+    u16 seen[64];
+    u32 n = 0;
+    for (u32 row = 0; row < term_rows(term); row++) {
+        const TermCell *cells = term_row(term, (i32)row);
+        for (u32 c = 0; c < term_cols(term); c++) {
+            TermImage im;
+            u16 id = cells[c].image;
+            bool known = false;
+            for (u32 k = 0; k < n; k++) known |= seen[k] == id;
+            if (!id || known || n == ARRAY_LEN(seen) || !term_image(term, id, &im)) continue;
+            seen[n++] = id;
+            out = str_fmt(arena, "%.*s%gx%g cells, %ux%u px, at %d:%d\n", STR_ARG(out),
+                          (f64)im.cols, (f64)im.rows, im.width, im.height,
+                          (i32)row - cells[c].image_row + 1, (i32)c - cells[c].image_col + 1);
+        }
+    }
+    return str_fmt(arena, "%.*stextures %zu", STR_ARG(out), t->term->textures.len);
 }
 
 // --- drawing ------------------------------------------------------------------------------
@@ -786,6 +822,52 @@ static void cell_colors(const TermCell *c, Color *fg, Color *bg, bool *filled) {
     *filled = inverse || c->bg.kind != 0;
 }
 
+// The texture of a picture, made the first time it is drawn; 0 when the GPU refuses it.
+static u32 picture_texture(App *app, TermView *v, const TermImage *im) {
+    for (usize i = 0; i < v->textures.len; i++) {
+        TermTexture *tt = &v->textures.items[i];
+        if (tt->serial != im->serial) continue;
+        tt->drawn = true;
+        return tt->texture;
+    }
+    u32 texture = gfx_texture_new(app->win->renderer, im->rgba, (int)im->width, (int)im->height);
+    array_push(&v->textures, ((TermTexture){im->serial, texture, true}));
+    return texture;
+}
+
+// The pictures over a row: each run of cells showing one picture's row of tiles is the
+// picture, drawn whole from where its top left tile would be, and cut to the run.
+static void draw_pictures(App *app, TermView *v, const TermCell *cells, f32 left, f32 y, f32 cw,
+                          f32 ch, RectF area) {
+    Renderer *r = app->win->renderer;
+    for (u32 c = 0; c < v->cols;) {
+        const TermCell *cell = &cells[c];
+        TermImage im;
+        if (!cell->image || !term_image(v->term, cell->image, &im)) {
+            c++;
+            continue;
+        }
+        u32 n = c + 1;
+        while (n < v->cols && cells[n].image == cell->image &&
+               cells[n].image_row == cell->image_row &&
+               cells[n].image_col == cells[n - 1].image_col + 1)
+            n++;
+        u32 texture = picture_texture(app, v, &im);
+        f32 x0 = roundf(left + (f32)c * cw), x1 = roundf(left + (f32)n * cw);
+        RectF run = {MAX(x0, area.x), MAX(y, area.y), 0, 0};
+        run.w = MIN(x1, area.x + area.w) - run.x;
+        run.h = MIN(y + ch, area.y + area.h) - run.y;
+        if (texture && run.w > 0 && run.h > 0) {
+            RectF whole = {left + ((f32)c - (f32)cell->image_col) * cw,
+                           y - (f32)cell->image_row * ch, im.cols * cw, im.rows * ch};
+            gfx_clip(r, &run);
+            gfx_image(r, texture, whole);
+            gfx_clip(r, &area);
+        }
+        c = n;
+    }
+}
+
 void terminal_draw(App *app, Tab *t, bool focused) {
     TermView *v = t->term;
     Renderer *r = app->win->renderer;
@@ -830,6 +912,7 @@ void terminal_draw(App *app, Tab *t, bool focused) {
             if (fill) gfx_rect(r, (RectF){x0, y, x1 - x0, ch}, bg);
             c = n;
         }
+        draw_pictures(app, v, cells, left, y, cw, ch, area);
         i64 line = first + row;
         if (selected && line >= sa.line && line <= sb.line) {
             u32 a = line == sa.line ? sa.col : 0, b = line == sb.line ? sb.col + 1 : v->cols;
@@ -917,6 +1000,16 @@ void terminal_draw(App *app, Tab *t, bool focused) {
         t->view.cursor_y = top + (f32)crow * ch;
     }
     gfx_clip(r, NULL);
+    // Pictures no longer on the screen give their textures back.
+    for (usize i = v->textures.len; i-- > 0;) {
+        TermTexture *tt = &v->textures.items[i];
+        if (!tt->drawn) {
+            gfx_texture_free(r, tt->texture);
+            array_remove(&v->textures, i);
+        } else {
+            tt->drawn = false;
+        }
+    }
 }
 
 // --- input --------------------------------------------------------------------------------

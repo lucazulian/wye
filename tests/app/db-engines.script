@@ -1,0 +1,37 @@
+# One data source of another engine than PostgreSQL, named "src": SQLite through the sqlite3
+# program, MySQL against tests/fake_mysql.c, SQL Server against tests/fake_mssql.c. The
+# Makefile writes the settings, and @SCHEMA@, @ROWS@ and @NAME@ for each.
+action database-panel
+wait-db source src [idle]
+action db-panel-activate
+wait-db source src [connected]
+wait-db tables
+# Down to "tables", whatever the engine calls the database and the schema above it.
+action db-panel-down
+action db-panel-down
+action db-panel-down
+action db-panel-expand
+wait-db users
+db-state @DIR@/@NAME@-tree.txt
+action db-panel-down
+action db-panel-activate
+wait-db grid @SCHEMA@.users rows=@ROWS@
+db-state @DIR@/@NAME@-table.txt
+# The email of the first row changed and submitted, in the engine's own SQL.
+action grid-right
+action grid-edit-cell
+key cmd-a
+text new@example.com
+key enter
+action grid-submit-changes
+wait 300
+key enter
+wait-db 1 row updated
+# The console of the source.
+action database-panel
+action db-new-console
+text SELECT COUNT(*) FROM users;
+key cmd-enter
+wait-db grid result rows=1
+db-state @DIR@/@NAME@-final.txt
+quit

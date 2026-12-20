@@ -21,6 +21,7 @@ key cmd-down
 text - [ ] three\n
 wait 400
 key cmd-k
+key cmd-right
 wait 400
 key cmd-up
 wait 400
@@ -29,6 +30,7 @@ wait 400
 text typed at a preview
 key pagedown
 key cmd-k
+key cmd-right
 key cmd-s
 # in place, and back, with the button at the end of the tab bar
 click 703 14

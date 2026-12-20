@@ -8,6 +8,7 @@
 #include "platform/os.h"
 
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 
 static LanguageRegistry *g_reg;
@@ -41,6 +42,14 @@ TEST(language_registry) {
     CHECK_STR(language_name(registry_for_path(r, S("/x/Makefile"))), S("makefile"));
     CHECK(registry_for_path(r, S("notes.txt")) == NULL);
     CHECK(registry_for_path(r, S("no_extension")) == NULL);
+    // Case aside, when nothing matches as written.
+    CHECK_STR(language_name(registry_for_path(r, S("README.MD"))), S("markdown"));
+    CHECK_STR(language_name(registry_for_path(r, S("Main.PY"))), S("python"));
+    CHECK_STR(language_name(registry_for_path(r, S("/x/MAKEFILE"))), S("makefile"));
+    CHECK_STR(language_name(registry_for_path(r, S("/x/makefile.am"))), S("makefile"));
+    CHECK_STR(language_name(registry_for_path(r, S("x.Cpp"))), S("cpp"));
+    CHECK_STR(language_name(registry_for_path(r, S("boot.S"))), S("asm"));
+    CHECK(registry_for_path(r, S("NOTES.TXT")) == NULL);
     const Language *make = registry_find(r, S("makefile"));
     CHECK(language_has_grammar(make) && language_settings(make).use_tabs == 1);
     CHECK(language_has_grammar(registry_find(r, S("c"))));
@@ -2828,6 +2837,28 @@ TEST(syntax_brackets_follow_the_grammar) {
     buf_free(b);
 }
 
+TEST(syntax_quotes_follow_the_grammar) {
+    const char *src = "char c = '\"'; char *s = u8\"it's\"; /* 'x' */\n";
+    Buffer *b = buf_new(1, str_from_cstr(src));
+    Syntax *syn = syntax_new(b, reg(), registry_find(reg(), S("c")), NULL);
+    Str text = str_from_cstr(src);
+    u32 open, close, chr = (u32)str_find(text, S("'\"'")), str = (u32)str_find(text, S("\"it"));
+    CHECK_EQ(syntax_quote_pair(syn, chr, &open, &close), BRACKET_FOUND);
+    CHECK(open == chr && close == chr + 2);
+    // A double quote inside a character, an apostrophe inside a string, quotes in a comment.
+    CHECK_EQ(syntax_quote_pair(syn, chr + 1, &open, &close), BRACKET_NONE);
+    CHECK_EQ(syntax_quote_pair(syn, str + 3, &open, &close), BRACKET_NONE);
+    CHECK_EQ(syntax_quote_pair(syn, (u32)str_find(text, S("'x")), &open, &close), BRACKET_NONE);
+    // The prefix is not the quote.
+    CHECK_EQ(syntax_quote_pair(syn, str + 5, &open, &close), BRACKET_FOUND);
+    CHECK(open == str && close == str + 5);
+    CHECK_EQ(syntax_quote_pair(syn, str - 2, &open, &close), BRACKET_NONE);
+    buf_edit(b, 0, 0, S(" "));
+    CHECK_EQ(syntax_quote_pair(syn, chr + 1, &open, &close), BRACKET_UNKNOWN);
+    syntax_free(syn);
+    buf_free(b);
+}
+
 // An edit reparses the layers it touches and reuses all the others.
 TEST(syntax_layers_are_reused) {
     ByteBuf md = {0};
@@ -3110,4 +3141,201 @@ TEST(syntax_bracket_depths_of_deeply_nested_text) {
     array_free(&text);
     syntax_free(syn);
     buf_free(b);
+}
+
+// A copy in a buffer of its exact size, so that a read past its end is seen.
+static char *exact_copy(const char *s) {
+    usize len = strlen(s);
+    char *p = malloc(len ? len : 1);
+    memcpy(p, s, len);
+    return p;
+}
+
+static Str content_language(const char *head, const char *tail) {
+    if (!tail) tail = head;
+    char *h = exact_copy(head), *t = exact_copy(tail);
+    const Language *lang =
+        registry_for_content(reg(), (Str){h, strlen(head)}, (Str){t, strlen(tail)});
+    free(h);
+    free(t);
+    return lang ? language_name(lang) : S("");
+}
+
+TEST(language_from_content) {
+    // "#!" lines, by their interpreter, whatever its folder, version and env's options.
+    CHECK_STR(content_language("#!/usr/bin/env python3\nprint(1)\n", NULL), S("python"));
+    CHECK_STR(content_language("#!/usr/bin/python3.12 -u\n", NULL), S("python"));
+    CHECK_STR(content_language("#!/bin/sh\n", NULL), S("bash"));
+    CHECK_STR(content_language("#! /bin/zsh -f\n", NULL), S("bash"));
+    CHECK_STR(content_language("#!/usr/bin/env -S deno run --allow-net\n", NULL), S("typescript"));
+    CHECK_STR(content_language("#!/usr/bin/env -u HOME LANG=C node\n", NULL), S("javascript"));
+    CHECK_STR(content_language("#!/usr/local/bin/ruby\r\n", NULL), S("ruby"));
+    CHECK_STR(content_language("#!/usr/bin/perl -w\n", NULL), S("perl"));
+    CHECK_STR(content_language("#!/usr/bin/env Rscript\n", NULL), S("r"));
+    CHECK_STR(content_language("#!/usr/bin/awk -f\n", NULL), S("awk"));
+    CHECK_STR(content_language("#!/usr/bin/make -f\n", NULL), S("makefile"));
+    CHECK_STR(content_language("#!/usr/bin/env lua5.4\n", NULL), S("lua"));
+    CHECK_STR(content_language("\xEF\xBB\xBF#!/bin/bash\n", NULL), S("bash"));
+    CHECK_STR(content_language("#!/usr/bin/env frobnicate\n", NULL), S(""));
+    // Emacs mode lines: on the first line, or the second after "#!".
+    CHECK_STR(content_language("# -*- mode: ruby; coding: utf-8 -*-\n", NULL), S("ruby"));
+    CHECK_STR(content_language("/* -*- C++ -*- */\n", NULL), S("cpp"));
+    CHECK_STR(content_language("#!/usr/bin/env frobnicate\n# -*- Mode: Python -*-\n", NULL),
+              S("python"));
+    CHECK_STR(content_language("x\n# -*- mode: python -*-\n", NULL), S(""));
+    // Vim modelines, in the first or the last five lines; a name Wye does not use is tried as
+    // an extension.
+    CHECK_STR(content_language("# vim: set ft=sh ts=4:\nx\n", NULL), S("bash"));
+    CHECK_STR(content_language("a\n", "a\nb\n// vim: filetype=javascript\n\n"), S("javascript"));
+    CHECK_STR(content_language("a\n", "x\n# vi: syntax=yml\n"), S("yaml"));
+    CHECK_STR(content_language("a\n", "#vim: ft=python\n"), S(""));
+    CHECK_STR(content_language("1\n2\n3\n4\n5\n6 vim: ft=c\n", "6 vim: ft=c\n1\n2\n3\n4\n5\n"),
+              S(""));
+    // First lines only one kind of file starts with.
+    CHECK_STR(content_language("<?php echo 1;\n", NULL), S("php"));
+    CHECK_STR(content_language("<?xml version=\"1.0\"?>\n", NULL), S("xml"));
+    CHECK_STR(content_language("<!DOCTYPE html>\n", NULL), S("html"));
+    CHECK_STR(content_language("diff --git a/x b/x\n", NULL), S("diff"));
+    CHECK_STR(content_language("From 1f2e Mon Sep 17 00:00:00 2001\n", NULL), S("diff"));
+    CHECK_STR(content_language("\\documentclass{article}\n", NULL), S("latex"));
+    CHECK_STR(content_language("plain words\n", NULL), S(""));
+    CHECK_STR(content_language("", NULL), S(""));
+    CHECK_STR(content_language("#!", NULL), S(""));
+    // Interpreters: the name alone, in capitals, with any digits; env's -u takes a value.
+    CHECK_STR(content_language("#!python", NULL), S("python"));
+    CHECK_STR(content_language("#!/bin/sh", NULL), S("bash"));
+    CHECK_STR(content_language("#!/usr/bin/pypy3\n", NULL), S("python"));
+    CHECK_STR(content_language("#!/usr/bin/env ZSH\n", NULL), S("bash"));
+    CHECK_STR(content_language("#!/usr/bin/env AWK\n", NULL), S("awk"));
+    CHECK_STR(content_language("#!/usr/bin/python9\n", NULL), S("python"));
+    CHECK_STR(content_language("#!/usr/bin/python0\n", NULL), S("python"));
+    CHECK_STR(content_language("#!/usr/bin/env -u node ruby\n", NULL), S("ruby"));
+    CHECK_STR(content_language("#!/usr/bin/env -C /tmp perl\n", NULL), S("perl"));
+    // Emacs: without blanks, and the mode among other variables.
+    CHECK_STR(content_language("-*-ruby-*-\n", NULL), S("ruby"));
+    CHECK_STR(content_language("# -*- coding: utf-8; mode: ruby -*-\n", NULL), S("ruby"));
+    CHECK_STR(content_language("# -*- foo; mode: ruby -*-\n", NULL), S("ruby"));
+    CHECK_STR(content_language("# -*- coding: utf-8 -*-\n", NULL), S(""));
+    // Vim: at the very start, ended by a colon, a name known only as an extension, none.
+    CHECK_STR(content_language("vim: ft=sh", NULL), S("bash"));
+    CHECK_STR(content_language("# vim: ft=sh:\n", NULL), S("bash"));
+    CHECK_STR(content_language("# vim: ft=rs\n", NULL), S("rust"));
+    CHECK_STR(content_language("# vim: set ts=4:\n", NULL), S(""));
+    CHECK_STR(content_language("<?php", NULL), S("php"));
+    CHECK_STR(content_language("year 2001\n", NULL), S(""));
+    // The first five lines of the start, the last five of the end, blank lines at the end
+    // not counted; nothing past the first and last kilobyte.
+    CHECK_STR(content_language("1\n2\n3\n4\n# vim: ft=sh\n", "x\n"), S("bash"));
+    CHECK_STR(content_language("1\n2\n3\n4\n5\n# vim: ft=sh\n", "x\n"), S(""));
+    CHECK_STR(content_language("x\n", "# vim: ft=sh\n2\n3\n4\n5\n"), S("bash"));
+    CHECK_STR(content_language("x\n", "# vim: ft=sh\n2\n3\n4\n5\n6\n"), S(""));
+    CHECK_STR(content_language("x\n", "# vim: ft=sh\n\n\n\n\n\n"), S("bash"));
+    CHECK_STR(content_language("x\n", "# vim: ft=sh\r\n\r\n\r\n\r\n\r\n\r\n"), S("bash"));
+    ArenaMark scratch = scratch_begin(NULL);
+    Str pad = str_fmt(scratch.arena, "%1100s", "");
+    const char *late =
+        str_cstr(scratch.arena, str_fmt(scratch.arena, "%.*s\n# vim: ft=sh\n", STR_ARG(pad)));
+    const char *early =
+        str_cstr(scratch.arena, str_fmt(scratch.arena, "# vim: ft=sh\n%.*s\n", STR_ARG(pad)));
+    CHECK_STR(content_language(late, "x\n"), S(""));
+    CHECK_STR(content_language("x\n", early), S(""));
+    scratch_end(scratch);
+}
+
+TEST(language_from_content_is_ready_to_parse) {
+    LanguageRegistry *own = registry_new(true);
+    Str text = S("#!/usr/bin/env python\ndef f():\n    pass\n");
+    const Language *lang = registry_for_content(own, text, text);
+    CHECK(lang && language_has_grammar(lang));
+    Buffer *b = buf_new(1, text);
+    Syntax *syn = syntax_new(b, own, lang, NULL);
+    CHECK_EQ(style_of(syn, b, "def"), SYN_keyword);
+    syntax_free(syn);
+    buf_free(b);
+    registry_free(own);
+}
+
+TEST(language_pairs_of_each_language) {
+    const LanguageRegistry *r = reg();
+    CHECK_STR(language_pairs(NULL), S("([{\"'"));
+    CHECK_STR(language_pairs(registry_find(r, S("c"))), S("([{\"'"));
+    CHECK_STR(language_pairs(registry_find(r, S("markdown"))), S("([{\"'`"));
+    CHECK_STR(language_pairs(registry_find(r, S("haskell"))), S("([{\"`"));
+    CHECK_STR(language_pairs(registry_find(r, S("rust"))), S("([{\""));
+    CHECK_STR(language_pairs(registry_find(r, S("latex"))), S("([{"));
+}
+
+TEST(language_exact_case_wins) {
+    // A language that claims ".C" and "MAKEFILE" takes those as written, and nothing more.
+    LanguageRegistry *own = registry_new(true);
+    Arena *a = arena_new(0);
+    Str ext = S("C"), name = S("MAKEFILE"), error = {0};
+    LanguageSpec spec = {.name = S("shouty"),
+                         .extensions = &ext,
+                         .extension_count = 1,
+                         .filenames = &name,
+                         .filename_count = 1};
+    CHECK(registry_add(own, &spec, a, &error) != NULL);
+    CHECK_STR(language_name(registry_for_path(own, S("x.C"))), S("shouty"));
+    CHECK_STR(language_name(registry_for_path(own, S("x.c"))), S("c"));
+    CHECK_STR(language_name(registry_for_path(own, S("MAKEFILE"))), S("shouty"));
+    CHECK_STR(language_name(registry_for_path(own, S("Makefile"))), S("makefile"));
+    CHECK_STR(language_name(registry_for_path(own, S("Makefile.am"))), S("makefile"));
+    CHECK_STR(language_name(registry_for_path(own, S("MAKEFILE.am"))), S("shouty"));
+    CHECK_STR(language_name(registry_for_path(own, S("x.ZIG"))), S("zig"));
+    CHECK_STR(language_name(registry_for_path(own, S("x.Zig"))), S("zig"));
+    arena_free(a);
+    registry_free(own);
+}
+
+TEST(language_first_registered_is_found_by_name) {
+    // The only language of a registry, found by its name, with something added, in any case.
+    LanguageRegistry *own = registry_new(false);
+    Arena *a = arena_new(0);
+    Str names[] = {S("Quxfile"), S("Foofile")}, error = {0};
+    LanguageSpec spec = {.name = S("foo"), .filenames = names, .filename_count = 2};
+    CHECK(registry_add(own, &spec, a, &error) != NULL);
+    CHECK_STR(language_name(registry_for_path(own, S("src/Foofile"))), S("foo"));
+    CHECK_STR(language_name(registry_for_path(own, S("src/Foofile.bak"))), S("foo"));
+    CHECK_STR(language_name(registry_for_path(own, S("FOOFILE.bak"))), S("foo"));
+    CHECK(registry_for_path(own, S("Barfile.bak")) == NULL);
+    CHECK(registry_for_path(own, S("Barfile")) == NULL);
+    arena_free(a);
+    registry_free(own);
+}
+
+TEST(language_known_name_with_a_suffix_in_another_case) {
+    CHECK_STR(language_name(registry_for_path(reg(), S("DOCKERFILE.dev"))), S("dockerfile"));
+    CHECK_STR(language_name(registry_for_path(reg(), S("docker/containerfile.prod"))),
+              S("dockerfile"));
+}
+
+TEST(language_from_content_edges) {
+    // "env" with nothing after it, or only options, names no interpreter.
+    CHECK(registry_for_content(reg(), S("#!/usr/bin/env\nx\n"), S("")) == NULL);
+    CHECK(registry_for_content(reg(), S("#!/usr/bin/env -i\nx\n"), S("")) == NULL);
+    CHECK(registry_for_content(reg(), S("#!/usr/bin/env -i FOO=1"), S("")) == NULL);
+    // A modeline whose file type is empty names none, whatever follows its colon.
+    CHECK(registry_for_content(reg(), S("x\n# vim: set ft=:.py\n"), S("")) == NULL);
+    CHECK(registry_for_content(reg(), S("x\n# vim: set ft=,.py\n"), S("")) == NULL);
+    CHECK_STR(language_name(registry_for_content(reg(), S("x\n# vim: set ft=python:\n"), S(""))),
+              S("python"));
+}
+
+TEST(language_for_path_reads_the_whole_path_and_no_more) {
+    // A slash first; a path in a buffer of exactly its length, so a byte read past it is seen.
+    CHECK_STR(language_name(registry_for_path(reg(), S("/Makefile"))), S("makefile"));
+    char *path = malloc(3);
+    memcpy(path, "a.c", 3);
+    CHECK_STR(language_name(registry_for_path(reg(), (Str){path, 3})), S("c"));
+    free(path);
+}
+
+TEST(language_for_path_json_with_comments) {
+    // JSON in an editor's settings folder allows comments; elsewhere, and other languages there,
+    // stay as they are.
+    CHECK_STR(language_name(registry_for_path(reg(), S("p/.vscode/settings.json"))), S("jsonc"));
+    CHECK_STR(language_name(registry_for_path(reg(), S("tsconfig.base.json"))), S("jsonc"));
+    CHECK_STR(language_name(registry_for_path(reg(), S("p/package.json"))), S("json"));
+    CHECK_STR(language_name(registry_for_path(reg(), S("p/.vscode/run.py"))), S("python"));
 }

@@ -35,7 +35,9 @@ text beta
 key enter
 key cmd-shift-\
 key cmd-k
+key cmd-right
 key cmd-k
+key cmd-right
 key cmd-shift-]
 key cmd-shift-[
 # mouse: click, double click, drag, wheel, tab bar, file tree

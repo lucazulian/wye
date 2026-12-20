@@ -18,6 +18,7 @@ typedef enum CallKind {
     CALL_PING,
     CALL_VERSION,
     CALL_LIST,
+    CALL_PODS,
     CALL_INSPECT,
     CALL_STATS,
     CALL_ACTION,
@@ -48,6 +49,7 @@ typedef struct SeenEvent {
 
 struct DockerEngine {
     char socket[1024];
+    bool pods; // Podman: GET /libpod/pods/json after every list
     bool stats;
     u32 stats_interval_ms;
     u32 events_idle_ms, retry_min_ms, retry_max_ms;
@@ -70,6 +72,8 @@ struct DockerEngine {
     u32 peak;
 
     bool list_pending;
+    bool pods_pending;
+    bool pods_failed; // said once, until they are read again
     u64 next_list_ns;
     u64 retry_ns; // FAILED: when to connect again
     u32 retry_ms; // the delay after the next failure
@@ -234,6 +238,7 @@ DockerEngine *docker_engine_new(const DockerEngineOptions *o, void (*wake)(void 
     DockerEngine *e = calloc(1, sizeof *e);
     ASSERT(e);
     snprintf(e->socket, sizeof e->socket, "%s", o->socket ? o->socket : "");
+    e->pods = o->pods;
     e->stats = o->stats;
     e->stats_interval_ms = CLAMP(o->stats_interval_ms ? o->stats_interval_ms : 2000,
                                  DOCKER_STATS_MIN_MS, DOCKER_STATS_MAX_MS);
@@ -350,6 +355,15 @@ u64 docker_engine_requests(const DockerEngine *e) {
 
 u32 docker_engine_peak_in_flight(const DockerEngine *e) {
     return e->peak;
+}
+
+bool docker_engine_busy(const DockerEngine *e) {
+    if (e->state == DOCKER_CONNECTING) return true;
+    if (e->state != DOCKER_READY) return false;
+    if (e->list_pending || e->pods_pending || e->calls.len) return true;
+    for (usize i = 0; i < e->machine.entries.len; i++)
+        if (e->machine.entries.items[i]->inspect_wanted) return true;
+    return false;
 }
 
 // --- events -----------------------------------------------------------------------------------
@@ -590,6 +604,30 @@ static void handle_reply(DockerEngine *e, Call *c, u64 now_ns) {
         u64 gen = e->machine.generation;
         docker_machine_merge(&e->machine, list, count, now_ns);
         if (gen != e->machine.generation) e->changed = true;
+        e->pods_pending = e->pods;
+        break;
+    }
+    case CALL_PODS: {
+        DockerPod *pods;
+        u32 count;
+        Str why = {0};
+        if (err || status != 200 || !docker_decode_pods(a, body, &pods, &count, &why)) {
+            // The containers keep the pods they had; the next list asks again.
+            if (!e->pods_failed) {
+                snprintf(message, sizeof message, "the pods could not be read: %s",
+                         err             ? err
+                         : status != 200 ? str_cstr(a, docker_error_message(a, body))
+                                         : str_cstr(a, why));
+                notify(e, DOCKER_NOTICE_ERROR, DOCKER_ACT_START, false, "", str_from_cstr(message));
+                e->changed = true;
+            }
+            e->pods_failed = true;
+            break;
+        }
+        e->pods_failed = false;
+        u64 gen = e->machine.generation;
+        docker_machine_set_pods(&e->machine, pods, count);
+        if (gen != e->machine.generation) e->changed = true;
         break;
     }
     case CALL_INSPECT: {
@@ -656,6 +694,10 @@ static void start_due(DockerEngine *e, u64 now_ns) {
     if (e->list_pending && room(e) && !call_for(e, CALL_LIST, (Str){0})) {
         e->list_pending = false;
         start_call(e, CALL_LIST, "GET", DOCKER_API_PREFIX "/containers/json?all=1", MB(64));
+    }
+    if (e->pods_pending && room(e) && !call_for(e, CALL_PODS, (Str){0})) {
+        e->pods_pending = false;
+        start_call(e, CALL_PODS, "GET", PODMAN_API_PREFIX "/libpod/pods/json", MB(16));
     }
     char path[256];
     while (e->actions.len && room(e)) {

@@ -36,8 +36,10 @@ TEST(ai_profile_defaults) {
     CHECK_STR(str_from_cstr(p.items[2].name), S("Minimal"));
     CHECK_STR(offered(&p.items[0], scratch.arena),
               S("list_files,read_file,search,edit_file,write_file,delete_file,rename_file,"
-                "run_command"));
-    CHECK_STR(offered(&p.items[1], scratch.arena), S("list_files,read_file,search"));
+                "run_command,write_plan,delegate,generate_image"));
+    // Ask writes a plan for review (in plan mode), and gives nothing to a thread that could
+    // change files, nor makes pictures.
+    CHECK_STR(offered(&p.items[1], scratch.arena), S("list_files,read_file,search,write_plan"));
     CHECK_STR(offered(&p.items[2], scratch.arena), S(""));
     // The servers' tools: only with write.
     CHECK(ai_profile_offers(&p.items[0], S("github__search")));

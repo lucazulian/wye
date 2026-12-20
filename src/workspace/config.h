@@ -130,7 +130,7 @@ typedef struct ReviewSettings {
 } ReviewSettings;
 
 typedef enum GitPull { GIT_PULL_FF_ONLY, GIT_PULL_REBASE, GIT_PULL_MERGE } GitPull;
-typedef enum GitHosting { GIT_HOSTING_NONE, GIT_HOSTING_GITHUB } GitHosting;
+typedef enum GitHosting { GIT_HOSTING_NONE, GIT_HOSTING_GITHUB, GIT_HOSTING_GITLAB } GitHosting;
 
 // The rest of "git", beside "git_gutter": commits, pulling, and the service that hosts the
 // repository's pull requests.
@@ -139,7 +139,9 @@ typedef struct GitSettings {
     bool commit_message_ai; // Git > Write Commit Message asks the model of "ai"
     bool sign_off;          // commits get a Signed-off-by line (git commit --signoff)
     u8 pull;                // GitPull
-    u8 hosting;             // GitHosting, "github" unless set: nothing is asked with "none"
+    // GitHosting, "github" unless set: the service of a host that is not github.com, gitlab.com
+    // or bitbucket.org, whose own services are known; nothing is asked anywhere with "none"
+    u8 hosting;
     // Where the service's API is, for an installation of one's own; empty for the service's
     // own address. https, or http to this machine alone.
     char hosting_api[256];
@@ -189,6 +191,22 @@ typedef struct UpdateSettings {
     char api[256];
 } UpdateSettings;
 
+// "kubernetes": the Kubernetes tab. Read from the person's settings only, never a project's:
+// kubectl is a program run.
+typedef struct KubernetesSettings {
+    char kubectl[1024];     // the program; empty: kubectl on the PATH
+    char context[256];      // the context the tab opens on; empty: kubectl's current one
+    bool system_namespaces; // kube-system, kube-public and kube-node-lease are shown
+} KubernetesSettings;
+
+// "podman": the Podman tab. Read from the person's settings only, never a project's: podman is
+// a program run. Stats, actions, stopped containers and masked names follow "containers".
+typedef struct PodmanSettings {
+    char program[1024]; // the podman program; empty: podman on the PATH
+    char host[1024];    // "unix:///path"; empty: found (CONTAINER_HOST, sockets, the program)
+    bool host_refused;  // the file asked for a host that is not unix://; the previous kept
+} PodmanSettings;
+
 // "containers": the Containers tab.
 typedef enum ContainerActions {
     CONTAINER_ACTIONS_ALL,     // every container may be changed
@@ -229,6 +247,11 @@ typedef struct PythonSettings {
     // relative. Empty: detect.
     char interpreter[1024];
     bool activate_in_terminal; // terminals and tasks run in the environment
+    // "inspections": Wye's own inspections of Python code (language/python_inspect.h), each on
+    // or off, in the order of PyInspection.
+    bool inspect_unused_import, inspect_unused_variable, inspect_unreachable_code,
+        inspect_redeclared, inspect_mutable_default, inspect_none_comparison,
+        inspect_shadowed_builtin, inspect_undefined_name;
 } PythonSettings;
 
 #define SPELL_DICTIONARIES_MAX 8
@@ -393,6 +416,7 @@ typedef struct Settings {
     bool color_swatches;           // a square of its color before a color written in a stylesheet
     u8 minimap_show;               // MinimapShow
     bool preview_tabs;             // a file opened by one click replaces the last such tab
+    bool markdown_mermaid;         // the Markdown preview draws ```mermaid blocks as diagrams
     // Of the whole window, 0.3..1: below 1 what is behind it shows through.
     f32 window_opacity;
     u8 current_line_highlight; // LineHighlight
@@ -436,9 +460,12 @@ typedef struct Settings {
     // The rules of the .editorconfig files above a file (indentation, whitespace on save,
     // the wrap guide) win over these settings for that file.
     bool editorconfig;
+    bool auto_close_brackets; // typing ( [ { and the language's quotes writes the closer too
+    u32 paragraph_width;      // the column Wrap Paragraph fills lines up to
     bool auto_close_tags; // typing the '>' of an HTML, XML or JSX tag writes its closing tag
     bool linked_edits;    // renaming a tag renames the tag it pairs with as it is typed
     bool emmet_tab;       // "emmet": { "expand_with_tab" }: Tab expands an abbreviation
+    bool snippets_tab;    // "snippets": { "expand_with_tab" }: Tab expands a prefix typed whole
     // "diagnostics": { "include_warnings" }: the Problems view lists warnings, not only errors.
     bool problems_include_warnings;
     bool inlay_hints;
@@ -467,6 +494,8 @@ typedef struct Settings {
     TelemetrySettings telemetry;
     UpdateSettings updates;
     ContainersSettings containers;
+    KubernetesSettings kubernetes;
+    PodmanSettings podman;
     HttpClientSettings http_client;
     RemoteSettings remote;
     PythonSettings python;
