@@ -1,0 +1,18 @@
+# A tool the settings allow runs without asking; one they deny is not offered.
+project lines
+model
+settings <<
+{"ai": {"base_url": "@MODEL@"},
+ "mcp_servers": {"fake": {"command": ["@BIN@/fake_mcp"], "tools": {"echo": "allow", "env": "deny"}}}}
+>>
+---
+action agent-panel
+text use mcp
+key enter
+expect-not agent.state asking
+expect agent.last mcp said: echo: ping
+text which tools
+key enter
+expect-match agent.last fake__echo
+expect-no-match agent.last fake__env
+quit

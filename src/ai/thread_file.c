@@ -37,6 +37,7 @@ void thread_record_free(ThreadRecord *r) {
     transcript_clear(&r->transcript);
     ai_conversation_free(&r->conversation);
     queue_clear(&r->queue);
+    agent_plan_free(&r->plan);
     *r = (ThreadRecord){0};
 }
 
@@ -97,6 +98,11 @@ void thread_encode(const ThreadRecord *r, ByteBuf *out) {
     put_field(&w, "mode", r->mode);
     if (r->review[0]) put_field(&w, "review", r->review);
     if (r->proposals[0]) put_field(&w, "proposals", r->proposals);
+    if (r->parent[0]) put_field(&w, "parent", r->parent);
+    if (r->plan.text) {
+        json_key(&w, "plan");
+        agent_plan_encode(&r->plan, &w);
+    }
     json_key(&w, "created");
     json_write_int(&w, r->created);
     json_key(&w, "updated");
@@ -154,6 +160,7 @@ void thread_encode(const ThreadRecord *r, ByteBuf *out) {
             put_field(&w, "text", b->text ? b->text : "");
             if (b->id && b->id[0]) put_field(&w, "id", b->id);
             if (b->name && b->name[0]) put_field(&w, "name", b->name);
+            if (b->signature && b->signature[0]) put_field(&w, "signature", b->signature);
             if (b->is_error) {
                 json_key(&w, "error");
                 json_write_bool(&w, true);
@@ -302,6 +309,7 @@ static void read_messages(Reader *rd, const JsonValue *messages, AiConversation 
             if (!rd->ok) return;
             ai_add_block(m, (AiBlockKind)kind, text, id, name,
                          json_bool(json_get(b, "error"), false));
+            ai_block_set_signature(&array_last(&m->blocks), text_of(rd, b, "signature"));
         }
     }
 }
@@ -358,6 +366,11 @@ bool thread_decode(Str json, ThreadRecord *out, Arena *arena, Str *error) {
     field(&rd, root, "mode", out->mode, sizeof out->mode, false);
     field(&rd, root, "review", out->review, sizeof out->review, false);
     field(&rd, root, "proposals", out->proposals, sizeof out->proposals, false);
+    field(&rd, root, "parent", out->parent, sizeof out->parent, false);
+    if (rd.ok && out->parent[0] && !thread_id_valid(str_from_cstr(out->parent)))
+        fail(&rd, "the id of the thread that delegated it is not one");
+    const JsonValue *plan = json_get(root, "plan");
+    if (rd.ok && plan && !agent_plan_decode(plan, &out->plan)) fail(&rd, "its plan is not one");
     out->created = number(root, "created");
     out->updated = number(root, "updated");
     out->archived = json_bool(json_get(root, "archived"), false);

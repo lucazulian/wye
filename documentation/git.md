@@ -475,9 +475,9 @@ reviews against the default branch or any other base, and has the review guide a
 comments. Enter on a file in the git panel opens the review at that file. See
 [review.md](review.md).
 
-With `"git": { "hosting": "github" }` (the default), Git > Pull Requests… opens a pull request of the remote
-`origin` in the review, with its threads, viewed files and checks, and Git > Submit Review…
-sends the review back. See [hosting.md](hosting.md).
+Git > Pull Requests… opens a pull request of the remote `origin` in the review, on GitHub,
+GitLab (merge requests) or Bitbucket Cloud, with its threads, viewed files and checks, and Git >
+Submit Review… sends the review back. See [hosting.md](hosting.md).
 
 ## Actions
 
@@ -567,11 +567,13 @@ sends the review back. See [hosting.md](hosting.md).
         // What Git > Pull does when the branch and its upstream have both moved:
         // "ff-only" (default: refuse), "rebase" or "merge".
         "pull": "ff-only",
-        // Pull requests, their threads and checks: "github" (default: through the GitHub
-        // CLI) or "none" (no service is asked). See hosting.md.
+        // Pull requests, their threads and checks. github.com, gitlab.com and bitbucket.org
+        // are their own service; another host is "github" (default: GitHub Enterprise) or
+        // "gitlab" (an installation of GitLab); "none": no service is asked. See hosting.md.
         "hosting": "github",
         // The API of an installation of one's own, such as
-        // "https://github.example.com/api/v3". Default: "" (the remote's host).
+        // "https://github.example.com/api/v3" or "https://gitlab.example.com/api/v4".
+        // Default: "" (the remote's host).
         "hosting_api": "",
     },
 

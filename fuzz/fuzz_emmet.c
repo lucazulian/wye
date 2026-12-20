@@ -14,7 +14,7 @@ static void check_expansion(Arena *a, Str abbrev, EmmetSyntax syntax) {
         return;
     }
     ASSERT(out.len <= KB(64) && str_ends_with(out, S("$0")));
-    Snippet sn = snippet_parse(a, out, S("  "), S("    "));
+    Snippet sn = snippet_parse(a, out, S("  "), S("    "), NULL);
     ASSERT(sn.count >= 1 && sn.stops[sn.count - 1].number == 0);
     for (u32 k = 0; k < sn.count; k++)
         ASSERT(sn.stops[k].start <= sn.stops[k].end && sn.stops[k].end <= sn.text.len);

@@ -1,0 +1,21 @@
+# An adapter that starts a child process asks for a session of its own: the panel lists the
+# sessions, the one that stopped last is shown, and another can be chosen.
+project debug-child
+open prog.c
+window 1100 800
+---
+key f5
+key enter
+wait-debug session: * worker process
+expect-match debug ^session:   fake$
+action debugger-panel
+key down
+key enter
+wait-debug session: * fake
+key down
+key enter
+wait-debug session: * worker process
+key f5
+wait-debug state: stopped: entry
+expect-no-match debug session:
+quit

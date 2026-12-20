@@ -63,10 +63,10 @@ find_package(OpenSSL 3 REQUIRED)
 add_library(wye_base STATIC
   src/base/arena.c src/base/array.c src/base/str.c src/base/map.c
   src/base/utf8.c src/base/grapheme.c src/base/pool.c
-  src/base/regex.c src/base/fuzzy.c src/base/json.c src/base/jsonc_edit.c src/base/sha256.c src/base/secret.c
+  src/base/regex.c src/base/fuzzy.c src/base/json.c src/base/jsonc_edit.c src/base/sha256.c src/base/sha1.c src/base/secret.c
   src/base/keys.c
   src/base/md5.c src/base/base64.c
-  src/base/png.c src/base/svg.c src/base/xml.c src/base/css_color.c)
+  src/base/inflate.c src/base/zip.c src/base/png.c src/base/svg.c src/base/xml.c src/base/css_color.c)
 target_link_libraries(wye_base PUBLIC Threads::Threads m)
 
 add_library(wye_os STATIC src/platform/os.c src/platform/watch.c src/platform/channel.c
@@ -94,6 +94,14 @@ add_library(wye_text STATIC
   src/text/tree.c src/text/rope.c src/text/buffer.c src/text/op_codec.c
   src/text/document.c src/text/encoding.c src/text/undo_file.c src/text/diff.c src/text/merge3.c src/text/patch.c src/text/markdown.c
   src/text/markdown_cells.c src/text/md_math.c src/text/mermaid.c
+  src/text/mermaid_draw.c src/text/mermaid_flowchart.c src/text/mermaid_sequence.c
+  src/text/mermaid_class.c src/text/mermaid_state.c src/text/mermaid_er.c
+  src/text/mermaid_requirement.c src/text/mermaid_c4.c src/text/mermaid_pie.c
+  src/text/mermaid_gantt.c src/text/mermaid_xychart.c src/text/mermaid_quadrant.c
+  src/text/mermaid_sankey.c src/text/mermaid_radar.c src/text/mermaid_treemap.c
+  src/text/mermaid_packet.c src/text/mermaid_journey.c src/text/mermaid_timeline.c
+  src/text/mermaid_gitgraph.c src/text/mermaid_mindmap.c src/text/mermaid_kanban.c
+  src/text/mermaid_block.c src/text/mermaid_architecture.c
   src/text/search.c src/text/multibuffer.c src/text/notebook.c)
 target_link_libraries(wye_text PUBLIC wye_telemetry)
 
@@ -526,6 +534,8 @@ embed_text(${CMAKE_BINARY_DIR}/embedded_queries.c
 add_library(wye_language STATIC src/language/language.c src/language/syntax.c src/language/cells.c
   src/language/rpc.c src/language/snippet.c src/language/lsp.c src/language/lsp_parse.c
   src/language/install.c
+  src/language/python_syntax.c src/language/python_inspect.c src/language/python_refactor.c
+  src/language/python_postfix.c
   ${CMAKE_BINARY_DIR}/embedded_queries.c)
 target_link_libraries(wye_language PUBLIC wye_text PRIVATE tree_sitter wye_grammars ${CMAKE_DL_LIBS})
 
@@ -631,14 +641,18 @@ target_link_libraries(wye-gdb PRIVATE wye_debug)
 # The HTTP client and child processes with pipes (once part of wye_ai, moved out so
 # that wye_docker can use them). Over base and platform only.
 add_library(wye_net STATIC src/net/http.c src/net/http_file.c src/net/spawn.c src/net/control.c src/net/instance.c
-  src/net/hosting_github.c src/net/zmtp.c src/net/jupyter.c src/net/update.c)
+  src/net/hosting.c src/net/hosting_github.c src/net/hosting_gitlab.c src/net/hosting_bitbucket.c
+  src/net/zmtp.c src/net/jupyter.c src/net/update.c src/net/http_serve.c
+  src/net/oauth.c)
 target_link_libraries(wye_net PUBLIC wye_os)
 
 # Model providers, tools, MCP, the agent loop and ACP.
 add_library(wye_ai STATIC
-  src/ai/provider.c src/ai/tools.c src/ai/mcp.c src/ai/agent.c src/ai/acp.c
+  src/ai/provider.c src/ai/gemini.c src/ai/image_gen.c src/ai/tools.c src/ai/mcp.c src/ai/mcp_http.c src/ai/mcp_apps.c src/ai/agent.c src/ai/acp.c
   src/ai/rules.c src/ai/thread_file.c src/ai/proposal.c src/ai/command_rules.c src/ai/inline_assist.c
-  src/ai/follow.c src/ai/checkpoint.c src/ai/rule_library.c src/ai/profile.c src/ai/html_text.c)
+  src/ai/follow.c src/ai/checkpoint.c src/ai/rule_library.c src/ai/profile.c src/ai/html_text.c
+  src/ai/office.c src/ai/office_ooxml.c src/ai/office_odf.c src/ai/office_legacy.c
+  src/ai/agent_plan.c)
 target_link_libraries(wye_ai PUBLIC wye_net wye_language wye_workspace)
 
 # The WebAssembly interpreter and the extension loader.
@@ -659,19 +673,27 @@ add_library(wye_voice STATIC
   src/voice/server.c)
 target_link_libraries(wye_voice PUBLIC wye_predict)
 
-# Data sources: the PostgreSQL protocol, connections, the catalog and the SQL
-# tokenizer the safety rules go by. Over base and platform only.
+# Data sources: the protocols of PostgreSQL, MySQL and SQL Server, the sqlite3 program,
+# connections, the catalog and the SQL tokenizer the safety rules go by.
 add_library(wye_db STATIC
   src/db/pg_proto.c src/db/pg.c src/db/db.c src/db/sql.c src/db/sources.c src/db/catalog.c
-  src/db/export.c src/db/edit.c src/db/plan.c)
-target_link_libraries(wye_db PUBLIC wye_os)
+  src/db/export.c src/db/edit.c src/db/import.c src/db/plan.c src/db/session.c src/db/mysql.c
+  src/db/tds.c src/db/sqlite.c)
+# wye_net for the sqlite3 program, run with its stderr on a pipe of its own.
+target_link_libraries(wye_db PUBLIC wye_net)
 
-# Containers: where Docker listens, the Engine API, the model of the machine, the
-# topology of Compose projects and the layout of the graph. Over the HTTP client only.
+# Containers: where Docker and Podman listen, the Engine API, the model of the machine, the
+# topology of Compose projects and pods, the layout of the graph, and the podman program asked
+# for a socket. Over the HTTP client only.
 add_library(wye_docker STATIC
   src/docker/endpoint.c src/docker/model.c src/docker/topology.c src/docker/layout.c
-  src/docker/engine.c)
+  src/docker/engine.c src/docker/podman.c)
 target_link_libraries(wye_docker PUBLIC wye_net)
+
+# Kubernetes, read only, through kubectl: its configuration, the proxy it runs, the API's
+# objects and the graph of a cluster. Over the HTTP client only.
+add_library(wye_kube STATIC src/kube/model.c src/kube/topology.c src/kube/engine.c)
+target_link_libraries(wye_kube PUBLIC wye_net)
 
 # Printed circuit boards: the Gerber, Excellon and KiCad readers and the renderer that draws
 # a board into pixels on the processor. Over base only.
@@ -689,9 +711,9 @@ target_link_libraries(wye_record PUBLIC wye_os)
 # The debugger, collaboration, the agent and the later features, without a window.
 add_library(wye_later INTERFACE)
 target_link_libraries(wye_later INTERFACE wye_collab wye_debug wye_ai wye_ext wye_predict wye_db
-  wye_docker wye_voice wye_pcb wye_device wye_record)
+  wye_docker wye_kube wye_voice wye_pcb wye_device wye_record)
 
-add_library(wye_term STATIC src/term/term.c src/term/keys.c)
+add_library(wye_term STATIC src/term/term.c src/term/sixel.c src/term/keys.c)
 target_link_libraries(wye_term PUBLIC wye_base)
 
 # --- Tests ------------------------------------------------------------------
@@ -723,6 +745,8 @@ add_executable(fake_model tests/fake_model.c)
 target_link_libraries(fake_model PRIVATE wye_base)
 add_executable(fake_mcp tests/fake_mcp.c)
 target_link_libraries(fake_mcp PRIVATE wye_base)
+add_executable(fake_mcp_http tests/fake_mcp_http.c)
+target_link_libraries(fake_mcp_http PRIVATE wye_net)
 add_executable(fake_acp tests/fake_acp.c)
 target_link_libraries(fake_acp PRIVATE wye_base)
 
@@ -745,14 +769,36 @@ add_executable(fake_pg tests/fake_pg.c)
 target_include_directories(fake_pg PRIVATE tests)
 target_link_libraries(fake_pg PRIVATE wye_db)
 
+# A scripted SQL Server (TDS 7.4), TLS inside PRELOGIN included, for the tests.
+add_executable(fake_mssql tests/fake_mssql.c)
+target_include_directories(fake_mssql PRIVATE tests)
+target_link_libraries(fake_mssql PRIVATE wye_db)
+
+# A scripted MySQL server, with TLS, for the MySQL client and make smoke-db.
+add_executable(fake_mysql tests/fake_mysql.c)
+target_link_libraries(fake_mysql PRIVATE wye_db)
+
+# A stand-in for the sqlite3 program, for the SQLite data sources' tests.
+add_executable(fake_sqlite3 tests/fake_sqlite3.c)
+
 # A scripted Docker Engine API on a Unix socket, for the tests and make smoke-containers. Run as
 # `docker` (a link named so), it is also the command-line program the terminal tabs run.
 add_executable(fake_docker tests/fake_docker.c)
 target_link_libraries(fake_docker PRIVATE wye_net)
 
+# A scripted kubectl: its configuration, a proxy that serves a scripted cluster on a Unix
+# socket, logs. For the tests and make smoke-kube, run as `kubectl` (a link named so).
+add_executable(fake_kube tests/fake_kube.c)
+target_link_libraries(fake_kube PRIVATE wye_net)
+
 # A scripted hosting service (pull requests, checks, review comments) over HTTP.
 add_executable(fake_github tests/fake_github.c)
 target_link_libraries(fake_github PRIVATE wye_base)
+# GitLab's merge requests and Bitbucket Cloud's pull requests, on a shared HTTP server.
+add_executable(fake_gitlab tests/fake_gitlab.c tests/fake_serve.c)
+target_link_libraries(fake_gitlab PRIVATE wye_base)
+add_executable(fake_bitbucket tests/fake_bitbucket.c tests/fake_serve.c)
+target_link_libraries(fake_bitbucket PRIVATE wye_base)
 
 # ssh and docker exec for remote projects: runs the command here (tests/fake_remote.c).
 add_executable(fake_remote tests/fake_remote.c)
@@ -770,6 +816,9 @@ target_link_libraries(predict_check PRIVATE wye_predict)
 # `make pg`: data sources against a real PostgreSQL started for the run.
 add_executable(pg_check tests/pg_check.c)
 target_link_libraries(pg_check PRIVATE wye_db)
+# `make sqlite`: SQLite data sources against the real sqlite3 program.
+add_executable(sqlite_check tests/sqlite_check.c)
+target_link_libraries(sqlite_check PRIVATE wye_db)
 add_executable(jupyter_check tests/jupyter_check.c)
 target_link_libraries(jupyter_check PRIVATE wye_net wye_workspace)
 
@@ -791,25 +840,34 @@ add_executable(wye_tests
   tests/test_test_results.c
   tests/test_editorconfig.c tests/test_encoding.c tests/test_inline_assist.c
   tests/test_macro.c
-  tests/test_lsp.c tests/test_collab.c tests/test_preview.c tests/test_multi.c tests/test_terminal.c tests/test_git.c tests/test_conflict.c tests/test_merge3.c tests/test_rebase.c tests/test_spell.c tests/test_snippets.c
+  tests/test_lsp.c tests/test_collab.c tests/test_preview.c tests/test_mermaid_draw.c tests/test_mermaid_sequence.c tests/test_mermaid_graphs.c tests/test_mermaid_charts.c tests/test_mermaid_misc.c tests/test_multi.c tests/test_terminal.c tests/test_git.c tests/test_conflict.c tests/test_merge3.c tests/test_rebase.c tests/test_spell.c tests/test_snippets.c
   tests/test_review.c
   tests/test_dap.c
   tests/test_device.c tests/test_gdb.c tests/test_svd.c tests/test_disk_usage.c tests/test_code_stats.c tests/test_python.c tests/test_python_packages.c tests/test_python_data.c
+  tests/test_python_code.c
   tests/test_net.c
-  tests/test_ai.c tests/test_threads.c tests/test_proposal.c
+  tests/test_ai.c tests/test_mcp_remote.c tests/test_gemini.c tests/test_threads.c tests/test_proposal.c
   tests/test_checkpoint.c tests/test_rule_library.c tests/test_profile.c tests/test_html_text.c
+  tests/test_zip.c tests/test_office.c
+  tests/test_agent_plan.c
   tests/test_ext.c tests/test_registry.c
   tests/test_predict.c
   tests/test_telemetry.c
   tests/test_tls.c
   tests/test_db.c
+  tests/test_db_rows.c
+  tests/test_db_mysql.c
+  tests/test_db_sqlite.c
+  tests/test_db_tds.c
   tests/test_plan.c
   tests/test_docker.c
+  tests/test_kube.c
   tests/test_pcb.c
   tests/test_voice.c
   tests/test_record.c
   tests/test_icons.c
   tests/test_http_file.c tests/test_remote.c tests/test_hosting.c tests/test_update.c
+  tests/test_hosting_services.c
   tests/prop.c tests/test_prop.c tests/test_properties.c
   fuzz/fuzz_converge.c)
 target_include_directories(wye_tests PRIVATE tests fuzz)
@@ -825,20 +883,30 @@ target_compile_definitions(wye_tests PRIVATE
   WYE_GDB_BIN="$<TARGET_FILE:wye-gdb>"
   WYE_FAKE_MODEL="$<TARGET_FILE:fake_model>"
   WYE_FAKE_MCP="$<TARGET_FILE:fake_mcp>"
+  WYE_FAKE_MCP_HTTP="$<TARGET_FILE:fake_mcp_http>"
   WYE_FAKE_ACP="$<TARGET_FILE:fake_acp>"
   WYE_FAKE_PG="$<TARGET_FILE:fake_pg>"
+  WYE_FAKE_MSSQL="$<TARGET_FILE:fake_mssql>"
+  WYE_FAKE_MYSQL="$<TARGET_FILE:fake_mysql>"
+  WYE_FAKE_SQLITE3="$<TARGET_FILE:fake_sqlite3>"
   WYE_FAKE_DOCKER="$<TARGET_FILE:fake_docker>"
+  WYE_FAKE_KUBE="$<TARGET_FILE:fake_kube>"
   WYE_FAKE_WHISPER="$<TARGET_FILE:fake_whisper>"
   WYE_FAKE_FFMPEG="$<TARGET_FILE:fake_ffmpeg>"
   WYE_FAKE_REMOTE="$<TARGET_FILE:fake_remote>"
   WYE_FAKE_GITHUB="$<TARGET_FILE:fake_github>"
+  WYE_FAKE_GITLAB="$<TARGET_FILE:fake_gitlab>"
+  WYE_FAKE_BITBUCKET="$<TARGET_FILE:fake_bitbucket>"
   WYE_HOST_BIN="$<TARGET_FILE:wye-host>"
   WYE_TEST_EXTENSION_DIR="${CMAKE_BINARY_DIR}/test-extension/quill"
   WYE_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 add_dependencies(wye_tests test_grammar_json test_grammar_quill fake_lsp)
 add_dependencies(wye_tests fake_dap fake_kernel fake_board fake_gdb wye-gdb)
-add_dependencies(wye_tests fake_model fake_mcp fake_acp fake_pg fake_docker fake_whisper fake_ffmpeg)
-add_dependencies(wye_tests fake_remote fake_github wye-host)
+add_dependencies(wye_tests fake_mysql)
+add_dependencies(wye_tests fake_model fake_mcp fake_mcp_http fake_acp fake_pg fake_docker fake_kube fake_whisper fake_ffmpeg)
+add_dependencies(wye_tests fake_remote fake_github fake_gitlab fake_bitbucket wye-host)
+add_dependencies(wye_tests fake_sqlite3)
+add_dependencies(wye_tests fake_mssql)
 # wye_workspace comes through wye_later (collab, ai and ext link it). Listing it here too would
 # put it twice on the link line, which Apple's linker warns about.
 target_link_libraries(wye_tests PRIVATE wye_editor wye_term wye_later)
@@ -855,9 +923,9 @@ endif()
 # Each target defines LLVMFuzzerTestOneInput. With WYE_LIBFUZZER they are real
 # libFuzzer binaries; otherwise fuzz/fuzz_main.c drives them with random input.
 
-foreach(target utf8 rope ops converge editor regex json diff term syntax lsp snippets preview multi
-        dap net http wasm pg sql git telemetry docker voice icons thread history control http_file testresults spell merge3 hosting proposal plan pcb uf2 gdbmi svd code_stats
-        editorconfig emmet html_tags inline_assist html_text rule python_env pip_list notebook zmtp jupyter_msg python_data instance jsonc_edit update encoding hot_exit macro)
+foreach(target utf8 rope ops converge editor regex json diff term sixel syntax lsp snippets preview multi
+        dap net http wasm pg sql sqlite mysql tds git telemetry docker kube voice icons thread history control http_file testresults spell merge3 hosting proposal plan pcb uf2 gdbmi svd code_stats
+        editorconfig emmet html_tags inline_assist html_text rule python_env pip_list python_code notebook zmtp jupyter_msg python_data instance jsonc_edit update encoding hot_exit macro agent_plan zip office import oauth mcp_remote)
   add_executable(fuzz_${target} fuzz/fuzz_${target}.c)
   target_include_directories(fuzz_${target} PRIVATE fuzz)
   target_link_libraries(fuzz_${target} PRIVATE wye_editor wye_term wye_later)
@@ -976,7 +1044,7 @@ if(WYE_BUILD_APP)
   add_executable(wye src/app/main.c src/app/ui.c src/app/widgets.c src/app/editor_view.c src/app/workspace.c
                  src/app/panels.c src/app/assist.c src/app/lsp_more.c src/app/spell.c src/app/menus.c src/app/files.c src/app/large_files.c
                  src/app/local_history.c
-                 src/app/about.c src/app/defaults.c src/app/preview.c src/app/markdown_view.c src/app/pdf_view.c src/app/pcb_view.c src/app/keycast.c src/app/zen.c src/app/autosave.c src/app/encoding.c src/app/hot_exit.c src/app/macros.c src/app/tab_switcher.c src/app/assistant.c src/app/agent_context.c src/app/tags.c src/app/multi.c
+                 src/app/about.c src/app/defaults.c src/app/preview.c src/app/markdown_view.c src/app/pdf_view.c src/app/pcb_view.c src/app/keycast.c src/app/zen.c src/app/autosave.c src/app/encoding.c src/app/hot_exit.c src/app/macros.c src/app/tab_switcher.c src/app/assistant.c src/app/agent_context.c src/app/tags.c src/app/refactor.c src/app/multi.c
                  src/app/terminal.c src/app/tests.c src/app/python.c src/app/notebook.c src/app/notebook_kernel.c src/app/data_view.c src/app/git.c src/app/conflicts.c src/app/merge.c src/app/hosting.c src/app/review.c src/app/review_agent.c src/app/compare.c src/app/hints.c src/app/status_bar.c src/app/telemetry.c
                  src/app/debug.c src/app/device.c
                  src/app/collab.c
@@ -989,7 +1057,7 @@ if(WYE_BUILD_APP)
                  src/app/outline.c
                  src/app/database.c src/app/grid.c src/app/plan_view.c src/app/console.c
                  src/app/http_client.c
-                 src/app/containers.c src/app/container_detail.c src/app/stats_view.c src/app/settings_view.c
+                 src/app/containers.c src/app/container_detail.c src/app/kube.c src/app/stats_view.c src/app/settings_view.c
                  src/app/file_icons.c ${CMAKE_BINARY_DIR}/embedded_icons.c
                  src/app/icon.c)
   if(CMAKE_BUILD_TYPE MATCHES "^Rel" AND NOT WYE_SANITIZE)
@@ -1011,7 +1079,7 @@ if(WYE_BUILD_APP)
   # The runner of the application tests (tests/app/<area>/*.wye): `make app-test`.
   add_executable(wye_app_test tests/app_test.c)
   target_link_libraries(wye_app_test PRIVATE wye_os)
-  add_dependencies(wye_app_test wye fake_github)
+  add_dependencies(wye_app_test wye fake_github fake_gitlab fake_bitbucket fake_mcp fake_model)
   add_test(NAME app COMMAND wye_app_test --wye $<TARGET_FILE:wye>
            --tests ${CMAKE_SOURCE_DIR}/tests/app --work ${CMAKE_BINARY_DIR}/app-test)
   set_tests_properties(app PROPERTIES LABELS app)

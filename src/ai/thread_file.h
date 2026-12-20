@@ -14,6 +14,7 @@
 #define WYE_AI_THREAD_FILE_H
 
 #include "ai/agent.h"
+#include "ai/agent_plan.h"
 
 #define THREAD_FILE_VERSION 1
 #define THREAD_FILE_MAX MB(64)  // bytes of one file
@@ -54,6 +55,8 @@ typedef struct ThreadRecord {
     char review[256];     // the review it talks about (its base, as review_base_spec writes
                           // it); empty for a thread about nothing in particular
     char proposals[1024]; // what became of the comments it proposed: "1:accepted,3:dismissed"
+    char parent[40];      // the thread that delegated it (a delegate call); empty for none
+    AgentPlan plan;       // the plan it wrote in plan mode, and the comments on it; owned
     i64 created, updated; // seconds since 1970
     bool archived;        // closed: listed, not shown as a tab
     bool unseen;          // finished or failed since the person last looked

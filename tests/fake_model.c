@@ -8,8 +8,11 @@
 // What it answers depends on what the last message of the person says:
 // "say hello", "edit three", "edit again", "cap what helper returns", "bad path", "bad json",
 // "Please resolve the merge conflict in `ledger.ex`" (what Resolve with Agent asks),
-// "use mcp", "which tools", "run inside", "run outside", "run this: COMMAND", "show rules",
+// "use mcp", "load mcp" (load_mcp_tools), "which tools", "run inside", "run outside",
+// "run this: COMMAND", "show rules",
 // "show my rules" (the person's own rules the system prompt names),
+// "write a plan" (write_plan), a plan sent back to revise or approved, "delegate two" (two
+// delegate calls at once),
 // "delete one", "rename one", "escape files", "search", "refuse", "max tokens", "overloaded",
 // "busy once", "status 400", "hang", "slow", "markdown", "what files" (the images and documents
 // that came with it); "Staged changes:" (a commit message is
@@ -567,6 +570,72 @@ static void anthropic(int fd, const JsonValue *req, Str key, Str version) {
         text_block(&b, &index,
                    str_cstr(scratch.arena, str_fmt(scratch.arena, "tools: %.*s", STR_ARG(names))));
         message_end(&b, "end_turn");
+    } else if (has(said, "write a plan")) {
+        // A plan for review, then a sentence about it; what write_plan said back, after it.
+        message_start(&b);
+        if (turn == 0) {
+            tool_block(&b, &index, "toolu_plan", "write_plan",
+                       "{\"plan\": \"1. Rename `parse` in a.txt\\n2. Add a test\\n## Check\\n"
+                       "Run the tests.\\n\"}");
+            message_end(&b, "tool_use");
+        } else {
+            text_block(&b, &index,
+                       str_cstr(scratch.arena,
+                                str_fmt(scratch.arena, "%s %.*s", failed ? "plan failed:" : "plan:",
+                                        (int)MIN(result.len, 60), result.ptr)));
+            message_end(&b, "end_turn");
+        }
+    } else if (has(said, "Revise it with my comments")) {
+        // The plan written again, its first step as the comment asked.
+        message_start(&b);
+        if (turn == 0) {
+            tool_block(&b, &index, "toolu_plan2", "write_plan",
+                       "{\"plan\": \"1. Rename `parse` in a.txt, keeping the old name\\n"
+                       "2. Add a test\\n## Check\\nRun the tests.\\n\"}");
+            message_end(&b, "tool_use");
+        } else {
+            text_block(&b, &index, has(said, "keep the old name") ? "revised" : "revised blindly");
+            message_end(&b, "end_turn");
+        }
+    } else if (has(said, "I approve your plan")) {
+        // What it may do now, and what it was told.
+        bool edits = false;
+        const JsonValue *tools = json_get(req, "tools");
+        for (u32 i = 0; tools && tools->type == JSON_ARRAY && i < tools->item_count; i++)
+            edits |= str_eq(json_str(json_get(tools->items[i], "name"), S("")), S("edit_file"));
+        message_start(&b);
+        text_block(
+            &b, &index,
+            str_cstr(scratch.arena, str_fmt(scratch.arena, "carrying out %s edit_file%s%s",
+                                            edits ? "with" : "without",
+                                            has(said, "My comments on it") ? ", with comments" : "",
+                                            has(said, "delegate tool") ? ", in threads" : "")));
+        message_end(&b, "end_turn");
+    } else if (has(said, "delegate two")) {
+        // Two tasks given to threads at once, then every result, in the order of the calls.
+        message_start(&b);
+        if (turn == 0) {
+            tool_block(&b, &index, "toolu_d1", "delegate",
+                       "{\"title\": \"Parser\", \"task\": \"edit three\"}");
+            tool_block(&b, &index, "toolu_d2", "delegate",
+                       "{\"title\": \"Tests\", \"task\": \"say hello\", \"mode\": \"auto\"}");
+            message_end(&b, "tool_use");
+        } else {
+            const JsonValue *last = json_at(messages, messages->item_count - 1);
+            const JsonValue *content = json_get(last, "content");
+            Str all = S("");
+            for (u32 i = 0; content && content->type == JSON_ARRAY && i < content->item_count;
+                 i++) {
+                const JsonValue *r = content->items[i];
+                all = str_fmt(scratch.arena, "%.*s%s%s%.*s", STR_ARG(all), i ? " | " : "",
+                              json_bool(json_get(r, "is_error"), false) ? "failed: " : "",
+                              STR_ARG(json_str(json_get(r, "content"), S(""))));
+            }
+            text_block(&b, &index,
+                       str_cstr(scratch.arena, str_fmt(scratch.arena, "delegated: %.*s",
+                                                       (int)MIN(all.len, 2000), all.ptr)));
+            message_end(&b, "end_turn");
+        }
     } else if (has(said, "run this: ")) {
         // The command written after it, then what it gave, as for "run inside".
         message_start(&b);
@@ -725,6 +794,28 @@ static void anthropic(int fd, const JsonValue *req, Str key, Str version) {
             message_end(&b, "tool_use");
         } else {
             text_block(&b, &index, failed ? "recovered" : "the bad call ran");
+            message_end(&b, "end_turn");
+        }
+    } else if (has(said, "load mcp")) {
+        // load_mcp_tools, then the tools offered after it and what loading said.
+        message_start(&b);
+        if (turn == 0) {
+            tool_block(&b, &index, "toolu_load", "load_mcp_tools",
+                       "{\"tools\": [\"fake__echo\", \"nope\"]}");
+            message_end(&b, "tool_use");
+        } else {
+            Str names = S("");
+            const JsonValue *tools = json_get(req, "tools");
+            for (u32 i = 0; tools && tools->type == JSON_ARRAY && i < tools->item_count; i++) {
+                Str name = json_str(json_get(tools->items[i], "name"), S(""));
+                if (str_starts_with(name, S("fake__")))
+                    names = str_fmt(scratch.arena, "%.*s%s%.*s", STR_ARG(names),
+                                    names.len ? "," : "", STR_ARG(name));
+            }
+            text_block(
+                &b, &index,
+                str_cstr(scratch.arena, str_fmt(scratch.arena, "offered %.*s; %.*s", STR_ARG(names),
+                                                (int)MIN(result.len, 200), result.ptr)));
             message_end(&b, "end_turn");
         }
     } else if (has(said, "use mcp")) {

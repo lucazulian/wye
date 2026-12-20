@@ -1,0 +1,11 @@
+# An untitled tab takes the language of the #! line typed into it, and loses it with the line.
+project basic
+---
+action new-file
+expect syntax none
+text #!/bin/sh\necho hi
+expect syntax bash
+key cmd-a
+key backspace
+expect syntax none
+quit

@@ -1,0 +1,12 @@
+# A document whose text is longer than a message takes goes by its path, as a long text file
+# does: the agent reads it with read_file, which gives a document's text too.
+project attachments
+model
+---
+action agent-panel
+action agent-add-file
+text long.docx
+key enter
+expect agent.attached long.docx (by path)
+expect-match agent.attached-text ^The file long\.docx \(Word document, 2999 lines as text\) goes with this message: it is too long to include, read it with your tools\.
+quit

@@ -1,0 +1,17 @@
+# Selecting a card opens its detail in the dock: Info, its pods, its events.
+project basic
+kube demo
+settings {"kubernetes": {"kubectl": "@BIN@/fake_kube"}}
+---
+action kube-show
+action kube-select:Deployment/shop/backend
+expect-match kube ^card Deployment/shop/backend .* selected$
+expect-match kube ^detail Deployment/shop/backend view=Info$
+expect-match kube ^row Ready: 2 of 3$
+action kube-pods
+expect-match kube ^row backend-7c9f8d-ax9q: Running  0/1 ready  7 restarts .*CrashLoopBackOff$
+action kube-events
+expect-match kube ^row .* BackOff: 
+action kube-select:shop/frontend
+expect-match kube ^detail Service/shop/frontend view=Events$
+quit

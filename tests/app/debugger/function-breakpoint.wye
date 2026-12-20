@@ -1,0 +1,21 @@
+# A breakpoint on a function, by its name, stops the program where the function is entered; the
+# debugger's list shows whether the adapter placed it.
+project debugger
+open prog.c
+window 1100 800
+---
+action debug-add-function-breakpoint
+text inner
+key enter
+expect-match debug ^function: inner$
+key f5
+key enter
+wait-debug frame: * inner
+expect-match debug ^function: inner placed$
+expect-match debug ^state: stopped: function breakpoint
+# Clear All Breakpoints takes it too, and the program runs to its end.
+action debug-clear-breakpoints
+expect-no-match debug function:
+key f5
+wait-debug state: exited
+quit

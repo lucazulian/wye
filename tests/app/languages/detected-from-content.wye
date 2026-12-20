@@ -1,0 +1,12 @@
+# A file whose name names no language gets the one its first line names: a #! line, through
+# env and its options too.
+project kinds
+open script
+---
+expect syntax python
+key cmd-p
+text tool
+key enter
+expect tab tool
+expect syntax javascript
+quit

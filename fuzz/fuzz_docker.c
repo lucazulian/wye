@@ -1,6 +1,8 @@
-// Everything the Docker daemon can send, and the geometry built from it.
+// Everything the Docker daemon or Podman can send, and the geometry built from it.
 //  - every decoder on raw bytes and on JSON assembled from the keys Docker uses: never a crash,
 //    every string it returns bounded and free of control characters;
+//  - Podman's pods and what `podman machine inspect` prints: a socket only when it is an
+//    absolute path that fits, free of control characters;
 //  - the machine fed lists, inspects, stats and events in any order stays consistent;
 //  - the topology over decoded containers: links between known containers, never to itself,
 //    every container in exactly one project;
@@ -11,6 +13,7 @@
 #include "base/array.h"
 #include "docker/layout.h"
 #include "docker/model.h"
+#include "docker/podman.h"
 #include "docker/topology.h"
 
 #include <math.h>
@@ -61,6 +64,12 @@ static void check_container(const DockerContainer *c) {
 static const char *const k_keys[] = {
     "Id",
     "Names",
+    "Name",
+    "InfraId",
+    "Containers",
+    "ConnectionInfo",
+    "PodmanSocket",
+    "Path",
     "Image",
     "ImageID",
     "Command",
@@ -223,8 +232,39 @@ static void gen_value(Bytes *b, ByteBuf *o, int depth) {
     }
 }
 
+static void decode_podman(Arena *a, Str json) {
+    DockerPod *pods;
+    u32 n;
+    if (docker_decode_pods(a, json, &pods, &n, NULL)) {
+        ASSERT(n <= DOCKER_MAX_PODS);
+        for (u32 i = 0; i < n; i++) {
+            clean_text(pods[i].name, DOCKER_POD_NAME - 1);
+            ASSERT(pods[i].container_count <= DOCKER_MAX_CONTAINERS);
+            for (u32 k = 0; k < pods[i].container_count; k++)
+                clean_text(pods[i].containers[k], DOCKER_MAX_TEXT);
+        }
+        // Onto a machine of containers whose ids are the pods' own.
+        DockerMachine m = {0};
+        DockerContainer cs[4] = {0};
+        u32 count = 0;
+        for (u32 i = 0; i < n && count < 4; i++)
+            for (u32 k = 0; k < pods[i].container_count && count < 4; k++)
+                cs[count++] = (DockerContainer){.id = pods[i].containers[k], .name = S("c")};
+        docker_machine_merge(&m, cs, count, 1);
+        docker_machine_set_pods(&m, pods, n);
+        for (usize i = 0; i < m.entries.len; i++)
+            clean_text(str_from_cstr(m.entries.items[i]->pod), DOCKER_POD_NAME - 1);
+        docker_machine_free(&m);
+    }
+    char path[128], name[64];
+    PodmanMachine found = podman_machine_socket(json, path, sizeof path, name, sizeof name);
+    clean_text(str_from_cstr(name), sizeof name - 1);
+    ASSERT(found == PODMAN_MACHINE_RUNNING ? path[0] == '/' : !path[0]);
+    clean_text(str_from_cstr(path), sizeof path - 1);
+}
+
 static void decode_all(Arena *a, Str json, u8 which) {
-    switch (which % 6) {
+    switch (which % 7) {
     case 0: {
         DockerContainer *list;
         u32 n;
@@ -270,6 +310,9 @@ static void decode_all(Arena *a, Str json, u8 which) {
         if (docker_decode_version(a, json, &v, NULL)) (void)docker_api_supported(&v);
         break;
     }
+    case 5:
+        decode_podman(a, json);
+        break;
     default:
         clean_text(docker_error_message(a, json), DOCKER_MAX_TEXT);
         break;
@@ -337,7 +380,7 @@ static void topology_scene(Arena *a, Bytes *b) {
         for (u32 k = 0; k < in[i].env_count; k++)
             in[i].env[k] = (DockerEnv){next(b) & 1 ? S("VIRTUAL_HOST") : S("URL"),
                                        str_from_cstr(k_values[next(b) % ARRAY_LEN(k_values)])};
-        nodes[i] = (DockerNode){&c[i], next(b) % 4 ? &in[i] : NULL};
+        nodes[i] = (DockerNode){&c[i], next(b) % 4 ? &in[i] : NULL, next(b) % 3 ? S("") : S("pod")};
     }
     DockerTopology t;
     docker_topology_build(a, nodes, n, &t);
@@ -528,7 +571,7 @@ int LLVMFuzzerTestOneInput(const u8 *data, usize size) {
             u32 n;
             if (docker_decode_list(a, (Str){(const char *)list.items, list.len}, &cs, &n, NULL)) {
                 DockerNode *nodes = arena_alloc_n(a, DockerNode, n + 1);
-                for (u32 i = 0; i < n; i++) nodes[i] = (DockerNode){&cs[i], NULL};
+                for (u32 i = 0; i < n; i++) nodes[i] = (DockerNode){&cs[i], NULL, S("")};
                 DockerTopology t;
                 docker_topology_build(a, nodes, n, &t);
             }

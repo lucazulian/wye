@@ -1,39 +1,35 @@
-// db/db: connections to PostgreSQL, each served by a thread of its own. Headless.
+// db/db: connections to the databases of data sources, each served by a thread of its own.
+// Headless.
 //
 // The main thread never waits on the network: db_open returns at once and the connection is
 // made in the background; requests are queued with db_run, db_fetch and db_finish; what comes
 // back is read with db_poll, once per loop, after `wake` said there is something. Events are
-// those of db/pg.h. A connection that fails or drops reports it once (PG_EV_FAILED or
-// PG_EV_LOST) and is then dead: the caller opens another one for the next request, resolving
-// the password again.
+// those of db/pg.h, whatever the server. A connection that fails or drops reports it once
+// (PG_EV_FAILED or PG_EV_LOST) and is then dead: the caller opens another one for the next
+// request, resolving the password again.
 //
-// TLS is negotiated as PostgreSQL does it, inside the connection (SSLRequest), with libpq's
-// meaning of sslmode. Cancelling sends a CancelRequest on a second connection, over TLS too
-// when the first one uses it.
+// The thread drives the session of the source's driver (db/session.h) over a socket, or over
+// the pipes of the sqlite3 program. TLS is negotiated as each server does it: PostgreSQL's
+// SSLRequest with libpq's meaning of sslmode, MySQL's after its greeting, SQL Server's inside
+// its PRELOGIN messages. Cancelling is each server's way too: a CancelRequest on a second
+// connection (PostgreSQL), KILL QUERY on a second session (MySQL, which is why its password is
+// kept until the connection ends), an attention message (SQL Server), SIGINT (sqlite3).
 #ifndef WYE_DB_H
 #define WYE_DB_H
 
 #include "base/base.h"
 #include "db/pg.h"
-
-typedef enum DbSslMode {
-    DB_SSL_DISABLE,
-    DB_SSL_ALLOW,  // treated as prefer
-    DB_SSL_PREFER, // TLS when the server offers it, without checking its certificate
-    DB_SSL_REQUIRE,
-    DB_SSL_VERIFY_CA,
-    DB_SSL_VERIFY_FULL,
-} DbSslMode;
-
-// "disable", "allow", "prefer", "require", "verify-ca", "verify-full". False otherwise.
-bool db_ssl_mode_parse(Str text, DbSslMode *out);
-const char *db_ssl_mode_name(DbSslMode mode);
+#include "db/session.h"
+#include "db/sql.h"
 
 typedef struct DbConnect {
-    const char *host; // a name, an address, or a path to a Unix socket folder ("/tmp")
+    SqlDialect driver; // the protocol: SQL_POSTGRES unless said
+    // A name, an address, or a Unix socket: PostgreSQL's folder ("/tmp"), MySQL's file.
+    const char *host;
     u16 port;
     const char *tls_host; // the name the certificate must carry; NULL for host (tunnels differ)
-    const char *database, *user, *application_name;
+    const char *database; // SQLite: the file, an absolute path
+    const char *user, *application_name;
     DbSslMode sslmode;
     const char *sslrootcert; // a PEM file of CAs; NULL or "" for the system's
     bool read_only;
@@ -61,6 +57,8 @@ Str db_parameter(DbConn *c, const char *name, Arena *arena);
 // Ends the connection without waiting: the handle is gone, its events are dropped, and its
 // thread ends on its own shortly after.
 void db_close(DbConn *c);
+// The program SQLite sources run: "sqlite3" from the PATH unless the tests give a stand-in.
+void db_set_sqlite_program(const char *path);
 // Waits up to timeout_ms for every connection thread to end (at exit, and in tests). Returns
 // whether they all did.
 bool db_wait_all(u32 timeout_ms);

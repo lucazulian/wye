@@ -59,11 +59,38 @@ static const char *const k_keys[] = {
     "cwd",
     "title",
     "message",
+    "instructions",
+    "address",
+    "instruction",
+    "instructionBytes",
+    "symbol",
+    "instructionPointerReference",
+    "dataId",
+    "accessTypes",
+    "configuration",
+    "request",
 };
 
 static const char *const k_strings[] = {
-    "main", "/tmp/a.c", "relative.c", "",        "stdout", "telemetry", "breakpoint",
-    "step", "Locals",   "x",          "\\u0000", "\\n\\n", "é€😀",      "a=b",
+    "main",
+    "/tmp/a.c",
+    "relative.c",
+    "",
+    "stdout",
+    "telemetry",
+    "breakpoint",
+    "step",
+    "Locals",
+    "x",
+    "\\u0000",
+    "\\n\\n",
+    "é€😀",
+    "a=b",
+    "0x1000",
+    "0x",
+    "18446744073709551616",
+    "launch",
+    "attach",
 };
 
 static const char *const k_events[] = {
@@ -191,7 +218,17 @@ static void body_for(Input *in, ByteBuf *out, Str command) {
     else if (str_eq(command, S("threads")))
         shaped(in, out, "threads", "id name");
     else if (str_eq(command, S("stackTrace")))
-        shaped(in, out, "stackFrames", "id name line source");
+        shaped(in, out, "stackFrames", "id name line source instructionPointerReference");
+    else if (str_eq(command, S("disassemble")))
+        shaped(in, out, "instructions", "address instructionBytes instruction symbol");
+    else if (str_eq(command, S("setFunctionBreakpoints")) ||
+             str_eq(command, S("setDataBreakpoints")))
+        shaped(in, out, "breakpoints", "id verified");
+    else if (str_eq(command, S("dataBreakpointInfo")))
+        text(out, next(in) % 2 ? "{\"dataId\":\"x@1\",\"description\":\"x\"}"
+                               : "{\"dataId\":null,\"description\":\"no\"}");
+    else if (str_eq(command, S("setVariable")))
+        text(out, "{\"value\":\"8\",\"variablesReference\":2}");
     else if (str_eq(command, S("scopes")))
         shaped(in, out, "scopes", "name variablesReference expensive");
     else if (str_eq(command, S("variables")))
@@ -246,7 +283,21 @@ static void check_session(DapSession *s) {
         check_text(dap_watch(s, i).expr);
         check_text(dap_watch(s, i).value);
     }
-    if (dap_state(s) == DAP_OFF) ASSERT(!dap_frame_count(s) && !dap_var_count(s));
+    for (u32 i = 0; i < dap_instruction_count(s); i++) {
+        DapInstruction in = dap_instruction(s, i);
+        check_text(in.address);
+        check_text(in.bytes);
+        check_text(in.text);
+        check_text(in.symbol);
+    }
+    ASSERT(dap_func_break_count(s) <= DAP_MAX_BREAKS && dap_data_break_count(s) <= DAP_MAX_BREAKS);
+    for (u32 i = 0; i < dap_func_break_count(s); i++) check_text(dap_func_break(s, i).name);
+    for (u32 i = 0; i < dap_data_break_count(s); i++) check_text(dap_data_break(s, i).description);
+    ASSERT(dap_session_count(s) >= 1 && dap_session_count(s) <= 9);
+    ASSERT(dap_session_focus(s) < dap_session_count(s));
+    for (u32 i = 0; i < dap_session_count(s); i++) check_text(dap_session_name(s, i));
+    if (dap_state(s) == DAP_OFF && dap_session_focus(s) == 0)
+        ASSERT(!dap_frame_count(s) && !dap_var_count(s));
 }
 
 static u32 g_answers;
@@ -273,7 +324,7 @@ static bool on_terminal(void *user, const DapTerminal *t) {
 static void act(DapSession *s, Input *in) {
     u8 b = next(in);
     u32 n = next(in);
-    switch (b % 20) {
+    switch (b % 32) {
     case 0:
         dap_continue(s);
         break;
@@ -320,6 +371,39 @@ static void act(DapSession *s, Input *in) {
         break;
     case 16:
         if (n % 8 == 0) dap_stop(s);
+        break;
+    case 17: {
+        DapBreakSettings settings = {n % 2 ? S("x > 1") : S(""), n % 3 ? S("") : S(">= 2"),
+                                     n % 5 ? S("") : S("x is {x}")};
+        dap_break_set(s, "/tmp/a.c", n % 9, &settings);
+        break;
+    }
+    case 18:
+        dap_func_break_add(s, n % 2 ? S("main") : S("inner"), NULL);
+        break;
+    case 19:
+        dap_func_break_remove(s, n % 3);
+        break;
+    case 20:
+        dap_data_break_add(s, n % (dap_var_count(s) + 1), on_answer, NULL);
+        break;
+    case 21:
+        dap_data_break_remove(s, n % 3);
+        break;
+    case 22:
+        dap_var_set(s, n % (dap_var_count(s) + 1), S("8"), on_answer, NULL);
+        break;
+    case 23:
+        dap_evaluate_hover(s, S("x"), on_answer, NULL);
+        break;
+    case 24:
+        dap_disassemble(s);
+        break;
+    case 25:
+        dap_step_by_instruction(s, n % 2);
+        break;
+    case 26:
+        dap_session_select(s, n % (dap_session_count(s) + 1));
         break;
     default:
         break;
@@ -369,8 +453,14 @@ static void check_adapter(Input *in, Arena *arena) {
     bool friendly = next(in) % 4 != 0;
     if (friendly) {
         ByteBuf m = {0};
-        text(&m, "{\"type\":\"response\",\"request_seq\":1,\"success\":true,"
-                 "\"body\":{\"supportsConfigurationDoneRequest\":true}}");
+        text(&m,
+             "{\"type\":\"response\",\"request_seq\":1,\"success\":true,"
+             "\"body\":{\"supportsConfigurationDoneRequest\":true,"
+             "\"supportsConditionalBreakpoints\":true,\"supportsHitConditionalBreakpoints\":true,"
+             "\"supportsLogPoints\":true,\"supportsFunctionBreakpoints\":true,"
+             "\"supportsDataBreakpoints\":true,\"supportsSetVariable\":true,"
+             "\"supportsEvaluateForHovers\":true,\"supportsDisassembleRequest\":true,"
+             "\"supportsSteppingGranularity\":true}}");
         feed(s, &m);
         array_clear(&m);
         text(&m, "{\"type\":\"event\",\"event\":\"initialized\"}");
@@ -387,9 +477,11 @@ static void check_adapter(Input *in, Arena *arena) {
             ByteBuf m = {0};
             text(&m, b % 8 ? "{\"type\":\"event\",\"event\":\""
                            : "{\"type\":\"request\",\"seq\":7,\"command\":\"");
-            text(&m, b % 8          ? k_events[next(in) % ARRAY_LEN(k_events)]
-                     : next(in) % 2 ? "runInTerminal"
-                                    : "other");
+            u8 which = next(in);
+            text(&m, b % 8            ? k_events[which % ARRAY_LEN(k_events)]
+                     : which % 3 == 0 ? "runInTerminal"
+                     : which % 3 == 1 ? "startDebugging"
+                                      : "other");
             text(&m, b % 8 ? "\",\"body\":" : "\",\"arguments\":");
             value(in, &m, 0);
             text(&m, "}");

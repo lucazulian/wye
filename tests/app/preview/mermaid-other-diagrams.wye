@@ -1,0 +1,18 @@
+# The Markdown preview draws the rest of Mermaid's kinds: journeys, timelines, git graphs,
+# mind maps, kanban boards, blocks, architecture, C4 and requirements.
+project mermaid
+open more.md
+---
+action markdown-preview
+expect markdown.diagrams 9
+expect-match markdown.text Make tea
+expect-match markdown.text Facebook
+expect-match markdown.text develop
+expect-match markdown.text Origins
+expect-match markdown.text Fix the build
+expect-match markdown.text Front
+expect-match markdown.text Database
+expect-match markdown.text The system
+expect-match markdown.text fast
+expect-no-match markdown.text gitGraph|mindmap|kanban|architecture-beta|C4Context
+quit

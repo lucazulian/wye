@@ -21,14 +21,20 @@ typedef struct Pending {
     bool waiting; // for the person's yes before it starts
     char *input;  // its input, kept while it waits
     char *result;
+    char *tool; // a server's tool by its own name, while it waits
+    u32 app;    // the MCP App opened for the call, 0 for none
 } Pending;
 
 // A tool of a server under the name the model knows it by.
 typedef struct Offered {
     char name[65];
     McpServer *server;
-    u32 tool;
+    char tool[129]; // its own name
 } Offered;
+
+// Above this many bytes of names, descriptions and schemas, "auto" offers the servers' tools on
+// demand.
+#define MCP_LAZY_BYTES KB(32)
 
 typedef enum Phase { IDLE, ASKING, TOOLS, BACKOFF } Phase;
 
@@ -60,6 +66,9 @@ struct AiAgent {
     u64 questions;
     usize question_for; // the pending call it is about
     char rules[40];     // the rules file the last request quoted; "" for none
+    bool lazy;          // the servers' tools were offered on demand in the last request
+    Array(Offered) loaded; // the tools load_mcp_tools loaded, offered whole since
+    McpAppHost *apps;
 };
 
 // --- the transcript -------------------------------------------------------------------------
@@ -430,6 +439,9 @@ bool ai_mime_is_image(const char *mime) {
 }
 
 bool ai_provider_takes(AiProvider p, const char *mime) {
+    if (p == AI_GEMINI) // Gemini reads PNG, JPEG and WebP pictures, not GIF ones
+        return (ai_mime_is_image(mime) && strcmp(mime, "image/gif") != 0) ||
+               !strcmp(mime, "application/pdf");
     return p == AI_ANTHROPIC && (ai_mime_is_image(mime) || !strcmp(mime, "application/pdf"));
 }
 
@@ -518,11 +530,14 @@ AiAgent *ai_agent_new(const AiConfig *config, const ToolEnv *env, void (*wake)(v
 static void pending_clear(AiAgent *a) {
     for (usize i = 0; i < a->pending.len; i++) {
         Pending *p = &a->pending.items[i];
+        // A view still waiting for its call's end is told it will not come.
+        if (p->app && a->apps && !p->done) mcp_apps_result(a->apps, p->app, S(""), S("stopped"));
         tool_free(p->run);
         free(p->id);
         free(p->name);
         free(p->input);
         free(p->result);
+        free(p->tool);
     }
     array_clear(&a->pending);
     a->question.request = 0;
@@ -530,10 +545,12 @@ static void pending_clear(AiAgent *a) {
 
 void ai_agent_free(AiAgent *a) {
     if (!a) return;
+    if (a->apps) mcp_apps_forget_owner(a->apps, a);
     model_call_free(a->call);
     pending_clear(a);
     array_free(&a->pending);
     array_free(&a->offered);
+    array_free(&a->loaded);
     ai_conversation_free(&a->conversation);
     transcript_clear(&a->transcript);
     queue_clear(&a->queue);
@@ -568,9 +585,20 @@ static void sanitize(char *out, usize cap, const char *in) {
     out[n] = 0;
 }
 
+void ai_agent_set_mcp_apps(AiAgent *a, McpAppHost *apps) {
+    a->apps = apps;
+}
+
 void ai_agent_set_mcp(AiAgent *a, McpServer **servers, u32 count) {
     a->servers = servers;
     a->server_count = count;
+}
+
+// Whether the model may be offered this tool now: not refused by the person, meant for the
+// model, and in plan mode one that changes nothing.
+static bool mcp_offerable(const AiAgent *a, const McpTool *t) {
+    if (t->permission == MCP_DENY || !(t->visibility & MCP_VISIBLE_MODEL)) return false;
+    return a->env->mode != TOOL_MODE_PLAN || t->read_only;
 }
 
 // The servers' tools as of now: one that has just started offers its own
@@ -579,17 +607,107 @@ static void offer_tools(AiAgent *a) {
     array_clear(&a->offered);
     for (u32 s = 0; s < a->server_count; s++) {
         for (u32 t = 0; t < mcp_tool_count(a->servers[s]); t++) {
-            Offered o = {.server = a->servers[s], .tool = t};
-            char server[24], tool[48];
+            const McpTool *tool = mcp_tool(a->servers[s], t);
+            if (!mcp_offerable(a, tool)) continue;
+            Offered o = {.server = a->servers[s]};
+            snprintf(o.tool, sizeof o.tool, "%s", tool->name);
+            char server[24], name[48];
             sanitize(server, sizeof server, mcp_name(a->servers[s]));
-            sanitize(tool, sizeof tool, mcp_tool(a->servers[s], t)->name);
-            snprintf(o.name, sizeof o.name, "%s__%s", server, tool);
+            sanitize(name, sizeof name, tool->name);
+            snprintf(o.name, sizeof o.name, "%s__%s", server, name);
             bool taken = tools_is_builtin(str_from_cstr(o.name));
             for (usize i = 0; i < a->offered.len && !taken; i++)
                 taken = !strcmp(a->offered.items[i].name, o.name);
             if (!taken && a->offered.len < 512) array_push(&a->offered, o);
         }
     }
+}
+
+static const McpTool *offered_tool(const Offered *o) {
+    return mcp_tool_named(o->server, str_from_cstr(o->tool));
+}
+
+static bool is_loaded(const AiAgent *a, const char *name) {
+    for (usize i = 0; i < a->loaded.len; i++)
+        if (!strcmp(a->loaded.items[i].name, name)) return true;
+    return false;
+}
+
+// Whether the offered tools are to be sent on demand, by the setting and their size.
+static bool offer_lazily(const AiAgent *a) {
+    if (a->config->mcp_tool_loading == AI_MCP_LOAD_ALL || !a->offered.len) return false;
+    if (a->config->mcp_tool_loading == AI_MCP_LOAD_ON_DEMAND) return true;
+    usize bytes = 0;
+    for (usize i = 0; i < a->offered.len; i++) {
+        const McpTool *t = offered_tool(&a->offered.items[i]);
+        if (t)
+            bytes += strlen(a->offered.items[i].name) + strlen(t->description) + strlen(t->schema);
+    }
+    return bytes > MCP_LAZY_BYTES;
+}
+
+bool ai_agent_mcp_lazy(const AiAgent *a, u32 *loaded) {
+    *loaded = (u32)a->loaded.len;
+    return a->lazy;
+}
+
+// The first line of a description, short.
+static Str first_line(Str s) {
+    usize nl = str_find_char(s, '\n');
+    if (nl != STR_NPOS) s.len = nl;
+    if (s.len > 120) {
+        s.len = 117;
+        while (s.len && !utf8_is_boundary((u8)s.ptr[s.len])) s.len--;
+    }
+    return s;
+}
+
+// load_mcp_tools, described with the tools it can load.
+static AiTool load_tool(const AiAgent *a, Arena *arena) {
+    Str list = S("");
+    for (usize i = 0; i < a->offered.len; i++) {
+        const Offered *o = &a->offered.items[i];
+        const McpTool *t = offered_tool(o);
+        if (!t || is_loaded(a, o->name)) continue;
+        Str line = first_line(str_from_cstr(t->description));
+        list = str_fmt(arena, "%.*s\n- %s%s%.*s", STR_ARG(list), o->name, line.len ? ": " : "",
+                       STR_ARG(line));
+    }
+    Str description = str_fmt(
+        arena,
+        "Load tools of the person's MCP servers, by name, before calling them: a tool loaded "
+        "is offered with its full input schema from the next step on. Load only what the task "
+        "needs. Tools not loaded yet:%.*s",
+        STR_ARG(list));
+    return (AiTool){S(AI_LOAD_MCP_TOOLS), description,
+                    S("{\"type\":\"object\",\"properties\":{\"tools\":{\"type\":\"array\","
+                      "\"items\":{\"type\":\"string\"},\"description\":\"Names of the tools to "
+                      "load, as listed\"}},\"required\":[\"tools\"]}")};
+}
+
+// What load_mcp_tools does: the tools named are loaded; says which were and which are not known.
+static Str load_tools(AiAgent *a, const JsonValue *input, Arena *arena, bool *is_error) {
+    const JsonValue *names = json_get(input, "tools");
+    Str done = S(""), unknown = S("");
+    for (u32 i = 0; names && names->type == JSON_ARRAY && i < names->item_count && i < 128; i++) {
+        Str name = json_str(names->items[i], S(""));
+        const Offered *o = NULL;
+        for (usize k = 0; k < a->offered.len && !o; k++)
+            if (str_eq(str_from_cstr(a->offered.items[k].name), name)) o = &a->offered.items[k];
+        if (!o) {
+            unknown = str_fmt(arena, "%.*s%s%.*s", STR_ARG(unknown), unknown.len ? ", " : "",
+                              (int)MIN(name.len, 80), name.ptr);
+            continue;
+        }
+        if (!is_loaded(a, o->name)) array_push(&a->loaded, *o);
+        done = str_fmt(arena, "%.*s%s%s", STR_ARG(done), done.len ? ", " : "", o->name);
+    }
+    *is_error = !done.len;
+    if (!done.len && !unknown.len) return S("Name the tools to load in \"tools\".");
+    return str_fmt(arena, "%s%.*s%s%s%.*s%s", done.len ? "Loaded: " : "", STR_ARG(done),
+                   done.len ? ". They can be called from now on." : "",
+                   unknown.len ? (done.len ? " Not known: " : "Not known: ") : "", STR_ARG(unknown),
+                   unknown.len ? "." : "");
 }
 
 static void on_text(void *user, Str delta) {
@@ -607,19 +725,24 @@ static void ask(AiAgent *a) {
     offer_tools(a);
     u32 builtin_total;
     tools_builtin(&builtin_total);
-    AiTool *tools = arena_alloc_n(scratch.arena, AiTool, builtin_total + a->offered.len);
+    AiTool *tools = arena_alloc_n(scratch.arena, AiTool, builtin_total + a->offered.len + 1);
     u32 builtin_count = tools_offered(a->env, tools, builtin_total);
+    u32 n = builtin_count;
     // A profile without the servers' tools offers none of them.
-    u32 mcp_count = a->env->mcp_off ? 0 : (u32)a->offered.len;
-    u32 n = builtin_count + mcp_count;
-    for (usize i = 0; i < mcp_count; i++) {
-        const McpTool *t = mcp_tool(a->offered.items[i].server, a->offered.items[i].tool);
-        tools[builtin_count + i] =
-            (AiTool){str_from_cstr(a->offered.items[i].name),
-                     str_fmt(scratch.arena, "[from the %s server] %s",
-                             mcp_name(a->offered.items[i].server), t->description),
-                     str_from_cstr(t->schema)};
+    a->lazy = !a->env->mcp_off && offer_lazily(a);
+    for (usize i = 0; !a->env->mcp_off && i < a->offered.len; i++) {
+        const Offered *o = &a->offered.items[i];
+        const McpTool *t = offered_tool(o);
+        if (!t || (a->lazy && !is_loaded(a, o->name))) continue;
+        tools[n++] = (AiTool){
+            str_from_cstr(o->name),
+            str_fmt(scratch.arena, "[from the %s server] %s", mcp_name(o->server), t->description),
+            str_from_cstr(t->schema)};
     }
+    bool more = false;
+    for (usize i = 0; a->lazy && i < a->offered.len && !more; i++)
+        more = !is_loaded(a, a->offered.items[i].name);
+    if (more) tools[n++] = load_tool(a, scratch.arena);
     const char *commands =
         a->env->mode == TOOL_MODE_PLAN ? ""
         : !a->env->commands
@@ -639,15 +762,27 @@ static void ask(AiAgent *a) {
         "task needs and then "
         "say briefly what you changed and what is left to check.%s",
         a->env->root, commands);
+    bool plan_tool = false, delegate_tool = false;
+    for (u32 i = 0; i < builtin_count; i++) {
+        plan_tool |= str_eq(tools[i].name, S("write_plan"));
+        delegate_tool |= str_eq(tools[i].name, S("delegate"));
+    }
     if (a->env->mode == TOOL_MODE_PLAN)
-        system = str_fmt(scratch.arena,
-                         "You are the coding agent built into the Wye editor, working with a "
-                         "person on the project in %s, in plan mode. Paths are relative to that "
-                         "folder. Change nothing and run nothing: read what you need, then "
-                         "answer with a plan of numbered steps that names the files to change, "
-                         "what changes in each, and the commands that would check the result. "
-                         "The person decides whether to carry it out.",
-                         a->env->root);
+        system =
+            str_fmt(scratch.arena,
+                    "You are the coding agent built into the Wye editor, working with a "
+                    "person on the project in %s, in plan mode. Paths are relative to that "
+                    "folder. Change nothing and run nothing: read what you need, then "
+                    "%s a plan of numbered steps that names the files to change, "
+                    "what changes in each, and the commands that would check the result. "
+                    "The person decides whether to carry it out.",
+                    a->env->root,
+                    plan_tool ? "write with write_plan, for the person to review," : "answer with");
+    if (delegate_tool)
+        system = str_concat(scratch.arena, system,
+                            S(" For work with parts that do not depend on one another, you can "
+                              "give each part to a thread of its own with delegate; calls in one "
+                              "answer run at the same time."));
     // Read again for every request: an edit to the file counts from the next one.
     ProjectRules rules = {0};
     if (a->env->rules) rules_read(a->env->root, scratch.arena, &rules);
@@ -717,6 +852,16 @@ static void take_next(AiAgent *a) {
                      image ? S("image") : S("document"), false);
         array_free(&out);
     }
+    // What a view of an MCP App asked to have the model know goes with the message.
+    ArenaMark scratch = scratch_begin(NULL);
+    Str context = a->apps ? mcp_apps_take_context(a->apps, a, scratch.arena) : S("");
+    if (context.len)
+        ai_add_block(m, AI_TEXT,
+                     str_fmt(scratch.arena,
+                             "[An MCP App the person has open says, for you to know:]\n%.*s\n\n",
+                             STR_ARG(context)),
+                     S(""), S(""), false);
+    scratch_end(scratch);
     if (text.len) ai_add_block(m, AI_TEXT, text, S(""), S(""), false);
     queued_free(&q);
     a->steps = a->retries = 0;
@@ -851,6 +996,24 @@ static bool profile_allows(const ToolEnv *env, Str name) {
     return true;
 }
 
+// Calls a server's tool for p; a tool with a view opens it, and the call's note links to it.
+static void call_mcp(AiAgent *a, Pending *p, const McpTool *t, Str input) {
+    p->call = mcp_call(p->server, str_from_cstr(t->name), input);
+    if (!a->apps || !t->ui_resource) return;
+    ArenaMark scratch = scratch_begin(NULL);
+    Str url;
+    p->app = mcp_apps_open(a->apps, a, p->server, t, input, scratch.arena, &url);
+    Note *note = transcript_find(&a->transcript, str_from_cstr(p->id));
+    if (p->app && note) {
+        Str link = str_fmt(scratch.arena, "[Open the app](%.*s)", STR_ARG(url));
+        array_clear(&note->detail);
+        array_append(&note->detail, (const u8 *)link.ptr, link.len);
+        note_touch(note);
+        a->transcript.revision++;
+    }
+    scratch_end(scratch);
+}
+
 static void start_tools(AiAgent *a, const AiMessage *m) {
     pending_clear(a);
     for (usize i = 0; i < m->blocks.len; i++) {
@@ -875,14 +1038,32 @@ static void start_tools(AiAgent *a, const AiMessage *m) {
                                        "The input was not a valid JSON object (%.*s). Send the "
                                        "call again.",
                                        (int)MIN(why.len, 200), why.ptr));
-        } else if (from ? a->env->mcp_off : !profile_allows(a->env, name)) {
+        } else if (from || str_eq(name, S(AI_LOAD_MCP_TOOLS)) ? a->env->mcp_off
+                                                              : !profile_allows(a->env, name)) {
             // The profile changed since the tools were offered, or the model names one anyway.
             p.done = p.is_error = true;
             p.result = dup_str(S("the person's profile does not offer this tool"));
+        } else if (str_eq(name, S(AI_LOAD_MCP_TOOLS))) {
+            p.done = true;
+            p.result = dup_str(load_tools(a, input, scratch.arena, &p.is_error));
         } else if (from) {
+            const McpTool *t = offered_tool(from);
             p.server = from->server;
-            p.call = mcp_call(from->server, str_from_cstr(mcp_tool(from->server, from->tool)->name),
-                              str_from_cstr(b->text));
+            if (!t || !mcp_offerable(a, t)) {
+                // Gone from the server's list, refused since, or not one plan mode allows.
+                p.done = p.is_error = true;
+                p.result = dup_str(!t ? S("the server no longer offers this tool")
+                                      : S("the person does not let this tool be used now"));
+            } else if (t->permission == MCP_ASK) {
+                p.waiting = true;
+                p.input = dup_str(str_from_cstr(b->text));
+                p.tool = dup_str(str_from_cstr(t->name));
+            } else {
+                call_mcp(a, &p, t, str_from_cstr(b->text));
+            }
+        } else if (str_eq(name, S("generate_image")) && tool_needs_approval(a->env, name, S(""))) {
+            p.waiting = true;
+            p.input = dup_str(str_from_cstr(b->text));
         } else if (tool_needs_approval(a->env, name, json_str(json_get(input, "command"), S(""))) &&
                    a->env->commands && a->env->mode != TOOL_MODE_PLAN &&
                    !tool_command_denied(a->env, json_str(json_get(input, "command"), S("")))) {
@@ -1019,6 +1200,15 @@ static void command_detail(AiAgent *a, Pending *p) {
     scratch_end(scratch);
 }
 
+// Text cut at a character boundary to fit cap, NUL included.
+static void put_cut(char *out, usize cap, Str s, bool *cut) {
+    usize len = MIN(s.len, cap - 1);
+    while (len && len < s.len && !utf8_is_boundary((u8)s.ptr[len])) len--;
+    memcpy(out, s.ptr, len);
+    out[len] = 0;
+    *cut = len < s.len;
+}
+
 // The first call that waits for a yes, asked of the person when nothing else is asked.
 static void ask_person(AiAgent *a) {
     if (a->question.request) return;
@@ -1027,14 +1217,29 @@ static void ask_person(AiAgent *a) {
         if (!p->waiting) continue;
         ArenaMark scratch = scratch_begin(NULL);
         const JsonValue *input = json_parse(scratch.arena, str_from_cstr(p->input), NULL);
-        Str cmd = json_str(json_get(input, "command"), S(""));
         AiQuestion q = {.request = ++a->questions, .unconfined = a->env->unconfined};
-        usize len = MIN(cmd.len, sizeof q.command - 1);
-        while (len && len < cmd.len && !utf8_is_boundary((u8)cmd.ptr[len])) len--;
-        memcpy(q.command, cmd.ptr, len);
-        snprintf(q.title, sizeof q.title, "Run %s?", q.command);
-        if (len < cmd.len || strlen(q.title) + 1 >= sizeof q.title)
-            snprintf(q.title, sizeof q.title, "Run this command? %.*s...", 200, q.command);
+        bool cut;
+        if (p->tool) {
+            q.kind = AI_ASK_MCP;
+            q.unconfined = false;
+            snprintf(q.server, sizeof q.server, "%s", mcp_name(p->server));
+            snprintf(q.tool, sizeof q.tool, "%s", p->tool);
+            put_cut(q.command, sizeof q.command, str_from_cstr(p->input), &cut);
+            snprintf(q.title, sizeof q.title, "Use %s of the %s server?", q.tool, q.server);
+        } else if (!strcmp(p->name, "generate_image")) {
+            q.kind = AI_ASK_IMAGE;
+            q.unconfined = false;
+            put_cut(q.command, sizeof q.command, json_str(json_get(input, "prompt"), S("")), &cut);
+            Str path = json_str(json_get(input, "path"), S(""));
+            snprintf(q.title, sizeof q.title, "Generate an image as %.*s?", (int)MIN(path.len, 180),
+                     path.ptr);
+        } else {
+            q.kind = AI_ASK_COMMAND;
+            put_cut(q.command, sizeof q.command, json_str(json_get(input, "command"), S("")), &cut);
+            snprintf(q.title, sizeof q.title, "Run %s?", q.command);
+            if (cut || strlen(q.title) + 1 >= sizeof q.title)
+                snprintf(q.title, sizeof q.title, "Run this command? %.*s...", 200, q.command);
+        }
         a->question = q;
         a->question_for = i;
         a->transcript.revision++;
@@ -1052,15 +1257,26 @@ void ai_agent_answer(AiAgent *a, u64 request, bool allow) {
     Pending *p = &a->pending.items[a->question_for];
     a->question.request = 0;
     p->waiting = false;
-    if (allow) {
+    const McpTool *t = allow && p->tool ? mcp_tool_named(p->server, str_from_cstr(p->tool)) : NULL;
+    if (allow && p->tool && !t) {
+        p->done = p->is_error = true;
+        p->result = dup_str(S("the server no longer offers this tool"));
+    } else if (allow && p->tool) {
+        call_mcp(a, p, t, str_from_cstr(p->input));
+    } else if (allow) {
         ArenaMark scratch = scratch_begin(NULL);
         const JsonValue *input = json_parse(scratch.arena, str_from_cstr(p->input), NULL);
         p->run = tool_start(a->env, str_from_cstr(p->name), input);
         scratch_end(scratch);
     } else {
         p->done = p->is_error = true;
-        p->result = dup_str(S("The person declined to run this command. Do not run it again; "
-                              "ask them, or go on without it."));
+        p->result = dup_str(p->tool ? S("The person declined this call. Do not make it again; "
+                                        "ask them, or go on without it.")
+                            : !strcmp(p->name, "generate_image")
+                                ? S("The person declined to generate this image. Do not ask "
+                                    "again; ask them, or go on without it.")
+                                : S("The person declined to run this command. Do not run it "
+                                    "again; ask them, or go on without it."));
     }
     a->transcript.revision++;
     if (a->wake) a->wake(a->user);
@@ -1078,9 +1294,13 @@ static void tools_step(AiAgent *a) {
         if (!p->done) {
             ArenaMark scratch = scratch_begin(NULL);
             Str text = S("");
+            Str raw = S("");
             if (p->run ? tool_poll(p->run, &text, &p->is_error)
-                       : mcp_result(p->server, p->call, scratch.arena, &text, &p->is_error)) {
+                       : mcp_result_raw(p->server, p->call, scratch.arena, &text, &p->is_error,
+                                        &raw)) {
                 p->done = true;
+                if (p->app && a->apps)
+                    mcp_apps_result(a->apps, p->app, raw, raw.len ? S("") : text);
                 p->result = dup_str(str_sub(text, 0, MIN(text.len, TOOL_MAX_RESULT)));
                 command_detail(a, p);
             }
@@ -1107,6 +1327,14 @@ static void tools_step(AiAgent *a) {
     }
     pending_clear(a);
     ask(a);
+}
+
+void ai_agent_app_messages(AiAgent *a) {
+    if (!a->apps) return;
+    ArenaMark scratch = scratch_begin(NULL);
+    Str text;
+    while (mcp_apps_take_message(a->apps, a, scratch.arena, &text)) ai_agent_send(a, text, text);
+    scratch_end(scratch);
 }
 
 void ai_agent_poll(AiAgent *a) {

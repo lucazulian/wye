@@ -13,9 +13,10 @@
 #include "base/base.h"
 #include "base/str.h"
 #include "db/pg_proto.h"
+#include "db/sql.h"
 
 typedef enum DbExportFormat {
-    DB_EXPORT_CSV,      // RFC 4180 with a header line; NULL is an empty field
+    DB_EXPORT_CSV,      // RFC 4180 with a header line; NULL is an empty field, "" an empty text
     DB_EXPORT_TSV,      // PostgreSQL's COPY text format with a header line: \t \n \r \\, NULL \N
     DB_EXPORT_JSON,     // an array of objects; numbers and booleans as such, NULL as null
     DB_EXPORT_SQL,      // one INSERT statement a row
@@ -30,6 +31,7 @@ typedef struct DbExport {
     u32 col_count;
     bool header; // CSV: the names first (TSV, Markdown and HTML always have them)
     Str target;  // SQL: the table, already quoted ("public"."users")
+    SqlDialect dialect; // SQL: how names and values are quoted
     Str title;   // HTML: the page's title
     u64 rows;    // written so far
 } DbExport;

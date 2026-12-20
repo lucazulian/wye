@@ -50,7 +50,10 @@ from `keymap.json`, from a script, or by their menu item.
 | `review-open:BASE` | Reviews the changes against `BASE`: `head` (uncommitted changes), `index` (unstaged changes), `merge-base` (the default branch), a branch or commit (changes since the two diverged), `REF^!` (one commit), or `A..B` and `A...B`. See [Review](review.md) |
 | `compare-files:OLD|NEW` | Compares the file `OLD` with the file `NEW`, in a new tab. Paths are absolute, relative to the project folder or start with `~/`, and may not contain `|`. See [Compare](compare.md) |
 | `grid-export:FORMAT:PATH` | Exports the active grid to `PATH`, in `csv`, `tsv`, `json`, `sql`, `md` or `html`. An existing file is not replaced. See [Data sources](data-sources.md) |
+| `grid-import:PATH` | Imports the CSV, TSV, JSON or JSON lines file at `PATH` into the active table grid, after showing what it will do and asking. See [Data sources](data-sources.md) |
 | `container-select:NAME` | Selects the container `NAME` (or id) in the Containers tab and brings it into view. See [Containers](containers.md) |
+| `kube-select:NAME` | Selects the card `Kind/namespace/name`, `namespace/name` or `name` in the Kubernetes tab, brings it into view and shows its detail. See [Kubernetes](kubernetes.md) |
+| `kube-context:NAME` | Opens the Kubernetes tab on kubectl's context `NAME`, or switches the open tab to it. See [Kubernetes](kubernetes.md) |
 | `install-extension:PATH` | Installs the extension in the folder `PATH`. See [Extensions](extensions.md) |
 | `choose-theme:NAME` | Writes the theme `NAME` to `settings.json`, when there is a theme of that name (see [Themes](themes.md#choosing-a-theme)) |
 | `choose-icon-theme:NAME` | The same for an icon theme (see [Icon themes](icon-themes.md)) |
@@ -164,6 +167,8 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | --- | --- | --- |
 | Undo | `undo` | `cmd-z` |
 | Redo | `redo` | `cmd-shift-z` |
+| Soft Undo | `soft-undo` | `cmd-u` |
+| Soft Redo | `soft-redo` | `cmd-shift-u` |
 | Cut | `cut` | `cmd-x` |
 | Copy | `copy` | `cmd-c` |
 | Paste | `paste` | `cmd-v` |
@@ -181,6 +186,7 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Lines > Duplicate Line Down | `duplicate-line-down` | `alt-shift-down` |
 | Lines > Delete Line | `delete-line` | `cmd-shift-k` |
 | Lines > Join Lines | `join-lines` | `ctrl-j` |
+| Lines > Wrap Paragraph | `wrap-paragraph` | `alt-q` |
 | Lines > Insert Line Above | `insert-line-above` | `cmd-shift-enter` |
 | Lines > Insert Line Below | `insert-line-below` | `cmd-enter` |
 | Lines > Sort Lines | `sort-lines` |  |
@@ -188,17 +194,25 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Lines > Reverse Lines | `reverse-lines` |  |
 | Lines > Remove Duplicate Lines | `unique-lines` |  |
 | Lines > Trim Trailing Whitespace | `trim-trailing-whitespace` |  |
-| Transform > UPPERCASE | `convert-to-uppercase` |  |
-| Transform > lowercase | `convert-to-lowercase` |  |
+| Transform > UPPERCASE | `convert-to-uppercase` | `cmd-k cmd-u` |
+| Transform > lowercase | `convert-to-lowercase` | `cmd-k cmd-l` |
 | Transform > Title Case | `convert-to-title-case` |  |
 | Transform > snake_case | `convert-to-snake-case` |  |
 | Transform > camelCase | `convert-to-camel-case` |  |
 | Transform > kebab-case | `convert-to-kebab-case` |  |
+| Transform > sWAP cASE | `swap-case` |  |
+| Transform > Transpose | `transpose` | `ctrl-t` |
 | Rename Symbol… | `rename` | `f2` |
 | Format Document | `format-document` | `alt-shift-f` |
 | Format Selection | `format-selection` |  |
 | Code Actions… | `code-actions` | `cmd-.` |
 | Code Lens… | `code-lens` |  |
+| Refactor > Extract Method… | `extract-method` | `alt-cmd-m` |
+| Refactor > Change Signature… | `change-signature` | `cmd-f6` |
+| Refactor > Move… | `move-definition` | `f6` |
+| Templates > Expand Template | `expand-template` | `tab` |
+| Templates > Insert Template… | `insert-template` | `cmd-j` |
+| Templates > Surround With… | `surround-with-template` | `alt-cmd-j` |
 | Inline Assist… | `inline-assist` | `ctrl-enter` |
 | Expand Emmet Abbreviation | `emmet-expand` |  |
 | Spelling > Spelling Suggestions… | `spell-suggest` | `cmd-shift-;` |
@@ -211,7 +225,8 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Macros > Play Back | `macro-play` | `ctrl-shift-q` |
 | Macros > Save… | `macro-save` |  |
 | Macros > Run… | `macro-run` |  |
-| Edit Predictions > Accept | `prediction-accept` | `tab` |
+| Edit Predictions > Accept | `podman-show` |  | View > Podman | Opens the Podman tab |
+| `prediction-accept` | `tab` |
 | Edit Predictions > Accept Word | `prediction-accept-word` | `ctrl-cmd-right` |
 | Edit Predictions > Accept Line | `prediction-accept-line` | `ctrl-cmd-down` |
 | Edit Predictions > Dismiss | `prediction-dismiss` | `escape` |
@@ -237,9 +252,14 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Select All | `select-all` | `cmd-a` |
 | Expand Selection | `select-larger-syntax-node` | `alt-up` |
 | Shrink Selection | `select-smaller-syntax-node` | `alt-down` |
+| Expand Selection To > Line | `expand-selection-to-line` | `cmd-l` |
+| Expand Selection To > Brackets | `expand-selection-to-brackets` | `ctrl-shift-m` |
+| Expand Selection To > Indentation | `expand-selection-to-indentation` |  |
+| Expand Selection To > Tag | `expand-selection-to-tag` |  |
 | Add Cursor Above | `add-cursor-above` | `alt-cmd-up` |
 | Add Cursor Below | `add-cursor-below` | `alt-cmd-down` |
 | Select Next Occurrence | `select-next-occurrence` | `cmd-d` |
+| Skip Occurrence | `skip-occurrence` | `cmd-k cmd-d` |
 | Select All Occurrences | `select-all-occurrences` | `cmd-shift-l` |
 | Column Selection > Up | `select-column-up` | `alt-shift-cmd-up` |
 | Column Selection > Down | `select-column-down` | `alt-shift-cmd-down` |
@@ -258,7 +278,7 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | File Sizes in the Tree | `toggle-file-sizes` |  |
 | Editor Layout > Split Right | `split-right` | `cmd-\` |
 | Editor Layout > Split Down | `split-down` | `cmd-shift-\` |
-| Editor Layout > Focus Next Pane | `focus-next-pane` | `cmd-k` |
+| Editor Layout > Focus Next Pane | `focus-next-pane` | `cmd-k cmd-right` |
 | Editor Layout > Pin or Unpin Tab | `pin-tab` |  |
 | Editor Layout > Move Tab Left | `move-tab-left` | `ctrl-shift-pageup` |
 | Editor Layout > Move Tab Right | `move-tab-right` | `ctrl-shift-pagedown` |
@@ -291,6 +311,8 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Agent Panel | `agent-panel` | `cmd-shift-a` |
 | Database Panel | `database-panel` | `cmd-shift-j` |
 | Containers | `containers-show` |  |
+| Podman | `podman-show` |  |
+| Kubernetes | `kube-show` |  |
 | Project Statistics | `project-statistics` |  |
 | Review Changes | `git-project-diff` | `ctrl-shift-d` |
 | Problems | `problems` | `cmd-shift-m` |
@@ -472,9 +494,16 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Step Into | `debug-step-into` | `f11` |
 | Step Out | `debug-step-out` | `shift-f11` |
 | Run to Cursor | `debug-run-to-cursor` |  |
+| Step by Instruction | `debug-instruction-steps` |  |
+| Show Disassembly | `debug-disassembly` |  |
 | Toggle Breakpoint | `debug-toggle-breakpoint` | `f9` |
+| Edit Breakpoint… | `debug-edit-breakpoint` | `shift-f9` |
+| Add Logpoint… | `debug-add-logpoint` |  |
+| Add Function Breakpoint… | `debug-add-function-breakpoint` |  |
 | Clear All Breakpoints | `debug-clear-breakpoints` |  |
 | Add Watch… | `debug-add-watch` |  |
+| Set Value… | `debug-set-value` |  |
+| Break When Value Changes | `debug-break-on-value-change` |  |
 | View Variable as Table | `debug-view-as-table` |  |
 | Edit Debug Configurations | `debug-edit-configurations` |  |
 | Send HTTP Request | `http-send-request` | `cmd-enter` (in a request file) |
@@ -504,12 +533,20 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Take Thread's Work… | `agent-take-work` |  |
 | Permission Mode… | `agent-permission-mode` |  |
 | Plan Mode On/Off | `agent-toggle-plan-mode` | `shift-tab` (in the message box) |
+| Comment on Plan… | `agent-plan-comment` |  |
+| Revise Plan | `agent-plan-revise` |  |
+| Proceed with Plan | `agent-plan-proceed` |  |
+| Proceed with Plan in Threads | `agent-plan-proceed-in-threads` |  |
+| Open Plan | `agent-plan-open` |  |
 | Follow Agent On/Off | `agent-follow` |  |
 | Undo Agent Change | `agent-undo-change` |  |
 | Restore Checkpoint | `agent-restore-checkpoint` |  |
 | Profile… | `agent-profile` |  |
+| Reasoning Effort… | `agent-reasoning` |  |
 | Let Agents Run Commands Here… | `agent-trust-folder` |  |
 | Sign In to Agent… | `agent-sign-in` |  |
+| MCP Servers… | `mcp-servers` |  |
+| Sign Out of MCP Server… | `mcp-sign-out` |  |
 | Mention… | `agent-mention` | `@` (in the message box) |
 | Slash Command… | `agent-slash-command` | `/` (first in the message box) |
 | Rules Library… | `agent-rules-library` |  |
@@ -545,23 +582,29 @@ See [Agent threads](agent-threads.md).
 | Show DDL | `db-show-ddl` |  |
 | Properties | `db-properties` |  |
 | Export Data… | `grid-export` |  |
+| Import Data… | `grid-import` |  |
 | Edit Cell | `grid-edit-cell` | `f2` (in a grid) |
 | Set NULL | `grid-set-null` | `cmd-alt-n` (in a grid) |
 | Revert Changes | `grid-revert-changes` | `cmd-alt-z` (in a grid) |
 | Submit Changes… | `grid-submit-changes` | `cmd-enter` (in a grid) |
+| Add Row | `grid-add-row` | `cmd-n` (in a grid) |
+| Duplicate Row | `grid-duplicate-row` | `cmd-d` (in a grid) |
+| Delete Rows | `grid-delete-rows` | `cmd-backspace` (in a grid) |
 | Compare Plan with Baseline | `db-plan-compare` |  |
 | Keep Plan as Baseline | `db-plan-keep-baseline` |  |
 | Output | `db-output` |  |
 
 ### Containers
 
-See [Containers](containers.md). The container items act on the selected card, or on the
-detail tab when it has the keyboard; the Compose items on the chosen box, or the selected
-card's project.
+See [Containers](containers.md) and [Podman](podman.md). The items act on the tab in front, the
+Containers tab or the Podman tab (the one used last when neither is). The container items act
+on the selected card, or on the detail tab when it has the keyboard; the Compose items on the
+chosen box, or the selected card's project.
 
 | Item | Action | Key on macOS |
 | --- | --- | --- |
 | Show Containers | `containers-show` |  |
+| Show Podman | `podman-show` |  |
 | Choose Projects… | `containers-choose-projects` |  |
 | Refresh | `containers-refresh` | `cmd-r` (in the tab) |
 | Fit | `containers-fit` | `cmd-0` (in the tab) |
@@ -586,6 +629,25 @@ card's project.
 | Compose Restart | `compose-restart` |  |
 | Compose Pull | `compose-pull` |  |
 | Compose Down… | `compose-down` |  |
+
+### Kubernetes
+
+See [Kubernetes](kubernetes.md). The object items act on the selected card.
+
+| Item | Action | Key on macOS |
+| --- | --- | --- |
+| Show Kubernetes | `kube-show` |  |
+| Choose Context… | `kube-choose-context` |  |
+| Refresh | `kube-refresh` | `cmd-r` (in the tab) |
+| Fit | `kube-fit` | `cmd-0` (in the tab) |
+| Zoom In | `kube-zoom-in` | `cmd-=` (in the tab) |
+| Zoom Out | `kube-zoom-out` | `cmd--` (in the tab) |
+| Show Detail | `kube-open` | `enter` (in the tab) |
+| Show Logs | `kube-logs` | `cmd-l` (in the tab) |
+| Describe | `kube-describe` |  |
+| Show YAML | `kube-yaml` |  |
+| Copy Name | `kube-copy-name` |  |
+| Detail > Info, Pods, Events | `kube-info`, `kube-pods`, `kube-events` |  |
 
 ### Window
 
@@ -621,7 +683,7 @@ commands are about what was clicked.
 
 | Where you click | The menu holds |
 | --- | --- |
-| A text file | Open File at This Line, Go to Definition, Go to Type Definition, Go to Implementation, Find All References, Show Callers, Show Supertypes; Rename Symbol…, Format Document, Format Selection, Code Actions…, Code Lens…, Inline Assist…; Show Change, Stage Change, Stage Selected Lines, Revert Change; Toggle Breakpoint, Run to Cursor, Run This Line's Test or Program, Debug This Line's Test or Program; Add to Agent Thread; Toggle Comment, Select All Occurrences, UPPERCASE, lowercase; Cut, Copy, Paste; Preview, Copy Path, Reveal in Finder (Reveal in File Manager outside macOS), Open in Terminal, Reveal in File Tree |
+| A text file | Open File at This Line, Go to Definition, Go to Type Definition, Go to Implementation, Find All References, Show Callers, Show Supertypes; Rename Symbol…, Format Document, Format Selection, Code Actions…, Code Lens…, Extract Method…, Change Signature…, Move…, Surround With…, Inline Assist…; Show Change, Stage Change, Stage Selected Lines, Revert Change; Toggle Breakpoint, Edit Breakpoint…, Add Logpoint…, Run to Cursor, Run This Line's Test or Program, Debug This Line's Test or Program; Add to Agent Thread; Toggle Comment, Select All Occurrences, UPPERCASE, lowercase; Cut, Copy, Paste; Preview, Copy Path, Reveal in Finder (Reveal in File Manager outside macOS), Open in Terminal, Reveal in File Tree |
 | A misspelled word in a text file | Spelling Suggestions…, Add to Dictionary, Add to Project Dictionary, then the menu of a text file |
 | A merge conflict in a text file | Use Ours, Use Theirs, Use Both, Use Base, Resolve Conflict with Agent, then the menu of a text file |
 | The Git Log | Show Commit, Cherry-Pick Commit, Copy Commit Hash, Compare Selected Commits, Search Log…, Rebase Interactively from Here, then the menu of a text file |
@@ -632,13 +694,16 @@ commands are about what was clicked.
 | A Python file | Run Cell, Run Cell and Advance, Run All Cells, Restart Python Console, then the menu of a text file |
 | The list of Python packages | Upgrade, Uninstall…, Install Package…; Copy, Copy as CSV, Select All; Refresh |
 | A notebook | Run Cell, Run Cell and Advance, Run All Cells, Interrupt Kernel, Restart Kernel, View as Table…; Add Cell Above, Add Cell Below, Delete Cell, Move Cell Up, Move Cell Down; Change Cell to Code, Change Cell to Markdown; Clear Outputs, Clear All Outputs; Copy, Paste; Show Notebook as JSON |
-| A variable in the debugger's panel | View as Table; Add Watch…, Debug Console |
+| A variable in the debugger's panel | Set Value…, Break When Value Changes, View as Table; Add Watch…, Debug Console |
+| A breakpoint in the debugger's panel | Edit Breakpoint…, Remove; Add Watch…, Add Function Breakpoint…, Clear All Breakpoints; Show Disassembly, Debug Console, Edit Debug Configurations |
 | A review | Comment on These Lines, Explain with Agent, Ask Agent About This, Review with Agent, Next Comment, Reply to Comment, Resolve or Reopen Comment, Delete Comment, Accept Proposal, Discuss Proposal, Dismiss Proposal, Show What Is Folded Here, Mark Step Reviewed, Mark Change Reviewed, Mark File Reviewed, Fold File; Open File, Copy Path, File History, Preview File, Stage File, Revert File…; Review Another Branch…, Compare with Another Branch…, Unreviewed Changes, Reviewed Changes, All Changes, Show or Hide Unchanged Lines, Commits, Discussion, Unified Layout, Split Layout, Collapse All Files, Expand All Files, Next Unreviewed File; Copy, Export Comments, Send Comments to Agent, Refresh |
 | A comparison | Next Change, Previous Change; Split or Unified, Ignore Whitespace, Swap Sides, Show All Lines; Copy, Copy as Patch, Open File |
 | A table or query result | Copy, Copy as CSV, Copy as JSON, Copy as INSERT, Select All, Export Data…; View Value, Edit Cell, Set NULL, Revert Changes, Submit Changes…; Refresh, Count Rows, Fetch All Rows, Filter (WHERE), Order By, Stop; Pin Result |
 | A container's card, or its detail | Start, Stop, Restart, Recreate, Rebuild; Show Logs, Open Shell, Open Port in Browser, Open Compose File; Copy Name, Copy ID; Remove… |
 | A Compose project's box | Up, Restart, Pull, Down…; Open Compose File, Fit Project, Reset Layout |
 | The Containers canvas | Fit, Zoom In, Zoom Out, Lock Layout, Reset Layout; Choose Projects…, Refresh |
+| A Kubernetes card, or its detail | Show Detail, Show Logs, Describe, Show YAML; Copy Name |
+| The Kubernetes canvas | Fit, Zoom In, Zoom Out; Choose Context…, Refresh |
 | The Statistics tab | Refresh, Include Ignored Files, Up One Folder |
 | The Settings tab | Search Settings, Reset to Default, Edit in settings.json, Settings of a Language… |
 | A terminal, or a terminal's tab | Copy, Paste, Find, Clear, Inline Assist…; New Terminal, Rename…, Close |
@@ -701,7 +766,13 @@ is where the action is in the menu bar, when it is there.
 | `agent-panel` | `cmd-shift-a` | View > Agent Panel | Shows or focuses the Agent panel |
 | `agent-paste-as-text` |  |  | Pastes the clipboard in the agent's message field as text, also when it is lines copied from a file |
 | `agent-permission-mode` |  | Agent > Permission Mode… | Chooses whether the thread's commands are asked, run confined, or not run (plan mode) |
+| `agent-plan-comment` |  | Agent > Comment on Plan… | Asks which step of the thread's plan, or the whole plan, then the comment |
+| `agent-plan-open` |  | Agent > Open Plan | Opens the thread's plan in a read-only tab, read as Markdown |
+| `agent-plan-proceed` |  | Agent > Proceed with Plan | Leaves plan mode and has the agent carry the plan out, with the comments not sent |
+| `agent-plan-proceed-in-threads` |  | Agent > Proceed with Plan in Threads | The same, asking the agent to give the independent steps to delegated threads |
+| `agent-plan-revise` |  | Agent > Revise Plan | Sends the comments back: the agent writes a new version of the plan |
 | `agent-profile` |  | Agent > Profile… | Chooses the profile of Wye Agent, the tools it is offered, for this run |
+| `agent-reasoning` |  | Agent > Reasoning Effort… | Chooses how hard Wye Agent thinks, from the thread's next request, until the settings change |
 | `agent-queue-clear` |  |  | Throws away every queued message of the agent thread |
 | `agent-queue-edit` |  |  | Puts the last queued message back into the agent's field |
 | `agent-queue-remove` |  |  | Takes the last queued message out of the agent's queue |
@@ -727,6 +798,7 @@ is where the action is in the menu bar, when it is there.
 | `bring-all-to-front` |  | Window > Bring All to Front | Puts every window of Wye above the other programs' |
 | `browse-extensions` |  | Wye > Extensions > Browse Registry… | Installs an extension from the registry (asks which) |
 | `cancel` | `escape` |  | Closes what is open (menu, picker, find bar, panel focus) or drops extra cursors |
+| `change-signature` | `cmd-f6` | Edit > Refactor > Change Signature…; editor context menu | Changes the parameters of the Python function under the cursor and its calls, shown before they are made. See [Python refactoring](refactoring.md#change-signature) |
 | `check-extension-updates` |  | Wye > Extensions > Check for Updates | Says which installed extensions the registry has newer |
 | `choose-icon-theme` |  | View > Icon Theme…; Wye > Settings > Icon Theme… | Chooses the icon theme from the list of those there are, the one selected shown at once. See [Icon themes](icon-themes.md) |
 | `choose-language` |  | View > Change Language… | Chooses the language of the current file |
@@ -736,7 +808,7 @@ is where the action is in the menu bar, when it is there.
 | `close-tab` | `cmd-w`, `ctrl-shift-w` (not macOS) | File > Close Tab | Closes the current tab |
 | `close-tabs-to-the-right` |  |  | Closes the tabs right of the current one |
 | `close-window` | `cmd-shift-w` | Window > Close Window | Closes this window alone, after asking about what only it holds |
-| `code-actions` | `cmd-.` | Edit > Code Actions… | Shows the language server's code actions here |
+| `code-actions` | `cmd-.` | Edit > Code Actions… | Shows the language servers' code actions here, and the fixes of Wye's own Python inspections |
 | `code-lens` |  | Edit > Code Lens… | Runs one of the language server's code lenses of the line (asks which) |
 | `collab-copy-invitation` |  | File > Copy Invitation | Copies the invitation of the shared project |
 | `collab-follow` | `enter` |  | Follows the selected person, or stops following |
@@ -816,10 +888,10 @@ is where the action is in the menu bar, when it is there.
 | `containers-zoom-out` | `cmd--` | Containers > Zoom Out | Zooms the graph out |
 | `convert-to-camel-case` |  | Edit > Transform > camelCase | Converts the selection to camelCase |
 | `convert-to-kebab-case` |  | Edit > Transform > kebab-case | Converts the selection to kebab-case |
-| `convert-to-lowercase` |  | Edit > Transform > lowercase | Converts the selection to lowercase |
+| `convert-to-lowercase` | `cmd-k cmd-l` | Edit > Transform > lowercase | Converts the selection to lowercase |
 | `convert-to-snake-case` |  | Edit > Transform > snake_case | Converts the selection to snake_case |
 | `convert-to-title-case` |  | Edit > Transform > Title Case | Converts the selection to Title Case |
-| `convert-to-uppercase` |  | Edit > Transform > UPPERCASE | Converts the selection to UPPERCASE |
+| `convert-to-uppercase` | `cmd-k cmd-u` | Edit > Transform > UPPERCASE | Converts the selection to UPPERCASE |
 | `copy` | `cmd-c` | Edit > Copy | Copies the selection |
 | `copy-path` | `alt-cmd-c` |  | Copies the full path of the file |
 | `copy-relative-path` |  |  | Copies the path of the file within the project |
@@ -836,6 +908,7 @@ is where the action is in the menu bar, when it is there.
 | `db-explain` | `cmd-shift-enter` | Database > Explain Plan | Shows the plan of the statement at the cursor, without running it |
 | `db-explain-analyze` | `cmd-alt-enter` | Database > Explain Analyze | Runs the statement at the cursor and shows its plan with times and rows |
 | `db-history` |  | Database > History… | Shows the statements run from this console |
+| `db-import` |  | Database panel > Import Data… (on a table) | Opens the table and imports a file into it |
 | `db-new-console` |  | Database > New Query Console | Opens a SQL console for the selected data source |
 | `db-open-table` |  | Database > Open Table | Opens the selected table in a grid |
 | `db-output` |  | Database > Output | Shows the Output tab of statements run from consoles |
@@ -853,13 +926,21 @@ is where the action is in the menu bar, when it is there.
 | `db-run` | `cmd-enter`, `ctrl-enter` | Database > Run Statement | Runs the statement at the cursor |
 | `db-show-ddl` |  | Database > Show DDL | Shows the definition (DDL) of the selected object |
 | `db-stop` | `cmd-.` | Database > Stop | Stops the running statement |
+| `debug-add-function-breakpoint` |  | Run > Add Function Breakpoint… | Asks for a function to break on |
+| `debug-add-logpoint` |  | Run > Add Logpoint… | Asks for the log message of the breakpoint on the cursor's line |
 | `debug-add-watch` |  | Run > Add Watch… | Adds a watch expression |
 | `debug-at-cursor` | `alt-f5` | Run > Debug at Cursor | Debugs the test or program of the cursor's line, with its ▶'s debug configuration |
-| `debug-clear-breakpoints` |  | Run > Clear All Breakpoints | Removes every breakpoint |
+| `debug-break-on-value-change` |  | Run > Break When Value Changes | Stops the program when the variable selected in the debugger's panel is written |
+| `debug-clear-breakpoints` |  | Run > Clear All Breakpoints | Removes every breakpoint, also those on functions and data |
 | `debug-console` |  |  | Opens the debugger's console |
 | `debug-continue` |  | Run > Continue | Continues the paused program |
+| `debug-disassembly` |  | Run > Show Disassembly | Shows the instructions at every stop, or only for frames without a file |
+| `debug-edit-breakpoint` | `shift-f9` | Run > Edit Breakpoint… | Sets the condition, hit count or log message of a breakpoint |
 | `debug-edit-configurations` |  | Run > Edit Debug Configurations | Opens the project's debug configurations |
 | `debug-evaluate` | `enter` |  | Evaluates the console's line |
+| `debug-history-next` | `down` |  | On the console's last line: the next expression of its history |
+| `debug-history-previous` | `up` |  | On the console's last line: the previous expression of its history |
+| `debug-instruction-steps` |  | Run > Step by Instruction | Makes steps go one instruction at a time, or one line |
 | `debug-panel-activate` | `enter` |  | Opens or expands the selected row of the Debugger panel |
 | `debug-panel-collapse` | `left` |  | Collapses the selected row of the Debugger panel |
 | `debug-panel-down` | `down` |  | Moves down in the Debugger panel |
@@ -869,6 +950,7 @@ is where the action is in the menu bar, when it is there.
 | `debug-pause` |  | Run > Pause | Pauses the program |
 | `debug-restart` |  | Run > Restart Debugging | Restarts the debug session |
 | `debug-run-to-cursor` |  | Run > Run to Cursor | Runs until the cursor's line |
+| `debug-set-value` |  | Run > Set Value… | Gives the variable selected in the debugger's panel a new value |
 | `debug-start` | `f5` | Run > Start Debugging | Starts debugging (asks which configuration) |
 | `debug-step-into` | `f11` | Run > Step Into | Steps into the call |
 | `debug-step-out` | `shift-f11` | Run > Step Out | Steps out of the function |
@@ -893,9 +975,15 @@ is where the action is in the menu bar, when it is there.
 | `emmet-expand` |  | Edit > Expand Emmet Abbreviation | Expands the Emmet abbreviation before the cursor (HTML, JSX, stylesheets) |
 | `emmet-expand-or-tab` | `tab` (context `emmet`) |  | The same, when Tab is to expand an abbreviation that is plainly one |
 | `expand-excerpt` | `shift-enter` |  | Shows more lines around the excerpt |
+| `expand-selection-to-brackets` | `ctrl-shift-m` (macOS) | Selection > Expand Selection To > Brackets | Selects inside the brackets around the selection, then the brackets too |
+| `expand-selection-to-indentation` |  | Selection > Expand Selection To > Indentation | Selects the lines indented as the cursor's, then the level outside |
+| `expand-selection-to-line` | `cmd-l` | Selection > Expand Selection To > Line | Selects the whole line, then the next one too |
+| `expand-selection-to-tag` |  | Selection > Expand Selection To > Tag | Selects the content of the element around the selection, then the element |
+| `expand-template` | `tab` (context `template`) | Edit > Templates > Expand Template | Expands the template or snippet whose prefix is typed in full before the cursor. See [Python refactoring](refactoring.md#live-templates) |
 | `extension-next` | `down` |  | Selects the next extension |
 | `extension-previous` | `up` |  | Selects the previous extension |
 | `extensions` |  | Wye > Extensions > Show Extensions | Shows or focuses the Extensions panel |
+| `extract-method` | `alt-cmd-m` | Edit > Refactor > Extract Method…; editor context menu | Turns the selected Python statements or expression into a function (asks its name). See [Python refactoring](refactoring.md#extract-method) |
 | `find` | `cmd-f`; `ctrl-shift-f` in a terminal (not macOS) | Edit > Find; terminal menu | Opens the find bar, over a file or a terminal's output |
 | `find-confirm` | `enter` |  | Goes to the next match; in the replace field, replaces the current one |
 | `find-file` | `cmd-p` | Go > Go to File… | Opens a file of the project by name |
@@ -910,7 +998,7 @@ is where the action is in the menu bar, when it is there.
 | `find-toggle-regex` | `alt-cmd-r` |  | Toggles regular-expression search |
 | `find-toggle-word` | `alt-cmd-w` |  | Toggles whole-word search |
 | `focus-file-tree` | `cmd-shift-e` | View > File Tree | Moves the keyboard to the file tree, or back |
-| `focus-next-pane` | `cmd-k` | View > Editor Layout > Focus Next Pane | Moves the keyboard to the next pane |
+| `focus-next-pane` | `cmd-k cmd-right` | View > Editor Layout > Focus Next Pane | Moves the keyboard to the next pane |
 | `folder-statistics` |  |  | Opens the Statistics tab on the folder selected in the file tree, or the active file's folder. See [Project statistics](project-statistics.md) |
 | `font-bigger` | `cmd-=`, `cmd-shift-=` | View > Zoom In | Makes the text bigger |
 | `font-reset` | `cmd-0` | View > Reset Zoom | Sets the text size back to 13 points |
@@ -973,19 +1061,23 @@ is where the action is in the menu bar, when it is there.
 | `go-to-project-symbol` | `cmd-t` | Go > Go to Symbol in Project… | Goes to a symbol anywhere in the project |
 | `go-to-symbol` | `cmd-shift-o` | Go > Go to Symbol in Editor… | Goes to a symbol of the file |
 | `go-to-type-definition` |  | Go > Go to Type Definition | Goes to the definition of the symbol's type |
+| `grid-add-row` | `cmd-n` | Database > Add Row | Adds a row to the table grid; its unset cells take the column default |
 | `grid-apply` | `enter` |  | Applies the filter or ordering typed |
 | `grid-copy` | `cmd-c` |  | Copies the selected cells |
 | `grid-copy-csv` | `cmd-shift-c` |  | Copies the selected cells as CSV |
 | `grid-copy-insert` |  |  | Copies the selected rows as INSERT statements |
 | `grid-copy-json` |  |  | Copies the selected cells as JSON |
 | `grid-count-rows` |  |  | Counts the rows of the table |
+| `grid-delete-rows` | `cmd-backspace` | Database > Delete Rows | Marks the selected rows deleted until the changes are submitted |
 | `grid-down` | `down` |  | Moves down a row |
+| `grid-duplicate-row` | `cmd-d` | Database > Duplicate Row | Adds a copy of the current row, without its primary key |
 | `grid-edit-cell` | `f2` | Database > Edit Cell | Changes the value of the current cell (a writable source's table with a primary key) |
 | `grid-export` |  | Database > Export Data… | Exports the data to a file (asks the format and the file) |
 | `grid-fetch-all` |  |  | Fetches every row |
 | `grid-filter` | `cmd-f` |  | Edits the filter (WHERE) of the table |
 | `grid-first-column` | `home` |  | Goes to the first column |
 | `grid-first-row` | `cmd-up` |  | Goes to the first row |
+| `grid-import` |  | Database > Import Data… | Imports a CSV, TSV or JSON file into the table (asks the file, shows the mapping, then asks) |
 | `grid-last-column` | `end` |  | Goes to the last column |
 | `grid-last-row` | `cmd-down` |  | Goes to the last row |
 | `grid-leave` | `escape` |  | Leaves the filter or ordering field |
@@ -1003,13 +1095,13 @@ is where the action is in the menu bar, when it is there.
 | `grid-select-right` | `shift-right` |  | Extends the selection right |
 | `grid-select-up` | `shift-up` |  | Extends the selection up |
 | `grid-set-null` | `cmd-alt-n` | Database > Set NULL | Sets the selected cells to NULL |
-| `grid-submit-changes` | `cmd-enter` | Database > Submit Changes… | Shows the UPDATE statements of the changed cells, then runs them once confirmed |
+| `grid-submit-changes` | `cmd-enter` | Database > Submit Changes… | Shows the DELETE, UPDATE and INSERT statements of the changes, then runs them once confirmed |
 | `grid-up` | `up` |  | Moves up a row |
 | `grid-view-value` | `enter` |  | Shows the whole value of the cell |
 | `hosting-checks` |  | Git > Checks… | Lists the checks of the pull request under review, or of HEAD |
 | `hosting-comment` |  | Git > Comment on Pull Request… | Asks for a comment and adds it to the conversation of the pull request under review |
 | `hosting-open-log-line` | `enter` (in a check's log) | Git > Open File of Log Line | Opens the file the line of a check's log names, at its line |
-| `hosting-pull-menu` |  |  | What can be done with the pull request under review: Refresh, Copy GitHub link, Open on GitHub, Checks… |
+| `hosting-pull-menu` |  |  | What can be done with the pull request under review: Refresh, Copy link and Open on the service (GitHub, GitLab or Bitbucket), Checks… |
 | `hosting-pull-requests` |  | Git > Pull Requests… | Lists the open pull requests; Enter opens one in the review. Without a token, says how to sign in with `gh` |
 | `hosting-refresh` |  | Git > Refresh Pull Request | Asks the service again for the viewed files, threads and checks |
 | `hosting-rerun-check` |  | Git > Run Check Again… | In a check's log: asks, then runs the check again |
@@ -1027,9 +1119,30 @@ is where the action is in the menu bar, when it is there.
 | `inline-assist-cancel` |  |  | Stops the inline assistant's request under way |
 | `insert-line-above` | `cmd-shift-enter` | Edit > Lines > Insert Line Above | Inserts a line above |
 | `insert-line-below` | `cmd-enter` | Edit > Lines > Insert Line Below | Inserts a line below |
+| `insert-template` | `cmd-j` | Edit > Templates > Insert Template… | Inserts a template or snippet that fits at the cursor, chosen by name |
 | `install-extension` |  | Wye > Extensions > Install Extension from Folder… | Installs an extension from a folder (asks which) |
 | `join-lines` | `ctrl-j` | Edit > Lines > Join Lines | Joins the line with the next |
-| `jump-to-bracket` | `cmd-m` | Go > Go to Matching Bracket | Jumps to the matching bracket |
+| `jump-to-bracket` | `cmd-m` | Go > Go to Matching Bracket | Jumps to the matching bracket, or to the other quote of a string |
+| `kube-choose-context` |  | Kubernetes > Choose Context… | Lists kubectl's contexts, to follow another |
+| `kube-copy-name` |  | Kubernetes > Copy Name | Copies the selected object's name |
+| `kube-describe` |  | Kubernetes > Describe | Runs `kubectl describe` on the selected object in a terminal tab |
+| `kube-down` | `down` (in the graph) |  | Selects the nearest card below |
+| `kube-erase` | `backspace` (in the graph) |  | Takes the last letter of the filter back |
+| `kube-escape` | `escape` (in the graph) |  | Clears the filter, else the selection |
+| `kube-events` |  | Kubernetes > Detail > Events | Shows the selected object's events in its detail |
+| `kube-fit` | `cmd-0` (in the graph) | Kubernetes > Fit | Fits the selected card's namespace, else the whole graph, in the view |
+| `kube-info` |  | Kubernetes > Detail > Info | Shows the selected object's Info in its detail |
+| `kube-left` | `left` (in the graph) |  | Selects the nearest card to the left |
+| `kube-logs` | `cmd-l` (in the tab) | Kubernetes > Show Logs | Follows the logs of the selected workload or pod in a terminal tab |
+| `kube-open` | `enter` (in the graph) | Kubernetes > Show Detail | Shows the selected object's detail, with the keyboard |
+| `kube-pods` |  | Kubernetes > Detail > Pods | Shows the selected object's pods in its detail |
+| `kube-refresh` | `cmd-r` (in the tab) | Kubernetes > Refresh | Starts kubectl again and lists everything again |
+| `kube-right` | `right` (in the graph) |  | Selects the nearest card to the right |
+| `kube-show` |  | View > Kubernetes | Opens the Kubernetes tab |
+| `kube-up` | `up` (in the graph) |  | Selects the nearest card above |
+| `kube-yaml` |  | Kubernetes > Show YAML | Shows the selected object as YAML (`kubectl get -o yaml`) in a terminal tab |
+| `kube-zoom-in` | `cmd-=` (in the graph) | Kubernetes > Zoom In | Zooms the graph in |
+| `kube-zoom-out` | `cmd--` (in the graph) | Kubernetes > Zoom Out | Zooms the graph out |
 | `language-server-symbols` |  |  | Lists the file's symbols from the language server, to go to one |
 | `language-servers` |  | View > Language Servers | Shows the language servers menu of the status bar |
 | `local-history` |  | File > Local History > Show Local History… | Lists the file's revisions in the local history, to compare or restore one |
@@ -1041,11 +1154,14 @@ is where the action is in the menu bar, when it is there.
 | `macro-toggle-recording` | `ctrl-q` (`alt-cmd-q` outside macOS) | Edit > Macros > Start or Stop Recording, status bar while recording | Starts recording what keys and menus run and what is typed as a macro, or stops |
 | `markdown-preview` | `cmd-shift-v` | View > Preview | Switches between a Markdown, SVG or circuit board file and its preview |
 | `markdown-preview-to-the-side` | `alt-cmd-v` | View > Preview to the Side | Opens the preview in a split beside the file |
+| `mcp-servers` |  | Agent > MCP Servers… | Lists the MCP servers, their state and tools; choosing one that needs a sign-in starts it |
+| `mcp-sign-out` |  | Agent > Sign Out of MCP Server… | Forgets the tokens of an MCP server at an address |
 | `menu-confirm` | `enter` |  | Chooses the selected item of the context menu |
 | `menu-next` | `down`, `ctrl-n` |  | Selects the next item of the context menu |
 | `menu-previous` | `up`, `ctrl-p` |  | Selects the previous item of the context menu |
 | `merge-reset-result` |  | Git > Reset Result to Conflicts | Puts the conflict markers back in the file of the merge editor |
 | `minimize-window` |  | Window > Minimize | Puts the window away in the Dock or the task bar |
+| `move-definition` | `f6` | Edit > Refactor > Move…; editor context menu | Moves the top-level Python function or class under the cursor to another module (asks which) and updates the imports. See [Python refactoring](refactoring.md#move) |
 | `move-document-end` | `cmd-down` |  | Moves to the end of the file |
 | `move-document-start` | `cmd-up` |  | Moves to the start of the file |
 | `move-down` | `down` |  | Moves down a line |
@@ -1102,7 +1218,7 @@ is where the action is in the menu bar, when it is there.
 | `open-folder-in-new-window` |  | File > Open Folder in New Window… | Opens a folder in a window of its own (system dialog) |
 | `open-in-terminal` |  | Run > Open in Terminal | Opens a terminal in the file's folder |
 | `open-keymap` |  | Wye > Settings > Open Keymap | Opens `keymap.json` |
-| `open-link` |  | Go > Open Link | Opens the language server's link at the cursor |
+| `open-link` |  | Go > Open Link | Opens the link of the hover or completion documentation shown, else the language server's link at the cursor |
 | `open-recent` | `ctrl-r` |  | Opens a recent folder |
 | `open-recent-in-new-window` |  | File > Open Recent in New Window… | Opens a recent folder in a window of its own |
 | `open-remote-project` |  | File > Open Remote Project… | Opens a folder over ssh or in a container (asks for it) |
@@ -1299,6 +1415,9 @@ is where the action is in the menu bar, when it is there.
 | `show-subtypes` |  | Go > Show Subtypes | Lists the subtypes of the type at the cursor |
 | `show-supertypes` |  | Go > Show Supertypes | Lists the supertypes of the type at the cursor |
 | `signature-help` | `cmd-shift-space` |  | Shows the parameters of the call |
+| `skip-occurrence` | `cmd-k cmd-d` | Selection > Skip Occurrence | Selects the next occurrence and lets go of the one selected last |
+| `soft-redo` | `cmd-shift-u` | Edit > Soft Redo | Redoes what Soft Undo took back |
+| `soft-undo` | `cmd-u` | Edit > Soft Undo | Undoes the last move of the selections, or the last edit |
 | `sort-lines` |  | Edit > Lines > Sort Lines | Sorts the selected lines |
 | `sort-lines-case-insensitive` |  | Edit > Lines > Sort Lines, Ignoring Case | Sorts the selected lines, ignoring case |
 | `spawn-task` | `alt-shift-t` | Run > Spawn Task… | Runs a task (asks which) |
@@ -1318,6 +1437,8 @@ is where the action is in the menu bar, when it is there.
 | `statistics-toggle-ignored` |  |  | Counts what `.gitignore` hides too in the Statistics tab, or leaves it out again |
 | `statistics-top` | `home` |  | Scrolls the Statistics tab to its top |
 | `statistics-up` | `backspace`, `cmd-up` |  | Counts the folder above the Statistics tab's folder |
+| `surround-with-template` | `alt-cmd-j` | Edit > Templates > Surround With…; editor context menu | Puts the selected lines inside a template that uses the selected text |
+| `swap-case` |  | Edit > Transform > sWAP cASE | Turns capitals small and small letters capital |
 | `tab-switcher` | `ctrl-tab` | Go > Switch Tab… | Lists the tabs by when they were last used, the one before chosen; letting Ctrl go opens it |
 | `tab-switcher-previous` | `ctrl-shift-tab` |  | The same, starting from the tab used longest ago |
 | `telemetry-clear` |  | The telemetry panel's Clear button | Forgets every series and event of this session |
@@ -1351,6 +1472,7 @@ is where the action is in the menu bar, when it is there.
 | `toggle-terminal` | `` ctrl-` `` | View > Terminal Panel | Shows or hides the terminal panel |
 | `toggle-wrap` | `alt-z` | View > Toggle Soft Wrap | Turns soft wrap on or off |
 | `toggle-zen-mode` | `ctrl-cmd-z` (`alt-shift-cmd-z` outside macOS) | View > Zen Mode, status bar button | Turns zen mode on or off: the text alone, in a column in the middle |
+| `transpose` | `ctrl-t` (macOS) | Edit > Transform > Transpose | Swaps the characters around the cursor, or the texts of the selections |
 | `tree-collapse` | `left` |  | Collapses the selected folder |
 | `tree-copy` | `cmd-c` |  | Copies the selected file |
 | `tree-cut` | `cmd-x` |  | Cuts the selected file |
@@ -1381,6 +1503,7 @@ is where the action is in the menu bar, when it is there.
 | `voice-menu` |  |  | Opens the voice input menu of the status bar |
 | `voice-restart` |  | Edit > Voice > Restart the Voice Server | Starts `whisper-server` again |
 | `voice-stop` | `enter` while recording | Edit > Voice > Stop and Transcribe | Ends the recording and sends it |
+| `wrap-paragraph` | `alt-q` | Edit > Lines > Wrap Paragraph | Fills the paragraph's lines up to `paragraph_width` columns |
 
 ## Limits
 

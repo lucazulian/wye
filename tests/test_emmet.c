@@ -250,7 +250,7 @@ TEST(emmet_expand_is_bounded) {
 TEST(emmet_expand_gives_valid_snippets) {
     Arena *a = arena_new(0);
     Str out = expand(a, "ul>li.item$*2>a{x}+img", EMMET_HTML);
-    Snippet sn = snippet_parse(a, out, S(""), S("  "));
+    Snippet sn = snippet_parse(a, out, S(""), S("  "), NULL);
     CHECK_STR(sn.text,
               S("<ul>\n  <li class=\"item1\"><a href=\"\">x</a><img src=\"\" alt=\"\"></li>\n"
                 "  <li class=\"item2\"><a href=\"\">x</a><img src=\"\" alt=\"\"></li>\n"
@@ -260,7 +260,7 @@ TEST(emmet_expand_gives_valid_snippets) {
     CHECK_EQ(sn.stops[5].number, 6);
     CHECK_EQ(sn.stops[6].number, 0);
     CHECK_EQ(sn.stops[6].start, sn.text.len);
-    sn = snippet_parse(a, expand(a, "p{$1 \\$ {x} a\\b}", EMMET_HTML), S(""), S("\t"));
+    sn = snippet_parse(a, expand(a, "p{$1 \\$ {x} a\\b}", EMMET_HTML), S(""), S("\t"), NULL);
     CHECK_STR(sn.text, S("<p>11 $ {x} a\\b</p>"));
     arena_free(a);
 }

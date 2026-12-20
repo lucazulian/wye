@@ -19,9 +19,19 @@
 // gives its address as WYE_TEST_GITHUB ("@GITHUB@" in the settings) and a placeholder token as
 // GH_TOKEN, makes "origin" the repository the stand-in serves (acme/widgets) and has git fetch
 // that address from the project itself, so nothing reaches a network; the requests it got are
-// in .git/fake-github.log; `signed-out`: as `git`, with "origin" a repository of the service
+// in .git/fake-github.log; `gitlab` and `bitbucket`: the same with tests/fake_gitlab or
+// tests/fake_bitbucket, "origin" on gitlab.com or bitbucket.org, the placeholder token as
+// GITLAB_TOKEN or BITBUCKET_TOKEN, and the address still as WYE_TEST_GITHUB; `signed-out`:
+// as `git`, with "origin" a repository of the service
 // and nothing to answer for it, as on a machine where `gh` was never signed in (a test's
-// window looks for no token of the person's). Every test also gets WYE_TEST_BIN,
+// window looks for no token of the person's); `kube NAME`: FAKE_KUBE_SCENARIO names
+// tests/data/kube/NAME.json, the cluster tests/fake_kube plays ("@BIN@/fake_kube" as
+// "kubernetes": {"kubectl": …}); `docker NAME`: the runner starts a tests/fake_docker for that
+// test alone, on a socket in its folder, with tests/data/docker/NAME.json, and gives it as
+// DOCKER_HOST; `podman NAME`: the runner puts a `podman`, a link to tests/fake_docker, in a folder
+// first on the PATH, with FAKE_PODMAN_SCENARIO naming tests/data/docker/NAME.json, and unsets
+// CONTAINER_HOST and XDG_RUNTIME_DIR, so the Podman tab asks that program and it serves the
+// scenario as `podman system service`. Every test also gets WYE_TEST_BIN,
 // the folder of the editor and of the stand-ins built beside it ("@BIN@" in its settings). Tests
 // tagged `screenshot` run only with --tag screenshot (they write pictures under build/); tests
 // tagged `slow` run only with --tag slow or --all; `macos` only on macOS; `needs-emoji-font` only
@@ -42,6 +52,24 @@
 #include <unistd.h>
 
 #define MAX_TESTS 2048
+#define GITHUB_REMOTE "https://github.com/acme/widgets.git"
+
+// A scripted hosting service a test may have, named by its header line.
+typedef struct Forge {
+    const char *header; // "github": also the stand-in, tests/fake_github
+    const char *remote; // the repository it serves, acme/widgets
+    const char *token;  // the variable the placeholder token goes in
+    // Where its pull request N keeps its commits; Bitbucket's are on the branch, named in
+    // fixtures/NAME.pulls/branches as "N BRANCH" lines.
+    const char *pull_ref;
+} Forge;
+
+static const Forge k_forges[] = {
+    {"github", GITHUB_REMOTE, "GH_TOKEN", "refs/pull/%s/head"},
+    {"gitlab", "https://gitlab.com/acme/widgets.git", "GITLAB_TOKEN",
+     "refs/merge-requests/%s/head"},
+    {"bitbucket", "https://bitbucket.org/acme/widgets.git", "BITBUCKET_TOKEN", NULL},
+};
 
 typedef struct AppTest {
     char file[1024];   // the .wye file
@@ -51,10 +79,16 @@ typedef struct AppTest {
     int exits;         // the exit status that passes: 0, or what a test of the harness expects
     bool model;        // it talks to the scripted model
     bool git;          // its project is made a repository
-    bool github;       // it talks to a scripted hosting service of its own
+    const Forge *forge; // the scripted hosting service of its own, or NULL
     bool signed_out;   // "origin" names a repository of the service, which nothing answers for
-    pid_t github_pid;
+    pid_t forge_pid;
     char stash[256]; // a file of it changed and stashed, after the commit; empty for none
+    char kube[128];  // the scenario of tests/fake_kube, under tests/data/kube; empty for none
+    char docker[128]; // the scenario of tests/fake_docker, under tests/data/docker; empty: none
+    pid_t docker_pid;
+    char docker_dir[64]; // a short folder in /tmp for its socket: a socket's path is short
+    char podman[128];    // the scenario `podman system service` serves; empty for none
+    char podman_dir[64]; // the folder of the `podman` link, first on the PATH
     // "repo FOLDER FIXTURE BRANCH": a second repository beside the project; empty for none.
     char repo[3][128];
     char work[1024]; // its folder under --work
@@ -88,8 +122,12 @@ static void read_header(AppTest *t) {
         if (!strncmp(line, "exits ", 6)) t->exits = atoi(line + 6);
         if (!strcmp(line, "model")) t->model = true;
         if (!strcmp(line, "git")) t->git = true;
-        if (!strcmp(line, "github")) t->git = t->github = true;
+        for (usize i = 0; i < ARRAY_LEN(k_forges); i++)
+            if (!strcmp(line, k_forges[i].header)) t->git = true, t->forge = &k_forges[i];
         if (!strcmp(line, "signed-out")) t->git = t->signed_out = true;
+        if (!strncmp(line, "kube ", 5)) snprintf(t->kube, sizeof t->kube, "%s", line + 5);
+        if (!strncmp(line, "docker ", 7)) snprintf(t->docker, sizeof t->docker, "%s", line + 7);
+        if (!strncmp(line, "podman ", 7)) snprintf(t->podman, sizeof t->podman, "%s", line + 7);
         if (!strncmp(line, "repo ", 5) &&
             sscanf(line + 5, "%127s %127s %127s", t->repo[0], t->repo[1], t->repo[2]) != 3)
             t->repo[0][0] = 0;
@@ -211,17 +249,15 @@ static bool make_stash(const char *dir, const char *file) {
                            "push", "--quiet", "-m", "kept for later", NULL});
 }
 
-#define GITHUB_REMOTE "https://github.com/acme/widgets.git"
-
 // The scripted hosting service of one test; its address in url. 0 when it cannot be started.
-static pid_t start_github(const AppTest *t, const char *project, char *url, usize cap) {
+static pid_t start_forge(const AppTest *t, const char *project, char *url, usize cap) {
     char program[1200], port_file[1200], log[1300];
     snprintf(program, sizeof program, "%s", g_wye);
     char *slash = strrchr(program, '/');
     if (!slash) return 0;
-    snprintf(slash + 1, sizeof program - (usize)(slash + 1 - program), "fake_github");
-    snprintf(port_file, sizeof port_file, "%s/fake-github.port", t->work);
-    snprintf(log, sizeof log, "%s/.git/fake-github.log", project);
+    snprintf(slash + 1, sizeof program - (usize)(slash + 1 - program), "fake_%s", t->forge->header);
+    snprintf(port_file, sizeof port_file, "%s/fake-%s.port", t->work, t->forge->header);
+    snprintf(log, sizeof log, "%s/.git/fake-%s.log", project, t->forge->header);
     pid_t pid = fork();
     if (pid < 0) return 0;
     if (pid == 0) {
@@ -253,18 +289,109 @@ static pid_t start_github(const AppTest *t, const char *project, char *url, usiz
     return 0;
 }
 
+// The scripted Docker of a test that has `docker NAME`, listening on a socket in a folder of its
+// own; `host` gets "unix://PATH". 0 when it could not be started.
+static pid_t start_docker(AppTest *t, char *host, usize cap) {
+    char program[1200], scenario[1400], sock[128];
+    snprintf(program, sizeof program, "%s", g_wye);
+    char *slash = strrchr(program, '/');
+    if (!slash) return 0;
+    snprintf(slash + 1, sizeof program - (usize)(slash + 1 - program), "fake_docker");
+    snprintf(scenario, sizeof scenario, "%s/../data/docker/%s.json", g_tests_dir, t->docker);
+    snprintf(t->docker_dir, sizeof t->docker_dir, "/tmp/wye-app-docker-XXXXXX");
+    if (!mkdtemp(t->docker_dir)) return 0;
+    snprintf(sock, sizeof sock, "%s/d.sock", t->docker_dir);
+    pid_t pid = fork();
+    if (pid < 0) return 0;
+    if (pid == 0) {
+        int null = open("/dev/null", O_RDWR);
+        if (null >= 0) {
+            dup2(null, 0);
+            dup2(null, 1);
+        }
+        execl(program, program, "--socket", sock, "--scenario", scenario, (char *)NULL);
+        _exit(127);
+    }
+    for (int i = 0; i < 200; i++) {
+        if (os_file_info(sock).exists) {
+            snprintf(host, cap, "unix://%s", sock);
+            return pid;
+        }
+        usleep(50000);
+    }
+    kill(pid, SIGKILL);
+    waitpid(pid, NULL, 0);
+    rmdir(t->docker_dir);
+    return 0;
+}
+
+// The `podman` of a test that has `podman NAME`: a link to the scripted Docker, in a folder of
+// its own. False when it could not be made.
+static bool make_podman(AppTest *t) {
+    char program[1200], link[128];
+    snprintf(program, sizeof program, "%s", g_wye);
+    char *slash = strrchr(program, '/');
+    if (!slash) return false;
+    snprintf(slash + 1, sizeof program - (usize)(slash + 1 - program), "fake_docker");
+    snprintf(t->podman_dir, sizeof t->podman_dir, "/tmp/wye-app-podman-XXXXXX");
+    if (!mkdtemp(t->podman_dir)) {
+        t->podman_dir[0] = 0;
+        return false;
+    }
+    snprintf(link, sizeof link, "%s/podman", t->podman_dir);
+    return symlink(program, link) == 0;
+}
+
+static void remove_podman(AppTest *t) {
+    if (!t->podman_dir[0]) return;
+    char link[128];
+    snprintf(link, sizeof link, "%s/podman", t->podman_dir);
+    unlink(link);
+    rmdir(t->podman_dir);
+    t->podman_dir[0] = 0;
+}
+
+static void stop_docker(AppTest *t) {
+    if (!t->docker_pid) return;
+    kill(t->docker_pid, SIGTERM);
+    waitpid(t->docker_pid, NULL, 0);
+    t->docker_pid = 0;
+    rmdir(t->docker_dir); // the stand-in removed its socket
+}
+
 // "origin" is the repository the stand-in serves, and what git fetches from that address is
 // the project itself: a pull request's commits are refs the test makes in it.
-static bool make_github_remote(const char *project) {
+static bool make_forge_remote(const AppTest *t, const char *project) {
     char rewrite[1400];
     snprintf(rewrite, sizeof rewrite, "url.%s.insteadOf", project);
-    return git_in(project, (const char *const[]){"remote", "add", "origin", GITHUB_REMOTE, NULL}) &&
-           git_in(project, (const char *const[]){"config", rewrite, GITHUB_REMOTE, NULL});
+    const char *remote = t->forge->remote;
+    return git_in(project, (const char *const[]){"remote", "add", "origin", remote, NULL}) &&
+           git_in(project, (const char *const[]){"config", rewrite, remote, NULL});
+}
+
+// Where the service keeps the commits of pull request `number`: a ref of its own, or on
+// Bitbucket the branch the fixture's `branches` file names. False when it names none.
+static bool pull_ref(const AppTest *t, const char *dir, const char *number, char *ref, usize cap) {
+    if (t->forge->pull_ref) {
+        snprintf(ref, cap, t->forge->pull_ref, number);
+        return true;
+    }
+    char path[1400], line[256], branch[200];
+    snprintf(path, sizeof path, "%s/branches", dir);
+    FILE *f = fopen(path, "r");
+    bool found = false;
+    while (f && !found && fgets(line, sizeof line, f)) {
+        char n[32];
+        found = sscanf(line, "%31s %199s", n, branch) == 2 && !strcmp(n, number);
+    }
+    if (f) fclose(f);
+    if (found) snprintf(ref, cap, "refs/heads/%s", branch);
+    return found;
 }
 
 // The pull requests a fixture comes with: each folder fixtures/NAME.pulls/N is the whole project
-// as that pull request has it, committed on top of main as refs/pull/N/head, which is where
-// the service keeps the commits of a pull request.
+// as that pull request has it, committed on top of main where the service keeps the commits of
+// a pull request (pull_ref).
 static bool make_pulls(const AppTest *t, const char *project) {
     char dir[1300];
     snprintf(dir, sizeof dir, "%s/fixtures/%s.pulls", g_tests_dir, t->project);
@@ -275,8 +402,8 @@ static bool make_pulls(const AppTest *t, const char *project) {
         if (e->d_name[0] < '1' || e->d_name[0] > '9') continue;
         char tree[1600], ref[300];
         snprintf(tree, sizeof tree, "--work-tree=%s/%s", dir, e->d_name);
-        snprintf(ref, sizeof ref, "refs/pull/%s/head", e->d_name);
         ok =
+            pull_ref(t, dir, e->d_name, ref, sizeof ref) &&
             git_in(project, (const char *const[]){"checkout", "--quiet", "-b", "wye-pull", NULL}) &&
             git_in(project, (const char *const[]){tree, "add", "-A", NULL}) &&
             git_in(project, (const char *const[]){"commit", "--quiet", "-m", ref, NULL}) &&
@@ -345,20 +472,49 @@ static bool start(AppTest *t) {
         return false;
     }
     char github[64] = "";
-    t->github_pid = 0;
-    if (t->github && (!make_pulls(t, project) || !make_github_remote(project) ||
-                      !(t->github_pid = start_github(t, project, github, sizeof github)))) {
+    t->forge_pid = 0;
+    if (t->forge && (!make_pulls(t, project) || !make_forge_remote(t, project) ||
+                     !(t->forge_pid = start_forge(t, project, github, sizeof github)))) {
         fprintf(stderr, "%s: the scripted hosting service cannot be started\n", t->name);
+        return false;
+    }
+    char docker_host[160] = "";
+    t->docker_pid = 0;
+    if (t->docker[0] && !(t->docker_pid = start_docker(t, docker_host, sizeof docker_host))) {
+        fprintf(stderr, "%s: the scripted Docker cannot be started\n", t->name);
+        return false;
+    }
+    if (t->podman[0] && !make_podman(t)) {
+        fprintf(stderr, "%s: the scripted podman cannot be made\n", t->name);
+        remove_podman(t);
         return false;
     }
     fflush(stdout);
     pid_t pid = fork();
     if (pid < 0) return false;
     if (pid == 0) {
-        if (t->github) {
+        if (t->podman[0]) {
+            char path[4096], scenario[1400];
+            const char *old = getenv("PATH");
+            snprintf(path, sizeof path, "%s:%s", t->podman_dir, old ? old : "/usr/bin:/bin");
+            setenv("PATH", path, 1);
+            snprintf(scenario, sizeof scenario, "%s/../data/docker/%s.json", g_tests_dir,
+                     t->podman);
+            setenv("FAKE_PODMAN_SCENARIO", scenario, 1);
+            unsetenv("FAKE_PODMAN_MACHINE");
+            unsetenv("CONTAINER_HOST");
+            unsetenv("XDG_RUNTIME_DIR");
+        }
+        if (t->forge) {
             setenv("WYE_TEST_GITHUB", github, 1);
-            setenv("GH_TOKEN", "test-token", 1); // a placeholder: the stand-in takes any
+            setenv(t->forge->token, "test-token", 1); // a placeholder: the stand-in takes any
             unsetenv("GITHUB_TOKEN");
+        }
+        if (t->docker[0]) setenv("DOCKER_HOST", docker_host, 1);
+        if (t->kube[0]) {
+            char scenario[1400];
+            snprintf(scenario, sizeof scenario, "%s/../data/kube/%s.json", g_tests_dir, t->kube);
+            setenv("FAKE_KUBE_SCENARIO", scenario, 1);
         }
         int fd = open(output, O_WRONLY | O_CREAT | O_TRUNC, 0644);
         if (fd >= 0) {
@@ -582,11 +738,13 @@ int main(int argc, char **argv) {
                 r = t->pid;
             }
             if (r != t->pid) continue;
-            if (t->github_pid) {
-                kill(t->github_pid, SIGTERM);
-                waitpid(t->github_pid, NULL, 0);
-                t->github_pid = 0;
+            if (t->forge_pid) {
+                kill(t->forge_pid, SIGTERM);
+                waitpid(t->forge_pid, NULL, 0);
+                t->forge_pid = 0;
             }
+            stop_docker(t);
+            remove_podman(t);
             t->done = true;
             reaped = true;
             running--;

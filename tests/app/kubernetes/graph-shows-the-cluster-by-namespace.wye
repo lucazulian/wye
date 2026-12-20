@@ -1,0 +1,18 @@
+# Kubernetes > Show Kubernetes draws the cluster: a box per namespace, a card per workload,
+# Service and Ingress, and the links the API states.
+project basic
+kube demo
+settings {"kubernetes": {"kubectl": "@BIN@/fake_kube"}}
+---
+menu View > Kubernetes
+expect tab Kubernetes
+expect tab.kind kubernetes
+expect-match kube ^kubernetes context=kind-dev state=ready synced version=v1.31.2$
+expect-match kube ^box shop cards=10$
+expect-no-match kube ^box kube-system
+expect-match kube ^card Deployment/shop/backend failing ready=2/3 pods=3 restarts=7 reason=CrashLoopBackOff$
+expect-match kube ^card Service/shop/search failing .* reason=selects no pods$
+expect-match kube ^link Ingress/shop/shop -> Service/shop/backend$
+expect-match kube ^link Service/shop/backend -> Deployment/shop/backend$
+expect-match kube ^kind Node no permission
+quit

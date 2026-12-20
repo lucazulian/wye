@@ -1,0 +1,16 @@
+# A program in the terminal shows pictures: sixel and the kitty graphics protocol. They lie
+# over the cells from the cursor, as many as their pixels take, and are drawn there.
+project basic
+open a.txt
+window 1000 700
+---
+action new-terminal
+expect tab.kind terminal
+text printf '\033Pq"1;1;40;60#1;2;100;0;0#1!40~-!40~\033\\'; echo; echo sixel-done\n
+wait-for \nsixel-done
+expect-match terminal.pictures ^[0-9.]+x[0-9.]+ cells, 40x60 px, at [0-9]+:1\ntextures 1$
+text printf '\033_Ga=T,f=24,s=2,v=2,c=6,r=2,i=7,q=2;/wAAAP8AAAD/////\033\\'; echo kitty-done\n
+# The picture is 6 cells wide and the cursor stays at its right, on its last row.
+wait-for       kitty-done
+expect-match terminal.pictures \n6x2 cells, 2x2 px, at [0-9]+:1\ntextures 2$
+quit

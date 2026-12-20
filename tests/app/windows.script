@@ -1,6 +1,6 @@
 # Several windows in one process, with a language server (tests/fake_lsp.c) and a second
 # `wye` command reaching this one. Run with `make smoke-windows`; tests/app/windows.sh starts
-# it, and hands a path over while this script waits. @DIR@ is the run's folder.
+# it, and hands paths over while this script waits. @DIR@ is the run's folder.
 wait 300
 key cmd-p
 text one.c
@@ -49,4 +49,11 @@ expect-match windows ^3\n
 expect-match windows : other, 
 expect-match windows \*: project, two.c\n
 expect-match windows : project, one.c\n
+# `wye -w` opens a file and ends only once its tab is closed.
+dump @DIR@/ready-wait
+wait-for second
+dump @DIR@/opened
+wait-file @DIR@/still-waiting
+action close-tab
+wait-file @DIR@/waited
 quit

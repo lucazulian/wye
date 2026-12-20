@@ -1,0 +1,19 @@
+# The picture of a plan to review in the README: `make screenshots`. In plan mode the agent
+# wrote its plan; a comment waits under its first step.
+project lines
+model
+tags screenshot
+window 1440 900
+settings {"ai": {"base_url": "@MODEL@"}, "sidebar_width": 520}
+open a.txt
+---
+action agent-panel
+action agent-toggle-plan-mode
+text write a plan\n
+expect agent.plan_version 1
+click agent link:wye-plan:comment:1
+text keep the old name as well, for the callers outside this file
+key enter
+expect agent.plan_comments 1:keep the old name as well, for the callers outside this file
+shot build/screenshots/agent-plan.bmp
+quit

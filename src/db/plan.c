@@ -19,7 +19,7 @@ bool plan_explain_sql(Arena *arena, Str statement, bool analyze, bool rollback, 
     bool first = true, explain = false; // mutate: ignore (set at the first word, or none)
     i32 depth = 0;
     for (u32 at = 0;;) {
-        SqlToken t = sql_token(statement, at);
+        SqlToken t = sql_token(SQL_POSTGRES, statement, at);
         if (t.kind == SQLT_END) break;
         if (t.kind == SQLT_UNTERMINATED) {
             *why = "a string or a comment is not closed";
@@ -41,7 +41,7 @@ bool plan_explain_sql(Arena *arena, Str statement, bool analyze, bool rollback, 
     // One statement, without its ';': a second one would run outside the EXPLAIN, and after a
     // COMMIT of its own outside the transaction that takes its changes back.
     SqlRange only;
-    u32 count = sql_split(statement, &only, 1);
+    u32 count = sql_split(SQL_POSTGRES, statement, &only, 1);
     if (count != 1) {
         *why = count ? "more than one statement: explain them one at a time" : "no statement here";
         return false;

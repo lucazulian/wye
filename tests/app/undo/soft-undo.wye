@@ -1,0 +1,23 @@
+# Cmd+U undoes the selection's moves one by one, and an edit as a step of its own; Cmd+Shift+U
+# does them again.
+project basic
+open a.txt
+---
+key cmd-right
+text !
+key down
+key down
+expect cursor 3:10
+key cmd-u
+expect cursor 2:9
+key cmd-u
+expect cursor 1:10
+expect line 1 line one!
+key cmd-u
+expect line 1 line one
+expect cursor 1:9
+key cmd-shift-u
+expect line 1 line one!
+key cmd-shift-u
+expect cursor 2:9
+quit

@@ -8,6 +8,13 @@ wait 500
 docker-state @DIR@/graph.txt
 shot @DIR@/graph.bmp
 wait 50
+# backend's stats: the charts name its limits, and readings come in
+action container-select:shop-backend-1
+action container-stats
+wait-docker chart shop-backend-1 CPU · limit 100%
+wait-docker chart shop-backend-1 Memory · limit 512.0 MB
+shot @DIR@/stats.bmp
+wait 50
 # backend, stopped from its context menu: Start is disabled, so Down lands on Stop
 action container-select:shop-backend-1
 action containers-context-menu

@@ -1,8 +1,11 @@
 # Debugger
 
 Wye debugs programs through the Debug Adapter Protocol. It starts a
-debug adapter such as `lldb-dap`, `gdb` or `debugpy`, and gives you breakpoints, stepping, the
-call stack, variables, watches and a console. What to run is described in a `debug.json` file.
+debug adapter such as `lldb-dap`, `gdb` or `debugpy`, and gives you breakpoints (with
+conditions, hit counts and log messages, on functions and on data), stepping by line or by
+instruction, the call stack, variables you can change, values under the pointer, watches, the
+disassembly, child sessions and a console with a history. What to run is described in a
+`debug.json` file.
 
 A program on a microcontroller, behind a debug probe or in an emulator, is debugged with Wye's
 own `gdb-mi` adapter, which also shows the processor's registers and the chip's peripherals:
@@ -29,6 +32,7 @@ sidebar with the call stack and the variables.
 | F5 | `debug-start` | Starts debugging; when the program is stopped, continues |
 | Shift+F5 | `debug-stop` | Stops debugging |
 | F9 | `debug-toggle-breakpoint` | Sets or removes a breakpoint on the cursor's line |
+| Shift+F9 | `debug-edit-breakpoint` | Gives the breakpoint of the cursor's line a condition, a hit count or a log message |
 | F10 | `debug-step-over` | Steps over |
 | F11 | `debug-step-into` | Steps into |
 | Shift+F11 | `debug-step-out` | Steps out |
@@ -40,10 +44,11 @@ In the debugger panel:
 | Up, Down | Chooses a row |
 | Right | Opens a variable to show its members |
 | Left | Closes a variable, or goes to its parent |
-| Enter | On a thread or a frame: shows it. On a variable: opens or closes it. On a breakpoint: goes to its line. On the Watches heading: adds a watch |
+| Enter | On a session, a thread or a frame: shows it. On a variable: opens or closes it. On a breakpoint: goes to its line. On the Watches heading: adds a watch |
 | Backspace, Delete | Removes the watch or breakpoint of the row |
 
-In the debug console, Enter evaluates the line the cursor is on.
+In the debug console, Enter evaluates the line the cursor is on. On the last line, Up and Down
+go through what was evaluated before (the `debug-history` context of the keymap).
 
 ### Actions
 
@@ -59,7 +64,14 @@ In the debug console, Enter evaluates the line the cursor is on.
 | `debug-step-out` | Shift+F11 | Run > Step Out | Steps out |
 | `debug-run-to-cursor` | | Run > Run to Cursor; editor menu | Continues until the cursor's line |
 | `debug-toggle-breakpoint` | F9 | Run > Toggle Breakpoint; editor menu | Sets or removes a breakpoint |
-| `debug-clear-breakpoints` | | Run > Clear All Breakpoints; panel menu | Removes every breakpoint |
+| `debug-edit-breakpoint` | Shift+F9 | Run > Edit Breakpoint…; editor menu; panel menu on a breakpoint | Sets the condition, hit count or log message of the breakpoint of the cursor's line (or of the one selected in the panel), adding the breakpoint if there is none |
+| `debug-add-logpoint` | | Run > Add Logpoint…; editor menu | Asks for the log message of the cursor's line's breakpoint |
+| `debug-add-function-breakpoint` | | Run > Add Function Breakpoint…; panel menu | Asks for the name of a function to break on |
+| `debug-break-on-value-change` | | Run > Break When Value Changes; panel menu on a variable | Stops the program when the selected variable is written |
+| `debug-set-value` | | Run > Set Value…; panel menu on a variable | Gives the selected variable a new value |
+| `debug-disassembly` | | Run > Show Disassembly; panel menu | Shows the instructions at every stop, or only for frames without a file again |
+| `debug-instruction-steps` | | Run > Step by Instruction | Makes the steps go one instruction at a time, or one line again |
+| `debug-clear-breakpoints` | | Run > Clear All Breakpoints; panel menu | Removes every breakpoint, also those on functions and data |
 | `debug-add-watch` | | Run > Add Watch…; panel menu | Adds an expression to the watches |
 | `debug-edit-configurations` | | Run > Edit Debug Configurations; panel menu | Opens the project's `debug.json` |
 | `debugger-panel` | | View > Debugger Panel; the bug icon in the status bar | Shows or hides the panel |
@@ -71,6 +83,8 @@ In the debug console, Enter evaluates the line the cursor is on.
 | `debug-panel-activate` | Enter, in the panel | | Acts on the row |
 | `debug-panel-remove` | Backspace, Delete, in the panel | Panel menu: Remove | Removes a watch or breakpoint |
 | `debug-evaluate` | Enter, in the console | | Evaluates the line |
+| `debug-history-previous` | Up, on the console's last line | | The expression evaluated before the one shown |
+| `debug-history-next` | Down, on the console's last line | | The expression evaluated after the one shown, then an empty line |
 | `debug-view-as-table` | | Run > View Variable as Table; panel menu: View as Table | Shows the selected variable of a stopped Python program as a table. See [below](#a-variable-as-a-table) |
 
 Menu entries that do not apply right now are greyed out: Continue and the steps need a stopped
@@ -99,25 +113,74 @@ follow the text as you edit: lines added above a breakpoint move it, and the ada
 new line even while the program runs. When a deletion joins two lines with breakpoints, one
 remains.
 
-Breakpoints and watches are kept per project in the `debug/` folder of the configuration folder,
-and come back when you open the project again.
+A breakpoint can do more than stop. Edit Breakpoint… (Shift+F9, or the context menu of the
+text or of the breakpoint in the panel) first asks which setting, showing the current value of
+each, then its text; an empty text removes that setting:
+
+| Setting | What it is | Example |
+| --- | --- | --- |
+| Condition | An expression in the program's language: the program stops only when it is true | `count > 10` |
+| Hit Count | Which hit stops, as the adapter reads it | `3`, `>= 5`, `% 2` (lldb-dap and debugpy take a number of hits to ignore, gdb a number) |
+| Log Message | Text written in the console instead of stopping; each `{expression}` is replaced by its value | `count is {count}` |
+
+Add Logpoint… asks for the log message at once. A breakpoint with a condition or a hit count has
+a bar across its dot; one with a log message is a square. The panel shows the setting after
+the line. When the adapter does not take a setting (its `supportsConditionalBreakpoints`,
+`supportsHitConditionalBreakpoints` or `supportsLogPoints` is false), the breakpoint is sent
+without it and the console says so once per run.
+
+**On a function.** Add Function Breakpoint… asks for a name, which the adapter reads in its own
+way (`main`, `Point::norm`, `module.function`). The program stops when the function is entered.
+These are listed under Breakpoints as `name()`, drawn as a ring while the adapter could not
+place them.
+
+**On data.** While the program is stopped, Break When Value Changes on a variable of the panel
+asks the adapter whether it can watch it (`dataBreakpointInfo`); the program then stops when it
+is written. The status bar says what is watched, or why it cannot be. These last as long as the
+run.
+
+Breakpoints with their settings, breakpoints on functions and watches are kept per project in
+the `debug/` folder of the configuration folder, and come back when you open the project again.
 
 ### The debugger panel
 
 At the top of the panel are six buttons: Start (Continue while stopped), Pause, Over, Into, Out
 and Stop. Below them is a line saying what the run is doing, then these sections:
 
+- **Sessions**, only when there are several (see [Child sessions](#child-sessions)). The one
+  shown is marked; choose another to show its threads, stack and variables.
 - **Threads**, only when the program is stopped and has more than one thread.
 - **Call stack**, while stopped. Choose a frame to show its file and line, and its variables.
 - **Variables**, while stopped: the variables of the chosen frame, as a tree. A variable you
   opened stays open across steps, with the new values.
+- **Disassembly**, while stopped, for a frame without a source file, or at every stop after Show
+  Disassembly: the instructions around where the frame stands (24 before, 40 from it), with
+  their addresses and the symbol they start, the current one marked. The heading says when the
+  steps go by instruction.
 - **Watches**: expressions evaluated at each stop, in the chosen frame. Add one with Run > Add
   Watch…, the panel's context menu, or by clicking "none: click here to add one".
-- **Breakpoints**: each breakpoint, by file and line.
+- **Breakpoints**: each breakpoint by file and line with its setting, then those on functions and
+  on data.
 
-Right-click in the panel for Remove (on a watch or a breakpoint), Add Watch…, Clear All
-Breakpoints, Debug Console and Edit Debug Configurations. A right click on a variable opens a
-shorter menu: View as Table, Add Watch… and Debug Console.
+Right-click in the panel for Remove (on a watch or a breakpoint), Edit Breakpoint… (on a
+breakpoint), Add Watch…, Add Function Breakpoint…, Clear All Breakpoints, Show Disassembly,
+Debug Console and Edit Debug Configurations. A right click on a variable opens a shorter menu:
+Set Value…, Break When Value Changes, View as Table, Add Watch… and Debug Console.
+
+**Changing a variable.** Set Value… opens a field holding the variable's value; type the new one
+in the program's language and press Enter. The adapter (`setVariable`) answers with the value as
+it now reads, shown in the panel and in the status bar; the watches are evaluated again. When it
+refuses, the status bar says why and nothing changes.
+
+**Values under the pointer.** While the program is stopped, rest the pointer on a name in a file
+and a box shows its value, asked in the adapter's `hover` context when it has one
+(`supportsEvaluateForHovers`), else as a watch. A member is asked for with the names it is
+reached through: `point.x`, `node->next`. Hover (`hover`, from the keyboard) asks about the name
+at the cursor. While a program is stopped, this replaces the language server's hover.
+
+**Stepping by instruction.** Step by Instruction makes Over, Into and Out go one instruction at a
+time, where the adapter can (`supportsSteppingGranularity`); with Show Disassembly the current
+instruction is marked after each step.
 
 The bug icon in the status bar is green while a program runs and yellow while it is stopped. At
 each stop the status bar says why the program stopped.
@@ -138,8 +201,21 @@ the adapter write. The last line is yours: type an expression and press Enter, a
 evaluates it in the chosen frame. Enter on an earlier line runs that line again. With `lldb-dap`
 the line can also be an lldb command, such as `bt` or `register read`.
 
+Up and Down on the last line bring back the expressions evaluated before, the last first, as at
+a shell's prompt; Down past the newest leaves the line empty. The console remembers 100
+expressions, while the editor runs. Elsewhere in the console Up and Down move the cursor.
+
 When the adapter asks to run the program in a terminal (`runInTerminal`), it runs in a terminal
 tab of the bottom panel (see [terminal-and-tasks.md](terminal-and-tasks.md)).
+
+### Child sessions
+
+An adapter may ask for a session of its own for a child process or a worker (`startDebugging`,
+as `debugpy` does for subprocesses and `js-debug` for workers). Wye starts another instance of
+the same adapter with the configuration it gives, with the same breakpoints and watches, which
+follow those of the first. Up to 8 can run at once. The panel then lists the sessions; the one
+that stopped last is shown, and another can be chosen. The buttons, steps and the console act on
+the session shown. When a session ends it leaves the list; stopping the first stops them all.
 
 ## debug.json
 
@@ -257,16 +333,21 @@ The debugger has no keys in `settings.json`. Its panel can be moved with `panel_
 - Tried with `lldb-dap` only. `gdb` and `debugpy` are started the documented way but have not
   been tried. That `debugpy` runs in the project's interpreter is tested against the scripted
   adapter only. `gdb-mi` has its own state in [Boards and microcontrollers](embedded.md).
-- No conditional breakpoints, hit counts, logpoints, function or data breakpoints. Exceptions
-  stop where the adapter's defaults say.
-- Variables cannot be changed from the panel. With `lldb-dap` the console can (`expr x = 5`);
-  the panel shows the new value at the next stop. There is no hover over the text for a value.
-- Frames without a source file are listed but cannot be shown: no disassembly, and no sources
-  the adapter would have to send.
+- Conditions, hit counts, logpoints, breakpoints on functions and on data, changing variables,
+  values under the pointer, the disassembly, stepping by instruction, child sessions and the
+  console's history are machine-tested against the scripted adapter only (`tests/fake_dap.c`),
+  not yet against `lldb-dap`, `gdb` or `debugpy`.
+- Exceptions stop where the adapter's defaults say: their filters cannot be chosen.
+- A breakpoint on a function has no condition or hit count from the interface (the protocol
+  allows them); a breakpoint on data always watches writes, not reads.
+- The disassembly is a list in the panel, not a view that scrolls through memory; breakpoints
+  cannot be set on instructions. Sources the adapter would have to send are not shown.
 - View as Table asks in Python, so it shows a table only for a Python program; the command is
   not greyed out for another debugger, which answers with an error. It is machine-tested
   against the scripted adapter only, and was run once by hand with a real debugpy.
-- One run at a time. Child sessions (`startDebugging`) are refused.
+- One run at a time, with up to 8 child sessions. A child is started with the same adapter
+  command as the first session; an adapter that wants it to connect to a port it gives
+  (`debugServer`) is not followed.
 - Breakpoints do not follow a file that is renamed.
-- The console has no history keys and no completion. It is a plain document: it can be edited,
-  and undo there undoes output too.
+- The console's history is not kept when the editor closes, and it has no completion. It is a
+  plain document: it can be edited, and undo there undoes output too.

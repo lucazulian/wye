@@ -26,6 +26,27 @@ front, a file opens in the window of its project, anything else opens as
 [Projects and files](projects-and-files.md#windows-and-processes) says. `--line` goes with
 the path. `wye` with no path, from a folder, hands over that folder.
 
+### Waiting for the file to be closed: `-w`
+
+`wye -w PATH` (or `--wait`) hands the path over in the same way, then waits: it ends when no
+window shows the path any more. For a file, that is when its last tab is closed; for a folder,
+when the last window on that project is closed. Quitting Wye ends it too. This is what a
+program that runs an editor and reads the file back needs:
+
+```sh
+export EDITOR="wye -w"     # git commit, crontab -e, less's v...
+git config --global core.editor "wye -w"
+```
+
+When no Wye is running, `wye -w` starts one, on its own as if from the Dock (with the same
+flags but `-w`), and waits on it: that Wye stays open once the file is closed. The command
+ends with status 0 once the file is closed or Wye quits, and 1, with a message on standard
+error, when the path could not be opened or the Wye it waited on ended without quitting (a
+crash).
+
+With `--new-process`, or `"windows": { "single_instance": false }`, there is no Wye to hand the
+path to: `wye -w` is then the Wye itself, and ends when it quits.
+
 ### Flags
 
 | Flag | Effect |
@@ -37,6 +58,7 @@ the path. `wye` with no path, from a folder, hands over that folder.
 | `--no-lsp` | Start no language servers |
 | `--new-window` | Open the path in a window of its own, also when its folder is open already (a second window on that project) |
 | `--new-process` | Start a Wye of its own: the path is not handed to the one that runs, and this one takes no paths from later commands |
+| `-w`, `--wait` | End only when the path is closed (see above) |
 | `--hidden` | Do not show the window. For scripts and screenshots |
 | `--script FILE` | Feed input from a script file (see below) |
 | `--test FILE` | Run an application test: a script with a header, a controlled clock and checks. Implies `--hidden`; needs `WYE_CONFIG_DIR`. See [Application tests](testing.md) |
@@ -73,8 +95,8 @@ project over the network, see [Collaboration](collaboration.md).
 
 | Code | When |
 | --- | --- |
-| 0 | Normal exit |
-| 1 | The window or the renderer could not be created, or no usable font was found (set `font` in the settings) |
+| 0 | Normal exit; with `-w`, the path was closed or Wye quit |
+| 1 | The window or the renderer could not be created, or no usable font was found (set `font` in the settings); with `-w`, the path could not be opened or the Wye waited on ended without quitting |
 | 2 | An unknown `--` flag, or a flag missing its value (the usage line is printed); or a malformed script or test |
 
 With `--script` or `--test`, a failed `expect` (or a target that is not on screen) exits with
@@ -270,8 +292,11 @@ replaces what you copied.
 
 ## Limits
 
-- A `wye` that hands its path over does not wait for the file to be closed and says nothing
-  of what became of it: there is no `--wait`. Only the last path of several is handed over.
+- Only the last path of several is handed over, and waited for with `-w`.
+- `-w` waits for the path, not for this command's own tab: a file that was open before ends
+  the wait only when every tab on it is closed, and a file that is open in a second window
+  keeps it waiting until that one closes too. At most 8 commands wait at once: a ninth opens
+  its path, then ends with status 1 and says that too many are waiting.
 - `--host` and `--join` share a single file over a local socket; there is no way to share a
   whole project from the command line of `wye` itself. Use `wye-host`, or File > Share
   Project….

@@ -1,5 +1,7 @@
 #include "ai/provider.h"
 
+#include "ai/gemini.h"
+
 #include "platform/os.h"
 
 #include "base/arena.h"
@@ -22,13 +24,15 @@ static void copy(char *out, usize cap, Str s) {
 }
 
 void ai_config_default(AiConfig *c) {
-    char *key = c->api_key;
+    char *key = c->api_key, *image_key = c->image_api_key;
     *c = (AiConfig){.provider = AI_ANTHROPIC,
                     .refusal_fallback = true,
                     .max_tokens = 64000,
                     .notify = true,
                     .notify_sound = AI_SOUND_NEVER};
     c->api_key = key;
+    c->image_api_key = image_key;
+    snprintf(c->image_aspect_ratio, sizeof c->image_aspect_ratio, "1:1");
     snprintf(c->model, sizeof c->model, "claude-fable-5-2");
     snprintf(c->completion_model, sizeof c->completion_model, "claude-haiku-5-5");
     snprintf(c->base_url, sizeof c->base_url, "https://api.anthropic.com");
@@ -47,18 +51,81 @@ static bool env_name_ok(const char *s) {
 enum { ROW_MAX_TOKENS = 7 };
 // clang-format off
 static const SettingRow k_ai_rows[] = {
-    {"ai.provider", "AI agent", "anthropic|openai|openai-compatible|ollama", "Anthropic, or a server of chat completions", 0, 0, SETTING_ENUM, 0},
+    {"ai.provider", "AI agent", "anthropic|gemini|openai|openai-compatible|ollama", "Anthropic, Google's Gemini, or a server of chat completions", 0, 0, SETTING_ENUM, 0},
     {"ai.model", "AI agent", NULL, "The model of the agent", 0, 0, SETTING_STRING, 0},
     {"ai.completion_model", "AI agent", NULL, "The model of inline completions", 0, 0, SETTING_STRING, 0},
     {"ai.base_url", "AI agent", NULL, "Where the provider's API is", 0, 0, SETTING_STRING, 0},
     {"ai.api_key_env", "AI agent", NULL, "The environment variable the key is read from, and nothing else", 0, 0, SETTING_STRING, 0},
-    {"ai.effort", "AI agent", "|low|medium|high|xhigh|max", "How hard the model thinks; empty for its default", 0, 0, SETTING_ENUM, 0},
+    {"ai.effort", "AI agent", "|low|medium|high|xhigh|max", "How hard the model thinks (reasoning); empty for its default", 0, 0, SETTING_ENUM, 0},
     {"ai.refusal_fallback", "AI agent", NULL, "A refused answer is asked again of another model", 0, 0, SETTING_BOOL, 0},
     {"ai.max_tokens", "AI agent", NULL, "The longest answer, in tokens; a value outside keeps the default", 256, 128000, SETTING_NUMBER, SETTING_INTEGER | SETTING_IGNORE},
     {"ai.notify", "AI agent", NULL, "A notification when a thread finishes or asks, the window not active", 0, 0, SETTING_BOOL, 0},
     {"ai.notify_sound", "AI agent", "never|when_hidden|always", "When that notification makes a sound", 0, 0, SETTING_ENUM, 0},
+    {"ai.mcp_tool_loading", "AI agent", "auto|all|on_demand", "MCP servers' tools sent whole, or loaded by the model when it needs them", 0, 0, SETTING_ENUM, 0},
+    {"ai.mcp_apps", "AI agent", "link|open|off", "MCP Apps: a link to the view in the thread, the view opened in the browser, or none", 0, 0, SETTING_ENUM, 0},
+    {"ai.image_provider", "AI agent", "none|gemini|openai", "Who makes the pictures of the generate_image tool", 0, 0, SETTING_ENUM, 0},
+    {"ai.image_model", "AI agent", NULL, "The model that makes pictures", 0, 0, SETTING_STRING, 0},
+    {"ai.image_base_url", "AI agent", NULL, "Where the pictures' API is", 0, 0, SETTING_STRING, 0},
+    {"ai.image_api_key_env", "AI agent", NULL, "The environment variable the pictures' key is read from", 0, 0, SETTING_STRING, 0},
+    {"ai.image_aspect_ratio", "AI agent", "1:1|2:3|3:2|3:4|4:3|4:5|5:4|9:16|16:9|21:9", "The shape of a picture when the agent does not say", 0, 0, SETTING_ENUM, 0},
 };
 // clang-format on
+
+bool ai_effort_valid(Str effort) {
+    static const char *const k_levels[] = {AI_EFFORT_LEVELS};
+    if (!effort.len) return true;
+    for (usize i = 0; i < ARRAY_LEN(k_levels); i++)
+        if (str_eq(effort, str_from_cstr(k_levels[i]))) return true;
+    return false;
+}
+
+static const char *const k_aspect_ratios[] = {"1:1", "2:3", "3:2",  "3:4",  "4:3",
+                                              "4:5", "5:4", "9:16", "16:9", "21:9"};
+
+// A key from the environment variable `name`, or NULL; the one held before is wiped.
+static void read_key(char **slot, const char *name) {
+    if (*slot) memset(*slot, 0, strlen(*slot));
+    free(*slot);
+    *slot = NULL;
+    const char *key = env_name_ok(name) ? getenv(name) : NULL;
+    if (key && *key) {
+        *slot = strdup(key);
+        ASSERT(*slot);
+    }
+}
+
+static void load_images(AiConfig *c, const JsonValue *ai) {
+    Str provider = json_str(json_get(ai, "image_provider"), S("none"));
+    c->image_provider = str_eq(provider, S("gemini"))   ? AI_IMAGE_GEMINI
+                        : str_eq(provider, S("openai")) ? AI_IMAGE_OPENAI
+                                                        : AI_IMAGE_NONE;
+    if (c->image_provider == AI_IMAGE_GEMINI) {
+        snprintf(c->image_model, sizeof c->image_model, "gemini-3.1-flash-image");
+        snprintf(c->image_base_url, sizeof c->image_base_url, GEMINI_BASE_URL);
+        // The agent's own key, when the agent talks to Gemini too.
+        snprintf(c->image_api_key_env, sizeof c->image_api_key_env, "%s",
+                 c->provider == AI_GEMINI ? c->api_key_env : "GEMINI_API_KEY");
+    } else if (c->image_provider == AI_IMAGE_OPENAI) {
+        snprintf(c->image_model, sizeof c->image_model, "gpt-image-2.6-flare");
+        snprintf(c->image_base_url, sizeof c->image_base_url, "https://api.openai.com/v1");
+        snprintf(c->image_api_key_env, sizeof c->image_api_key_env, "OPENAI_API_KEY");
+    }
+    Str v;
+    if ((v = json_str(json_get(ai, "image_model"), S(""))).len)
+        copy(c->image_model, sizeof c->image_model, v);
+    if ((v = json_str(json_get(ai, "image_base_url"), S(""))).len) {
+        while (v.len && v.ptr[v.len - 1] == '/') v.len--;
+        copy(c->image_base_url, sizeof c->image_base_url, v);
+    }
+    if ((v = json_str(json_get(ai, "image_api_key_env"), S(""))).len)
+        copy(c->image_api_key_env, sizeof c->image_api_key_env, v);
+    Str ratio = json_str(json_get(ai, "image_aspect_ratio"), S("1:1"));
+    snprintf(c->image_aspect_ratio, sizeof c->image_aspect_ratio, "1:1");
+    for (usize i = 0; i < ARRAY_LEN(k_aspect_ratios); i++)
+        if (str_eq(ratio, str_from_cstr(k_aspect_ratios[i])))
+            snprintf(c->image_aspect_ratio, sizeof c->image_aspect_ratio, "%s", k_aspect_ratios[i]);
+    read_key(&c->image_api_key, c->image_provider ? c->image_api_key_env : "");
+}
 
 const SettingRow *ai_settings_schema(u32 *count) {
     *count = ARRAY_LEN(k_ai_rows);
@@ -75,6 +142,12 @@ void ai_config_load(AiConfig *c, const JsonValue *ai) {
         snprintf(c->api_key_env, sizeof c->api_key_env, "OPENAI_API_KEY");
         c->model[0] = c->completion_model[0] = 0; // a local server has its own names
         c->max_tokens = 8192;
+    } else if (str_eq(provider, S("gemini"))) {
+        c->provider = AI_GEMINI;
+        snprintf(c->base_url, sizeof c->base_url, GEMINI_BASE_URL);
+        snprintf(c->api_key_env, sizeof c->api_key_env, "GEMINI_API_KEY");
+        snprintf(c->model, sizeof c->model, "gemini-3.8-flash");
+        snprintf(c->completion_model, sizeof c->completion_model, "gemini-3.5-flash-lite");
     }
     Str s;
     if ((s = json_str(json_get(ai, "model"), S(""))).len) copy(c->model, sizeof c->model, s);
@@ -88,7 +161,16 @@ void ai_config_load(AiConfig *c, const JsonValue *ai) {
     }
     if ((s = json_str(json_get(ai, "api_key_env"), S(""))).len)
         copy(c->api_key_env, sizeof c->api_key_env, s);
-    if ((s = json_str(json_get(ai, "effort"), S(""))).len) copy(c->effort, sizeof c->effort, s);
+    if ((s = json_str(json_get(ai, "effort"), S(""))).len && ai_effort_valid(s))
+        copy(c->effort, sizeof c->effort, s);
+    Str loading = json_str(json_get(ai, "mcp_tool_loading"), S("auto"));
+    c->mcp_tool_loading = str_eq(loading, S("all"))         ? AI_MCP_LOAD_ALL
+                          : str_eq(loading, S("on_demand")) ? AI_MCP_LOAD_ON_DEMAND
+                                                            : AI_MCP_LOAD_AUTO;
+    Str apps = json_str(json_get(ai, "mcp_apps"), S("link"));
+    c->mcp_apps = str_eq(apps, S("open"))  ? AI_MCP_APPS_OPEN
+                  : str_eq(apps, S("off")) ? AI_MCP_APPS_OFF
+                                           : AI_MCP_APPS_LINK;
     c->refusal_fallback = json_bool(json_get(ai, "refusal_fallback"), true);
     const JsonValue *max = json_get(ai, "max_tokens");
     bool in_range = false;
@@ -100,19 +182,16 @@ void ai_config_load(AiConfig *c, const JsonValue *ai) {
     Str sound = json_str(json_get(ai, "notify_sound"), S(""));
     if (str_eq(sound, S("when_hidden"))) c->notify_sound = AI_SOUND_WHEN_HIDDEN;
     if (str_eq(sound, S("always"))) c->notify_sound = AI_SOUND_ALWAYS;
-    // The key: from the environment, and from nowhere else.
-    free(c->api_key);
-    c->api_key = NULL;
-    const char *key = env_name_ok(c->api_key_env) ? getenv(c->api_key_env) : NULL;
-    if (key && *key) {
-        c->api_key = strdup(key);
-        ASSERT(c->api_key);
-    }
+    // The keys: from the environment, and from nowhere else.
+    read_key(&c->api_key, c->api_key_env);
+    load_images(c, ai);
 }
 
 void ai_config_write(JsonWriter *w, const AiConfig *c) {
     json_key(w, "provider");
-    json_write_str(w, c->provider == AI_OPENAI ? S("openai") : S("anthropic"));
+    json_write_str(w, c->provider == AI_OPENAI   ? S("openai")
+                      : c->provider == AI_GEMINI ? S("gemini")
+                                                 : S("anthropic"));
     json_key(w, "model");
     json_write_str(w, str_from_cstr(c->model));
     json_key(w, "completion_model");
@@ -132,12 +211,28 @@ void ai_config_write(JsonWriter *w, const AiConfig *c) {
     static const char *const sounds[] = {"never", "when_hidden", "always"};
     json_key(w, "notify_sound");
     json_write_str(w, str_from_cstr(sounds[c->notify_sound < 3 ? c->notify_sound : 0]));
+    static const char *const loadings[] = {"auto", "all", "on_demand"};
+    json_key(w, "mcp_tool_loading");
+    json_write_str(w, str_from_cstr(loadings[c->mcp_tool_loading < 3 ? c->mcp_tool_loading : 0]));
+    static const char *const apps[] = {"link", "open", "off"};
+    json_key(w, "mcp_apps");
+    json_write_str(w, str_from_cstr(apps[c->mcp_apps < 3 ? c->mcp_apps : 0]));
+    static const char *const images[] = {"none", "gemini", "openai"};
+    json_key(w, "image_provider");
+    json_write_str(w, str_from_cstr(images[c->image_provider < 3 ? c->image_provider : 0]));
+    json_key(w, "image_model");
+    json_write_str(w, str_from_cstr(c->image_model));
+    json_key(w, "image_base_url");
+    json_write_str(w, str_from_cstr(c->image_base_url));
+    json_key(w, "image_api_key_env");
+    json_write_str(w, str_from_cstr(c->image_api_key_env));
+    json_key(w, "image_aspect_ratio");
+    json_write_str(w, str_from_cstr(c->image_aspect_ratio));
 }
 
 void ai_config_free(AiConfig *c) {
-    if (c->api_key) memset(c->api_key, 0, strlen(c->api_key));
-    free(c->api_key);
-    c->api_key = NULL;
+    read_key(&c->api_key, "");
+    read_key(&c->image_api_key, "");
 }
 
 bool ai_config_usable(const AiConfig *c) {
@@ -145,6 +240,8 @@ bool ai_config_usable(const AiConfig *c) {
     if (!c->model[0] || !http_parse_url(str_from_cstr(c->base_url), &url)) return false;
     return c->provider == AI_OPENAI || c->api_key != NULL;
 }
+
+// --- blocks ----------------------------------------------------------------------------------
 
 // --- conversations -----------------------------------------------------------------------
 
@@ -163,14 +260,20 @@ AiMessage *ai_add_message(AiConversation *c, bool assistant) {
 }
 
 void ai_add_block(AiMessage *m, AiBlockKind kind, Str text, Str id, Str name, bool is_error) {
-    AiBlock b = {kind, dup_str(text), dup_str(id), dup_str(name), is_error};
+    AiBlock b = {kind, dup_str(text), dup_str(id), dup_str(name), is_error, NULL};
     array_push(&m->blocks, b);
+}
+
+void ai_block_set_signature(AiBlock *b, Str signature) {
+    free(b->signature);
+    b->signature = signature.len ? dup_str(signature) : NULL;
 }
 
 static void block_free(AiBlock *b) {
     free(b->text);
     free(b->id);
     free(b->name);
+    free(b->signature);
 }
 
 void ai_message_free(AiMessage *m) {
@@ -335,6 +438,10 @@ static void openai_body(const AiRequest *r, JsonWriter *w) {
     json_write_raw(w, S("{\"include_usage\":true}"));
     json_key(w, "max_tokens");
     json_write_int(w, r->max_tokens);
+    if (!r->completion && r->config->effort[0]) {
+        json_key(w, "reasoning_effort");
+        json_write_str(w, str_from_cstr(r->config->effort));
+    }
     if (r->tool_count) {
         json_key(w, "tools");
         json_begin_array(w);
@@ -423,11 +530,14 @@ void ai_build_body(const AiRequest *r, ByteBuf *out) {
     JsonWriter w = json_writer(out);
     if (r->config->provider == AI_ANTHROPIC)
         anthropic_body(r, &w);
+    else if (r->config->provider == AI_GEMINI)
+        gemini_body(r, &w);
     else
         openai_body(r, &w);
 }
 
-Str ai_request_url(const AiConfig *c, Arena *arena) {
+Str ai_request_url(const AiConfig *c, const char *model, Arena *arena) {
+    if (c->provider == AI_GEMINI) return gemini_url(c, model, arena);
     return str_fmt(arena, "%s%s", c->base_url,
                    c->provider == AI_ANTHROPIC ? "/v1/messages" : "/chat/completions");
 }
@@ -443,6 +553,8 @@ u32 ai_request_headers(const AiConfig *c, const char *model, bool completion, Ar
         if (c->api_key) out[n++] = (HttpHeader){S("x-api-key"), str_from_cstr(c->api_key)};
         if (!completion && wants_fallback(c, model))
             out[n++] = (HttpHeader){S("anthropic-beta"), S(ANTHROPIC_FALLBACK_BETA)};
+    } else if (c->provider == AI_GEMINI) {
+        if (c->api_key) out[n++] = (HttpHeader){S("x-goog-api-key"), str_from_cstr(c->api_key)};
     } else if (c->api_key) {
         out[n++] = (HttpHeader){S("Authorization"), str_fmt(arena, "Bearer %s", c->api_key)};
     }
@@ -669,7 +781,10 @@ static void finish(ModelStream *s) {
         AiPartial *p = &s->partials.items[i];
         Str text = buf_str(&p->text);
         if (p->kind == AI_TEXT) {
-            if (text.len) ai_add_block(&s->message, AI_TEXT, text, S(""), S(""), false);
+            if (text.len || p->extra.len) {
+                ai_add_block(&s->message, AI_TEXT, text, S(""), S(""), false);
+                ai_block_set_signature(&array_last(&s->message.blocks), buf_str(&p->extra));
+            }
         } else if (p->kind == AI_TOOL_USE) {
             char made[32];
             snprintf(made, sizeof made, "call_%zu", i);
@@ -677,6 +792,7 @@ static void finish(ModelStream *s) {
             ai_add_block(&s->message, AI_TOOL_USE, text.len ? text : S("{}"),
                          p->id && *p->id ? str_from_cstr(p->id) : str_from_cstr(made),
                          str_from_cstr(p->name), false);
+            ai_block_set_signature(&array_last(&s->message.blocks), buf_str(&p->extra));
             calls++;
         } else if (p->thinking) {
             ByteBuf raw = {0};
@@ -710,7 +826,7 @@ static void finish(ModelStream *s) {
         array_remove(&s->message.blocks, (usize)i);
     }
     // Some local servers say "stop" after asking for a tool.
-    if (s->provider == AI_OPENAI && calls && strcmp(s->stop_reason, "max_tokens") != 0)
+    if (s->provider != AI_ANTHROPIC && calls && strcmp(s->stop_reason, "max_tokens") != 0)
         snprintf(s->stop_reason, sizeof s->stop_reason, "tool_use");
     if (!s->stop_reason[0]) snprintf(s->stop_reason, sizeof s->stop_reason, "end_turn");
 }
@@ -727,11 +843,24 @@ void model_stream_event(ModelStream *s, Str event, Str data) {
             stream_error(s, S("malformed answer: an event that is not JSON"));
         else if (s->provider == AI_ANTHROPIC)
             anthropic_event(s, v);
+        else if (s->provider == AI_GEMINI)
+            gemini_event(s, v);
         else
             openai_event(s, v);
         scratch_end(scratch);
     }
     if (s->done && !s->error[0]) finish(s);
+}
+
+void model_stream_end(ModelStream *s) {
+    if (s->done || s->provider != AI_GEMINI) return;
+    if (!s->stop_reason[0]) {
+        snprintf(s->error, sizeof s->error, "the answer stopped before its end");
+        s->done = true;
+        return;
+    }
+    s->done = true;
+    finish(s);
 }
 
 // --- a request under way ---------------------------------------------------------------------
@@ -755,7 +884,7 @@ ModelCall *model_call_start(const AiRequest *r, void (*wake)(void *user), void *
     ai_build_body(r, &body);
     HttpHeader headers[8];
     HttpRequest req = {.method = "POST",
-                       .url = ai_request_url(r->config, scratch.arena),
+                       .url = ai_request_url(r->config, r->model, scratch.arena),
                        .headers = headers,
                        .body = buf_str(&body)};
     req.header_count = ai_request_headers(r->config, r->model, r->completion, scratch.arena,
@@ -803,6 +932,9 @@ bool model_call_poll(ModelCall *c) {
     if (c->over) return false;
     bool running = http_poll(c->http, on_body, c);
     int status = http_status(c->http);
+    // A stream that ends with nothing to say of its end has ended well, for Gemini.
+    if (!running && status == 200 && !http_error(c->http) && !c->sse.failed)
+        model_stream_end(&c->stream);
     if (c->stream.done) {
         // The answer is whole; whatever else is on the wire does not matter.
         if (c->stream.error[0]) set_error(c, "%s", c->stream.error);

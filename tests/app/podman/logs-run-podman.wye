@@ -1,0 +1,11 @@
+# A container's logs open in a terminal with podman, pointed at the socket the tab uses.
+project basic
+podman podman
+---
+action podman-show
+expect-match podman ^state ready$
+action container-select:web-nginx
+action container-logs
+wait-for nginx: ready for start up
+expect-match tab ^logs web-nginx
+quit

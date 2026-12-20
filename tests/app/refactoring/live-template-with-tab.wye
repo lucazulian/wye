@@ -1,0 +1,9 @@
+# Tab after a template's abbreviation expands it where its context allows.
+project refactoring
+open empty.py
+---
+text main
+key tab
+expect line 1 if __name__ == "__main__":
+expect line 2     main()
+quit

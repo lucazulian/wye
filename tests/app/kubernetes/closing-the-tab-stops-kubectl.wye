@@ -1,0 +1,10 @@
+# Closing the tab stops the engine: nothing talks to the cluster after.
+project basic
+kube demo
+settings {"kubernetes": {"kubectl": "@BIN@/fake_kube"}}
+---
+action kube-show
+expect-match kube state=ready synced
+action close-tab
+expect-match kube ^kubernetes closed$
+quit

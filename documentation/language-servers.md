@@ -20,7 +20,7 @@ busy (indexing, for example) the status bar says what it is doing.
 | Feature | How you get it |
 | --- | --- |
 | Completion | Appears as you type a word, or after a character the server names (such as `.`). Ctrl+Space asks for it. Enter or Tab accepts; Tab then moves between the placeholders of a snippet. Your own [snippets](snippets.md) are in the same list, also where no server runs. |
-| Hover | Rest the mouse on a word for 0.4 s, or press Cmd+I. Shows the problems at that place and the documentation. You can move the pointer onto the box and scroll it. |
+| Hover | Rest the mouse on a word for 0.4 s, or press Cmd+I. Shows the problems at that place and the documentation. You can move the pointer onto the box and scroll it. Code in the documentation is colored by the language its block names, else by the file's; a click on a link follows it, and Go > Open Link opens the documentation's link, or lists them when there are several. The same holds for the documentation beside the completion list. |
 | Signature help | Appears when you type a character the server names (usually `(`), or with Cmd+Shift+Space. The current parameter is marked. |
 | Problems | Errors and warnings are underlined. The message of the problem at the cursor shows in the status bar. F8 and Shift+F8 go to the next and previous problem in the file. Cmd+Shift+M opens the Problems view: every error and warning the servers have reported, in all files, in one tab you can edit (see below). |
 | Go to definition | F12, or Cmd+click on a name. With several results, a list opens. |
@@ -50,6 +50,19 @@ in a "Changes" tab, unsaved, so you can review them before saving. Undo in any o
 undoes the change in all of them. If one of them was edited since, only the file in front is
 undone and the status bar says so. A rename is refused when the text changed while the server
 was working on it.
+
+A change can also create, rename and delete files, as a refactoring that moves code to a new
+module does. The steps are played in the order the server gave, against what is on disk,
+before the first is made: a file created where one exists, a rename of a missing file or onto
+an existing one, the deletion of a missing file or of a folder without `recursive`, or text
+edits for a file that is not there at that point, refuse the whole change, unless the server
+said to replace (`overwrite`) or to leave the step out (`ignoreIfExists`,
+`ignoreIfNotExists`). A change that names a path outside the project is refused too. A new
+file is written empty, with the folders it needs, and its text comes as an unsaved edit like
+the others; a renamed file keeps its unsaved edits and its tab, and the servers are told
+(`workspace/didRenameFiles`). A deleted or replaced file goes to the Trash, and to the local
+history, as from the file tree. If the disk refuses a step, the steps before it stay made and
+the status bar names the one that failed.
 
 **The Problems view.** View > Problems (Cmd+Shift+M) opens one tab with the lines around
 every error and warning the servers have reported, file by file, each message written after
@@ -88,7 +101,7 @@ features, open the file first with Alt+Enter.
 | `show-outgoing-calls` | | Go > Show Calls | The functions it calls |
 | `show-supertypes` | | Go > Show Supertypes; editor context menu | The supertypes of the type at the cursor |
 | `show-subtypes` | | Go > Show Subtypes | Its subtypes |
-| `open-link` | | Go > Open Link | Opens the link the server reports at the cursor |
+| `open-link` | | Go > Open Link | Opens the link of the documentation shown (a list when there are several), else the link the server reports at the cursor |
 | `next-problem` | F8 | Go > Next Problem | Next problem in the file, wrapping around |
 | `previous-problem` | Shift+F8 | Go > Previous Problem | Previous problem in the file |
 | `problems` | Cmd+Shift+M | View > Problems | Errors and warnings of the project, as excerpts |
@@ -308,10 +321,10 @@ where it is and how it is read.
                     "command": ["ruff", "server"],
                     // completion, hover, signature_help, definition, type_definition,
                     // implementation, references, symbols, rename, formatting,
-                    // code_actions, inlay_hints, semantic_tokens, highlights, code_lens,
-                    // links, folding, selection, hierarchy. Default: [] (only what the
-                    // other servers of the file lack).
-                    "features": ["formatting", "code_actions"],
+                    // inlay_hints, semantic_tokens, highlights, code_lens, links, folding,
+                    // selection, hierarchy. Default: [] (only what the other servers of
+                    // the file lack). Code actions come from every server.
+                    "features": ["formatting"],
                     "settings": {},
                 },
             ],
@@ -347,9 +360,13 @@ Notes:
 - **Several servers for a file.** Each server of the language gets the file. Its problems are
   those of every server, together. Each request goes to one server: an additional server whose
   `features` name it first, else the language's own server if it offers it, else an additional
-  server without `features` that does. So pyright with ruff for formatting and code actions is
+  server without `features` that does. Code actions are the exception: every server of the
+  file that offers them is asked, each with the problems it reported there, and Cmd+. lists
+  them together once all have answered, the file's own server's first, each named with its
+  server when there are several; the one you choose goes back to the server that offered it.
+  So pyright with ruff for formatting, and the code actions of both, is
   `"python": { "additional_servers": [ { "command": ["ruff", "server"], "features":
-  ["formatting", "code_actions"] } ] }`. The status bar names them all, "pyright + ruff". Like any
+  ["formatting"] } ] }`. The status bar names them all, "pyright + ruff". Like any
   server Wye does not know, an additional one starts only in a trusted folder.
 - **Folders added to the project** (File > Add Folder to Project…) are workspace folders of the
   project's servers that take them: they are named at the start, and told when they come and go
@@ -380,8 +397,8 @@ Notes:
   are not. It lists at most 2000 places. Information and hints are never listed. Checked with
   the scripted server of `make smoke-lsp`, not with a real one.
 
-- Code actions, completion and the like come from one server per request, not merged from
-  several: only problems are.
+- Completion, hover and the other requests come from one server each, not merged from
+  several: only problems and code actions are.
 - Whether a server takes workspace folders is known once it has started: a file of an added
   folder opened before the project's server is ready gets an instance of its own even if it
   would have taken the folder.
@@ -389,7 +406,9 @@ Notes:
 - ELP is chosen for the Erlang found on your system; a project on another major version may need
   `command`.
 - There is no command to update servers at once: delete their folder in `servers/`.
-- Changes that create, rename or delete files (in rename or code actions) are refused.
+- Undo reverts the text of a change, not the files it created, renamed or deleted: those are
+  brought back from the Trash or renamed by hand. A folder is not replaced by a file or by
+  another folder, even with `overwrite`.
 - Code lenses show after their line, not above it, and give way to the blame note on the
   cursor's line. Links are opened from the menu, not by a click, and are not underlined.
 - The server's folds and selection ranges are used only for languages without a grammar in Wye;
@@ -397,8 +416,9 @@ Notes:
 - Only the project's own folder is watched for the servers, not folders added to the project,
   and a new file is reported as changed. A server with no file of its language open is not asked
   about a rename.
-- Links in hover and completion documentation cannot be followed, and code in them is not
-  highlighted. Signature help is plain text.
-- Snippet transformations are ignored.
+- In hover and completion documentation, a link opens a `file:` address in Wye (with `#L12`,
+  at that line) or a web address in the browser; other kinds, such as `command:`, are refused.
+  Inline code keeps one color; only code blocks are colored by their language, and only
+  where Wye has its grammar. Signature help is plain text.
 - Rename needs the server's index of the project; right after the first start, clangd may rename
   only what it already knows.

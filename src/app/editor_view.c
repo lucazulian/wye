@@ -800,7 +800,7 @@ static void excerpt_styles(EditorView *view, u32 start, u32 end, u8 *bytes, Aren
             paint_tokens(&src, from, to, bytes + (a - start));
         }
         LspDiagnostic *d;
-        u32 n = lsp_diagnostics(od->lsp, arena, &d);
+        u32 n = app_diagnostics(view->app, od, od->lsp, arena, &d);
         for (u32 k = 0; k < n; k++) {
             if (d[k].start < ex.source_start || d[k].start > ex.source_start + (ex.end - ex.start))
                 continue;
@@ -1162,7 +1162,7 @@ usize eview_scrollbar_marks(EditorView *view, ScrollMark *out, usize max) {
     }
     if (g_look.scrollbar_diagnostics != SCROLLBAR_DIAG_NONE) {
         LspDiagnostic *diags;
-        u32 ndiags = lsp_diagnostics(view->lsp, scratch.arena, &diags);
+        u32 ndiags = app_diagnostics(view->app, view->od, view->lsp, scratch.arena, &diags);
         // LspSeverity counts up from the worst: the setting says how far down to go.
         u32 least = g_look.scrollbar_diagnostics == SCROLLBAR_DIAG_ALL
                         ? LSP_HINT
@@ -1421,9 +1421,8 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
         excerpt_styles(view, styles.start, styles.end, bytes, scratch.arena, &diags, &ndiags);
         styles.bytes = bytes;
     } else {
-        ndiags = lsp_diagnostics(view->lsp, scratch.arena, &diags);
-        // A file of a shared project: what the host's server found.
-        if (!view->lsp && view->od) ndiags = collab_diagnostics(view->od, scratch.arena, &diags);
+        // A file of a shared project: what the host's server found; Wye's own inspections too.
+        ndiags = app_diagnostics(view->app, view->od, view->lsp, scratch.arena, &diags);
         // Tokens alone color a text without a grammar, such as the git log.
         if ((view->syntax || view->token_count) && styles.end > styles.start) {
             if (view->syntax) syntax_highlight(view->syntax, styles.start, styles.end, bytes);

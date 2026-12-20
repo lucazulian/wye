@@ -100,6 +100,8 @@ static void write_ai(JsonWriter *w) {
     json_key(w, "denied_commands");
     json_begin_array(w);
     json_end_array(w);
+    json_key(w, "max_delegates");
+    json_write_int(w, AGENT_DELEGATES);
     json_key(w, "follow");
     json_write_bool(w, false);
     json_key(w, "change_highlight_ms");

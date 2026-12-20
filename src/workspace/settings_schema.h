@@ -84,7 +84,7 @@ typedef struct SettingRow {
     X(git_commit_message_ai, "git.commit_message_ai", BOOL, 0, "Git", 0, 0, NULL, "Write Message sends the staged changes to the model of \"ai\"") \
     X(git_sign_off, "git.sign_off", BOOL, 0, "Git", 0, 0, NULL, "Commits end with a Signed-off-by line") \
     X(git_pull, "git.pull", ENUM, 0, "Git", 0, 0, "ff-only|rebase|merge", "What Pull does when both sides moved") \
-    X(git_hosting, "git.hosting", ENUM, 0, "Git", 0, 0, "github|none", "The service asked for pull requests, their comments and checks") \
+    X(git_hosting, "git.hosting", ENUM, 0, "Git", 0, 0, "github|gitlab|none", "The service of a host that is not github.com, gitlab.com or bitbucket.org; none asks nothing") \
     X(git_hosting_api, "git.hosting_api", STRING, 0, "Git", 0, 0, NULL, "The API of an installation of your own; empty for the service's") \
     X(vertical_scroll_margin, "vertical_scroll_margin", NUMBER, SETTING_INTEGER, "Layout", 0, 32, NULL, "Lines kept between the cursor and the top or bottom of the view") \
     X(horizontal_scroll_margin, "horizontal_scroll_margin", NUMBER, SETTING_INTEGER, "Layout", 0, 32, NULL, "Columns kept beside the cursor as the view follows it") \
@@ -100,6 +100,7 @@ typedef struct SettingRow {
     X(color_swatches, "color_swatches", BOOL, 0, "Display", 0, 0, NULL, "A square of its color before a color written in a stylesheet") \
     X(minimap_show, "minimap.show", ENUM, 0, "Display", 0, 0, "never|always", "The whole file in small beside the scroll bar") \
     X(preview_tabs, "preview_tabs.enabled", BOOL, 0, "Display", 0, 0, NULL, "A file opened by one click replaces the last such tab") \
+    X(markdown_mermaid, "markdown.mermaid", BOOL, 0, "Display", 0, 0, NULL, "The Markdown preview draws Mermaid diagrams; off, it shows their source") \
     X(window_opacity, "window.opacity", NUMBER, 0, "Display", 0.3, 1, NULL, "How opaque the whole window is; below 1 what is behind shows through") \
     X(current_line_highlight, "current_line_highlight", ENUM, 0, "Display", 0, 0, "none|gutter|line|all", "What marks the cursor's line") \
     X(wrap_guides, "wrap_guides", NUMBERS, SETTING_INTEGER | SETTING_IGNORE, "Display", 1, 1000, NULL, "Columns of vertical lines in the text, at most 8") \
@@ -112,9 +113,12 @@ typedef struct SettingRow {
     X(autosave, "autosave", ENUM, 0, "Editing", 0, 0, "off|on_focus_change|on_window_change|after_delay", "When files are saved by themselves") \
     X(fallback_encoding, "fallback_encoding", ENUM, 0, "Editing", 0, 0, "windows-1252|iso-8859-1|iso-8859-15|iso-8859-2|windows-1250|windows-1251|mac-roman|utf-8", "What reads a file that has no byte order mark and is not UTF-8") \
     X(editorconfig, "editorconfig", BOOL, 0, "Editing", 0, 0, NULL, "The .editorconfig files above a file win over these settings") \
+    X(auto_close_brackets, "auto_close_brackets", BOOL, 0, "Editing", 0, 0, NULL, "Typing a bracket or a quote writes its closer too") \
+    X(paragraph_width, "paragraph_width", NUMBER, SETTING_INTEGER, "Editing", 10, 1000, NULL, "The column Wrap Paragraph fills lines up to") \
     X(auto_close_tags, "auto_close_tags", BOOL, 0, "Editing", 0, 0, NULL, "Typing the > of an HTML, XML or JSX tag writes its closing tag") \
     X(linked_edits, "linked_edits", BOOL, 0, "Editing", 0, 0, NULL, "Renaming a tag renames the tag it pairs with") \
     X(emmet_tab, "emmet.expand_with_tab", BOOL, 0, "Editing", 0, 0, NULL, "Tab expands an Emmet abbreviation") \
+    X(snippets_tab, "snippets.expand_with_tab", BOOL, 0, "Editing", 0, 0, NULL, "Tab expands a snippet's prefix typed whole") \
     X(inlay_hints, "inlay_hints", BOOL, 0, "Language servers", 0, 0, NULL, "The server's hints in the text: types, parameter names") \
     X(semantic_highlighting, "semantic_highlighting", BOOL, 0, "Language servers", 0, 0, NULL, "Colors from the server's understanding of the code") \
     X(document_highlights, "document_highlights", BOOL, 0, "Language servers", 0, 0, NULL, "The other uses of the name at the cursor") \
@@ -258,6 +262,11 @@ typedef struct SettingRow {
     X(containers_actions, "containers.actions", ENUM, 0, "Containers", 0, 0, "all|project|none", "Which containers the actions may change") \
     X(containers_show_stopped, "containers.show_stopped", BOOL, 0, "Containers", 0, 0, NULL, "Stopped and exited containers are shown") \
     X(containers_mask_env, "containers.mask_env", STRINGS, 0, "Containers", 0, 32, NULL, "Names of variables whose values are masked") \
+    X(kubernetes_kubectl, "kubernetes.kubectl", STRING, 0, "Kubernetes", 0, 0, NULL, "The kubectl program; empty for the one on the PATH") \
+    X(kubernetes_context, "kubernetes.context", STRING, 0, "Kubernetes", 0, 0, NULL, "The context the Kubernetes tab opens on; empty for kubectl's current one") \
+    X(kubernetes_system, "kubernetes.system_namespaces", BOOL, 0, "Kubernetes", 0, 0, NULL, "kube-system, kube-public and kube-node-lease are shown") \
+    X(podman_program, "podman.program", STRING, 0, "Podman", 0, 0, NULL, "The podman program; empty for the one on the PATH") \
+    X(podman_host, "podman.host", STRING, 0, "Podman", 0, 0, NULL, "Where Podman listens, unix:///path; empty to find it") \
     X(http_timeout, "http_client.timeout_ms", NUMBER, SETTING_INTEGER, "HTTP client", 1000, 600000, NULL, "Milliseconds without an answer before a request fails") \
     X(http_max_response, "http_client.max_response_mb", NUMBER, SETTING_INTEGER, "HTTP client", 1, 1024, NULL, "MB of an answer kept; more is cut") \
     X(http_environment, "http_client.environment", STRING, 0, "HTTP client", 0, 0, NULL, "The environment of http-client.env.json in use") \
@@ -266,7 +275,15 @@ typedef struct SettingRow {
     X(remote_host_command, "remote.host_command", STRING, 0, "Remote development", 0, 0, NULL, "wye-host on the far side, a name or a path") \
     X(remote_servers, "remote.servers", BOOL, 0, "Remote development", 0, 0, NULL, "Language servers run on the far side") \
     X(python_interpreter, "python.interpreter", STRING, 0, "Python", 0, 0, NULL, "A Python program or an environment's folder; empty to find it") \
-    X(python_activate, "python.activate_in_terminal", BOOL, 0, "Python", 0, 0, NULL, "Terminals and tasks run in the environment")
+    X(python_activate, "python.activate_in_terminal", BOOL, 0, "Python", 0, 0, NULL, "Terminals and tasks run in the environment") \
+    X(python_unused_import, "python.inspections.unused_import", BOOL, 0, "Python", 0, 0, NULL, "Inspection: imports nothing reads") \
+    X(python_unused_variable, "python.inspections.unused_variable", BOOL, 0, "Python", 0, 0, NULL, "Inspection: local variables assigned and never read") \
+    X(python_unreachable_code, "python.inspections.unreachable_code", BOOL, 0, "Python", 0, 0, NULL, "Inspection: code after return, raise, break or continue") \
+    X(python_redeclared, "python.inspections.redeclared", BOOL, 0, "Python", 0, 0, NULL, "Inspection: a function or class defined again before any use") \
+    X(python_mutable_default, "python.inspections.mutable_default", BOOL, 0, "Python", 0, 0, NULL, "Inspection: a list, dict or set as a default argument") \
+    X(python_none_comparison, "python.inspections.none_comparison", BOOL, 0, "Python", 0, 0, NULL, "Inspection: == None and != None") \
+    X(python_shadowed_builtin, "python.inspections.shadowed_builtin", BOOL, 0, "Python", 0, 0, NULL, "Inspection: a name that hides a built-in") \
+    X(python_undefined_name, "python.inspections.undefined_name", BOOL, 0, "Python", 0, 0, NULL, "Inspection: a name defined nowhere")
 // clang-format on
 
 typedef enum SettingId {

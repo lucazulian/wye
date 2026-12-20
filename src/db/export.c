@@ -103,7 +103,8 @@ static void put_c(ByteBuf *b, const char *s) {
 }
 
 static void csv_value(ByteBuf *b, Str v) {
-    bool quote = false;
+    // An empty text is quoted, so that it reads back as itself and not as NULL.
+    bool quote = v.len == 0;
     for (usize i = 0; i < v.len; i++)
         quote |= v.ptr[i] == ',' || v.ptr[i] == '"' || v.ptr[i] == '\n' || v.ptr[i] == '\r';
     if (!quote) {
@@ -276,7 +277,7 @@ void db_export_row(DbExport *e, ByteBuf *out, const Str *values, const bool *nul
         put_c(out, " (");
         for (u32 c = 0; c < e->col_count; c++) {
             if (c) put_c(out, ", ");
-            put(out, sql_quote_ident(scratch.arena, e->cols[c].name));
+            put(out, sql_quote_ident(scratch.arena, e->dialect, e->cols[c].name));
         }
         put_c(out, ") VALUES (");
         for (u32 c = 0; c < e->col_count; c++) {
@@ -286,7 +287,7 @@ void db_export_row(DbExport *e, ByteBuf *out, const Str *values, const bool *nul
             else if (db_type_number(e->cols[c].type_oid) && db_json_number(values[c]))
                 put(out, values[c]);
             else
-                put(out, sql_quote_literal(scratch.arena, values[c]));
+                put(out, sql_quote_literal(scratch.arena, e->dialect, values[c]));
         }
         put_c(out, ");\n");
         break;

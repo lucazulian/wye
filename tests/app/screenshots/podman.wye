@@ -1,0 +1,16 @@
+# The picture of the Podman tab in the README and documentation/podman.md: `make screenshots`.
+# The scripted podman's containers: a pod and a Compose project, with live CPU and memory.
+project basic
+tags screenshot
+podman podman
+window 1440 900
+---
+action toggle-sidebar
+action podman-show
+advance 2000
+advance 2000
+advance 2000
+action containers-fit
+expect tab Podman
+shot build/screenshots/podman.bmp
+quit

@@ -1,13 +1,15 @@
 # Data sources
 
-Wye connects to PostgreSQL databases that you name in the settings. The Database panel shows
-their schemas, tables, views and functions. A table opens as a grid that pages through its rows.
+Wye connects to PostgreSQL, MySQL, MariaDB, SQL Server and SQLite databases that you name in the
+settings. The Database panel shows their schemas, tables, views and functions. A table opens as a grid that pages through its rows.
 A SQL file bound to a data source becomes a console: Cmd+Enter runs the statement at the cursor,
 and the results open as grids in the bottom dock. Explain Plan shows how the server would run a
 statement, as a tree with the time and rows of each step, next to the plan it had before.
 
-PostgreSQL is the only database supported. Passwords are never written in the settings: they come
-from 1Password, an environment variable, `~/.pgpass`, or a field that asks for them.
+Wye speaks each server's protocol itself: PostgreSQL's, MySQL's (MariaDB speaks the same) and
+SQL Server's TDS. A SQLite file is opened through the `sqlite3` program. Explain Plan is
+PostgreSQL's alone. Passwords are never written in the settings: they come from 1Password, an
+environment variable, `~/.pgpass` (PostgreSQL), or a field that asks for them.
 
 In the tables below, Cmd is Command on macOS and Control on Linux.
 
@@ -75,30 +77,45 @@ removes the sort. Sorting writes the `ORDER BY` field.
 
 ### Changing cells
 
-The cells of a table can be changed when its source is writable (`"read_only": false`) and the
-table has a primary key. Changes are kept in the grid until you submit them, as DataGrip does:
+The cells of a table can be changed, and its rows added and deleted, when its source is
+writable (`"read_only": false`); changing or deleting a row read also needs a primary key.
+Changes are kept in the grid until you submit them, as DataGrip does:
 
 1. Edit Cell (F2) asks for the current cell's value in a field above the grid; Enter sets it.
    Set NULL (Cmd+Alt+N) sets every selected cell to NULL. A changed cell is tinted, and shows
    its new value.
-2. Revert Changes (Cmd+Alt+Z) takes back the changes under the selection, or all of them when
-   none is under it. Setting a cell back to the value read takes its change away too.
-3. Submit Changes… (Cmd+Enter in the grid) opens the statements in a SQL tab, then asks
-   `Submit 2 changed rows of users to dev?` (with `(PRODUCTION)` for a production source).
-   Submit runs them; Cancel keeps the changes.
+2. Add Row (Cmd+N) adds an empty row at the end of the grid; Duplicate Row (Cmd+D) adds a copy
+   of the current row without its primary key. A row added is tinted green, and its cells are
+   edited like any other. A cell never set shows `DEFAULT`: it is left out of the `INSERT`, so
+   the column's default fills it.
+3. Delete Rows (Cmd+Backspace) marks the selected rows: they are tinted red and struck through
+   until the changes are submitted. Deleting a row added takes it away at once.
+4. Revert Changes (Cmd+Alt+Z) takes back the changes under the selection (cells, rows added and
+   rows marked deleted), or all of them when none is under it. Setting a cell back to the value
+   read takes its change away too.
+5. Submit Changes… (Cmd+Enter in the grid) opens the statements in a SQL tab, then asks
+   `Submit 1 deleted row, 2 changed rows and 1 new row of users to dev?` (with `(PRODUCTION)`
+   for a production source). Submit runs them; Cancel keeps the changes.
 
-There is one `UPDATE` per changed row, which finds the row by its primary key as it was read,
-so a key can be changed as well:
+The statements come in the order `DELETE`, `UPDATE`, `INSERT`. A `DELETE` or an `UPDATE` finds
+its row by its primary key as it was read, so a key can be changed as well. An `INSERT` names
+only the cells set, or is `DEFAULT VALUES` when none is:
 
 ```sql
+DELETE FROM "public"."users" WHERE "id" = E'3';
 UPDATE "public"."users" SET "email" = E'new@example.com' WHERE "id" = E'1';
 UPDATE "public"."users" SET "email" = NULL WHERE "id" = E'2';
+INSERT INTO "public"."users" ("email") VALUES (E'ada@example.com');
 ```
 
 They go to the server as one simple query, which PostgreSQL runs as one transaction: all of
-them happen, or none. The Output tab says how many rows were updated, and whether a row was not
-found because someone changed or removed it meanwhile. The grid then loads its first page again.
-On an error nothing is changed, the changes stay, and the status bar gives the server's message.
+them happen, or none. The Output tab says how many rows were deleted, updated and inserted, as
+the server's command tags count them, and whether a row to delete or update was not found
+because someone changed or removed it meanwhile. The grid then loads its first page again. On an
+error nothing is changed, the changes stay, and the status bar gives the server's message.
+
+While rows are added, the grid loads no further page, and Fetch All and Export are refused until
+the rows are submitted or reverted.
 
 While changes wait, Refresh, sorting and the `WHERE` and `ORDER BY` fields are refused, since a
 change knows its row by its position in the grid. Values are typed on one line: a value of
@@ -129,7 +146,10 @@ A click on a result's column header selects the column.
 | F2 | Edit the current cell |
 | Cmd+Alt+N | Set the selected cells to NULL |
 | Cmd+Alt+Z | Revert the changes under the selection, or all of them |
-| Cmd+Enter | Submit the changes: shows the `UPDATE` statements, then asks |
+| Cmd+N | Add a row |
+| Cmd+D | Duplicate the current row, without its primary key |
+| Cmd+Backspace | Mark the selected rows deleted |
+| Cmd+Enter | Submit the changes: shows the statements, then asks |
 | Cmd+C | Copy the selection as tab-separated values, without the column names |
 | Cmd+Shift+C | Copy as CSV, with the column names |
 | Cmd+R | Refresh |
@@ -270,7 +290,7 @@ Rows the grid does not have yet are fetched first, as Fetch all does.
 
 | Format | Name in `grid-export:` | What is written |
 | --- | --- | --- |
-| CSV | `csv` | RFC 4180, column names first, NULL as an empty field |
+| CSV | `csv` | RFC 4180, column names first, NULL as an empty field, an empty text as `""` |
 | TSV | `tsv` | PostgreSQL's `COPY` text format, column names first, NULL as `\N` |
 | JSON | `json` | An array of objects; numbers and booleans as such, NULL as `null`, other values as strings |
 | SQL INSERT | `sql` or `insert` | One `INSERT INTO "schema"."table" (...) VALUES (...);` per row (`result` for a console result) |
@@ -283,6 +303,49 @@ nothing under the name you asked for.
 The action `grid-export:FORMAT:PATH` exports the active grid without asking. An example is
 `grid-export:csv:/tmp/users.csv`. A relative path is taken from the project folder. It never
 replaces an existing file.
+
+### Import
+
+Import Data… loads a file into a table. It is in the Database menu and the grid's context menu,
+for the table grid in front, and in the panel's context menu on a table, which opens the table's
+grid first. It asks for a path relative to the project, reads the file, shows in a tab what will
+happen, and asks `Import 120 rows into users on dev?` (with `(PRODUCTION)` for a production
+source).
+
+| Format | Told by the name | How it is read |
+| --- | --- | --- |
+| CSV | anything else | RFC 4180: `,` or `;` (whichever the first line has more of), quotes doubled inside quotes, fields over several lines, CRLF, a byte order mark skipped |
+| TSV | `.tsv`, `.tab` | PostgreSQL's `COPY` text format: `\t`, `\n`, `\\` and the like unescaped, `\N` is NULL |
+| JSON | `.json` | An array of objects; a key an object does not have is NULL |
+| JSON lines | `.jsonl`, `.ndjson` | One object per line, blank lines skipped |
+
+The file's columns are matched to the table's by name: exactly, then ignoring case, spaces, `_`
+and `-`. A file column that names no table column is skipped; a table column the file does not
+have is left out of the `INSERT`, so it takes its default. A file without a header row fills
+the table's columns in order. The tab lists each table column with the file column that fills
+it, the file columns skipped, and the first five rows.
+
+Whether a CSV or TSV file's first row names its columns is guessed: it does when one of its
+fields names a column of the table, or when it has no number where the rows below have one. The
+question has two more answers, to read the first row the other way and to read empty fields as
+empty text instead of NULL (the default); the tab and the count follow. A quoted empty field
+(`""`) is always an empty text. In JSON, numbers are sent as written (no rounding), `true` and
+`false` as booleans, nested arrays and objects as their JSON text.
+
+The rows go as `INSERT` statements of at most 500 rows or 1 MB each, all in one transaction: the
+whole file is imported, or none of it. The Output tab says how many rows are being imported and
+in how many batches, then how far it has got every tenth of the way, then how many rows were
+imported and in how long. On an error it names the batch, its rows and the lines of the file
+they come from, with the server's message, for example `batch 3 of 4 (rows 1001 to 1500, lines
+1002 to 1501 of users.csv) failed: duplicate key value violates unique constraint "users_pkey"`.
+The grid then loads its first page again.
+
+An import is refused on a read-only source, while the grid has changes not submitted, and when
+no column of the file names a column of the table. Files larger than 256 MB, or with more than
+1600 columns, are refused.
+
+The action `grid-import:PATH` imports into the active table grid without asking for the path; it
+still shows the tab and asks before running.
 
 ### Actions
 
@@ -325,7 +388,12 @@ replaces an existing file.
 | `grid-edit-cell` | F2 in a grid | Database; grid menu | Change the current cell's value |
 | `grid-set-null` | Cmd+Alt+N in a grid | Database; grid menu | Set the selected cells to NULL |
 | `grid-revert-changes` | Cmd+Alt+Z in a grid | Database; grid menu | Take back changes not submitted |
-| `grid-submit-changes` | Cmd+Enter in a grid | Database; grid menu | Show the `UPDATE` statements, then run them |
+| `grid-import` | | Database; grid menu | Import a CSV, TSV or JSON file into the table |
+| `db-import` | | Panel menu on a table | Open the table and import a file into it |
+| `grid-add-row` | Cmd+N in a grid | Database; grid menu | Add a row to the table |
+| `grid-duplicate-row` | Cmd+D in a grid | Database; grid menu | Add a copy of the current row, without its key |
+| `grid-delete-rows` | Cmd+Backspace in a grid | Database; grid menu | Mark the selected rows deleted |
+| `grid-submit-changes` | Cmd+Enter in a grid | Database; grid menu | Show the `DELETE`, `UPDATE` and `INSERT` statements, then run them |
 | `pin-tab` | | Grid menu (Pin Result) | Keep a result from being reused |
 
 The panel keys are the actions `db-panel-up`, `db-panel-down`, `db-panel-expand`,
@@ -347,8 +415,8 @@ optional.
 {
     "data_sources": {
         "app-dev": {
-            "driver": "postgres",        // "postgres" or "postgresql", the only driver;
-                                         // default: "postgres"
+            "driver": "postgres",        // "postgres" (or "postgresql"), "mysql", "mariadb",
+                                         // "sqlserver", "sqlite"; default: "postgres"
             "host": "localhost",         // a name, an address, or a Unix socket folder
                                          // such as "/tmp"; default: "localhost"
             "port": 5432,                // 1 to 65535; default: 5432
@@ -396,7 +464,8 @@ optional.
 ```
 
 A source with a mistake stays in the panel, in red, with the reason. Examples are a literal
-password, an unknown `sslmode`, or a driver other than `postgres`. It cannot connect until the
+password, an unknown `sslmode` or driver, a SQLite source without `"file"`, or a SQL Server source
+without `"user"`. It cannot connect until the
 mistake is fixed. Out-of-range numbers are clamped to their range. If two entries have the same
 name, the later one wins.
 
@@ -546,9 +615,30 @@ name in your own settings, yours wins.
 
 ## Limits
 
-- PostgreSQL only. There are no client certificates, no GSSAPI and no SCRAM-SHA-256-PLUS.
-- No import and no `LISTEN`. Rows cannot be added or deleted from a grid,
-  only changed; a table without a primary key, a view and a console's result cannot be changed.
+- PostgreSQL: there are no client certificates, no GSSAPI and no SCRAM-SHA-256-PLUS.
+- MySQL, MariaDB and SQL Server were checked against scripted servers (`tests/fake_mysql.c`,
+  `tests/fake_mssql.c`), in the unit tests and in `make smoke-db`, not against real servers.
+  SQLite was checked against the real `sqlite3` program (`make sqlite`, `make smoke-db`).
+- MySQL and MariaDB: caching_sha2_password's full authentication sends the password only over
+  TLS or a Unix socket; over plain TCP it is refused, because its RSA exchange is not done.
+  `LOAD DATA LOCAL INFILE` is refused. Read-only mode is `SET SESSION TRANSACTION READ ONLY`,
+  which does not stop writes to temporary tables. Warnings are only counted (`SHOW WARNINGS`
+  lists them). Stop sends `KILL QUERY` on a second connection, so the password stays in memory
+  while the source is connected.
+- SQL Server: there is no read-only mode, no Windows (integrated) authentication and no MARS.
+  `varchar` in a code page other than 1252 or UTF-8 keeps ASCII and shows the rest as U+FFFD.
+  After the first error of a batch, later errors become notices and later results are dropped.
+  A login the server never answers waits: only the connection itself has a timeout.
+- MySQL, MariaDB, SQL Server and SQLite read a result whole, up to `max_result_mb`: a console
+  result does not page on the server as PostgreSQL's does. A script that is not run as one
+  transaction stops at its first error, and the statements before it stay done.
+- SQLite runs in the `sqlite3` program, which must be on the PATH; SQLite keeps no functions in
+  the database, so the panel shows none.
+- No `LISTEN`. A view and a console's result cannot be changed; a table without
+  a primary key can only have rows added. Rows added are not checked against the table's
+  constraints before they are submitted: the server's error says what is wrong.
+- Import reads the whole file into memory and sends one request; it is not `COPY`, so a large
+  file is slower than `psql \copy`. It cannot map columns by hand, skip rows, or take Excel files.
 - Changed cells are lost when the grid's tab is closed before they are submitted.
 - Each statement runs on its own, unless the script you run contains `BEGIN`.
 - Query plans: own times are approximate where PostgreSQL's are, under parallel workers and

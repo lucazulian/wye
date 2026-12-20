@@ -111,6 +111,10 @@ void settings_default(Settings *s) {
     copy_str(s->remote.host_command, sizeof s->remote.host_command, S("wye-host"));
     s->remote.servers = true;
     s->python.activate_in_terminal = true;
+    s->python.inspect_unused_import = s->python.inspect_unused_variable = true;
+    s->python.inspect_unreachable_code = s->python.inspect_redeclared = true;
+    s->python.inspect_mutable_default = s->python.inspect_none_comparison = true;
+    s->python.inspect_shadowed_builtin = s->python.inspect_undefined_name = true;
     s->containers.stats = true;
     s->containers.stats_interval_ms = 2000;
     s->containers.show_stopped = true;
@@ -136,11 +140,15 @@ void settings_default(Settings *s) {
     s->indent_guides = true;
     s->color_swatches = true;
     s->preview_tabs = true;
+    s->markdown_mermaid = true;
     s->autosave_delay_ms = 1000;
     s->editorconfig = true;
+    s->auto_close_brackets = true;
+    s->paragraph_width = 80;
     s->auto_close_tags = true;
     s->linked_edits = true;
     s->emmet_tab = true;
+    s->snippets_tab = true;
     s->problems_include_warnings = true;
     s->window_opacity = 1;
     s->vertical_scroll_margin = 3;
@@ -310,6 +318,31 @@ static void read_telemetry(const JsonValue *v, TelemetrySettings *t) {
 
 static u8 pick(const JsonValue *v, const char *const *names, u8 count, u8 fallback);
 
+// "kubernetes": { "kubectl": "", "context": "", "system_namespaces": false }
+static void read_kubernetes(const JsonValue *v, KubernetesSettings *k) {
+    if (!v || v->type != JSON_OBJECT) return;
+    const JsonValue *kubectl = json_get(v, "kubectl"), *context = json_get(v, "context");
+    if (kubectl && kubectl->type == JSON_STRING && kubectl->string.len < sizeof k->kubectl)
+        copy_str(k->kubectl, sizeof k->kubectl, str_trim(kubectl->string));
+    if (context && context->type == JSON_STRING && context->string.len < sizeof k->context)
+        copy_str(k->context, sizeof k->context, str_trim(context->string));
+    k->system_namespaces = json_bool(json_get(v, "system_namespaces"), k->system_namespaces);
+}
+
+// "podman": { "program": "", "host": "" }
+static void read_podman(const JsonValue *v, PodmanSettings *p) {
+    if (!v || v->type != JSON_OBJECT) return;
+    const JsonValue *program = json_get(v, "program"), *host = json_get(v, "host");
+    if (program && program->type == JSON_STRING && program->string.len < sizeof p->program)
+        copy_str(p->program, sizeof p->program, str_trim(program->string));
+    if (host && host->type == JSON_STRING) {
+        Str h = str_trim(host->string);
+        // As "containers": only a Unix socket; another host is refused and the previous kept.
+        p->host_refused = h.len && !str_starts_with(h, S("unix://"));
+        if (!p->host_refused && h.len < sizeof p->host) copy_str(p->host, sizeof p->host, h);
+    }
+}
+
 // "containers": { "host": "", "stats": true, "stats_interval_ms": 2000, "actions": "all", ... }
 static void read_containers(const JsonValue *v, ContainersSettings *c) {
     if (!v || v->type != JSON_OBJECT) return;
@@ -354,7 +387,8 @@ static void read_http_client(const JsonValue *v, HttpClientSettings *h) {
         copy_str(h->environment, sizeof h->environment, str_trim(env->string));
 }
 
-// "python": { "interpreter": "", "activate_in_terminal": true }
+// "python": { "interpreter": "", "activate_in_terminal": true, "inspections": { "unused_import":
+// true, ... } }
 static void read_python(const JsonValue *v, PythonSettings *p) {
     if (!v || v->type != JSON_OBJECT) return;
     const JsonValue *path = json_get(v, "interpreter");
@@ -366,6 +400,21 @@ static void read_python(const JsonValue *v, PythonSettings *p) {
     if (ok) copy_str(p->interpreter, sizeof p->interpreter, t);
     p->activate_in_terminal =
         json_bool(json_get(v, "activate_in_terminal"), p->activate_in_terminal);
+    const JsonValue *in = json_get(v, "inspections");
+    p->inspect_unused_import = json_bool(json_get(in, "unused_import"), p->inspect_unused_import);
+    p->inspect_unused_variable =
+        json_bool(json_get(in, "unused_variable"), p->inspect_unused_variable);
+    p->inspect_unreachable_code =
+        json_bool(json_get(in, "unreachable_code"), p->inspect_unreachable_code);
+    p->inspect_redeclared = json_bool(json_get(in, "redeclared"), p->inspect_redeclared);
+    p->inspect_mutable_default =
+        json_bool(json_get(in, "mutable_default"), p->inspect_mutable_default);
+    p->inspect_none_comparison =
+        json_bool(json_get(in, "none_comparison"), p->inspect_none_comparison);
+    p->inspect_shadowed_builtin =
+        json_bool(json_get(in, "shadowed_builtin"), p->inspect_shadowed_builtin);
+    p->inspect_undefined_name =
+        json_bool(json_get(in, "undefined_name"), p->inspect_undefined_name);
 }
 
 // "remote": { "ssh": "ssh", "docker": "docker", "host_command": "wye-host", "servers": true }
@@ -442,8 +491,8 @@ static void read_git(const JsonValue *v, GitSettings *g) {
     g->sign_off = json_bool(json_get(v, "sign_off"), g->sign_off);
     static const char *const pulls[] = {"ff-only", "rebase", "merge"};
     g->pull = pick(json_get(v, "pull"), pulls, 3, g->pull);
-    static const char *const hostings[] = {"none", "github"};
-    g->hosting = pick(json_get(v, "hosting"), hostings, 2, g->hosting);
+    static const char *const hostings[] = {"none", "github", "gitlab"};
+    g->hosting = pick(json_get(v, "hosting"), hostings, 3, g->hosting);
     read_api(json_get(v, "hosting_api"), g->hosting_api, sizeof g->hosting_api);
 }
 
@@ -591,6 +640,8 @@ static void read_areas(const JsonValue *root, Settings *s) {
     s->minimap_show = pick(json_path(root, "minimap.show"), minimap, 2, s->minimap_show);
     // "preview_tabs": { "enabled": true }
     s->preview_tabs = json_bool(json_path(root, "preview_tabs.enabled"), s->preview_tabs);
+    // "markdown": { "mermaid": true }
+    s->markdown_mermaid = json_bool(json_path(root, "markdown.mermaid"), s->markdown_mermaid);
     // "window": { "opacity": 1 }
     s->window_opacity = (f32)setting_read(SETTING_window_opacity, json_path(root, "window.opacity"),
                                           s->window_opacity);
@@ -738,9 +789,14 @@ bool settings_load(Settings *s, Str json, Arena *arena, Str *error) {
     read_autosave(json_get(root, "autosave"), s);
     read_fallback_encoding(json_get(root, "fallback_encoding"), s);
     s->editorconfig = json_bool(json_get(root, "editorconfig"), s->editorconfig);
+    s->auto_close_brackets =
+        json_bool(json_get(root, "auto_close_brackets"), s->auto_close_brackets);
+    s->paragraph_width = (u32)setting_read(SETTING_paragraph_width,
+                                           json_get(root, "paragraph_width"), s->paragraph_width);
     s->auto_close_tags = json_bool(json_get(root, "auto_close_tags"), s->auto_close_tags);
     s->linked_edits = json_bool(json_get(root, "linked_edits"), s->linked_edits);
     s->emmet_tab = json_bool(json_path(root, "emmet.expand_with_tab"), s->emmet_tab);
+    s->snippets_tab = json_bool(json_path(root, "snippets.expand_with_tab"), s->snippets_tab);
     s->problems_include_warnings =
         json_bool(json_path(root, "diagnostics.include_warnings"), s->problems_include_warnings);
     s->inlay_hints = json_bool(json_get(root, "inlay_hints"), s->inlay_hints);
@@ -774,6 +830,8 @@ bool settings_load(Settings *s, Str json, Arena *arena, Str *error) {
     read_telemetry(json_get(root, "telemetry"), &s->telemetry);
     read_updates(json_get(root, "updates"), &s->updates);
     read_containers(json_get(root, "containers"), &s->containers);
+    read_kubernetes(json_get(root, "kubernetes"), &s->kubernetes);
+    read_podman(json_get(root, "podman"), &s->podman);
     read_http_client(json_get(root, "http_client"), &s->http_client);
     read_remote(json_get(root, "remote"), &s->remote);
     read_python(json_get(root, "python"), &s->python);
@@ -989,7 +1047,9 @@ void settings_write(JsonWriter *w, const Settings *s) {
     key_bool(w, "sign_off", s->git.sign_off);
     static const char *const pulls[] = {"ff-only", "rebase", "merge"};
     key_str(w, "pull", pulls[MIN(s->git.pull, 2)]); // mutate: ignore (read_git keeps it below 3)
-    key_str(w, "hosting", s->git.hosting == GIT_HOSTING_GITHUB ? "github" : "none");
+    static const char *const hostings[] = {"none", "github", "gitlab"};
+    key_str(w, "hosting",
+            hostings[MIN(s->git.hosting, 2)]); // mutate: ignore (read_git keeps it below 3)
     key_str(w, "hosting_api", s->git.hosting_api);
     json_end_object(w);
     key_u32(w, "vertical_scroll_margin", s->vertical_scroll_margin);
@@ -1028,6 +1088,10 @@ void settings_write(JsonWriter *w, const Settings *s) {
     json_begin_object(w);
     key_bool(w, "enabled", s->preview_tabs);
     json_end_object(w);
+    json_key(w, "markdown");
+    json_begin_object(w);
+    key_bool(w, "mermaid", s->markdown_mermaid);
+    json_end_object(w);
     json_key(w, "window");
     json_begin_object(w);
     key_f32(w, "opacity", s->window_opacity);
@@ -1059,11 +1123,17 @@ void settings_write(JsonWriter *w, const Settings *s) {
     }
     key_str(w, "fallback_encoding", encoding_name((Encoding)s->fallback_encoding));
     key_bool(w, "editorconfig", s->editorconfig);
+    key_bool(w, "auto_close_brackets", s->auto_close_brackets);
+    key_u32(w, "paragraph_width", s->paragraph_width);
     key_bool(w, "auto_close_tags", s->auto_close_tags);
     key_bool(w, "linked_edits", s->linked_edits);
     json_key(w, "emmet");
     json_begin_object(w);
     key_bool(w, "expand_with_tab", s->emmet_tab);
+    json_end_object(w);
+    json_key(w, "snippets");
+    json_begin_object(w);
+    key_bool(w, "expand_with_tab", s->snippets_tab);
     json_end_object(w);
     key_bool(w, "inlay_hints", s->inlay_hints);
     key_bool(w, "semantic_highlighting", s->semantic_highlighting);
@@ -1327,6 +1397,21 @@ void settings_write(JsonWriter *w, const Settings *s) {
     json_end_array(w);
     json_end_object(w);
 
+    // Kubernetes
+    json_key(w, "kubernetes");
+    json_begin_object(w);
+    key_str(w, "kubectl", s->kubernetes.kubectl);
+    key_str(w, "context", s->kubernetes.context);
+    key_bool(w, "system_namespaces", s->kubernetes.system_namespaces);
+    json_end_object(w);
+
+    // Podman
+    json_key(w, "podman");
+    json_begin_object(w);
+    key_str(w, "program", s->podman.program);
+    key_str(w, "host", s->podman.host);
+    json_end_object(w);
+
     // HTTP client
     json_key(w, "http_client");
     json_begin_object(w);
@@ -1349,6 +1434,17 @@ void settings_write(JsonWriter *w, const Settings *s) {
     json_begin_object(w);
     key_str(w, "interpreter", s->python.interpreter);
     key_bool(w, "activate_in_terminal", s->python.activate_in_terminal);
+    json_key(w, "inspections");
+    json_begin_object(w);
+    key_bool(w, "unused_import", s->python.inspect_unused_import);
+    key_bool(w, "unused_variable", s->python.inspect_unused_variable);
+    key_bool(w, "unreachable_code", s->python.inspect_unreachable_code);
+    key_bool(w, "redeclared", s->python.inspect_redeclared);
+    key_bool(w, "mutable_default", s->python.inspect_mutable_default);
+    key_bool(w, "none_comparison", s->python.inspect_none_comparison);
+    key_bool(w, "shadowed_builtin", s->python.inspect_shadowed_builtin);
+    key_bool(w, "undefined_name", s->python.inspect_undefined_name);
+    json_end_object(w);
     json_end_object(w);
 }
 

@@ -4,7 +4,10 @@
 //   1. tests/dap_crash.c, built for the purpose: a breakpoint, the stack,
 //      variables, a step, an expression, and then the crash (a write through
 //      NULL) with the stack that led to it.
-//   2. One of Wye's own binaries, the unit tests: a breakpoint in
+//   2. The same program again: a breakpoint with a condition, a logpoint, a
+//      breakpoint on data and one on a function, a variable changed, a value
+//      under the pointer, the disassembly and a step by instruction.
+//   3. One of Wye's own binaries, the unit tests: a breakpoint in
 //      src/text/rope.c, reached from a test.
 //
 //   dap_check PROJECT_ROOT CRASH_PROGRAM
@@ -89,6 +92,17 @@ static const char *var_value(const char *name) {
     for (u32 i = 0; i < dap_var_count(g_s); i++)
         if (!strcmp(dap_var(g_s, i).name, name)) return dap_var(g_s, i).value;
     return NULL;
+}
+
+static u32 var_index(const char *name) {
+    for (u32 i = 0; i < dap_var_count(g_s); i++)
+        if (!strcmp(dap_var(g_s, i).name, name) && !dap_var(g_s, i).scope) return i;
+    return UINT32_MAX;
+}
+
+static bool stopped_settled(void) {
+    return settled() || (dap_state(g_s) == DAP_STOPPED && dap_frame_count(g_s) &&
+                         dap_var_count(g_s) > 1 && !dap_watch_count(g_s));
 }
 
 static bool ends_with(const char *s, const char *tail) {
@@ -214,7 +228,96 @@ int main(int argc, char **argv) {
     dap_stop(g_s);
     check(wait_for(20, off), "the run ends when told", dap_status(g_s));
 
-    // --- 2. Wye's own tests, stopped inside the rope ---
+    // --- 2. the same program, with what a breakpoint does besides stopping ---
+    printf("== %s, again\n", crash);
+    dap_breaks_clear(g_s);
+    dap_watch_remove(g_s, 0);
+    u32 loop = row_of(source, "// the loop"), fill_x = row_of(source, "pt->x = total;");
+    DapBreakSettings when = {S("i == 2"), S(""), S("")};
+    DapBreakSettings logs = {S(""), S(""), S("total is {total}")};
+    dap_break_set(g_s, source, loop, &when);
+    dap_break_set(g_s, source, fill_x, &logs);
+    dap_func_break_add(g_s, S("poke"), NULL);
+    array_clear(&g_out);
+    check(start(root, crash, ""), "the adapter starts", "");
+    wait_for(60, stopped_settled);
+    const char *i_value = var_value("i");
+    snprintf(detail, sizeof detail, "line %u, i = %s", dap_frame(g_s, 0).row + 1,
+             i_value ? i_value : "?");
+    check(dap_frame(g_s, 0).row == loop && i_value && !strcmp(i_value, "2"),
+          "a condition chooses the stop", detail);
+
+    g_answered = false;
+    dap_data_break_add(g_s, var_index("total"), on_answer, NULL);
+    wait_for(20, answered);
+    snprintf(detail, sizeof detail, "%s", g_answer);
+    check(g_answer_ok && dap_can_data_break(g_s), "a breakpoint on data is taken", detail);
+    dap_break_toggle(g_s, source, loop);
+    dap_continue(g_s);
+    wait_for(30, stopped_settled);
+    snprintf(detail, sizeof detail, "%s", dap_status(g_s));
+    check(strstr(dap_stop_reason(g_s), "data") != NULL, "it stops when the data is written",
+          detail);
+    dap_data_break_remove(g_s, 0);
+
+    dap_continue(g_s);
+    wait_for(30, stopped_settled);
+    top = dap_frame(g_s, 0);
+    snprintf(detail, sizeof detail, "%s, %s", top.name, dap_status(g_s));
+    check(strstr(top.name, "poke") && strstr(dap_stop_reason(g_s), "function"),
+          "a breakpoint on a function", detail);
+    check(str_find((Str){(const char *)g_out.items, g_out.len}, S("total is 3")) != STR_NPOS,
+          "a logpoint logs instead of stopping", "total is 3");
+
+    g_answered = false;
+    dap_var_set(g_s, var_index("value"), S("7"), on_answer, NULL);
+    wait_for(20, answered);
+    snprintf(detail, sizeof detail, "value = %s", g_answer);
+    check(g_answer_ok && !strcmp(g_answer, "7") && dap_can_set_variable(g_s), "a variable changed",
+          detail);
+    g_answered = false;
+    dap_evaluate_hover(g_s, S("value"), on_answer, NULL);
+    wait_for(20, answered);
+    snprintf(detail, sizeof detail, "value = %s", g_answer);
+    check(g_answer_ok && !strcmp(g_answer, "7"), "a value under the pointer", detail);
+
+    u64 serial = dap_disassembly_serial(g_s);
+    bool asked = dap_disassemble(g_s);
+    for (int i = 0; i < 20000 && asked && dap_disassembly_serial(g_s) == serial; i++) {
+        dap_poll(g_s);
+        os_sleep_ms(1);
+    }
+    u32 current = UINT32_MAX;
+    for (u32 i = 0; i < dap_instruction_count(g_s); i++)
+        if (dap_instruction(g_s, i).current) current = i;
+    snprintf(detail, sizeof detail, "%u instructions, %s", dap_instruction_count(g_s),
+             current < UINT32_MAX ? dap_instruction(g_s, current).text : "none current");
+    check(asked && current < UINT32_MAX, "the disassembly", detail);
+    char before[64];
+    snprintf(before, sizeof before, "%s",
+             current < UINT32_MAX ? dap_instruction(g_s, current).address : "");
+    dap_step_by_instruction(g_s, true);
+    dap_step_over(g_s);
+    wait_for(30, stopped_settled);
+    serial = dap_disassembly_serial(g_s);
+    asked = dap_disassemble(g_s);
+    for (int i = 0; i < 20000 && asked && dap_disassembly_serial(g_s) == serial; i++) {
+        dap_poll(g_s);
+        os_sleep_ms(1);
+    }
+    current = UINT32_MAX;
+    for (u32 i = 0; i < dap_instruction_count(g_s); i++)
+        if (dap_instruction(g_s, i).current) current = i;
+    const char *after = current < UINT32_MAX ? dap_instruction(g_s, current).address : "";
+    snprintf(detail, sizeof detail, "%s -> %s", before, after);
+    check(strstr(dap_frame(g_s, 0).name, "poke") && *after && strcmp(before, after) != 0,
+          "a step by instruction", detail);
+    dap_step_by_instruction(g_s, false);
+    dap_func_break_remove(g_s, 0);
+    dap_stop(g_s);
+    check(wait_for(20, off), "the run ends when told", dap_status(g_s));
+
+    // --- 3. Wye's own tests, stopped inside the rope ---
     char *tests = str_cstr(g_arena, str_fmt(g_arena, "%s/build/debug/wye_tests", root));
     char *rope = str_cstr(g_arena, str_fmt(g_arena, "%s/src/text/rope.c", root));
     printf("== %s rope\n", tests);

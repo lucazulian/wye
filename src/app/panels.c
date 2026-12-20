@@ -713,6 +713,11 @@ static void draw_pane_content(App *app, Pane *p) {
                         p == app->win->active_pane && app->win->focus == FOCUS_EDITOR);
         return;
     }
+    if (t->kind == TAB_KUBE || t->kind == TAB_KUBE_OBJECT) {
+        kube_draw(app, t, p->content,
+                  p == app->win->active_pane && app->win->focus == FOCUS_EDITOR);
+        return;
+    }
     if (t->kind == TAB_STATS) {
         stats_draw(app, t, p->content);
         return;

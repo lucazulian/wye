@@ -81,6 +81,29 @@ bool utf8_valid(Str s) {
     return utf8_valid_prefix(s) == s.len;
 }
 
+Str utf8_clean_line(Arena *arena, Str s, usize max) {
+    usize n = MIN(s.len, max);
+    // Cut on a character boundary: back off over continuation bytes.
+    if (n < s.len)
+        while (n > 0 && ((u8)s.ptr[n] & 0xC0) == 0x80) n--;
+    char *out = arena_push(arena, n + 1, 1);
+    usize o = 0;
+    for (usize i = 0; i < n; i++) {
+        u8 c = (u8)s.ptr[i];
+        if (c == '\t' || c == '\n' || c == '\r') {
+            out[o++] = ' ';
+        } else if (c < 0x20 || c == 0x7f) {
+            continue;
+        } else if (c == 0xC2 && i + 1 < n && (u8)s.ptr[i + 1] >= 0x80 && (u8)s.ptr[i + 1] <= 0x9f) {
+            i++; // a C1 control, U+0080 to U+009F
+        } else {
+            out[o++] = (char)c;
+        }
+    }
+    out[o] = 0;
+    return (Str){out, o};
+}
+
 Str utf8_sanitize(Arena *arena, Str s) {
     // Worst case every byte becomes the 3-byte U+FFFD.
     u8 *out = arena_push(arena, s.len * 3 + 1, 1);
@@ -142,7 +165,8 @@ u32 unicode_to_upper(u32 c) {
 }
 
 u32 unicode_to_lower(u32 c) {
-    if (c < 0x80) return c >= 'A' && c <= 'Z' ? c + 32 : c;
+    // A fast path: the table gives the same for ASCII.
+    if (c < 0x80) return c >= 'A' && c <= 'Z' ? c + 32 : c; // mutate: ignore (see above)
     if (c >= 0xC0 && c <= 0xDE && c != 0xD7) return c + 32;
     if (c == 0x178) return 0xFF;
     if (c >= 0x100 && c <= 0x17F) {
@@ -155,4 +179,47 @@ u32 unicode_to_lower(u32 c) {
     if (c >= 0x410 && c <= 0x42F) return c + 32;
     if (c >= 0x400 && c <= 0x40F) return c + 80;
     return c;
+}
+
+typedef struct FoldRun {
+    u32 first, count;
+    i32 delta;
+    u32 step;
+} FoldRun;
+
+#include "base/case_fold_table.inc"
+
+u32 unicode_fold(u32 c) {
+    // A fast path: the table gives the same for ASCII.
+    if (c < 0x80) return c >= 'A' && c <= 'Z' ? c + 32 : c; // mutate: ignore (see above)
+    // The last run that starts at or before c; runs do not overlap.
+    // The first run is A to Z: past ASCII, lo never stays 0.
+    u32 lo = 0, hi = ARRAY_LEN(k_fold_runs); // mutate: ignore (see above)
+    while (lo < hi) {
+        u32 mid = (lo + hi) / 2;
+        if (k_fold_runs[mid].first <= c)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    if (lo == 0) return c; // mutate: ignore (see above)
+    const FoldRun *r = &k_fold_runs[lo - 1];
+    u32 k = c - r->first;
+    if (k % r->step || k / r->step >= r->count) return c;
+    return (u32)((i64)c + r->delta);
+}
+
+u32 unicode_fold_sources(u32 folded, u32 *out, u32 max) {
+    u32 lo = 0, hi = ARRAY_LEN(k_fold_sources);
+    while (lo < hi) { // the first entry for folded
+        u32 mid = (lo + hi) / 2;
+        if (k_fold_sources[mid][0] < folded)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    u32 n = 0;
+    for (u32 i = lo; i < ARRAY_LEN(k_fold_sources) && k_fold_sources[i][0] == folded; i++, n++)
+        if (n < max) out[n] = k_fold_sources[i][1];
+    return n;
 }

@@ -62,6 +62,11 @@ bool editor_indent_tabs(const Editor *ed);
 void editor_set_page_rows(Editor *ed, u32 rows);
 // When set, every selection change is published through the buffer.
 void editor_set_publish_selections(Editor *ed, bool publish);
+// The openers that typing closes, among ( [ { " ' and `: typing one writes its closer after
+// the cursor, wraps a selection in the pair, and Backspace between an empty pair deletes both;
+// typing a closer of one of them that is already there steps over it. Others are ignored.
+#define EDITOR_DEFAULT_PAIRS "([{\"'"
+void editor_set_pairs(Editor *ed, Str openers);
 
 // The buffer's syntax tree, when it has one (not owned; may be NULL). With it,
 // new lines indent by the syntax, folds follow blocks, and the selection can
@@ -91,8 +96,24 @@ void editor_add_cursor_vertical(Editor *ed, int direction);
 // Grows the primary selection to the syntax node around it, and back.
 void editor_select_larger_node(Editor *ed);
 void editor_select_smaller_node(Editor *ed);
+// Each selection grows to whole lines, with their line break; one line further when it is
+// whole lines already.
+void editor_expand_to_line(Editor *ed);
+// Each selection grows to the inside of the brackets around it, ( [ or {, and to the brackets
+// themselves when it is their inside already; again to the next brackets out. With a syntax
+// tree, brackets in strings and comments do not count. False when no selection grew.
+bool editor_expand_to_brackets(Editor *ed);
+// Each selection grows to the lines around it indented at least as deep as its least indented
+// line (blank lines between them too), then to those of the level around. False when none grew.
+bool editor_expand_to_indentation(Editor *ed);
+// HTML, XML or JSX (see editor/html_tags.h): each selection grows to the inside of the element
+// around it, then to the element with its tags, then to the next element out.
+bool editor_expand_to_tag(Editor *ed, bool jsx, bool xml);
 // Selects the word under the cursor, then each next occurrence of it.
 void editor_select_next_occurrence(Editor *ed);
+// Like editor_select_next_occurrence, but the primary selection is dropped as the next
+// occurrence is selected: an occurrence that should stay as it is is skipped.
+void editor_skip_occurrence(Editor *ed);
 // At most this many selections are made by the commands below.
 #define EDITOR_MAX_SELECTIONS 10000
 // A selection on every occurrence of the primary selection's text, or of the word under the
@@ -143,6 +164,13 @@ void editor_join_lines(Editor *ed);
 void editor_insert_line(Editor *ed, bool above);
 // Changes the case of each selection, or of the word at a cursor (see text_change_case).
 void editor_change_case(Editor *ed, TextCase c);
+// With cursors only: swaps the characters on either side of each one and moves past them (the
+// two before it at the end of a line). With two selections or more, none empty: each takes the
+// text of the one before, the first the last one's. False, changing nothing, otherwise.
+bool editor_transpose(Editor *ed);
+// Fills the lines of each selection, or the paragraph of each cursor (the lines around it that
+// are not blank), up to the column of options (see text_wrap_paragraphs), as one edit.
+void editor_wrap_paragraphs(Editor *ed, WrapOptions options);
 // Sorts, reverses or removes duplicates among the lines of each selection (runs of adjacent
 // lines together); the lines end up selected. A single line is left alone.
 void editor_order_lines(Editor *ed, LineOrder order);
@@ -159,6 +187,11 @@ void editor_toggle_block_comment(Editor *ed, Str open, Str close);
 void editor_delete(Editor *ed, Motion motion);
 void editor_undo(Editor *ed);
 void editor_redo(Editor *ed);
+// Soft undo goes back one change of selections (a move, a click, a search) or one undo step,
+// whichever came last; soft redo goes forward again. With nothing of the kind, they are
+// editor_undo and editor_redo. An undo or a redo that is not soft forgets the soft steps.
+void editor_soft_undo(Editor *ed);
+void editor_soft_redo(Editor *ed);
 // The edits made from begin to end are one undo step, as a macro played back is. An undo
 // or a redo in between closes the step so far, and the edits after it make another.
 void editor_group_begin(Editor *ed);
@@ -173,9 +206,13 @@ void editor_apply(Editor *ed, const Replacement *edits, u32 count);
 // the same text. The snippet's tab stops become active in every copy: a stop
 // selects its place in each of them at once.
 void editor_complete(Editor *ed, u32 before, u32 after, const Snippet *snippet);
-// Expands source at the indentation of the primary cursor's line.
-Snippet editor_expand_snippet(Editor *ed, Arena *arena, Str source);
-// Moves to the next (or previous) tab stop. False when no snippet is active.
+// Expands source at the indentation of the primary cursor's line. With ctx, variables take
+// their values from it, and from the primary selection: TM_SELECTED_TEXT, TM_CURRENT_LINE,
+// TM_CURRENT_WORD, TM_LINE_INDEX and CURSOR_INDEX are filled in here. NULL: variables give
+// their defaults.
+Snippet editor_expand_snippet(Editor *ed, Arena *arena, Str source, const SnippetContext *ctx);
+// Moves to the next (or previous) tab stop, after writing again the transformations of the
+// stop being left (snippet_transform). False when no snippet is active.
 bool editor_snippet_next(Editor *ed, bool backward);
 // Whether a snippet's tab stops are being filled in.
 bool editor_snippet_active(const Editor *ed);

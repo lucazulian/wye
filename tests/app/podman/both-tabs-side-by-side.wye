@@ -1,0 +1,19 @@
+# The Containers tab and the Podman tab each have their own engine, and actions go to the one
+# in front.
+project basic
+podman podman
+docker demo
+---
+action containers-show
+action podman-show
+expect tab Podman
+expect-match docker ^box SHOP / PROD count=6$
+expect-match podman ^box pod web count=2$
+action container-select:web-nginx
+expect-match podman ^selected web-nginx$
+expect-match docker ^selected -$
+click tab "Containers"
+action container-select:shop-backend-1
+expect-match docker ^selected shop-backend-1$
+expect-match podman ^selected web-nginx$
+quit

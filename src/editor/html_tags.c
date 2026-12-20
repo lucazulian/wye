@@ -308,3 +308,44 @@ bool html_tag_pair(Str text, u32 offset, bool jsx, bool xml, u32 *name_start, u3
     *other_end = (u32)pair.name_end;
     return true;
 }
+
+// Where a tag read by next_tag starts: its '<', before "/" for a closing tag.
+static usize tag_start(const Tag *t) {
+    return t->kind == TAG_CLOSE ? t->name_start - 2 : t->name_start - 1;
+}
+
+bool html_enclosing_element(Str text, u32 start, u32 end, bool jsx, bool xml, HtmlElement *out) {
+    if (start > end || end > text.len) return false;
+    // Only a text of exactly 4 GiB - 1 bytes would tell `>=` from `>`.
+    if (text.len > UINT32_MAX) return false; // mutate: ignore (see above)
+    usize lo = start - MIN(start, (u32)PAIR_HALF_WINDOW);
+    usize hi = MIN(text.len, (usize)end + PAIR_HALF_WINDOW);
+    Scanner sc = {.s = text, .pos = lo, .hi = hi, .jsx = jsx, .html = !jsx && !xml};
+    Array(Tag) open = {0};
+    Tag t;
+    bool found = false;
+    // Elements are complete in the order they close, so the first that holds the range is the
+    // innermost one.
+    while (!found && next_tag(&sc, &t)) {
+        if (t.kind == TAG_SELF) continue;
+        Str name = str_sub(text, t.name_start, t.name_end);
+        if (t.kind == TAG_OPEN) {
+            if (!sc.html || !is_void(name)) array_push(&open, t);
+            continue;
+        }
+        // The nearest open tag of the name; those opened after it are left unclosed, as HTML
+        // allows for <p> and <li>.
+        usize k = open.len;
+        while (k > 0 && !same_name(&sc, &open.items[k - 1], name)) k--;
+        if (k == 0) continue;
+        Tag o = open.items[k - 1];
+        open.len = k - 1;
+        usize os = tag_start(&o), ce = t.end;
+        if (os <= start && end <= ce && !(os == start && ce == end)) {
+            *out = (HtmlElement){(u32)os, (u32)o.end, (u32)tag_start(&t), (u32)ce};
+            found = true;
+        }
+    }
+    array_free(&open); // mutate: ignore (a leak, not seen by LeakSanitizer on macOS)
+    return found;
+}

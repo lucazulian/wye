@@ -220,24 +220,40 @@ The "Comments" column is what Toggle Comment and Toggle Block Comment use (see
 
 ## How a file gets its language
 
-1. **By file name**, then **by extension** (the text after the last dot). Both comparisons are
-   case-sensitive. When two languages claim a file, the one registered last wins, so a grammar
-   you install or an extension can take over a built-in one.
+1. **By file name**, then **by extension** (the text after the last dot). A name or an
+   extension written exactly as a language lists it wins; failing that, letter case is
+   ignored, so `Main.PY` is Python and `MAKEFILE` a Makefile. When two languages claim a file,
+   the one registered last wins, so a grammar you install or an extension can take over a
+   built-in one.
 2. **A known name with something added**: `Dockerfile.dev` or `Makefile.am` take the language
    of `Dockerfile` or `Makefile`, from the part before the first dot. A name that starts with a
    dot is cut at the second one: `.env.local` and `.env.production` take the language of
    `.env`, `.bashrc.bak` that of `.bashrc`.
 3. **JSON with comments**: a `.json` file inside a `.wye/`, `.vscode/` or
    `.config/wye/` folder, or named `tsconfig.*`, is `jsonc`.
-4. Otherwise the file is plain text.
+4. **By its text**, for a file whose name names no language, and for an untitled tab: the
+   first kilobyte and the last of the text are read, in this order:
+   - a `#!` line: the program it runs (`#!/bin/sh`, `#!/usr/bin/python3.12`), or the one `env`
+     runs, past its options (`#!/usr/bin/env -S node --flag`) and its `NAME=value`s. A version
+     number at the end of the name is left out (`python3`, `ruby2.7`);
+   - an Emacs mode line on the first line, or on the second after a `#!` line:
+     `-*- mode: ruby -*-`, or `-*- ruby -*-`;
+   - a Vim modeline in the first or last five lines: `vim: set ft=python:`, `vi:`, `ex:`, with
+     `ft=`, `filetype=`, `syntax=` or `syn=`;
+   - the start of the text: `<?php`, `<?xml`, `<!DOCTYPE html>`, `<html`, `<svg`, `%YAML`,
+     `diff --git`, a mail of `git format-patch`, `\documentclass`.
 
-There is no detection from the first line of a file (no `#!` shebang lookup).
+   The name found is looked up among the programs Wye knows (`node` is JavaScript, `zsh` is
+   shell, `Rscript` is R...), then as a language's name, then as an extension. The text is read
+   again after each edit, so an untitled tab where you type `#!/bin/sh` becomes a shell
+   script, and plain text again when the line goes.
+5. Otherwise the file is plain text.
 
 To choose a language by hand:
 
 | Action | Default key | Menu | What it does |
 | --- | --- | --- | --- |
-| `choose-language` | | View > Change Language…; the language name in the status bar | Pick a language for this file: "automatic" (by its name), "plain text", or any language with a grammar |
+| `choose-language` | | View > Change Language…; the language name in the status bar | Pick a language for this file: "automatic" (by its name or its text), "plain text", or any language with a grammar |
 
 The choice holds until the file is closed. It is not saved with the session, and it also
 decides which language server the file is given to.
@@ -437,8 +453,11 @@ changes the colors (see [Themes](themes.md)).
 
 ## Limits
 
-- No detection by content or by the first line of a file.
-- File extensions are compared case-sensitively (`.R` is listed for R; `.C` is not C).
+- The text names a language only for a file whose name names none: a `#!/bin/sh` line in a
+  `.txt` file leaves it plain text. A file too large to have a syntax tree keeps none, and a
+  tab of excerpts is not read for it.
+- Content is recognised from the marks listed above only: a file with no `#!` line, mode line
+  or known start is not guessed from its words.
 - BibTeX (`.bib`) is not highlighted.
 - HTML templates (Jinja, ERB, Handlebars) are colored as plain HTML, their own tags left as text.
   `<script type="module">` is JavaScript like any other script; other script types are not
@@ -468,8 +487,7 @@ changes the colors (see [Themes](themes.md)).
   where another tool uses that extension. In Perl, POD is one comment: its commands (`=head1`)
   and its formatting codes are not colored, and SQL or HTML in a here-document is a string.
   Toggle Block Comment has no markers there, since Perl has none but POD. Folding a
-  here-document hides its closing line too. A file with no extension is not told to be Perl by
-  its first line (`#!/usr/bin/perl`).
+  here-document hides its closing line too.
 - The Prolog grammar does not know the priority of operators: `Head :- A, B` is read as
   `(Head :- A), B`. Colors do not depend on
   it, but the outline finds a clause's head only in the simplest shapes, and a string

@@ -1,0 +1,33 @@
+# Up and Down on the debug console's last line bring back what was evaluated, as at a shell's
+# prompt; elsewhere in the console they move the cursor.
+project debugger
+open prog.c
+window 1100 800
+---
+key cmd-up
+key down
+key f9
+key f5
+key enter
+wait-debug mark: prog.c:2
+action debug-console
+text counter\n
+text name\n
+text counter\n
+key up
+expect-match debug \ncounter$
+key up
+expect-match debug \nname$
+key up
+key up
+expect-match debug \ncounter$
+key down
+expect-match debug \nname$
+key down
+key down
+key down
+expect-match debug \n$
+key up
+key enter
+expect-match debug counter\n2\nname\n"wye"\ncounter\n2\ncounter\n2\n$
+quit

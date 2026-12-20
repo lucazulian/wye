@@ -28,9 +28,26 @@ typedef enum RowKind {
     ROW_VAR,
     ROW_WATCH,
     ROW_BREAK,
+    ROW_FUNC,    // a breakpoint on a function
+    ROW_DATA,    // a breakpoint on data
+    ROW_SESSION, // a debug session, when there are several
+    ROW_INSTR,   // an instruction of the disassembly
 } RowKind;
 
-enum { SECTION_THREADS, SECTION_STACK, SECTION_VARIABLES, SECTION_WATCHES, SECTION_BREAKPOINTS };
+enum {
+    SECTION_SESSIONS,
+    SECTION_THREADS,
+    SECTION_STACK,
+    SECTION_VARIABLES,
+    SECTION_DISASSEMBLY,
+    SECTION_WATCHES,
+    SECTION_BREAKPOINTS,
+};
+
+// What of a breakpoint is being edited.
+typedef enum EditKind { EDIT_CONDITION, EDIT_HIT, EDIT_LOG } EditKind;
+
+#define HISTORY_MAX 100 // expressions the console remembers
 
 typedef struct Row {
     RowKind kind;
@@ -71,6 +88,17 @@ struct Debug {
     bool chosen;  // by the person, in this run of the editor
     bool restart; // start `last` again once the run has ended
     bool console_open_line;
+    // What was evaluated in the console, oldest first, and the one shown on its last line
+    // (history.len for none).
+    Array(char *) history;
+    u32 history_at;
+    // The breakpoint whose settings are being edited.
+    char *edit_path;
+    u32 edit_row;
+    EditKind edit_kind;
+    // The disassembly is asked for at every stop, not only for frames without a file.
+    bool disasm;
+    bool instruction_steps;
     // The panel.
     Array(Row) rows;
     u32 selected;
@@ -239,6 +267,23 @@ void debug_evaluate(App *app, Str expr, DebugEvalFn fn, void *user) {
 
 static void rows_build(App *app);
 
+static void history_add(struct Debug *d, Str expr) {
+    bool repeated =
+        d->history.len && str_eq(str_from_cstr(d->history.items[d->history.len - 1]), expr);
+    if (!repeated) {
+        if (d->history.len >= HISTORY_MAX) {
+            free(d->history.items[0]);
+            array_remove(&d->history, 0);
+        }
+        char *kept = malloc(expr.len + 1);
+        ASSERT(kept);
+        memcpy(kept, expr.ptr, expr.len);
+        kept[expr.len] = 0;
+        array_push(&d->history, kept);
+    }
+    d->history_at = (u32)d->history.len;
+}
+
 // The selected variable as an expression: its name after those of what it is a member of.
 static Str selected_expression(App *app, Arena *arena) {
     struct Debug *d = app->debug;
@@ -278,9 +323,33 @@ static void console_evaluate(App *app) {
         buf_edit(buf, buf_len(buf), buf_len(buf), S("\n"));
         editor_set_cursor(t->ed, buf_len(buf));
         d->console_open_line = false;
+        history_add(d, expr);
         dap_evaluate(d->dap, expr, on_evaluated, app);
     }
     scratch_end(scratch);
+}
+
+bool debug_history_applies(App *app) {
+    Tab *t = app_active_tab(app);
+    if (!app->debug || !t || !debug_is_console(app, t->od) || editor_sel_count(t->ed) != 1)
+        return false;
+    SelRange sel = editor_primary(t->ed);
+    return sel.start == sel.end && sel.start >= last_line_start(t->od->doc->buf);
+}
+
+// Up and Down on the console's last line: what was evaluated before, as at a shell's prompt.
+static void history_step(App *app, int delta) {
+    struct Debug *d = app->debug;
+    Tab *t = app_active_tab(app);
+    if (!debug_history_applies(app) || !d->history.len) return;
+    i64 at = (i64)d->history_at + delta;
+    if (at < 0 || at > (i64)d->history.len) return;
+    d->history_at = (u32)at;
+    Buffer *buf = t->od->doc->buf;
+    Str line = at < (i64)d->history.len ? str_from_cstr(d->history.items[at]) : S("");
+    buf_edit(buf, last_line_start(buf), buf_len(buf), line);
+    editor_set_cursor(t->ed, buf_len(buf));
+    app->dirty = true;
 }
 
 // --- the host of the session -------------------------------------------------------
@@ -434,6 +503,7 @@ static void start_config(App *app, const DapConfig *given) {
                         .cwd = app->root,
                         .log_path = str_cstr(a, str_fmt(a, "%s/debug-adapter.log", logs)),
                         .adapter = str_cstr(a, c->adapter),
+                        .name = d->last,
                         .attach = c->attach,
                         .arguments = dap_launch_arguments(c, app->root, a)};
     attach_files(app);
@@ -610,6 +680,157 @@ static void toggle_at(App *app, OpenDoc *od, u32 row) {
     app->dirty = true;
 }
 
+// --- what a breakpoint does besides stopping ---------------------------------------
+
+static const char *const k_edit_titles[] = {"Condition", "Hit Count", "Log Message"};
+static const char *const k_edit_hints[] = {
+    "Condition: stops only when this expression is true",
+    "Hit count: stops at this hit, as 3 or >= 5 for most adapters",
+    "Log message: logs this instead of stopping, {expression} replaced by its value",
+};
+
+static Str *edit_field(DapBreakSettings *b, EditKind kind) {
+    return kind == EDIT_CONDITION ? &b->condition : kind == EDIT_HIT ? &b->hit : &b->log;
+}
+
+static void edit_answer(App *app, const PickItem *item, Str text) {
+    UNUSED(item);
+    struct Debug *d = app->debug;
+    if (!d->edit_path) return;
+    DapBreakSettings b = {0};
+    dap_break_settings(d->dap, d->edit_path, d->edit_row, &b);
+    // The settings point into the session, which dap_break_set replaces: copied first.
+    ArenaMark scratch = scratch_begin(NULL);
+    b.condition = str_dup(scratch.arena, b.condition);
+    b.hit = str_dup(scratch.arena, b.hit);
+    b.log = str_dup(scratch.arena, b.log);
+    *edit_field(&b, d->edit_kind) = str_trim(text);
+    if (dap_break_set(d->dap, d->edit_path, d->edit_row, &b))
+        app_set_status(app, "breakpoint at line %u: %s %s", d->edit_row + 1,
+                       k_edit_titles[d->edit_kind], str_trim(text).len ? "set" : "removed");
+    else
+        app_set_status(app, "too many breakpoints in this file");
+    scratch_end(scratch);
+    attach_files(app);
+    app->dirty = true;
+}
+
+static void edit_ask(App *app, EditKind kind) {
+    struct Debug *d = app->debug;
+    d->edit_kind = kind;
+    DapBreakSettings b = {0};
+    dap_break_settings(d->dap, d->edit_path, d->edit_row, &b);
+    Str now = *edit_field(&b, kind);
+    picker_open(app, PICK_INPUT, k_edit_hints[kind], edit_answer);
+    if (now.len) editor_insert(app->win->picker.query, now);
+}
+
+static void edit_kind_answer(App *app, const PickItem *item, Str text) {
+    UNUSED(text);
+    if (item) edit_ask(app, (EditKind)item->ref);
+}
+
+// The settings of the breakpoint on a row: which one first, then its text. The row gets a
+// breakpoint if it has none.
+static void edit_break(App *app, const char *path, const Buffer *buf, u32 row, bool log) {
+    struct Debug *d = app->debug;
+    if (buf) dap_breaks_attach(d->dap, path, buf);
+    attach_files(app);
+    free(d->edit_path);
+    d->edit_path = strdup(path);
+    ASSERT(d->edit_path);
+    d->edit_row = row;
+    if (log) {
+        edit_ask(app, EDIT_LOG);
+        return;
+    }
+    DapBreakSettings b = {0};
+    dap_break_settings(d->dap, path, row, &b);
+    array_clear(&app->win->picker.all);
+    for (u32 i = 0; i < ARRAY_LEN(k_edit_titles); i++) {
+        PickItem item = {.ref = i};
+        Str now = *edit_field(&b, (EditKind)i);
+        snprintf(item.label, sizeof item.label, "%s", k_edit_titles[i]);
+        snprintf(item.detail, sizeof item.detail, "%.*s", (int)MIN(now.len, 60), now.ptr);
+        array_push(&app->win->picker.all, item);
+    }
+    char title[64];
+    snprintf(title, sizeof title, "Breakpoint at line %u", row + 1);
+    picker_open_list(app, title, edit_kind_answer);
+}
+
+// The breakpoint to edit: the one selected in the panel, else the cursor's row.
+static void edit_chosen(App *app, bool log) {
+    struct Debug *d = app->debug;
+    u32 row;
+    OpenDoc *od;
+    rows_build(app);
+    if (app->win->focus == FOCUS_DEBUG && d->selected < d->rows.len &&
+        d->rows.items[d->selected].kind == ROW_BREAK) {
+        Row r = d->rows.items[d->selected];
+        char *path = strdup(dap_break_file(d->dap, r.index));
+        ASSERT(path);
+        edit_break(app, path, NULL, r.line, log);
+        free(path);
+    } else if ((od = cursor_place(app, &row)) != NULL) {
+        edit_break(app, od->path, od->doc->buf, row, log);
+    } else {
+        app_set_status(app, "breakpoints go in files");
+    }
+}
+
+static void function_answer(App *app, const PickItem *item, Str text) {
+    UNUSED(item);
+    text = str_trim(text);
+    if (!text.len) return;
+    if (!dap_func_break_add(app->debug->dap, text, NULL))
+        app_set_status(app, "there is already a breakpoint on %.*s", STR_ARG(text));
+    app->dirty = true;
+}
+
+// --- answers about a variable ------------------------------------------------------
+
+static void on_watched(void *user, bool ok, Str result) {
+    App *app = user;
+    if (!app->debug || app->debug->closing) return;
+    if (ok)
+        app_set_status(app, "the program stops when %.*s changes", STR_ARG(result));
+    else
+        app_set_status(app, "%.*s", STR_ARG(result));
+    app->dirty = true;
+}
+
+static void on_value_set(void *user, bool ok, Str result) {
+    App *app = user;
+    if (!app->debug || app->debug->closing) return;
+    app_set_status(app, ok ? "now %.*s" : "not changed: %.*s", STR_ARG(result));
+    app->dirty = true;
+}
+
+// The variable selected in the panel, as an index into the session's rows.
+static bool selected_var(App *app, u32 *index) {
+    struct Debug *d = app->debug;
+    rows_build(app);
+    if (d->selected >= d->rows.len || d->rows.items[d->selected].kind != ROW_VAR) return false;
+    *index = d->rows.items[d->selected].index;
+    return !dap_var(d->dap, *index).scope;
+}
+
+static void value_answer(App *app, const PickItem *item, Str text) {
+    UNUSED(item);
+    u32 index;
+    if (!str_trim(text).len || !selected_var(app, &index)) return;
+    dap_var_set(app->debug->dap, index, str_trim(text), on_value_set, app);
+}
+
+bool debug_hover(App *app, const OpenDoc *od, Str expr, DebugEvalFn fn, void *user) {
+    struct Debug *d = app->debug;
+    if (!d || !od || !od->path || od->multi || !expr.len || dap_state(d->dap) != DAP_STOPPED)
+        return false;
+    dap_evaluate_hover(d->dap, expr, fn, user);
+    return true;
+}
+
 bool debug_gutter_click(App *app, Tab *t, f32 x, f32 y) {
     EditorView *view = &t->view;
     if (!app->debug || t->od->multi || !t->od->path || view->plain ||
@@ -627,9 +848,13 @@ u32 debug_row_marks(const OpenDoc *od, u32 row) {
     struct Debug *d = od && od->app ? od->app->debug : NULL;
     if (!d || !od->path || od->multi) return 0;
     u32 marks = 0;
-    if (dap_break_at(d->dap, od->path, row))
+    DapBreakSettings b;
+    if (dap_break_settings(d->dap, od->path, row, &b)) {
         marks |=
             dap_break_verified(d->dap, od->path, row) == 0 ? DEBUG_MARK_PENDING : DEBUG_MARK_BREAK;
+        if (b.log.len) marks |= DEBUG_MARK_LOG;
+        if (b.condition.len || b.hit.len) marks |= DEBUG_MARK_COND;
+    }
     if (d->stop_path && d->stop_row == row && !strcmp(d->stop_path, od->path))
         marks |= d->stop_top ? DEBUG_MARK_HERE : DEBUG_MARK_FRAME;
     return marks;
@@ -654,8 +879,17 @@ void debug_draw_marks(Renderer *r, u32 marks, RectF line, f32 gutter_w, f32 scal
         RectF dot = {line.x + roundf(5 * scale), line.y + roundf((line.h - side) * 0.5f), side,
                      side};
         bool solid = (marks & DEBUG_MARK_BREAK) != 0;
-        gfx_rect_styled(r, dot, solid ? g_theme.bad : color_alpha(g_theme.bad, 0), side * 0.5f,
+        // One that logs is a square, as in other debuggers; one with a condition has a bar.
+        f32 radius = marks & DEBUG_MARK_LOG ? roundf(side * 0.15f) : side * 0.5f;
+        gfx_rect_styled(r, dot, solid ? g_theme.bad : color_alpha(g_theme.bad, 0), radius,
                         solid ? 0 : MAX(1, roundf(1.5f * scale)), g_theme.bad);
+        if (marks & DEBUG_MARK_COND) {
+            f32 bar = MAX(1, roundf(1.5f * scale)), inset = roundf(side * 0.25f);
+            gfx_rect(
+                r,
+                (RectF){dot.x + inset, dot.y + roundf((side - bar) * 0.5f), side - 2 * inset, bar},
+                solid ? g_theme.background : g_theme.bad);
+        }
     }
 }
 
@@ -710,6 +944,9 @@ void debug_shutdown(App *app) {
     for (usize i = 0; i < d->attached.len; i++) free(d->attached.items[i].path);
     array_free(&d->attached);
     array_free(&d->rows);
+    for (usize i = 0; i < d->history.len; i++) free(d->history.items[i]);
+    array_free(&d->history);
+    free(d->edit_path);
     dap_configs_free(&d->configs);
     if (d->config_arena) arena_free(d->config_arena);
     free(d->stop_path);
@@ -741,6 +978,8 @@ void debug_tick(App *app) {
         u32 current = dap_current_frame(s);
         if (state == DAP_STOPPED && current < dap_frame_count(s)) {
             DapFrame f = dap_frame(s, current);
+            // Instructions are what there is to show of a frame without a file.
+            if ((d->disasm || f.path[0] != '/') && dap_can_disassemble(s)) dap_disassemble(s);
             if (f.path[0] == '/') {
                 d->stop_path = strdup(f.path);
                 d->stop_row = f.row;
@@ -766,6 +1005,10 @@ static void rows_build(App *app) {
     DapSession *s = d->dap;
     array_clear(&d->rows);
 #define PUSH(...) array_push(&d->rows, ((Row){__VA_ARGS__}))
+    if (dap_session_count(s) > 1) {
+        PUSH(ROW_HEAD, SECTION_SESSIONS, 0, "SESSIONS");
+        for (u32 i = 0; i < dap_session_count(s); i++) PUSH(ROW_SESSION, i, 0, NULL);
+    }
     if (dap_state(s) == DAP_STOPPED) {
         if (dap_thread_count(s) > 1) {
             PUSH(ROW_HEAD, SECTION_THREADS, 0, "THREADS");
@@ -775,6 +1018,11 @@ static void rows_build(App *app) {
         for (u32 i = 0; i < dap_frame_count(s); i++) PUSH(ROW_FRAME, i, 0, NULL);
         PUSH(ROW_HEAD, SECTION_VARIABLES, 0, "VARIABLES");
         for (u32 i = 0; i < dap_var_count(s); i++) PUSH(ROW_VAR, i, 0, NULL);
+        if (dap_instruction_count(s)) {
+            PUSH(ROW_HEAD, SECTION_DISASSEMBLY, 0,
+                 d->instruction_steps ? "DISASSEMBLY (steps by instruction)" : "DISASSEMBLY");
+            for (u32 i = 0; i < dap_instruction_count(s); i++) PUSH(ROW_INSTR, i, 0, NULL);
+        }
     }
     PUSH(ROW_HEAD, SECTION_WATCHES, 0, "WATCHES");
     for (u32 i = 0; i < dap_watch_count(s); i++) PUSH(ROW_WATCH, i, 0, NULL);
@@ -788,6 +1036,8 @@ static void rows_build(App *app) {
         for (u32 k = 0; k < n; k++) PUSH(ROW_BREAK, i, rows[k], NULL);
     }
     scratch_end(scratch);
+    for (u32 i = 0; i < dap_func_break_count(s); i++) PUSH(ROW_FUNC, i, 0, NULL);
+    for (u32 i = 0; i < dap_data_break_count(s); i++) PUSH(ROW_DATA, i, 0, NULL);
     if (d->rows.len == before)
         PUSH(ROW_NOTE, SECTION_BREAKPOINTS, 0, "none: click beside a line number");
 #undef PUSH
@@ -936,8 +1186,68 @@ void debug_panel_draw(App *app, RectF area) {
                           g_theme.text, area.x, right);
             x = draw_text(r, app->win->fonts, str_fmt(scratch.arena, ":%u", row->line + 1), x, base,
                           g_theme.text, area.x, right);
+            DapBreakSettings b;
+            Str what = S("");
+            if (dap_break_settings(s, path, row->line, &b))
+                what = b.log.len         ? str_fmt(scratch.arena, "log %.*s", STR_ARG(b.log))
+                       : b.condition.len ? str_fmt(scratch.arena, "if %.*s", STR_ARG(b.condition))
+                       : b.hit.len       ? str_fmt(scratch.arena, "hit %.*s", STR_ARG(b.hit))
+                                         : S("");
+            if (what.len)
+                x = draw_text(r, app->win->fonts, what, x + m.space_width, base, g_theme.syn_string,
+                              area.x, right - px(app, 4));
             draw_text(r, app->win->fonts, str_sub(shown, 0, shown.len - base_name(shown).len),
                       x + m.space_width, base, g_theme.dim, area.x, right - px(app, 4));
+            break;
+        }
+        case ROW_FUNC: {
+            DapFuncBreak fb = dap_func_break(s, row->index);
+            debug_draw_marks(r, fb.verified == 0 ? DEBUG_MARK_PENDING : DEBUG_MARK_BREAK,
+                             (RectF){x - px(app, 5), ry, area.w, rh}, 0, app->win->scale);
+            x = draw_text(r, app->win->fonts, str_fmt(scratch.arena, "%s()", fb.name),
+                          x + m.space_width * 2, base, g_theme.syn_function, area.x, right);
+            if (fb.condition[0])
+                draw_text(r, app->win->fonts, str_fmt(scratch.arena, " if %s", fb.condition), x,
+                          base, g_theme.syn_string, area.x, right - px(app, 4));
+            break;
+        }
+        case ROW_DATA: {
+            DapDataBreak db = dap_data_break(s, row->index);
+            debug_draw_marks(r, db.verified == 0 ? DEBUG_MARK_PENDING : DEBUG_MARK_BREAK,
+                             (RectF){x - px(app, 5), ry, area.w, rh}, 0, app->win->scale);
+            x = draw_text(r, app->win->fonts, str_from_cstr(db.description), x + m.space_width * 2,
+                          base, g_theme.syn_property, area.x, right);
+            draw_text(r, app->win->fonts, S(" when written"), x, base, g_theme.dim, area.x,
+                      right - px(app, 4));
+            break;
+        }
+        case ROW_SESSION: {
+            bool current = row->index == dap_session_focus(s);
+            DapState st = dap_session_state(s, row->index);
+            x = draw_text(r, app->win->fonts, current ? S("> ") : S("  "), x, base, g_theme.warn,
+                          area.x, right);
+            x = draw_text(r, app->win->fonts, str_from_cstr(dap_session_name(s, row->index)), x,
+                          base, current ? g_theme.text : g_theme.dim, area.x, right);
+            draw_text(r, app->win->fonts,
+                      st == DAP_STOPPED   ? S("  stopped")
+                      : st == DAP_RUNNING ? S("  running")
+                                          : S(""),
+                      x, base, g_theme.dim, area.x, right - px(app, 4));
+            break;
+        }
+        case ROW_INSTR: {
+            DapInstruction in = dap_instruction(s, row->index);
+            if (in.current)
+                gfx_rect(r, (RectF){area.x, ry, area.w, rh}, color_alpha(g_theme.warn, 0.16f));
+            x = draw_text(r, app->win->fonts, in.current ? S("> ") : S("  "), x, base, g_theme.warn,
+                          area.x, right);
+            x = draw_text(r, app->win->fonts, str_fmt(scratch.arena, "%s  ", in.address), x, base,
+                          g_theme.dim, area.x, right);
+            x = draw_text(r, app->win->fonts, str_from_cstr(in.text), x, base,
+                          in.current ? g_theme.text : g_theme.syn_keyword, area.x, right);
+            if (in.symbol[0])
+                draw_text(r, app->win->fonts, str_fmt(scratch.arena, "  <%s>", in.symbol), x, base,
+                          g_theme.dim, area.x, right - px(app, 4));
             break;
         }
         }
@@ -970,6 +1280,9 @@ static void row_activate(App *app, u32 index) {
     case ROW_BREAK:
         go_to(app, dap_break_file(d->dap, row.index), row.line, true);
         break;
+    case ROW_SESSION:
+        dap_session_select(d->dap, row.index);
+        break;
     case ROW_HEAD:
     case ROW_NOTE:
         if (row.index == SECTION_WATCHES)
@@ -986,6 +1299,8 @@ static void row_remove(App *app, u32 index) {
     if (index >= d->rows.len) return;
     Row row = d->rows.items[index];
     if (row.kind == ROW_WATCH) dap_watch_remove(d->dap, row.index);
+    if (row.kind == ROW_FUNC) dap_func_break_remove(d->dap, row.index);
+    if (row.kind == ROW_DATA) dap_data_break_remove(d->dap, row.index);
     if (row.kind == ROW_BREAK) {
         // By its path, which the removal may free.
         char *path = strdup(dap_break_file(d->dap, row.index));
@@ -1029,6 +1344,8 @@ void debug_panel_context(App *app, const Event *ev) {
     RowKind kind = row >= 0 ? d->rows.items[row].kind : ROW_NOTE;
     if (kind == ROW_VAR && !dap_var(d->dap, d->rows.items[row].index).scope) {
         static const MenuRowDef var_rows[] = {
+            {"Set Value…", "debug-set-value"},
+            {"Break When Value Changes", "debug-break-on-value-change"},
             {"View as Table", "debug-view-as-table"},
             {"-", NULL},
             {"Add Watch…", "debug-add-watch"},
@@ -1037,18 +1354,29 @@ void debug_panel_context(App *app, const Event *ev) {
         menus_open_rows(app, ev->x, ev->y, var_rows, ARRAY_LEN(var_rows));
         return;
     }
+    static const MenuRowDef break_rows[] = {
+        {"Edit Breakpoint…", "debug-edit-breakpoint"},
+        {"Remove", "debug-panel-remove"},
+        {"-", NULL},
+    };
     static const MenuRowDef rows[] = {
         {"Remove", "debug-panel-remove"},
         {"-", NULL},
         {"Add Watch…", "debug-add-watch"},
+        {"Add Function Breakpoint…", "debug-add-function-breakpoint"},
         {"Clear All Breakpoints", "debug-clear-breakpoints"},
         {"-", NULL},
+        {"Show Disassembly", "debug-disassembly"},
         {"Debug Console", "debug-console"},
         {"Edit Debug Configurations", "debug-edit-configurations"},
     };
-    bool removable = kind == ROW_WATCH || kind == ROW_BREAK;
-    menus_open_rows(app, ev->x, ev->y, rows + (removable ? 0 : 2),
-                    ARRAY_LEN(rows) - (removable ? 0 : 2));
+    MenuRowDef shown[ARRAY_LEN(break_rows) + ARRAY_LEN(rows)];
+    u32 n = 0;
+    if (kind == ROW_BREAK)
+        for (u32 i = 0; i < ARRAY_LEN(break_rows); i++) shown[n++] = break_rows[i];
+    bool removable = kind == ROW_WATCH || kind == ROW_FUNC || kind == ROW_DATA;
+    for (u32 i = removable ? 0 : 2; i < ARRAY_LEN(rows); i++) shown[n++] = rows[i];
+    menus_open_rows(app, ev->x, ev->y, shown, n);
 }
 
 Editor *debug_editor(App *app) {
@@ -1107,7 +1435,16 @@ bool debug_enabled(App *app, const char *action) {
     if (!strcmp(action, "debug-run-to-cursor"))
         return state == DAP_STOPPED && cursor_place(app, &row) != NULL;
     if (!strcmp(action, "debug-toggle-breakpoint")) return cursor_place(app, &row) != NULL;
-    if (!strcmp(action, "debug-clear-breakpoints")) return dap_break_file_count(d->dap) > 0;
+    if (!strcmp(action, "debug-clear-breakpoints"))
+        return dap_break_file_count(d->dap) > 0 || dap_func_break_count(d->dap) > 0;
+    if (!strcmp(action, "debug-edit-breakpoint") || !strcmp(action, "debug-add-logpoint"))
+        return cursor_place(app, &row) != NULL ||
+               (app->win->focus == FOCUS_DEBUG && d->selected < d->rows.len &&
+                d->rows.items[d->selected].kind == ROW_BREAK);
+    if (!strcmp(action, "debug-set-value"))
+        return dap_can_set_variable(d->dap) && selected_var(app, &row);
+    if (!strcmp(action, "debug-break-on-value-change"))
+        return dap_can_data_break(d->dap) && selected_var(app, &row);
     if (!strcmp(action, "debug-edit-configurations") || !strcmp(action, "debugger-panel"))
         return !app->no_project;
     return true;
@@ -1169,6 +1506,8 @@ void act_debug(App *app, int what, int b) {
         break;
     case DEBUG_CLEAR_BREAKPOINTS:
         dap_breaks_clear(s);
+        for (u32 i = dap_func_break_count(s); i-- > 0;) dap_func_break_remove(s, i);
+        for (u32 i = dap_data_break_count(s); i-- > 0;) dap_data_break_remove(s, i);
         break;
     case DEBUG_RUN_TO_CURSOR:
         if (state != DAP_STOPPED)
@@ -1218,6 +1557,54 @@ void act_debug(App *app, int what, int b) {
     case DEBUG_EVALUATE:
         console_evaluate(app);
         break;
+    case DEBUG_HISTORY_PREVIOUS:
+        history_step(app, -1);
+        break;
+    case DEBUG_HISTORY_NEXT:
+        history_step(app, 1);
+        break;
+    case DEBUG_EDIT_BREAKPOINT:
+        edit_chosen(app, false);
+        break;
+    case DEBUG_ADD_LOGPOINT:
+        edit_chosen(app, true);
+        break;
+    case DEBUG_ADD_FUNCTION_BREAKPOINT:
+        picker_open(app, PICK_INPUT, "Function to break on", function_answer);
+        break;
+    case DEBUG_BREAK_ON_VALUE_CHANGE:
+        if (selected_var(app, &row))
+            dap_data_break_add(s, row, on_watched, app);
+        else
+            app_set_status(app, "Select a variable in the debugger's panel first");
+        break;
+    case DEBUG_SET_VALUE:
+        if (!selected_var(app, &row)) {
+            app_set_status(app, "Select a variable in the debugger's panel first");
+        } else if (!dap_can_set_variable(s)) {
+            app_set_status(app, "the debug adapter cannot change variables");
+        } else {
+            DapVar v = dap_var(s, row);
+            char title[160];
+            snprintf(title, sizeof title, "New value of %s", v.name);
+            picker_open(app, PICK_INPUT, title, value_answer);
+            editor_insert(app->win->picker.query, str_from_cstr(v.value));
+        }
+        break;
+    case DEBUG_DISASSEMBLY:
+        d->disasm = !d->disasm;
+        if (!d->disasm)
+            app_set_status(app, "instructions only for frames without a file");
+        else if (!dap_disassemble(s))
+            app_set_status(app, state == DAP_STOPPED ? "the debug adapter shows no instructions"
+                                                     : "instructions are shown at the next stop");
+        break;
+    case DEBUG_INSTRUCTION_STEPS:
+        d->instruction_steps = !d->instruction_steps;
+        dap_step_by_instruction(s, d->instruction_steps);
+        app_set_status(app, d->instruction_steps ? "steps go one instruction at a time"
+                                                 : "steps go one line at a time");
+        break;
     default:
         break;
     }
@@ -1258,12 +1645,41 @@ Str debug_state_text(App *app, Arena *arena) {
         u32 n = dap_break_rows(s, path, arena, &rows);
         for (u32 k = 0; k < n; k++) {
             int verified = dap_break_verified(s, path, rows[k]);
-            out = str_fmt(arena, "%.*sbreak: %.*s:%u%s\n", STR_ARG(out),
+            DapBreakSettings b = {0};
+            dap_break_settings(s, path, rows[k], &b);
+            out = str_fmt(arena, "%.*sbreak: %.*s:%u%s%s%.*s%s%.*s%s%.*s\n", STR_ARG(out),
                           STR_ARG(shown_path(app, path)), rows[k] + 1,
                           verified == 1   ? " placed"
                           : verified == 0 ? " not placed"
-                                          : "");
+                                          : "",
+                          b.condition.len ? " if " : "", STR_ARG(b.condition),
+                          b.hit.len ? " hit " : "", STR_ARG(b.hit), b.log.len ? " log " : "",
+                          STR_ARG(b.log));
         }
+    }
+    for (u32 i = 0; i < dap_func_break_count(s); i++) {
+        DapFuncBreak fb = dap_func_break(s, i);
+        out = str_fmt(arena, "%.*sfunction: %s%s\n", STR_ARG(out), fb.name,
+                      fb.verified == 1   ? " placed"
+                      : fb.verified == 0 ? " not placed"
+                                         : "");
+    }
+    for (u32 i = 0; i < dap_data_break_count(s); i++) {
+        DapDataBreak db = dap_data_break(s, i);
+        out = str_fmt(arena, "%.*sdata: %s%s\n", STR_ARG(out), db.description,
+                      db.verified == 1   ? " placed"
+                      : db.verified == 0 ? " not placed"
+                                         : "");
+    }
+    if (dap_session_count(s) > 1)
+        for (u32 i = 0; i < dap_session_count(s); i++)
+            out = str_fmt(arena, "%.*ssession:%s%s\n", STR_ARG(out),
+                          i == dap_session_focus(s) ? " * " : "   ", dap_session_name(s, i));
+    for (u32 i = 0; i < dap_instruction_count(s); i++) {
+        DapInstruction in = dap_instruction(s, i);
+        if (!in.current) continue;
+        out = str_fmt(arena, "%.*sinstruction: %s %s (%u shown)\n", STR_ARG(out), in.address,
+                      in.text, dap_instruction_count(s));
     }
     if (d->stop_path)
         out = str_fmt(arena, "%.*smark: %.*s:%u\n", STR_ARG(out),

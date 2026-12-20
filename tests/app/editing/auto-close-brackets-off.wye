@@ -1,0 +1,9 @@
+# With "auto_close_brackets" false, nothing typed is closed for you.
+project basic
+open a.txt
+settings {"auto_close_brackets": false}
+---
+key cmd-right
+text ("
+expect line 1 line one("
+quit

@@ -1,6 +1,7 @@
 #include "test.h"
 
 #include "base/array.h"
+#include "term/sixel.h"
 #include "term/term.h"
 
 typedef struct Capture {
@@ -1023,5 +1024,366 @@ TEST(term_memory_grows_with_scrollback) {
     term_free(deep);
     term_free(wide);
     term_free(tall);
+    term_free(t);
+}
+
+// --- pictures ------------------------------------------------------------------------------
+
+static u32 pixel(const u8 *rgba, u32 w, u32 x, u32 y) {
+    const u8 *p = rgba + ((usize)y * w + x) * 4;
+    return (u32)p[0] << 24 | (u32)p[1] << 16 | (u32)p[2] << 8 | p[3];
+}
+
+TEST(sixel_decodes_colors_bands_and_repeats) {
+    u32 w = 0, h = 0;
+    // Raster attributes make it 4 wide; two columns of register 1, red, the rest unset.
+    u8 *px = sixel_decode(S("\"1;1;4;6#1;2;100;0;0#1~~"), true, &w, &h);
+    CHECK(px != NULL);
+    CHECK_EQ(w, 4);
+    CHECK_EQ(h, 6);
+    CHECK_EQ(pixel(px, w, 0, 0), 0xFF0000FFu);
+    CHECK_EQ(pixel(px, w, 1, 5), 0xFF0000FFu);
+    CHECK_EQ(pixel(px, w, 3, 0), 0u); // transparent
+    free(px);
+    px = sixel_decode(S("\"1;1;4;6#1;2;100;0;0#1~~"), false, &w, &h);
+    CHECK_EQ(pixel(px, w, 3, 0), 0x000000FFu); // register 0, black
+    free(px);
+    // A repeat, "$" back to the start of the band, "-" to the next band, HLS with DEC's hues.
+    px = sixel_decode(S("#1;2;0;0;100#1!3~$#2;2;0;100;0#2A-#3;1;120;50;100#3@"), true, &w, &h);
+    CHECK(px != NULL);
+    CHECK_EQ(w, 3);
+    CHECK_EQ(h, 7); // the second band's top row only
+    CHECK_EQ(pixel(px, w, 0, 0), 0x0000FFFFu);
+    CHECK_EQ(pixel(px, w, 0, 1), 0x00FF00FFu); // drawn over, in the second row
+    CHECK_EQ(pixel(px, w, 2, 1), 0x0000FFFFu);
+    CHECK_EQ(pixel(px, w, 0, 6), 0xFF0000FFu); // hue 120 is red
+    CHECK_EQ(pixel(px, w, 1, 6), 0u);
+    free(px);
+    // The VT340's colors before any is defined: register 2 is red at 80%.
+    px = sixel_decode(S("#2@"), true, &w, &h);
+    CHECK_EQ(pixel(px, w, 0, 0), 0xCC2121FFu);
+    free(px);
+    CHECK(sixel_decode(S(""), true, &w, &h) == NULL);
+    CHECK(sixel_decode(S("#1;2;1;2;3$-"), false, &w, &h) == NULL);
+    // A side past the bound is cut there.
+    px = sixel_decode(S("!99999~"), true, &w, &h);
+    CHECK_EQ(w, SIXEL_MAX_SIDE);
+    CHECK_EQ(h, 6);
+    free(px);
+}
+
+// The color of the one pixel a sixel string draws at the top left, or 1 when it draws none.
+static u32 sixel_first(const char *data) {
+    u32 w = 0, h = 0;
+    usize len = strlen(data);
+    char *exact = malloc(len); // no terminator: a read past the end is caught
+    memcpy(exact, data, len);
+    u8 *px = sixel_decode((Str){exact, len}, true, &w, &h);
+    u32 got = px ? pixel(px, w, 0, 0) : 1;
+    free(px);
+    free(exact);
+    return got;
+}
+
+TEST(sixel_hls_colors_as_the_vt340) {
+    // DEC's hues: 0 blue, 120 red, 240 green; the ramps between them; lightness and saturation.
+    CHECK_EQ(sixel_first("#1;1;0;50;100#1@"), 0x0000FFFFu);
+    CHECK_EQ(sixel_first("#1;1;120;50;100#1@"), 0xFF0000FFu);
+    CHECK_EQ(sixel_first("#1;1;240;50;100#1@"), 0x00FF00FFu);
+    CHECK_EQ(sixel_first("#1;1;140;50;100#1@"), 0xFF5500FFu);
+    CHECK_EQ(sixel_first("#1;1;320;50;100#1@"), 0x00AAFFFFu);
+    CHECK_EQ(sixel_first("#1;1;40;50;100#1@"), 0xAA00FFFFu);
+    CHECK_EQ(sixel_first("#1;1;400;50;100#1@"), 0xAA00FFFFu); // past a turn: 40
+    CHECK_EQ(sixel_first("#1;1;174;50;100#1@"), 0xFFE600FFu); // just before a ramp ends
+    CHECK_EQ(sixel_first("#1;1;185;50;100#1@"), 0xEAFF00FFu); // just after
+    CHECK_EQ(sixel_first("#1;1;140;75;100#1@"), 0xFFAA80FFu); // ramps that start above 0
+    CHECK_EQ(sixel_first("#1;1;330;75;100#1@"), 0x80BFFFFFu);
+    CHECK_EQ(sixel_first("#1;1;0;25;100#1@"), 0x000080FFu);
+    CHECK_EQ(sixel_first("#1;1;0;75;100#1@"), 0x8080FFFFu);
+    CHECK_EQ(sixel_first("#1;1;0;50;0#1@"), 0x808080FFu); // no saturation: gray
+    CHECK_EQ(sixel_first("#1;1;0;150;0#1@"), 0xFFFFFFFFu);
+    CHECK_EQ(sixel_first("#1;1;120;50;200#1@"), 0xFF0000FFu); // past 100 is 100
+    CHECK_EQ(sixel_first("#1;2;101;0;0#1@"), 0xFF0000FFu);
+    CHECK_EQ(sixel_first("#1;1;0;75;50#1@"), 0x9F9FDFFFu); // light, half saturated
+    CHECK_EQ(sixel_first("#1;1;0;50#1@"), 0x3333CCFFu);    // four numbers define nothing
+}
+
+TEST(sixel_registers_and_parameters) {
+    // The VT340's registers, each channel its own; past the sixteenth, black.
+    CHECK_EQ(sixel_first("#2@"), 0xCC2121FFu);
+    CHECK_EQ(sixel_first("#9@"), 0x545499FFu);
+    CHECK_EQ(sixel_first("#15@"), 0xCCCCCCFFu);
+    CHECK_EQ(sixel_first("#16@"), 0x000000FFu);
+    // A definition needs all five numbers; fewer only choose the register.
+    CHECK_EQ(sixel_first("#1;1#1@"), 0x3333CCFFu);
+    CHECK_EQ(sixel_first("#1;2;100;0#1@"), 0x3333CCFFu);
+    // A missing first number is 0; numbers stop at 65535, which is register 255.
+    CHECK_EQ(sixel_first("#;2;100;0;0@"), 0xFF0000FFu);
+    CHECK_EQ(sixel_first("#65792;2;0;100;0#255@"), 0x00FF00FFu);
+    CHECK_EQ(sixel_first("#1;2;0;0;10"), 1u);    // ends inside a number
+    CHECK_EQ(sixel_first("#1~!3"), 0x3333CCFFu); // ends inside a repeat
+    CHECK_EQ(sixel_first("@"), 0x000000FFu);     // before any color is chosen: register 0
+    CHECK_EQ(sixel_first("?"), 1u);              // a sixel with no pixel set draws nothing
+    // Bytes that mean nothing are skipped.
+    CHECK_EQ(sixel_first("\x01 \x7f"
+                         "#1;2;100;0;0#1@"),
+             0xFF0000FFu);
+    u32 w = 0, h = 0;
+    // A repeat of 0 is one; a repeat not followed by a sixel draws nothing.
+    u8 *px = sixel_decode(S("!0~"), true, &w, &h);
+    CHECK_EQ(w, 1);
+    free(px);
+    px = sixel_decode(S("!3 ~"), true, &w, &h);
+    CHECK_EQ(w, 1);
+    free(px);
+    // The raster's size only counts whole: a width of 0 with nothing drawn is no picture.
+    CHECK(sixel_decode(S("\"1;1;0;5"), true, &w, &h) == NULL);
+    px = sixel_decode(S("\"1;1;10@"), true, &w, &h); // three numbers give no size
+    CHECK_EQ(w, 1);
+    free(px);
+    px = sixel_decode(S("\"1;1;10;12@"), true, &w, &h);
+    CHECK_EQ(w, 10);
+    CHECK_EQ(h, 12);
+    free(px);
+}
+
+TEST(sixel_large_pictures_grow_and_are_cut) {
+    // Wider and taller than the first canvas: what was drawn before it grew stays.
+    u32 w = 0, h = 0;
+    Str many = S("#1;2;100;0;0#1!10~--------------------!300@");
+    u8 *px = sixel_decode(many, true, &w, &h);
+    CHECK(px != NULL);
+    CHECK_EQ(w, 300);
+    CHECK_EQ(h, 6 * 20 + 1);
+    CHECK_EQ(pixel(px, w, 0, 0), 0xFF0000FFu);
+    CHECK_EQ(pixel(px, w, 0, 5), 0xFF0000FFu);
+    CHECK_EQ(pixel(px, w, 9, 5), 0xFF0000FFu);
+    CHECK_EQ(pixel(px, w, 10, 0), 0u);
+    CHECK_EQ(pixel(px, w, 0, 6), 0u);
+    CHECK_EQ(pixel(px, w, 0, 63), 0u);
+    CHECK_EQ(pixel(px, w, 299, 120), 0xFF0000FFu);
+    CHECK_EQ(pixel(px, w, 299, 119), 0u);
+    free(px);
+    // A repeat past the right edge stops there, not on the next row.
+    px = sixel_decode(S("#1;2;100;0;0#1~#2;2;0;100;0#2!5000@"), true, &w, &h);
+    CHECK_EQ(w, SIXEL_MAX_SIDE);
+    CHECK_EQ(pixel(px, w, 0, 1), 0xFF0000FFu);
+    CHECK_EQ(pixel(px, w, 1, 0), 0x00FF00FFu);
+    CHECK_EQ(pixel(px, w, 1, 1), 0u);
+    free(px);
+    // Past the bound, sixels are dropped and the picture is still given.
+    px = sixel_decode(S("!4096~~~"), true, &w, &h);
+    CHECK(px != NULL);
+    CHECK_EQ(w, SIXEL_MAX_SIDE);
+    free(px);
+    ByteBuf tall = {0};
+    for (u32 i = 0; i < 700; i++) array_append(&tall, (const u8 *)"~-", 2);
+    array_append(&tall, (const u8 *)"!100~", 5); // below the bound: widens nothing
+    px = sixel_decode((Str){(const char *)tall.items, tall.len}, true, &w, &h);
+    CHECK(px != NULL);
+    CHECK_EQ(w, 1);
+    CHECK_EQ(h, SIXEL_MAX_SIDE);
+    free(px);
+    array_free(&tall);
+}
+
+TEST(term_sixel_lies_over_cells) {
+    Capture c;
+    Term *t = make(10, 4, 10, &c);
+    term_set_cell_size(t, 2, 3);
+    feed(t, "ab");
+    // 4 by 6 pixels: 2 by 2 cells from the cursor.
+    feed(t, "\x1bP0;1;0q\"1;1;4;6#1;2;100;0;0#1~~~~\x1b\\");
+    const TermCell *row0 = term_row(t, 0), *row1 = term_row(t, 1);
+    CHECK(row0[2].image != 0);
+    CHECK_EQ(row0[2].image, row0[3].image);
+    CHECK_EQ(row1[3].image, row0[2].image);
+    CHECK_EQ(row1[3].image_col, 1);
+    CHECK_EQ(row1[3].image_row, 1);
+    CHECK_EQ(row0[4].image, 0);
+    CHECK_EQ(row0[2].cp, 0);
+    TermImage im;
+    CHECK(term_image(t, row0[2].image, &im));
+    CHECK_EQ(im.width, 4);
+    CHECK_EQ(im.height, 6);
+    CHECK(im.cols == 2.0f && im.rows == 2.0f);
+    CHECK_EQ(pixel(im.rgba, im.width, 0, 0), 0xFF0000FFu);
+    CHECK(!term_image(t, 0, &im));
+    CHECK(!term_image(t, row0[2].image + 1, &im));
+    CHECK_CURSOR(t, 2, 2); // the line below, at the column it began
+    CHECK_STR(row_text(t, 0), S("ab"));
+    // Text written over a cell takes its place.
+    u16 id = row0[2].image;
+    feed(t, "\x1b[1;3HX");
+    CHECK_EQ(term_row(t, 0)[2].image, 0);
+    CHECK_EQ(term_row(t, 0)[3].image, id);
+    // Scrolled away, the cells keep the picture.
+    feed(t, "\n\n\n\n\n");
+    const TermCell *gone = term_row(t, -(i32)term_scrollback_count(t) + 1);
+    CHECK_EQ(gone[3].image, id);
+    CHECK(term_image(t, id, &im));
+    usize before = term_memory(t);
+    // A reset forgets every picture.
+    feed(t, "\x1b"
+            "c");
+    CHECK(!term_image(t, id, &im));
+    CHECK(term_memory(t) < before);
+    term_free(t);
+    array_free(&c.written);
+}
+
+TEST(term_tells_programs_about_pictures) {
+    Capture c;
+    Term *t = make(10, 4, 0, &c);
+    term_set_cell_size(t, 2, 3);
+    feed(t, "\x1b[c");
+    CHECK_STR(written(&c), S("\x1b[?62;4;22c"));
+    array_clear(&c.written);
+    feed(t, "\x1b[16t\x1b[14t\x1b[18t");
+    CHECK_STR(written(&c), S("\x1b[6;3;2t\x1b[4;12;20t\x1b[8;4;10t"));
+    array_clear(&c.written);
+    feed(t, "\x1b[?1;1;0S\x1b[?2;1;0S\x1b[?2;4;0S\x1b[?2;3;9;9S\x1b[?3;1;0S");
+    CHECK_STR(written(&c),
+              S("\x1b[?1;0;256S\x1b[?2;0;20;12S\x1b[?2;0;4096;4096S\x1b[?2;3;0;0S\x1b[?3;1;0S"));
+    array_clear(&c.written);
+    // The other items and actions: answered for those it knows, refused for the rest.
+    feed(t, "\x1b[?1;4;0S\x1b[?1;0;0S\x1b[?1;5;0S\x1b[?2;2;0S\x1b[?3;2;0S");
+    CHECK_STR(written(&c), S("\x1b[?1;0;256S\x1b[?1;1;0S\x1b[?1;1;0S\x1b[?2;3;0;0S\x1b[?3;1;0S"));
+    array_clear(&c.written);
+    // Only the primary device attributes are answered so; CSI 1 c asks nothing.
+    feed(t, "\x1b[0c\x1b[1c");
+    CHECK_STR(written(&c), S("\x1b[?62;4;22c"));
+    term_free(t);
+    array_free(&c.written);
+}
+
+TEST(term_kitty_pictures) {
+    Capture c;
+    Term *t = make(10, 4, 10, &c);
+    term_set_cell_size(t, 2, 2);
+    // RGB, 2 by 2: transmitted and shown at once; the cursor goes after it.
+    feed(t, "\x1b_Ga=T,f=24,s=2,v=2,i=7;/wAAAP8AAAD/////\x1b\\");
+    CHECK_STR(written(&c), S("\x1b_Gi=7;OK\x1b\\"));
+    CHECK(term_row(t, 0)[0].image != 0);
+    CHECK_EQ(term_row(t, 0)[1].image, 0);
+    CHECK_CURSOR(t, 1, 0);
+    TermImage im;
+    CHECK(term_image(t, term_row(t, 0)[0].image, &im));
+    CHECK_EQ(pixel(im.rgba, im.width, 1, 1), 0xFFFFFFFFu);
+    array_clear(&c.written);
+    // Compressed, quietly; straight alpha becomes premultiplied.
+    feed(t, "\x1b_Ga=T,f=24,s=2,v=2,o=z,i=8,q=1;eJz7z8DA8B+EgQAAHe4F+w==\x1b\\");
+    feed(t, "\x1b_Ga=T,f=32,s=2,v=1,i=9,q=1;/wAAgAD/AP8=\x1b\\");
+    CHECK_EQ(c.written.len, 0);
+    CHECK(term_image(t, term_row(t, 0)[1].image, &im));
+    CHECK_EQ(pixel(im.rgba, im.width, 0, 0), 0xFF0000FFu);
+    CHECK(term_image(t, term_row(t, 0)[2].image, &im));
+    CHECK_EQ(pixel(im.rgba, im.width, 0, 0), 0x80000080u);
+    // PNG; then shown again by its id over 4 by 2 cells, the cursor staying.
+    feed(t,
+         "\r\n\x1b_Ga=t,f=100,i=10;iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAEElEQVR4nGPgEp"
+         "GDIAY4CwANrAFp+FF+3AAAAABJRU5ErkJggg==\x1b\\");
+    CHECK_STR(written(&c), S("\x1b_Gi=10;OK\x1b\\"));
+    CHECK_EQ(term_row(t, 1)[0].image, 0); // only kept
+    feed(t, "\x1b_Ga=p,i=10,c=4,r=2,C=1\x1b\\");
+    CHECK_CURSOR(t, 0, 1);
+    u16 png = term_row(t, 2)[3].image;
+    CHECK(term_image(t, png, &im));
+    CHECK_EQ(im.width, 3);
+    CHECK(im.cols == 4.0f && im.rows == 2.0f);
+    CHECK_EQ(pixel(im.rgba, im.width, 2, 1), 0x0A141EFFu);
+    array_clear(&c.written);
+    // In chunks, the keys with the first.
+    feed(t, "\x1b_Ga=t,f=24,s=2,v=2,i=11,m=1;/wAAAP8A\x1b\\\x1b_Gm=0;AAD/////\x1b\\");
+    CHECK_STR(written(&c), S("\x1b_Gi=11;OK\x1b\\"));
+    array_clear(&c.written);
+    // What is refused says why; a query keeps nothing.
+    feed(t, "\x1b_Ga=p,i=99\x1b\\");
+    feed(t, "\x1b_Ga=t,t=f,i=12;L3RtcC94\x1b\\");
+    feed(t, "\x1b_Ga=t,f=24,s=2,v=2,i=13;!!!\x1b\\");
+    feed(t, "\x1b_Ga=t,f=24,s=9,v=9,i=14;/wAA\x1b\\");
+    feed(t, "\x1b_Ga=q,f=24,s=2,v=2,i=15,p=3;/wAAAP8AAAD/////\x1b\\");
+    feed(t, "\x1b_Ga=t,f=24,s=2,v=2;/wAAAP8AAAD/////\x1b\\"); // no id: no answer
+    CHECK_STR(written(&c), S("\x1b_Gi=99;ENOENT:no such image\x1b\\"
+                             "\x1b_Gi=12;EBADF:direct data only\x1b\\"
+                             "\x1b_Gi=13;EINVAL:bad base64\x1b\\"
+                             "\x1b_Gi=14;EINVAL:bad image data\x1b\\"
+                             "\x1b_Gi=15,p=3;OK\x1b\\"));
+    array_clear(&c.written);
+    feed(t, "\x1b_Ga=p,i=15\x1b\\");
+    CHECK_STR(written(&c), S("\x1b_Gi=15;ENOENT:no such image\x1b\\"));
+    // Deleted from the screen: by id, then all.
+    feed(t, "\x1b_Ga=d,d=i,i=10\x1b\\");
+    CHECK_EQ(term_row(t, 2)[3].image, 0);
+    CHECK(term_row(t, 0)[0].image != 0);
+    feed(t, "\x1b_Ga=d\x1b\\");
+    CHECK_EQ(term_row(t, 0)[0].image, 0);
+    // Malformed commands are ignored.
+    array_clear(&c.written);
+    feed(t, "\x1b_Ga=TT,i=1;\x1b\\\x1b_Gi=x\x1b\\\x1b_G=\x1b\\\x1b_Xnot kitty\x1b\\");
+    CHECK_EQ(c.written.len, 0);
+    term_free(t);
+    array_free(&c.written);
+}
+
+// Pictures nobody can see any more are let go when room is needed.
+TEST(term_pictures_on_the_screen_behind_are_kept) {
+    Term *t = make(4, 3, 10, NULL);
+    term_set_cell_size(t, 1, 6); // a band of sixels is one cell
+    feed(t, "\x1bPq#1;2;100;0;0#1~\x1b\\");
+    u16 main_picture = term_row(t, 0)[0].image;
+    CHECK(main_picture != 0);
+    // On the alternate screen, pictures come and go many times over one cell.
+    feed(t, "\x1b[?1049h\x1b[H\x1bPq#2;2;0;100;0#2~\x1b\\");
+    u16 alt_picture = term_row(t, 0)[0].image;
+    for (int i = 0; i < 200; i++) feed(t, "\x1b[2;1H\x1bPq#1~\x1b\\");
+    TermImage im;
+    CHECK(term_image(t, alt_picture, &im));
+    CHECK_EQ(pixel(im.rgba, im.width, 0, 0), 0x00FF00FFu);
+    feed(t, "\x1b[?1049l");
+    CHECK_EQ(term_row(t, 0)[0].image, main_picture);
+    CHECK(term_image(t, main_picture, &im));
+    CHECK_EQ(pixel(im.rgba, im.width, 0, 0), 0xFF0000FFu);
+    term_free(t);
+}
+
+TEST(term_reset_forgets_pictures) {
+    Term *t = make(4, 2, 10, NULL);
+    feed(t, "\x1bPq#1;2;100;0;0#1!40~-!40~\x1b\\");
+    CHECK(term_row(t, 0)[0].image != 0);
+    usize shown = term_memory(t);
+    feed(t, "\x1b"
+            "c");
+    // Every byte of the picture is given back.
+    CHECK_EQ(shown - term_memory(t), 40 * 12 * 4);
+    // A picture sent in pieces is cut off by the reset; its last piece alone shows nothing.
+    feed(t, "\x1b_Ga=T,f=24,s=2,v=2,m=1;/wAAAP8A\x1b\\");
+    feed(t, "\x1b"
+            "c");
+    feed(t, "\x1b_Gm=0;AAD/////\x1b\\");
+    CHECK_EQ(term_row(t, 0)[0].image, 0);
+    CHECK_EQ(term_row(t, 1)[0].image, 0);
+    term_free(t);
+}
+
+TEST(term_pictures_scrolled_away_are_forgotten) {
+    Term *t = make(4, 2, 1, NULL);
+    term_set_cell_size(t, 1, 1);
+    feed(t, "\x1bPq#1;2;100;0;0#1~\x1b\\");
+    u16 first = 0;
+    for (u32 r = 0; r < 2 && !first; r++)
+        for (u32 x = 0; x < 4; x++)
+            if (term_row(t, (i32)r)[x].image) first = term_row(t, (i32)r)[x].image;
+    TermImage im;
+    CHECK(term_image(t, first, &im));
+    u64 serial = im.serial;
+    feed(t, "\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n");
+    // No cell names it, but it is only looked for after a few more pictures.
+    CHECK(term_image(t, first, &im));
+    usize kept = term_memory(t);
+    for (int i = 0; i < 200; i++) feed(t, "\x1bPq#1~\x1b\\");
+    // Its place went to another, and the memory does not grow with every picture.
+    CHECK(!term_image(t, first, &im) || im.serial != serial);
+    CHECK(term_memory(t) <= kept + 64 * 6 * 4);
     term_free(t);
 }

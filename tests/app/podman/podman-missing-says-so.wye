@@ -1,0 +1,9 @@
+# Without a podman program, the tab says so and how to name one.
+project basic
+podman podman
+settings {"podman": {"program": "/nonexistent/wye-test/podman"}}
+---
+action podman-show
+expect tab Podman
+expect-match podman ^endpoint none: podman could not be started \(/nonexistent/wye-test/podman\)
+quit

@@ -8,7 +8,7 @@ Wye has two AI features that use a language model:
 - **Inline completions**: while you type, a short completion of the current line appears as
   grey "ghost text" after the cursor.
 
-The model can be Anthropic's (the default), a local server that speaks the OpenAI chat
+The model can be Anthropic's (the default), Google's Gemini, a server that speaks the OpenAI chat
 completions format (Ollama, llama.cpp and similar), or an external agent program that speaks the
 Agent Client Protocol (ACP), such as Claude Agent.
 
@@ -34,6 +34,9 @@ where `.env.tpl` holds a reference, not the key:
 ```sh
 ANTHROPIC_API_KEY=op://Company/Anthropic/api-key
 ```
+
+For Gemini (`"provider": "gemini"`) the variable is `GEMINI_API_KEY` by default, sent as
+`x-goog-api-key` to the Gemini API's `streamGenerateContent`.
 
 Without a key, the agent panel says so and nothing is sent. A local server
 (`"provider": "openai"` and similar) needs no key; if the variable is set, its value is sent as
@@ -272,17 +275,38 @@ is of selected (`agent-open-attachment` does it for the last one added).
 - **A file**: drop it on the panel from the Finder, drag it from the file tree, choose Add to
   Agent Thread in the file tree's context menu (`agent-add-tree-file`), or run `agent-add-file`
   from the command palette to pick one of the project's files. A text file goes as its text;
-  a picture, a PDF or any other file that is not text goes as itself (see the next two items).
+  a document or a ZIP archive as its text too (see Documents and archives below); a picture, a
+  PDF or any other file that is not text goes as itself (see the next two items).
 - **Images** (PNG, JPEG, GIF, WebP): added the same way as files, or pasted with Cmd+V
   (`paste`) in the message field when the clipboard holds a picture and no text: a screenshot
   copied with Cmd+Ctrl+Shift+4, or an image copied in a browser or Preview (a TIFF is turned
   into a PNG). A file copied in the Finder is not pasted as its icon. At most 8 per message and
   5 MB each. Only the Anthropic provider and external agents that accept images can take them;
   local models cannot.
+- **Documents and archives**, added the same way as files, go as their text, in Markdown, to
+  every agent alike: Wye Agent with any model, local ones included, and external agents. Wye
+  tells them by their content, not their name, and reads:
+
+  | File | What its text holds |
+  | --- | --- |
+  | Word (`.docx`, `.docm`, `.dotx`, `.dotm`) | Paragraphs; headings from the styles (Title, Heading 1 to 6, and styles based on them or with an outline level); bulleted and numbered lists, nested, numbered as Word numbers them; tables as Markdown tables (merged cells left empty); tabs and line breaks; links as `[text](address)`; footnotes and endnotes as `[^N]` and their text at the end; comments, with their authors, under "Comments"; text boxes after their paragraph; tracked insertions kept and deletions left out; the shown result of fields, not their codes |
+  | Excel (`.xlsx`, `.xlsm`, `.xltx`) | Each sheet in the workbook's order, under "Sheet: name", hidden ones marked; its cells as a table over the rectangle they fill, the first row as the header, empty cells kept where they are, and where the cells start when not at A1; numbers as the file holds them; dates and times as `2024-03-15 12:30:00` where the cell's number format is one (in both the 1900 and the 1904 date systems); formulas as their last computed value; shared and inline strings, booleans and errors; a chart sheet as "(a chart)" |
+  | PowerPoint (`.pptx`, `.pptm`, `.ppsx`, `.potx`) | Each slide in the presentation's order as "Slide N: its title", hidden ones marked; the other text frames' paragraphs, bulleted and numbered lists with their levels, tables; then the speaker's notes under "Notes:". Dates, footers and slide numbers are left out |
+  | OpenDocument (`.odt`, `.ods`, `.odp`, `.ott`, `.ots`, `.otp`) | The same as their Office counterparts: headings by their outline level, lists by their list style, links, notes and comments, text boxes, tables with repeated rows and columns (empty ones at the end left out), cell values by their type (number, percentage, currency with its code, date, time, boolean, text), sheets, and presentations' pages with their titles and notes |
+  | EPUB (`.epub`) | The book's title, then each chapter in the order of its spine, as a web page is made into text (`@` an address, above) |
+  | Word, Excel and PowerPoint 97-2003 (`.doc`, `.xls`, `.ppt`) | Word: paragraphs, the result of fields, tables as lines of cells (`a \| b`), footnotes and endnotes, comments and text boxes. Excel: the same as `.xlsx`. PowerPoint: each slide's title, its other text, text boxes, and its notes |
+  | RTF (`.rtf`) | Paragraphs, headings by their outline level, lists, tables, footnotes, the result of fields, in the file's code page (Windows 1250, 1251, 1252 or Mac Roman) and `\u` characters |
+  | Any other ZIP archive | A table of its entries (path, size, date); then, under its path, each entry that is UTF-8 text, in a fenced block, and each document above, as its text. Other entries are only listed, an archive inside an archive too |
+
+  The text goes as "From report.docx (Word document, as text):" followed by the Markdown in a
+  fenced block. The usual rule of size holds: more than 64 KB of text goes by its path when
+  the file is in the project or an external agent answers, as a long text file does; Wye
+  Agent's `read_file` and an external agent's request to read a file give the text of a
+  document as well. A file that cannot be read (behind a password, malformed) is not attached:
+  the status bar says why. The text of one file is at most 1 MB, and says where it stops.
 - **PDF files and other files that are not text**, added the same way as files. Wye tells
-  the type by the file's first bytes, else by its extension (PDF, WAV, MP3, OGG, FLAC, Word,
-  Excel and PowerPoint documents, OpenDocument files, ZIP archives, and others; a type it does
-  not know goes as `application/octet-stream`). What takes what:
+  the type by the file's first bytes, else by its extension (PDF, WAV, MP3, OGG, FLAC, and
+  others; a type it does not know goes as `application/octet-stream`). What takes what:
 
   | Who answers | What it takes as itself |
   | --- | --- |
@@ -494,6 +518,9 @@ resolution it writes is marked in the file like any other change.
 | `agent-slash-command` | `/` first in the message box | Agent > Slash Command…; panel context menu | List the slash commands |
 | `agent-restore-checkpoint` | | Agent > Restore Checkpoint; panel context menu on a message of yours | Put the files back as they were before that message (the last one from the Agent menu) |
 | `agent-profile` | | Agent > Profile…; panel context menu | Choose the profile of Wye Agent for this run |
+| `agent-reasoning` | | Agent > Reasoning Effort… | Choose how hard Wye Agent thinks, from the thread's next request |
+| `mcp-servers` | | Agent > MCP Servers… | List the MCP servers and their state; choosing one that needs a sign-in starts it |
+| `mcp-sign-out` | | Agent > Sign Out of MCP Server… | Forget the tokens of a server at an address |
 | `agent-rules-library` | | Agent > Rules Library…; panel context menu | List your rules to edit one, or name a new one |
 | `agent-new-rule` | | Agent > New Rule… | Make a rule of the library and open it |
 | `agent-toggle-default-rule` | | Agent > Default Rule On/Off | Make the rule in front a default rule, or not (save it to apply) |
@@ -526,7 +553,9 @@ Completions are off while edit predictions are on. `"inline_completions": false`
 
 ## The agent's tools
 
-The built-in agent (Wye Agent) has seven tools, and an eighth in a folder you trusted:
+The built-in agent (Wye Agent) has these tools; `run_command` only in a folder you trusted,
+`write_plan` only in plan mode, `delegate` only where `ai.max_delegates` is above 0 and the
+thread was not itself delegated:
 
 | Tool | What it does |
 | --- | --- |
@@ -538,17 +567,44 @@ The built-in agent (Wye Agent) has seven tools, and an eighth in a folder you tr
 | `delete_file` | Propose deleting a file (to the Trash when you accept) |
 | `rename_file` | Propose a new name or folder for a file |
 | `run_command` | Run a command with `/bin/sh` in the thread's folder; only in a trusted folder |
+| `write_plan` | Write the plan for you to review; only in plan mode (see [Plans to review](agent-threads.md#plans-to-review)) |
+| `delegate` | Give a task to a thread of its own, which runs at the same time as others (see [Delegated threads](agent-threads.md#delegated-threads)) |
+| `generate_image` | Make a picture from a description and write it to a new file of the project; only where `ai.image_provider` is set, never in plan mode |
 
 The first seven never ask for approval, because none of them changes anything on disk or runs a
 program: reading is confined to the project, and writing, deleting and renaming only make
 proposed changes for you to review. `run_command` waits for your yes unless the thread's permission mode says otherwise, and
 runs confined by a sandbox where the system has one; in plan mode only the tools that read are
-offered. See [agent-threads.md](agent-threads.md#commands-permission-modes-and-plan-mode).
+offered, with `write_plan` and `delegate`. `write_plan` and `delegate` ask nothing either: a
+plan changes nothing, and a delegated thread asks for what its own mode says. See [agent-threads.md](agent-threads.md#commands-permission-modes-and-plan-mode).
 
 Every path is confined to the project folder (the thread's worktree, for a thread in one): no
 `..`, nothing inside `.git`, no symbolic link that leads outside, and no file that the project's
 ignore rules leave out. Only files are deleted or renamed, never folders, and a new name cannot
 be that of a file that exists or go through a file.
+
+### Pictures
+
+With `ai.image_provider` set to `"gemini"` (an image model of Gemini, default
+`gemini-3.1-flash-image`) or `"openai"` (OpenAI's Images API, default `gpt-image-2.6-flare`),
+Wye Agent has `generate_image`: a description, a new file's path ending in `.png`, `.jpg`,
+`.jpeg` or `.webp`, and optionally a shape (`1:1`, `2:3`, `3:2`, `3:4`, `4:3`, `4:5`, `5:4`,
+`9:16`, `16:9`, `21:9`; default `ai.image_aspect_ratio`). The picture is written at once, not
+proposed, with the extension of what came (a WebP picture asked as `.png` is written as `.webp`);
+a file that is there already is not replaced. It asks you first, with **Refuse** and
+**Generate**, except in auto mode. The key is read from `ai.image_api_key_env`: by default the
+agent's own variable when the agent talks to Gemini too, else `GEMINI_API_KEY` or
+`OPENAI_API_KEY`. The Ask profile does not offer it.
+
+### Reasoning effort
+
+`ai.effort` asks the agent's model to think more or less: `"low"`, `"medium"`, `"high"`,
+`"xhigh"`, `"max"`, or `""` for the model's own default. Each provider is sent its own form:
+Anthropic's effort, OpenAI's `reasoning_effort`, and for Gemini a thinking level (Gemini 3 and
+later; `"max"` is sent as `"xhigh"`) or a budget of tokens (Gemini 2: 1024, 8192, 16384, 24576,
+32768, at most 24576 on Flash). Completions always think as little as the model allows.
+**Reasoning Effort…** in the Agent menu (`agent-reasoning`) changes it for the thread shown from
+its next request, and for new threads, until the settings change.
 
 A request that fails for a passing reason is retried up to three times. One message may lead to
 at most 60 requests.
@@ -560,7 +616,7 @@ A profile is the set of tools Wye Agent is offered. Three are built in:
 | Profile | Tools |
 | --- | --- |
 | Write (`write`) | All of them, and the MCP servers' tools: the default |
-| Ask (`ask`) | `list_files`, `read_file`, `search`: it reads and answers, and changes nothing |
+| Ask (`ask`) | `list_files`, `read_file`, `search`, and `write_plan` in plan mode: it reads and answers, and changes nothing |
 | Minimal (`minimal`) | None: a conversation with the model alone |
 
 Agent > Profile… (`agent-profile`) chooses one for the run; `"ai": {"default_profile": ...}`
@@ -626,14 +682,105 @@ a second. External agents do not get your rules.
 
 ## MCP servers
 
-Model Context Protocol servers give the agent more tools. Each one is a program that Wye starts
-and talks to over its standard input and output. Their tools are offered to Wye Agent under the
-name `server__tool`.
+Model Context Protocol servers give the agent more tools. A server is a program that Wye starts
+and talks to over its standard input and output, or an address that Wye reaches over HTTP (the
+protocol's Streamable HTTP transport). Their tools are offered to Wye Agent under the name
+`server__tool`.
 
-- Servers are named in your own `settings.json`, under `mcp_servers`. At most 8 are started.
-- They start when the settings are read (and again when `mcp_servers` changes), in the project
-  folder.
-- Their tool calls run **without asking you**. Only configure servers you trust.
+- Servers are named in your own `settings.json`, under `mcp_servers`, with `"command"` for a
+  program or `"url"` for an address. There is no limit to their number; each server's list is
+  read up to 256 tools.
+- They start when the settings are read (and again when `mcp_servers` or `ai.mcp_apps`
+  changes); a program starts in the project folder.
+- An address must be `https://`, or `http://` on this computer (`localhost`, `127.0.0.1`,
+  `::1`): a token sent in the clear would be given away. `"headers"` adds headers to every
+  request; a value `"$NAME"` is read from Wye's environment, and the header is left out when
+  that variable is not set.
+- A session the server gives (`MCP-Session-Id`) goes with every request and is ended when Wye
+  stops the server. A server that ends it (404) gets a new one; the call under way fails and the
+  model is told to try again. Where the server offers one, a stream of what it says unprompted
+  is kept open, so a change of its tools is seen.
+
+**MCP Servers…** in the Agent menu (`mcp-servers`) lists the servers, what each is doing and how
+many tools it gave.
+
+### Permissions
+
+Each tool call is asked of you by default: the question names the server, the tool and its
+input, with **Refuse**, **Allow**, and **Allow, and run TOOL without asking until the settings
+change**. This holds in every permission mode, auto included: a server's tool runs outside the
+sandbox. A server's `"permission"` (`"ask"`, `"allow"` or `"deny"`) sets it for all its tools,
+and `"tools"` for one tool by name:
+
+```jsonc
+"mcp_servers": {
+    "github": {
+        "command": ["github-mcp-server", "stdio"],
+        "permission": "ask",
+        "tools": { "get_issue": "allow", "delete_repository": "deny" },
+    },
+},
+```
+
+A tool that is denied is not offered to the model at all. In plan mode, only the tools whose
+server marks them as reading only (`annotations.readOnlyHint`) are offered.
+
+### Signing in
+
+A server at an address that answers 401 asks for a sign-in, following the protocol's
+authorization (OAuth 2.1):
+
+1. Wye reads the server's Protected Resource Metadata (RFC 9728), then its authorization
+   server's metadata (RFC 8414 or OpenID Connect).
+2. It registers itself as a client (RFC 7591), unless `"oauth": {"client_id": ...}` names one
+   you registered yourself; a server that registers nobody needs it.
+3. Your browser opens the authorization page, with PKCE (S256; a server that does not offer it
+   is refused) and the server's address as the resource (RFC 8707). The page sends the browser
+   back to `http://127.0.0.1:PORT/callback`, which Wye serves for the sign-in alone.
+4. The code becomes a token, kept in `<data folder>/mcp-auth/`, readable by you alone, so the
+   next start needs no browser. An expired token is renewed with its refresh token.
+
+The server's state says "needs a sign-in"; choose it in **MCP Servers…** to start, and the
+browser opens. A 403 that says the token lacks a scope asks for a new sign-in with that scope.
+**Sign Out of MCP Server…** (`mcp-sign-out`) forgets a server's tokens.
+
+```jsonc
+"mcp_servers": {
+    "linear": {
+        "url": "https://mcp.example.com/mcp",
+        // All optional: a client you registered, its secret ("$NAME" from the environment),
+        // the scopes to ask for (default: what the server says), and the port of the page
+        // the browser comes back to (default: any free one).
+        "oauth": { "client_id": "wye-desktop", "client_secret": "$LINEAR_SECRET",
+                   "scope": "read write", "callback_port": 33418 },
+    },
+},
+```
+
+### Tools loaded on demand
+
+The schemas of many tools take room in every request. With `ai.mcp_tool_loading` at `"auto"`
+(the default), while the servers' tools take more than 32 KB the model is offered
+`load_mcp_tools` instead: its description lists each tool by name with the first line of what
+it does, and a tool it loads is offered whole from the next request on. `"all"` always sends
+every schema, `"on_demand"` never does.
+
+### MCP Apps
+
+A tool whose server gives it a view (the MCP Apps extension, `_meta.ui.resourceUri`) shows its
+result in that view, a page of HTML. Wye has no web view of its own: the view opens in your
+browser, on a page Wye serves on `127.0.0.1`. The tool's line in the thread has an **Open the
+app** link; with `ai.mcp_apps` at `"open"` the page opens by itself, and `"off"` does not tell
+servers that Wye shows views.
+
+- The view runs in a frame from another origin (`localhost` against `127.0.0.1`), sandboxed,
+  under the Content-Security-Policy its server declared: no network except the domains it
+  names.
+- It gets the tool's input and its result, and may call its own server's tools that are marked
+  for apps, which ask you as the model's calls do; open a link (`http`/`https` only) in the
+  browser; send a message to the thread; and update what the model is told before your next
+  message.
+- An app is closed when its thread is closed or its server stops; at most 64 are kept.
 
 ## External agents (ACP)
 
@@ -679,23 +826,27 @@ server or an agent.
 ```jsonc
 {
     "ai": {
-        // "anthropic" (default), or "openai", "openai-compatible" or "ollama", which all mean
-        // the chat completions format of a local server. Any other value means "anthropic".
+        // "anthropic" (default), "gemini", or "openai", "openai-compatible" or "ollama", which
+        // all mean the chat completions format of a local server. Any other value means
+        // "anthropic".
         "provider": "anthropic",
-        // The agent's model. Default: "claude-fable-5-2" for anthropic. For the other
-        // providers there is no default: give the name the server uses.
+        // The agent's model. Default: "claude-fable-5-2" for anthropic, "gemini-3.8-flash"
+        // for gemini. For the others there is no default: give the name the server uses.
         "model": "claude-fable-5-2",
-        // The model of inline completions. Default: "claude-haiku-5-5" for anthropic;
-        // for the other providers, the same as "model".
+        // The model of inline completions. Default: "claude-haiku-5-5" for anthropic,
+        // "gemini-3.5-flash-lite" for gemini; for the others, the same as "model".
         "completion_model": "claude-haiku-5-5",
         // Default: "https://api.anthropic.com" for anthropic,
+        // "https://generativelanguage.googleapis.com" for gemini,
         // "http://localhost:11434/v1" (Ollama) for the others. A trailing "/" is removed.
         "base_url": "https://api.anthropic.com",
         // The environment variable the key is read from: letters, digits and "_".
-        // Default: "ANTHROPIC_API_KEY" for anthropic, "OPENAI_API_KEY" for the others.
+        // Default: "ANTHROPIC_API_KEY" for anthropic, "GEMINI_API_KEY" for gemini,
+        // "OPENAI_API_KEY" for the others.
         "api_key_env": "ANTHROPIC_API_KEY",
         // Effort asked of the agent's model: "low", "medium", "high", "xhigh", "max",
-        // or "" to send none (the model's default). Anthropic only. Default: "".
+        // or "" to send none (the model's default); any other value means "". Every
+        // provider, in its own form (see Reasoning effort). Default: "".
         "effort": "",
         // Let Anthropic answer with another model when the first one declines a request.
         // Only for the agent, only with base_url https://api.anthropic.com.
@@ -711,6 +862,24 @@ server or an agent.
         // (only while the window is not the active one) or "always". Any other value means
         // "never". Default: "never".
         "notify_sound": "never",
+        // The MCP servers' tools: "auto" (whole while they take up to 32 KB, else loaded by
+        // the model with load_mcp_tools), "all" or "on_demand". Default: "auto".
+        "mcp_tool_loading": "auto",
+        // The views of MCP Apps: "link" (a link in the thread), "open" (opened in the
+        // browser at once) or "off" (servers are not told Wye shows them). Default: "link".
+        "mcp_apps": "link",
+        // generate_image: "none", "gemini" or "openai". Default: "none" (no tool).
+        "image_provider": "none",
+        // Defaults by provider: "gemini-3.1-flash-image" / "gpt-image-2.6-flare",
+        // "https://generativelanguage.googleapis.com" / "https://api.openai.com/v1", and
+        // the agent's variable when it talks to Gemini, else "GEMINI_API_KEY" /
+        // "OPENAI_API_KEY".
+        "image_model": "gemini-3.1-flash-image",
+        "image_base_url": "https://generativelanguage.googleapis.com",
+        "image_api_key_env": "GEMINI_API_KEY",
+        // The shape of a picture the agent does not give one: "1:1", "2:3", "3:2", "3:4",
+        // "4:3", "4:5", "5:4", "9:16", "16:9" or "21:9"; any other means "1:1". Default: "1:1".
+        "image_aspect_ratio": "1:1",
         // Threads, commands and modes: see agent-threads.md.
         "notify_command": ["terminal-notifier", "-message", "{title}: {event}"], // default: none
         "keep_threads": true,        // default: true
@@ -728,12 +897,13 @@ server or an agent.
         "command_timeout": 600,      // seconds, 1..600; default: 600
         "allowed_commands": [],      // lists of words, such as "make test"; default: []
         "denied_commands": [],       // default: []
+        "max_delegates": 4,          // delegated threads at work at once, 0..8; default: 4
         // The profile a run starts with: "write" (every tool), "ask" (list_files,
         // read_file, search), "minimal" (none), or one of "profiles". Default: "write"
         "default_profile": "write",
         // Profiles of your own, or a built-in one replaced by its id: the tools set to true
         // are offered (list_files, read_file, search, edit_file, write_file, delete_file,
-        // rename_file, run_command), and the MCP servers' tools with
+        // rename_file, run_command, write_plan, delegate), and the MCP servers' tools with
         // "enable_all_context_servers": true (default: false). Default: {}
         "profiles": {
             "review": {
@@ -747,15 +917,30 @@ server or an agent.
     // Ghost-text completions while typing. Default: true.
     "inline_completions": true,
 
-    // MCP servers for the agent, by name (at most 8).
+    // MCP servers for the agent, by name.
     "mcp_servers": {
         "github": {
-            // The program and its arguments, a list of strings. Required.
+            // The program and its arguments, a list of strings. This or "url" is required.
             "command": ["npx", "-y", "@modelcontextprotocol/server-github"],
             // Environment variables added for it. A value starting with "$" is read from
             // Wye's own environment (and left out when that variable is not set); any other
             // value is given as written. Default: none.
             "env": { "GITHUB_PERSONAL_ACCESS_TOKEN": "$GITHUB_TOKEN" },
+            // Every tool: "ask", "allow" or "deny". Default: "ask".
+            "permission": "ask",
+            // One tool by name, the same values. Default: {}.
+            "tools": { "get_issue": "allow" },
+        },
+        "remote": {
+            // An address: https://, or http:// on this computer.
+            "url": "https://mcp.example.com/mcp",
+            // Added to every request; "$NAME" as for "env". Default: none.
+            "headers": { "X-Team": "$TEAM_ID" },
+            // Signing in (see Signing in); every key optional. Default: {}.
+            "oauth": { "client_id": "", "client_secret": "", "scope": "", "callback_port": 0 },
+            // Whether its tools may show views (MCP Apps), when ai.mcp_apps allows.
+            // Default: true.
+            "apps": true,
         },
     },
 
@@ -792,10 +977,30 @@ The model chosen in the panel lasts for the run; Wye does not rewrite `settings.
   the cursor.
 - Files that the project's ignore rules leave out, where keys and passwords tend to live, are
   not listed, read, searched or completed in by Wye.
+- To an MCP server at an address: the input of each tool call you allow, and the token it gave.
+  To the image service at `image_base_url`: the description of each picture.
 - MCP servers and external agents are programs of their own: what they read and where they send
   it is up to them.
 
 ## Limits
+
+- MCP at an address, OAuth and MCP Apps were checked against a scripted server
+  (`tests/fake_mcp_http.c`) that plays the endpoint and its authorization server, with the test
+  as the browser; no real remote server, identity provider or browser was used. The views were
+  served and their messages answered, but no view was run in a real browser. A sign-in needs
+  the browser on the same computer as Wye: in a remote project, the page Wye serves on
+  `127.0.0.1` is not reachable from elsewhere. Requests the server sends Wye (sampling,
+  elicitation, roots) are answered "not supported", and resources and prompts are not offered
+  to the model. A view is shown in the browser, never inside Wye; it is always "inline", and
+  asks to change that are answered so.
+- Gemini was checked against a scripted service on the loopback interface, from the API's
+  documentation, not against Google's. Its pictures take PNG, JPEG and WebP and PDF files, not
+  GIF. Code it runs, searches it makes and other parts Wye does not use are kept and sent back,
+  not shown.
+- `generate_image` was checked against scripted services. One picture a call; it is not shown
+  in the thread, only written.
+- Reasoning effort chosen from the menu is not saved: the settings' value comes back when they
+  are read again, and a restart uses it.
 
 - Signing in to an external agent is the agent's own: Wye only runs the command the agent
   names, or sends its request, and never sees or keeps the account. An agent that names no way
@@ -820,10 +1025,36 @@ The model chosen in the panel lasts for the run; Wye does not rewrite `settings.
   real model reads a given PDF, and how many of its pages, is not checked. Anthropic refuses a
   PDF of more than 100 pages, or a request of more than 32 MB; its error is shown as any other.
 - A file sent as itself is read whole before it is looked at, however large. Its bytes are
-  kept in the thread's conversation, which is saved with the thread, as pictures are. A Word,
-  Excel or other document goes to Wye Agent only as a PDF: export it first. A local model
-  takes no file but text. An external agent is given each file whole, as base64: what it does
-  with a type it does not read is up to it. A text file goes as text whatever its extension.
+  kept in the thread's conversation, which is saved with the thread, as pictures are. A local
+  model takes no file but text. An external agent is given each file whole, as base64: what it
+  does with a type it does not read is up to it. A text file goes as text whatever its
+  extension.
+- Documents and archives go as text, never as themselves, even to an external agent that takes
+  any file: the same message whoever answers, which every model can read. What is not text is
+  lost: pictures, charts, drawings, SmartArt, equations as more than their characters, colours,
+  bold and italics, fonts, page layout, and comments' places in the text (they are listed at
+  the end). Headers and footers of Word and OpenDocument text are left out, being the same on
+  every page. Hyperlinks in PowerPoint and Excel are not read; Excel's merged cells show their
+  value in their first cell and leave the others empty. A sheet or table
+  shows at most 1000 rows and 64 columns, an archive's listing 1000 entries, and the whole
+  text 1 MB, each with a note where it is cut. Elements are matched by their local names, but
+  attributes by the prefixes Office and LibreOffice write (`w:`, `r:`, `text:`...). In a Word
+  document with both footnotes and endnotes, the numbers in the text count both in the order
+  they come while the notes at the end are footnotes first. An archive's entries of more than
+  64 MB, encrypted ones and those compressed other than stored or DEFLATE are listed and not
+  read; documents inside an archive are read one level deep. A file whose names are in the old
+  DOS code page has them shown with their bytes beyond ASCII replaced. A document behind a
+  password is refused. Of the 97-2003 files: Word 6 and 95, and Excel 5 and 95, are refused;
+  a Word document's headings, lists and styles are not read (its paragraphs are plain), and
+  its tables come out as lines of cells, where an empty last cell can end its row early; a
+  PowerPoint slide's placeholders come before its other text boxes, whatever their order on
+  the slide, and a hidden slide is not marked. RTF:
+  pictures, objects and headers are left out, and a code page other than the four named above
+  is read as Windows 1252. An external agent that gets a long document by path reads it with
+  Wye's `read_file` only if it asks Wye for files; with tools of its own it gets the file's
+  bytes. Checked against files made by hand, by Python's zipfile and by macOS's TextEdit
+  (`.docx`, `.odt`, `.doc`, `.rtf`), not against files saved by Microsoft Office or
+  LibreOffice.
 - `curl` must be installed for `https://` addresses.
 - System notifications exist only on macOS and only when Wye runs as `Wye.app` built by
   `make app`, which signs it; started from a terminal, or on Linux, only the Dock icon or the

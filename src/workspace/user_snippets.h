@@ -20,6 +20,20 @@
 #define USER_SNIPPETS_MAX_PREFIXES 16     // of one snippet
 #define USER_SNIPPETS_MAX_FILE (1u << 20) // bytes; larger files are not read
 
+// Where a snippet is offered, as PyCharm's live templates say it: the bits of "context", a word
+// or a list of them. No bit: anywhere. Contexts are told apart in Python files; in other
+// languages every snippet that has a place is offered anywhere. A "surround" snippet is
+// offered only by Surround With, around the selection (TM_SELECTED_TEXT).
+enum {
+    SNIPPET_CONTEXT_STATEMENT = 1,
+    SNIPPET_CONTEXT_EXPRESSION = 2,
+    SNIPPET_CONTEXT_CLASS = 4,
+    SNIPPET_CONTEXT_TOPLEVEL = 8,
+    SNIPPET_CONTEXT_COMMENT = 16,
+    SNIPPET_CONTEXT_STRING = 32,
+    SNIPPET_CONTEXT_SURROUND = 64,
+};
+
 typedef struct UserSnippet {
     Str name;      // the key in the file
     Str *prefixes; // never empty, none of them empty
@@ -27,6 +41,8 @@ typedef struct UserSnippet {
     Str body;        // snippet syntax; the lines of an array body joined with "\n"
     Str description; // may be empty
     Str scope;       // language names separated by commas; empty for every language
+    u32 context;     // SNIPPET_CONTEXT_ bits; 0 anywhere
+    bool builtin;    // one of Wye's own (user_snippets_add_builtin)
 } UserSnippet;
 
 typedef struct UserSnippets {
@@ -44,6 +60,16 @@ bool user_snippets_parse(UserSnippets *set, Str json, Str language, Str *error);
 
 // Whether a snippet is offered in a file of the language (names compared without case).
 bool user_snippet_applies(const UserSnippet *s, Str language);
+
+// Whether a snippet is offered at a place whose contexts are the bits `here` (SNIPPET_CONTEXT_,
+// surround aside): one with no context anywhere, one with contexts where one of them is.
+// Surround snippets never are: they go around a selection.
+bool user_snippet_in_context(const UserSnippet *s, u32 here);
+
+// Adds Wye's own templates: PyCharm's live templates of Python (main, iter, itere, prop, props,
+// super, compl, compli, compd, compdi, comps, compsi, compg, compgi) and its Surround With
+// templates (if, ifelse, while, try, tryf, with). Added after the person's, which come first.
+void user_snippets_add_builtin(UserSnippets *set);
 
 // The language a file in a snippets folder is for: "c.json" is for "c". Empty for a file of
 // every language ("snippets.json", "x.code-snippets"). False for a file that is not snippets.

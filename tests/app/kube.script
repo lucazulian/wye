@@ -1,0 +1,22 @@
+# make smoke-kube: the Kubernetes tab against tests/fake_kube, found as kubectl on the PATH.
+action kube-show
+wait-kube state=ready synced
+wait 300
+kube-state @DIR@/graph.txt
+shot @DIR@/graph.bmp
+# The fake's watch scales the worker up after 1.5 s.
+wait-kube card Deployment/shop/worker ok ready=1/1
+action kube-select:Deployment/shop/backend
+action kube-pods
+wait 200
+kube-state @DIR@/detail.txt
+shot @DIR@/detail.bmp
+action kube-logs
+wait-for connected to postgres
+action kube-select:Deployment/shop/backend
+action kube-describe
+wait-for fake kubectl describe
+action kube-context:prod-eu
+wait-kube context=prod-eu state=ready synced
+kube-state @DIR@/context.txt
+quit

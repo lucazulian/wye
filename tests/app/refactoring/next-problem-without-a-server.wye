@@ -1,0 +1,9 @@
+# Next Problem goes to Wye's own inspections without a language server.
+project refactoring
+open checks.py
+---
+action next-problem
+expect cursor 1:8
+action next-problem
+expect cursor 5:16
+quit

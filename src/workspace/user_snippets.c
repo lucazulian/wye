@@ -40,6 +40,29 @@ static bool string_or_lines(Arena *arena, const JsonValue *v, Str *out) {
     return ok;
 }
 
+static u32 context_bit(Str word) {
+    static const struct {
+        const char *name;
+        u32 bit;
+    } k_contexts[] = {
+        {"statement", SNIPPET_CONTEXT_STATEMENT}, {"expression", SNIPPET_CONTEXT_EXPRESSION},
+        {"class", SNIPPET_CONTEXT_CLASS},         {"toplevel", SNIPPET_CONTEXT_TOPLEVEL},
+        {"comment", SNIPPET_CONTEXT_COMMENT},     {"string", SNIPPET_CONTEXT_STRING},
+        {"surround", SNIPPET_CONTEXT_SURROUND}};
+    for (usize i = 0; i < ARRAY_LEN(k_contexts); i++)
+        if (eq_nocase(str_trim(word), str_from_cstr(k_contexts[i].name))) return k_contexts[i].bit;
+    return 0; // "anywhere", or a word Wye does not know
+}
+
+// "context": "statement", or ["class", "toplevel"].
+static u32 read_context(const JsonValue *v) {
+    if (v && v->type == JSON_STRING) return context_bit(v->string);
+    u32 bits = 0;
+    for (u32 i = 0; v && v->type == JSON_ARRAY && i < v->item_count; i++)
+        if (v->items[i]->type == JSON_STRING) bits |= context_bit(v->items[i]->string);
+    return bits;
+}
+
 bool user_snippets_parse(UserSnippets *set, Str json, Str language, Str *error) {
     ArenaMark scratch = scratch_begin(NULL);
     Str parse_error = {0};
@@ -71,13 +94,15 @@ bool user_snippets_parse(UserSnippets *set, Str json, Str language, Str *error) 
         if (!n || !string_or_lines(scratch.arena, json_get(v, "body"), &body)) continue;
         string_or_lines(scratch.arena, json_get(v, "description"), &description);
         Str scope = language.len ? language : json_str(json_get(v, "scope"), S(""));
+        u32 context = read_context(json_get(v, "context"));
         if (!set->arena) set->arena = arena_new(0);
         UserSnippet s = {.name = str_dup(set->arena, root->members[i].key),
                          .prefixes = arena_alloc_n(set->arena, Str, n),
                          .prefix_count = n,
                          .body = str_dup(set->arena, body),
                          .description = str_dup(set->arena, description),
-                         .scope = str_dup(set->arena, scope)};
+                         .scope = str_dup(set->arena, scope),
+                         .context = context};
         for (u32 k = 0; k < n; k++) s.prefixes[k] = str_dup(set->arena, prefixes[k]);
         array_push(&set->items, s);
     }
@@ -95,6 +120,79 @@ bool user_snippet_applies(const UserSnippet *s, Str language) {
         rest = str_sub(rest, MIN(comma + 1, rest.len), rest.len);
     }
     return false;
+}
+
+bool user_snippet_in_context(const UserSnippet *s, u32 here) {
+    if (s->context & SNIPPET_CONTEXT_SURROUND) return false;
+    return !s->context || (s->context & here);
+}
+
+// PyCharm's live templates of Python, and its Surround With templates, as snippets.
+static const char k_builtin_templates[] =
+    "{"
+    "\"main\": {\"prefix\": \"main\", \"context\": \"toplevel\","
+    "  \"description\": \"if __name__ == '__main__'\","
+    "  \"body\": [\"if __name__ == \\\"__main__\\\":\", \"\\t${0:main()}\"]},"
+    "\"iter\": {\"prefix\": \"iter\", \"context\": \"statement\","
+    "  \"description\": \"Iterate (for ... in ...)\","
+    "  \"body\": [\"for ${1:item} in ${2:iterable}:\", \"\\t${0:pass}\"]},"
+    "\"itere\": {\"prefix\": \"itere\", \"context\": \"statement\","
+    "  \"description\": \"Iterate with enumerate()\","
+    "  \"body\": [\"for ${1:i}, ${2:item} in enumerate(${3:iterable}):\", \"\\t${0:pass}\"]},"
+    "\"prop\": {\"prefix\": \"prop\", \"context\": \"class\", \"description\": \"Property getter\","
+    "  \"body\": [\"@property\", \"def ${1:name}(self):\", \"\\treturn self._$1$0\"]},"
+    "\"props\": {\"prefix\": \"props\", \"context\": \"class\","
+    "  \"description\": \"Property getter and setter\","
+    "  \"body\": [\"@property\", \"def ${1:name}(self):\", \"\\treturn self._$1\", \"\","
+    "             \"@$1.setter\", \"def $1(self, value):\", \"\\tself._$1 = value$0\"]},"
+    "\"super\": {\"prefix\": \"super\", \"context\": \"expression\","
+    "  \"description\": \"super().method(...)\","
+    "  \"body\": \"super().${1:__init__}($0)\"},"
+    "\"compl\": {\"prefix\": \"compl\", \"context\": \"expression\","
+    "  \"description\": \"List comprehension\","
+    "  \"body\": \"[${1:item} for ${2:item} in ${3:iterable}]$0\"},"
+    "\"compli\": {\"prefix\": \"compli\", \"context\": \"expression\","
+    "  \"description\": \"List comprehension with if\","
+    "  \"body\": \"[${1:item} for ${2:item} in ${3:iterable} if ${4:condition}]$0\"},"
+    "\"compd\": {\"prefix\": \"compd\", \"context\": \"expression\","
+    "  \"description\": \"Dict comprehension\","
+    "  \"body\": \"{${1:key}: ${2:value} for ${3:key}, ${4:value} in ${5:iterable}}$0\"},"
+    "\"compdi\": {\"prefix\": \"compdi\", \"context\": \"expression\","
+    "  \"description\": \"Dict comprehension with if\","
+    "  \"body\": \"{${1:key}: ${2:value} for ${3:key}, ${4:value} in ${5:iterable}"
+    " if ${6:condition}}$0\"},"
+    "\"comps\": {\"prefix\": \"comps\", \"context\": \"expression\","
+    "  \"description\": \"Set comprehension\","
+    "  \"body\": \"{${1:item} for ${2:item} in ${3:iterable}}$0\"},"
+    "\"compsi\": {\"prefix\": \"compsi\", \"context\": \"expression\","
+    "  \"description\": \"Set comprehension with if\","
+    "  \"body\": \"{${1:item} for ${2:item} in ${3:iterable} if ${4:condition}}$0\"},"
+    "\"compg\": {\"prefix\": \"compg\", \"context\": \"expression\","
+    "  \"description\": \"Generator expression\","
+    "  \"body\": \"(${1:item} for ${2:item} in ${3:iterable})$0\"},"
+    "\"compgi\": {\"prefix\": \"compgi\", \"context\": \"expression\","
+    "  \"description\": \"Generator expression with if\","
+    "  \"body\": \"(${1:item} for ${2:item} in ${3:iterable} if ${4:condition})$0\"},"
+    "\"Surround with if\": {\"prefix\": \"if\", \"context\": \"surround\","
+    "  \"body\": [\"if ${1:condition}:\", \"\\t$TM_SELECTED_TEXT$0\"]},"
+    "\"Surround with if/else\": {\"prefix\": \"ifelse\", \"context\": \"surround\","
+    "  \"body\": [\"if ${1:condition}:\", \"\\t$TM_SELECTED_TEXT\", \"else:\", \"\\t${0:pass}\"]},"
+    "\"Surround with while\": {\"prefix\": \"while\", \"context\": \"surround\","
+    "  \"body\": [\"while ${1:condition}:\", \"\\t$TM_SELECTED_TEXT$0\"]},"
+    "\"Surround with try/except\": {\"prefix\": \"try\", \"context\": \"surround\","
+    "  \"body\": [\"try:\", \"\\t$TM_SELECTED_TEXT\", \"except ${1:Exception} as ${2:e}:\","
+    "             \"\\t${0:raise}\"]},"
+    "\"Surround with try/finally\": {\"prefix\": \"tryf\", \"context\": \"surround\","
+    "  \"body\": [\"try:\", \"\\t$TM_SELECTED_TEXT\", \"finally:\", \"\\t${0:pass}\"]},"
+    "\"Surround with with\": {\"prefix\": \"with\", \"context\": \"surround\","
+    "  \"body\": [\"with ${1:expression} as ${2:target}:\", \"\\t$TM_SELECTED_TEXT$0\"]}"
+    "}";
+
+void user_snippets_add_builtin(UserSnippets *set) {
+    usize first = set->items.len;
+    bool ok = user_snippets_parse(set, S(k_builtin_templates), S("python"), NULL);
+    ASSERT(ok);
+    for (usize i = first; i < set->items.len; i++) set->items.items[i].builtin = true;
 }
 
 bool user_snippets_file_language(Str name, Str *language) {

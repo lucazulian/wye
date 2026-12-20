@@ -1,0 +1,13 @@
+# Surround With puts the selected lines inside a template, indented one level more.
+project refactoring
+open report.py
+---
+click text 3:5
+key shift-end
+action surround-with-template
+expect picker Surround With
+text Surround with if
+key enter
+expect line 3     if condition:
+expect line 4         print(total)
+quit

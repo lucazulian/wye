@@ -24,6 +24,9 @@
 //   BEGIN, ROLLBACK, COMMIT    their tag; SELECT in_transaction says whether the last BEGIN
 //                              of any connection is still open
 //   UPDATE ... WHERE "id" = E'n'   "UPDATE 1": a changed cell of a grid, found by its key
+//   DELETE ... WHERE "id" = E'n'   "DELETE 1": a row of a grid deleted, found by its key
+//   INSERT ...                 "INSERT 0 n": rows added to a grid or imported, n of them
+//   INSERT ... E'duplicate...  a unique violation, 23505
 //   anything else              one row "1", or "UPDATE 0" for a statement that writes
 //
 // A user name with '#' in it ("me#app", as Warpgate takes them) gets a notice with a login
@@ -159,7 +162,8 @@ static bool g_in_transaction;
 static void make_plan(Result *r, const char *sql) {
     bool analyze = strstr(sql, "ANALYZE") != NULL;
     char json[4096];
-    SqlInfo inner = sql_classify(str_from_cstr(strstr(sql, ") ") ? strstr(sql, ") ") + 2 : sql));
+    SqlInfo inner =
+        sql_classify(SQL_POSTGRES, str_from_cstr(strstr(sql, ") ") ? strstr(sql, ") ") + 2 : sql));
     if (inner.kind == SQL_WRITE)
         snprintf(
             json, sizeof json, k_plan_write,
@@ -198,6 +202,12 @@ static void make_result(Result *r, const char *sql, Str *params, u32 nparams) {
                       .code = "42P01",
                       .message = "relation \"missing_table\" does not exist",
                       .position = (u32)(missing - sql) + 1};
+        return;
+    }
+    if (!strncmp(sql, "INSERT", 6) && has(sql, "E'duplicate")) {
+        *r = (Result){.error = true,
+                      .code = "23505",
+                      .message = "duplicate key value violates unique constraint \"users_pkey\""};
         return;
     }
     if (has(sql, "pg_sleep")) {
@@ -308,7 +318,7 @@ static void make_result(Result *r, const char *sql, Str *params, u32 nparams) {
         cols(r, n, 1);
         const char *a[] = {"1000"};
         row(r, a);
-    } else if (has(sql, "FROM \"public\".\"users\"")) {
+    } else if (has(sql, "FROM \"public\".\"users\"") && strncmp(sql, "DELETE", 6)) {
         const char *n[] = {"id", "email", "created_at"};
         cols(r, n, 3);
         // Keyset paging: rows after $1; a LIMIT is honoured.
@@ -334,11 +344,19 @@ static void make_result(Result *r, const char *sql, Str *params, u32 nparams) {
             row(r, c);
         }
     } else {
-        SqlInfo info = sql_classify(str_from_cstr(sql));
+        SqlInfo info = sql_classify(SQL_POSTGRES, str_from_cstr(sql));
         if (info.kind == SQL_WRITE) {
             r->writes = true;
-            bool by_key = !strcmp(info.verb, "UPDATE") && strstr(sql, "WHERE \"id\" = E'");
-            snprintf(r->tag, sizeof r->tag, "%s %d", info.verb[0] ? info.verb : "UPDATE", by_key);
+            bool by_key = (!strcmp(info.verb, "UPDATE") || !strcmp(info.verb, "DELETE")) &&
+                          strstr(sql, "WHERE \"id\" = E'");
+            if (!strcmp(info.verb, "INSERT")) {
+                int rows = 1; // one more for each row after the first of a multi-row INSERT
+                for (const char *p = strstr(sql, "),\n  ("); p; p = strstr(p + 1, "),\n  ("))
+                    rows++;
+                snprintf(r->tag, sizeof r->tag, "INSERT 0 %d", rows);
+            } else
+                snprintf(r->tag, sizeof r->tag, "%s %d", info.verb[0] ? info.verb : "UPDATE",
+                         by_key);
             return;
         }
         const char *n[] = {"?column?"};
@@ -382,7 +400,7 @@ static void conn_close(int slot) {
 // The simple protocol: each statement in turn, every row.
 static void simple_query(Conn *c, const char *sql) {
     SqlRange ranges[32];
-    u32 n = sql_split(str_from_cstr(sql), ranges, 32);
+    u32 n = sql_split(SQL_POSTGRES, str_from_cstr(sql), ranges, 32);
     if (!n) be_empty(&c->out, 'I');
     for (u32 i = 0; i < n && i < 32; i++) {
         char *one = strndup(sql + ranges[i].start, ranges[i].end - ranges[i].start);

@@ -39,6 +39,9 @@ typedef struct PgQuery {
     u32 param_count;
     u32 page_rows; // 0: every row, and the transaction ends with the query; else a portal
     bool simple;   // the simple protocol: several statements, no parameters, every row
+    // The statements run as one transaction, and stop at the first error. PostgreSQL's simple
+    // protocol does this by itself; the other servers' sessions wrap them in their own.
+    bool atomic;
 } PgQuery;
 
 typedef enum PgEventKind {

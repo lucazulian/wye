@@ -1,0 +1,25 @@
+# Extract Method turns the selected statements into a function, with the names they read as
+# parameters and the one used after them as its result.
+project refactoring
+open report.py
+---
+click text 2:5
+key shift-end
+action extract-method
+expect-match picker ^Extract Method
+key cmd-a
+text compute
+key enter
+expect text <<
+def report(w, h):
+    total = compute(w, h)
+    print(total)
+
+
+def compute(w, h):
+    total = w * h
+    return total
+>>
+key cmd-z
+expect line 2     total = w * h
+quit

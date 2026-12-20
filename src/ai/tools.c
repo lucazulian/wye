@@ -1,5 +1,8 @@
 #include "ai/tools.h"
 
+#include "ai/image_gen.h"
+#include "ai/office.h"
+
 #include "base/utf8.h"
 #include "platform/command.h"
 #include "platform/os.h"
@@ -78,6 +81,46 @@ static const AiTool k_tools[] = {
        "\"The command line, for /bin/sh -c.\"},\"timeout_seconds\":{\"type\":\"integer\","
        "\"description\":\"How long it may run; 120 when left out, 600 at most.\"}},"
        "\"required\":[\"command\"],\"additionalProperties\":false}")},
+    {S("write_plan"),
+     S("Writes your plan for the person to review, in Markdown: numbered steps (\"1. ...\") or "
+       "headings, each naming the files it changes and what changes in them, then how the "
+       "result is checked. A Mermaid diagram in a ```mermaid block is drawn. The person "
+       "comments on its steps and then asks you to revise it or to carry it out: after "
+       "writing it, say in a sentence or two what it does and stop. Writing it again replaces "
+       "it with a new version."),
+     S("{\"type\":\"object\",\"properties\":{\"plan\":{\"type\":\"string\",\"description\":"
+       "\"The whole plan, in Markdown.\"}},\"required\":[\"plan\"],"
+       "\"additionalProperties\":false}")},
+    {S("delegate"),
+     S("Gives a task to a thread of its own: another agent with these same tools, which the "
+       "person sees as a tab of the agent panel, starts from nothing but the task, and cannot "
+       "delegate in turn. Returns its last answer and the files whose changes it proposed, once "
+       "it has finished. Several delegate calls in one answer run at the same time: use them "
+       "for parts of the work that do not depend on one another, and write each task so that "
+       "it can be done alone (the files, what to change, how to check it). With worktree, the "
+       "thread works in a git worktree of its own, on a branch, so that parallel threads do not "
+       "change the same files."),
+     S("{\"type\":\"object\",\"properties\":{\"title\":{\"type\":\"string\",\"description\":"
+       "\"A short name for the thread, shown on its tab.\"},\"task\":{\"type\":\"string\","
+       "\"description\":\"Everything the thread needs to know to do the work.\"},"
+       "\"worktree\":{\"type\":\"string\",\"description\":\"A short name for a git worktree of "
+       "its own; leave out to work in this folder.\"},\"mode\":{\"type\":\"string\","
+       "\"enum\":[\"plan\",\"ask\",\"auto\"],\"description\":\"Its permission mode: plan only "
+       "reads. Never more than yours; yours when left out.\"}},\"required\":[\"title\","
+       "\"task\"],\"additionalProperties\":false}")},
+    // Last: a profile's bits follow this order, and the tools before keep theirs.
+    {S("generate_image"),
+     S("Makes a picture from a description with the person's image model and writes it as a "
+       "new file of the project (PNG, unless the service makes another kind). The person "
+       "approves each one first, unless the thread runs without asking. Describe the subject, "
+       "the style, the colours and the text it must show, if any."),
+     S("{\"type\":\"object\",\"properties\":{\"prompt\":{\"type\":\"string\",\"description\":"
+       "\"What the picture shows, in detail.\"},\"path\":{\"type\":\"string\",\"description\":"
+       "\"Where to write it, relative to the project folder, ending in .png, .jpg or .webp; "
+       "the file must not exist.\"},\"aspect_ratio\":{\"type\":\"string\",\"enum\":[\"1:1\","
+       "\"2:3\",\"3:2\",\"3:4\",\"4:3\",\"4:5\",\"5:4\",\"9:16\",\"16:9\",\"21:9\"],"
+       "\"description\":\"Its shape; leave out for the person's default.\"}},"
+       "\"required\":[\"prompt\",\"path\"],\"additionalProperties\":false}")},
 };
 
 static const char *const k_mode_names[TOOL_MODE_COUNT] = {"ask", "auto", "plan"};
@@ -103,6 +146,12 @@ u32 tools_offered(const ToolEnv *env, AiTool *out, u32 cap) {
                        str_eq(name, S("delete_file")) || str_eq(name, S("rename_file")) ||
                        str_eq(name, S("run_command"));
         if (changes && env->mode == TOOL_MODE_PLAN) continue;
+        if (str_eq(name, S("write_plan")) && (env->mode != TOOL_MODE_PLAN || !env->plan_write))
+            continue;
+        if (str_eq(name, S("delegate")) && !env->delegate_start) continue;
+        if (str_eq(name, S("generate_image")) &&
+            (env->mode == TOOL_MODE_PLAN || !env->images || !env->images->image_provider))
+            continue;
         if (str_eq(name, S("run_command")) && !env->commands) continue;
         if (str_eq(name, S("delete_file")) && !env->propose_delete) continue;
         if (str_eq(name, S("rename_file")) && !env->propose_rename) continue;
@@ -113,10 +162,21 @@ u32 tools_offered(const ToolEnv *env, AiTool *out, u32 cap) {
 }
 
 bool tool_needs_approval(const ToolEnv *env, Str name, Str command) {
+    // A picture costs money and makes a file: asked for unless the thread runs without asking.
+    if (str_eq(name, S("generate_image"))) return env->mode != TOOL_MODE_AUTO;
     if (!str_eq(name, S("run_command"))) return false;
     if (env->unconfined) return true;
     if (env->mode == TOOL_MODE_AUTO) return false;
     return !(env->command_rules && cmdrules_allows(env->command_rules, command));
+}
+
+ToolMode tool_delegate_mode(ToolMode parent, ToolMode asked) {
+    // From the least permissive: plan, ask, auto.
+    static const u8 k_rank[TOOL_MODE_COUNT] = {
+        [TOOL_MODE_PLAN] = 0, [TOOL_MODE_ASK] = 1, [TOOL_MODE_AUTO] = 2};
+    if ((u32)parent >= TOOL_MODE_COUNT) parent = TOOL_MODE_ASK;
+    if ((u32)asked >= TOOL_MODE_COUNT) return parent;
+    return k_rank[asked] < k_rank[parent] ? asked : parent;
 }
 
 char *const *tool_git_env(void) {
@@ -255,6 +315,9 @@ struct ToolRun {
     ProjectSearch *search;
     u32 hits, files;
     Command *command;
+    u64 delegation;   // a delegated thread under way, 0 for none
+    ImageCall *image; // a picture being made, and where it goes
+    char *image_path;
 };
 
 static void say(ToolRun *run, const char *fmt, ...) WYE_PRINTF(2, 3);
@@ -293,6 +356,9 @@ static bool in_project(const ToolEnv *env, Str rel) {
     return false;
 }
 
+static const char k_too_large[] = "this file is too large";
+static const char k_not_text[] = "this is not a text file";
+
 const char *tool_file_text(const ToolEnv *env, const char *abs, Arena *arena, Str *out,
                            bool *exists) {
     FileInfo info = os_file_info(abs);
@@ -306,9 +372,30 @@ const char *tool_file_text(const ToolEnv *env, const char *abs, Arena *arena, St
         return NULL;
     }
     if (!info.exists) return "there is no such file";
-    if (info.size > TOOL_MAX_WRITE) return "this file is too large";
+    if (info.size > TOOL_MAX_WRITE) return k_too_large;
     if (!os_read_file(arena, abs, out)) return "this file cannot be read";
-    if (!utf8_valid(*out) || memchr(out->ptr, 0, out->len)) return "this is not a text file";
+    if (!utf8_valid(*out) || memchr(out->ptr, 0, out->len)) return k_not_text;
+    return NULL;
+}
+
+const char *tool_read_text(const ToolEnv *env, const char *abs, Arena *arena, Str *out,
+                           bool *exists) {
+    const char *why = tool_file_text(env, abs, arena, out, exists);
+    if (why == k_not_text || why == k_too_large) {
+        // Not text, or too long for it: a document of the project is read again, for its text.
+        Str bytes;
+        if (os_file_info(abs).size > OFFICE_FILE_MAX || !os_read_file(arena, abs, &bytes) ||
+            office_kind(bytes) == OFFICE_NONE)
+            return why;
+        *out = bytes;
+    } else if (why || office_kind(*out) != OFFICE_RTF) {
+        return why; // RTF is text, and is read as a document all the same
+    }
+    Str text, error;
+    if (!office_text(arena, *out, &text, &error))
+        return str_cstr(arena,
+                        str_fmt(arena, "this document cannot be read: %.*s", STR_ARG(error)));
+    *out = text;
     return NULL;
 }
 
@@ -351,7 +438,7 @@ static void read_file(ToolRun *run, const JsonValue *input, const char *abs) {
     ArenaMark scratch = scratch_begin(NULL);
     Str text;
     bool exists;
-    const char *why = tool_file_text(run->env, abs, scratch.arena, &text, &exists);
+    const char *why = tool_read_text(run->env, abs, scratch.arena, &text, &exists);
     if (why) {
         fail_with(run, why);
         scratch_end(scratch);
@@ -639,6 +726,182 @@ static void command_finished(ToolRun *run, int status) {
     scratch_end(scratch);
 }
 
+static void write_plan(ToolRun *run, const JsonValue *input) {
+    const ToolEnv *env = run->env;
+    const JsonValue *plan = json_get(input, "plan");
+    if (env->mode != TOOL_MODE_PLAN || !env->plan_write) {
+        fail_with(run, "a plan is written for review in plan mode only");
+        return;
+    }
+    if (!plan || plan->type != JSON_STRING || !str_trim(plan->string).len) {
+        fail_with(run, "plan has to be the text of the plan, in Markdown");
+        return;
+    }
+    const char *why = env->plan_write(env->user, plan->string);
+    if (why) {
+        fail_with(run, why);
+        return;
+    }
+    say(run, "The plan is shown to the person, who comments on it and then asks you to revise "
+             "it or to carry it out. Say in a sentence or two what it does, and stop.");
+    run->done = true;
+}
+
+static void start_delegate(ToolRun *run, const JsonValue *input) {
+    const ToolEnv *env = run->env;
+    if (!env->delegate_start) {
+        fail_with(
+            run,
+            "delegation is off here: this thread was itself delegated, or ai.max_delegates is 0");
+        return;
+    }
+    Str title = str_trim(json_str(json_get(input, "title"), S("")));
+    Str task = json_str(json_get(input, "task"), S(""));
+    const JsonValue *worktree = json_get(input, "worktree");
+    const JsonValue *mode = json_get(input, "mode");
+    ToolDelegation d = {.title = title, .task = task, .mode = TOOL_MODE_COUNT};
+    if (!title.len || title.len > TOOL_DELEGATE_TITLE_MAX || memchr(title.ptr, '\n', title.len)) {
+        fail_with(run, "title has to be a short name on one line, 60 bytes at most");
+        return;
+    }
+    if (!str_trim(task).len || task.len > TOOL_DELEGATE_TASK_MAX) {
+        fail_with(run, "task has to say what to do, in 64 KB at most");
+        return;
+    }
+    if (worktree && (worktree->type != JSON_STRING || worktree->string.len > 60)) {
+        fail_with(run, "worktree has to be a short name");
+        return;
+    }
+    if (worktree) d.worktree = str_trim(worktree->string);
+    if (mode) {
+        ToolMode m;
+        if (mode->type != JSON_STRING || !tool_mode_parse(mode->string, &m)) {
+            fail_with(run, "mode is plan, ask or auto");
+            return;
+        }
+        d.mode = (u8)m;
+    }
+    d.mode = (u8)tool_delegate_mode((ToolMode)env->mode, (ToolMode)d.mode);
+    if (d.worktree.len && env->mode == TOOL_MODE_PLAN) {
+        fail_with(run, "no worktree is made in plan mode: nothing of the repository changes");
+        return;
+    }
+    const char *why = NULL;
+    run->delegation = env->delegate_start(env->user, &d, &why);
+    if (!run->delegation) fail_with(run, why ? why : "the thread could not be started");
+}
+
+static void poll_delegate(ToolRun *run) {
+    ArenaMark scratch = scratch_begin(NULL);
+    Str result = S("");
+    bool is_error = false;
+    if (run->env->delegate_poll(run->env->user, run->delegation, scratch.arena, &result,
+                                &is_error)) {
+        array_append(&run->result, (const u8 *)result.ptr, MIN(result.len, TOOL_MAX_RESULT));
+        run->is_error = is_error;
+        run->done = true;
+        run->delegation = 0;
+    }
+    scratch_end(scratch);
+}
+
+// --- pictures ---------------------------------------------------------------------------------
+
+// The folders of a path, made where missing.
+static bool make_parents(const char *abs) {
+    char dir[PATH_MAX];
+    snprintf(dir, sizeof dir, "%s", abs);
+    for (char *p = dir + 1; *p; p++) {
+        if (*p != '/') continue;
+        *p = 0;
+        bool ok = os_make_dir(dir);
+        *p = '/';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+static const char *image_extension(const char *mime) {
+    return !strcmp(mime, "image/jpeg") ? ".jpg" : !strcmp(mime, "image/webp") ? ".webp" : ".png";
+}
+
+static void start_image(ToolRun *run, const JsonValue *input) {
+    const ToolEnv *env = run->env;
+    if (env->mode == TOOL_MODE_PLAN || !env->images || !env->images->image_provider) {
+        fail_with(run, "pictures cannot be made here");
+        return;
+    }
+    Str prompt = json_str(json_get(input, "prompt"), S(""));
+    Str path = json_str(json_get(input, "path"), S(""));
+    Str ratio = json_str(json_get(input, "aspect_ratio"), S(""));
+    if (!prompt.len) {
+        fail_with(run, "describe the picture in prompt");
+        return;
+    }
+    if (!str_ends_with(path, S(".png")) && !str_ends_with(path, S(".jpg")) &&
+        !str_ends_with(path, S(".jpeg")) && !str_ends_with(path, S(".webp"))) {
+        fail_with(run, "path has to end in .png, .jpg, .jpeg or .webp");
+        return;
+    }
+    if (ratio.len && !image_gen_ratio_valid(ratio)) {
+        fail_with(run, "aspect_ratio is not one of the shapes offered");
+        return;
+    }
+    ArenaMark scratch = scratch_begin(NULL);
+    const char *why = NULL;
+    char *abs = tool_resolve(env->root, path, scratch.arena, &why);
+    if (!abs) {
+        fail_with(run, why);
+    } else if (os_file_info(abs).exists) {
+        fail_with(run, "a file is there already: choose another path");
+    } else {
+        run->image_path = strdup(abs);
+        ASSERT(run->image_path);
+        run->image = image_gen_start(env->images, prompt, ratio, NULL, NULL);
+    }
+    scratch_end(scratch);
+}
+
+// The picture came, or did not: written next to where it was asked, with the extension of
+// what it is.
+static void image_finished(ToolRun *run) {
+    ArenaMark scratch = scratch_begin(NULL);
+    ImageResult img;
+    Str why;
+    if (!image_gen_result(run->image, scratch.arena, &img, &why)) {
+        fail_with(
+            run, str_cstr(scratch.arena, str_fmt(scratch.arena, "No picture: %.*s", STR_ARG(why))));
+        image_gen_free(run->image);
+        run->image = NULL;
+        scratch_end(scratch);
+        return;
+    }
+    Str path = str_from_cstr(run->image_path);
+    const char *ext = image_extension(img.mime);
+    bool jpeg = !strcmp(ext, ".jpg") && str_ends_with(path, S(".jpeg"));
+    if (!str_ends_with(path, str_from_cstr(ext)) && !jpeg) {
+        usize dot = path.len;
+        while (dot > 0 && path.ptr[dot - 1] != '.') dot--;
+        path = str_fmt(scratch.arena, "%.*s%s", (int)(dot - 1), path.ptr, ext);
+    }
+    char *abs = str_cstr(scratch.arena, path);
+    Str rel = str_sub(path, MIN(strlen(run->env->root) + 1, path.len), path.len);
+    if (os_file_info(abs).exists) {
+        fail_with(run, "a file appeared at that path meanwhile: nothing was written");
+    } else if (!make_parents(abs) || !os_write_file(abs, img.bytes)) {
+        fail_with(run, "the picture could not be written");
+    } else {
+        say(run, "Wrote %.*s (%s, %zu KB).%s%.*s", STR_ARG(rel), img.mime,
+            (img.bytes.len + 1023) / 1024, img.text.len ? " The model said: " : "",
+            (int)MIN(img.text.len, 2000), img.text.ptr);
+        run->done = true;
+        if (run->env->visit) run->env->visit(run->env->user, abs, 0, 0, TOOL_VISIT_WROTE);
+    }
+    image_gen_free(run->image);
+    run->image = NULL;
+    scratch_end(scratch);
+}
+
 ToolRun *tool_start(const ToolEnv *env, Str name, const JsonValue *input) {
     ToolRun *run = calloc(1, sizeof *run);
     ASSERT(run);
@@ -652,6 +915,12 @@ ToolRun *tool_start(const ToolEnv *env, Str name, const JsonValue *input) {
         start_search(run, input);
     } else if (str_eq(name, S("run_command"))) {
         start_command(run, input);
+    } else if (str_eq(name, S("write_plan"))) {
+        write_plan(run, input);
+    } else if (str_eq(name, S("delegate"))) {
+        start_delegate(run, input);
+    } else if (str_eq(name, S("generate_image"))) {
+        start_image(run, input);
     } else if (env->mode == TOOL_MODE_PLAN &&
                (str_eq(name, S("edit_file")) || str_eq(name, S("write_file")) ||
                 str_eq(name, S("delete_file")) || str_eq(name, S("rename_file")))) {
@@ -686,6 +955,8 @@ bool tool_poll(ToolRun *run, Str *result, bool *is_error) {
     if (run->search) search_step(run);
     int status;
     if (run->command && command_poll(run->command, &status)) command_finished(run, status);
+    if (run->delegation) poll_delegate(run);
+    if (run->image && !image_gen_poll(run->image)) image_finished(run);
     if (!run->done) return false;
     *result = (Str){(const char *)run->result.items, run->result.len};
     *is_error = run->is_error;
@@ -696,12 +967,16 @@ void tool_free(ToolRun *run) {
     if (!run) return;
     psearch_free(run->search);
     command_free(run->command);
+    image_gen_free(run->image);
+    free(run->image_path);
+    if (run->delegation && run->env->delegate_cancel)
+        run->env->delegate_cancel(run->env->user, run->delegation);
     array_free(&run->result);
     free(run);
 }
 
 Str tool_summary(Arena *arena, Str name, const JsonValue *input) {
-    static const char *const keys[] = {"path", "query", "folder", "command"};
+    static const char *const keys[] = {"path", "query", "folder", "command", "title"};
     Str what = S("");
     for (usize i = 0; i < ARRAY_LEN(keys) && !what.len; i++)
         what = json_str(json_get(input, keys[i]), S(""));

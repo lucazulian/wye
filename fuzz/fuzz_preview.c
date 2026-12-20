@@ -8,6 +8,7 @@
 #include "text/markdown.h"
 #include "text/markdown_cells.h"
 
+#include <math.h>
 #include <stdlib.h>
 
 static void check_spans(MdSpans s) {
@@ -16,6 +17,57 @@ static void check_spans(MdSpans s) {
         ASSERT(str_find_char(s.items[i].text, '\n') == STR_NPOS || s.items[i].image);
     }
 }
+
+// A diagram drawn: every item inside the picture, at numbers that are numbers, its texts valid.
+static void check_scene(Arena *a, Str source) {
+    MermaidScene s;
+    if (!mermaid_draw(a, source, (MermaidMetrics){8, 16, 24}, &s)) return;
+    ASSERT(s.kind && s.item_count > 0 && s.item_count <= MERMAID_MAX_ITEMS);
+    ASSERT(isfinite(s.width) && isfinite(s.height) && s.width >= 0 && s.height >= 0);
+    for (u32 i = 0; i < s.item_count; i++) {
+        const MermaidItem *it = &s.items[i];
+        ASSERT(isfinite(it->x) && isfinite(it->y) && isfinite(it->w) && isfinite(it->h));
+        ASSERT(it->first + it->count <= s.point_count);
+        if (it->kind == MERMAID_ITEM_TEXT) ASSERT(utf8_valid(it->text) && it->text.len);
+        if (it->kind == MERMAID_ITEM_RECT)
+            ASSERT(it->x >= -1 && it->y >= -1 && it->x + it->w <= s.width + 1 &&
+                   it->y + it->h <= s.height + 1);
+        for (u32 k = 0; k < it->count; k++) {
+            MermaidPoint p = s.points[it->first + k];
+            ASSERT(isfinite(p.x) && isfinite(p.y));
+            ASSERT(p.x >= -it->stroke_w - 1 && p.y >= -it->stroke_w - 1);
+            ASSERT(p.x <= s.width + it->stroke_w + 1 && p.y <= s.height + it->stroke_w + 1);
+        }
+    }
+}
+
+// The first word of every kind of diagram, so that random bytes reach each reader.
+static const char *const k_kinds[] = {
+    "graph TD",
+    "flowchart LR",
+    "sequenceDiagram",
+    "classDiagram",
+    "stateDiagram-v2",
+    "erDiagram",
+    "requirementDiagram",
+    "C4Context",
+    "C4Deployment",
+    "pie showData",
+    "gantt",
+    "xychart-beta",
+    "quadrantChart",
+    "sankey-beta",
+    "radar-beta",
+    "treemap-beta",
+    "packet-beta",
+    "journey",
+    "timeline",
+    "gitGraph",
+    "mindmap",
+    "kanban",
+    "block-beta",
+    "architecture-beta",
+};
 
 static void check_markdown(Str text) {
     Arena *a = arena_new(0);
@@ -51,6 +103,9 @@ static void check_markdown(Str text) {
             ASSERT(utf8_valid(graph.edges[i].label));
         }
     }
+    check_scene(a, text);
+    const char *kind = k_kinds[(text.len ? (u8)text.ptr[0] : 0) % ARRAY_LEN(k_kinds)];
+    check_scene(a, str_fmt(a, "%s\n%.*s", kind, STR_ARG(text)));
     // The same on a grid: rows that fit it, with their runs inside them.
     u32 cols = 8 + (u32)(text.len * 7 % 90);
     MdCells cells = {0};

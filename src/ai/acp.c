@@ -802,7 +802,7 @@ static void read_file(AcpAgent *a, const JsonValue *id, const JsonValue *params,
                     : NULL;
     Str text = S("");
     bool exists;
-    if (abs) why = tool_file_text(a->env, abs, arena, &text, &exists);
+    if (abs) why = tool_read_text(a->env, abs, arena, &text, &exists);
     if (why) {
         rpc_peer_fail(&a->peer, id, -32602, why);
         return;

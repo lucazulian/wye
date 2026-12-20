@@ -117,7 +117,30 @@ action problems
 key cmd-w
 action go-back
 action go-forward
-# both files are formatted and saved
+# a hover in Markdown: its code colored as C, its links followed from Go > Open Link
+click text 5:6
+action hover
+wait 300
+expect-match doc.links ^helper -> file://.*/two\.c#L2 \| the manual -> https://example\.com/manual$
+expect-not doc.code-colored 0
+action open-link
+expect picker.items 2
+text two.c
+key enter
+expect tab two.c
+expect cursor 2:1
+key ctrl-tab
+release
+expect tab one.c
+# a refactoring that makes a file, renames one and deletes another
+key cmd-.
+wait 300
+text move to
+key enter
+wait 300
+expect tree.row 1 moved.c
+expect tree.row 3 renamed.c
+# both files are formatted and saved, and the new one with them
 key alt-cmd-s
 wait 800
 quit

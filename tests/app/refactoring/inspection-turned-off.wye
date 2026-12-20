@@ -1,0 +1,8 @@
+# An inspection turned off in the settings finds nothing.
+project refactoring
+open checks.py
+settings {"python": {"inspections": {"unused_import": false}}}
+---
+expect-no-match problems unused-import
+expect-match problems mutable-default
+quit

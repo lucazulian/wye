@@ -1,0 +1,15 @@
+# A quote opens a pair, as a bracket does, except after a letter, where it is an apostrophe;
+# in Markdown a backtick opens one too.
+project basic
+open notes.md
+---
+key cmd-down
+text \n'a
+expect-match text \n'a'$
+text '
+expect-match text \n'a'$
+text  don't
+expect-match text \n'a' don't$
+text  `x
+expect-match text don't `x`$
+quit

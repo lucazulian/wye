@@ -1,0 +1,10 @@
+# Extract Method says why it cannot extract code that returns from the function.
+project refactoring
+open checks.py
+---
+click text 7:9
+key shift-end
+action extract-method
+expect picker closed
+expect-match status ^cannot extract: .*return
+quit

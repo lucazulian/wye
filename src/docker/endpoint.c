@@ -14,6 +14,12 @@ static const char *const k_known_sockets[] = {
     "~/.colima/default/docker.sock", "~/.orbstack/run/docker.sock", NULL,
 };
 
+static const char *const k_podman_sockets[] = {
+    "$XDG_RUNTIME_DIR/podman/podman.sock",
+    "/run/podman/podman.sock",
+    NULL,
+};
+
 const char *docker_rule_name(DockerRule rule) {
     switch (rule) {
     case DOCKER_RULE_SETTINGS:
@@ -24,6 +30,8 @@ const char *docker_rule_name(DockerRule rule) {
         return "context";
     case DOCKER_RULE_SOCKET:
         return "socket";
+    case DOCKER_RULE_PROGRAM:
+        return "program";
     case DOCKER_RULE_NONE:
         break;
     }
@@ -38,6 +46,7 @@ void docker_lookup_from_env(DockerLookup *lookup, const char *setting) {
     *lookup = (DockerLookup){
         .setting = setting,
         .docker_host = getenv("DOCKER_HOST"),
+        .container_host = getenv("CONTAINER_HOST"),
         .docker_config = getenv("DOCKER_CONFIG"),
         .docker_context = getenv("DOCKER_CONTEXT"),
         .home = getenv("HOME"),
@@ -184,25 +193,8 @@ done:
     return result;
 }
 
-bool docker_endpoint_find(const DockerLookup *l, DockerEndpoint *out) {
-    memset(out, 0, sizeof *out);
-    const char *error = NULL;
-    if (set(l->setting)) {
-        if (!docker_host_path(str_from_cstr(l->setting), out->path, sizeof out->path, &error))
-            return refused(out, DOCKER_RULE_SETTINGS, "containers.host in the settings", error);
-        snprintf(out->why, sizeof out->why, "containers.host in the settings");
-        return found(out, DOCKER_RULE_SETTINGS, out->path);
-    }
-    if (set(l->docker_host)) {
-        // The person asked for this host: it is not skipped for a socket when refused.
-        if (!docker_host_path(str_from_cstr(l->docker_host), out->path, sizeof out->path, &error))
-            return refused(out, DOCKER_RULE_ENV, "DOCKER_HOST", error);
-        snprintf(out->why, sizeof out->why, "DOCKER_HOST");
-        return found(out, DOCKER_RULE_ENV, out->path);
-    }
-    int c = from_context(l, out);
-    if (c != 0) return c > 0;
-    const char *const *list = l->sockets ? l->sockets : k_known_sockets;
+// The first of the sockets that exists.
+static bool from_sockets(const DockerLookup *l, const char *const *list, DockerEndpoint *out) {
     for (usize i = 0; list[i]; i++) {
         char path[1024];
         if (!expand(l, list[i], path, sizeof path)) continue;
@@ -215,6 +207,54 @@ bool docker_endpoint_find(const DockerLookup *l, DockerEndpoint *out) {
         out->error[0] = 0;
         return found(out, DOCKER_RULE_SOCKET, path);
     }
+    return false;
+}
+
+// Rules 1 and 2, Docker's or Podman's: the setting, then the environment variable. Returns 1
+// when one chose the endpoint, -1 when it was refused, 0 when neither is set.
+static int from_asked(const DockerLookup *l, const char *setting_name, const char *env_name,
+                      const char *env, DockerEndpoint *out) {
+    const char *error = NULL;
+    if (set(l->setting)) {
+        char where[96];
+        snprintf(where, sizeof where, "%s in the settings", setting_name);
+        if (!docker_host_path(str_from_cstr(l->setting), out->path, sizeof out->path, &error)) {
+            refused(out, DOCKER_RULE_SETTINGS, where, error);
+            return -1;
+        }
+        snprintf(out->why, sizeof out->why, "%s", where);
+        found(out, DOCKER_RULE_SETTINGS, out->path);
+        return 1;
+    }
+    if (set(env)) {
+        // The person asked for this host: it is not skipped for a socket when refused.
+        if (!docker_host_path(str_from_cstr(env), out->path, sizeof out->path, &error)) {
+            refused(out, DOCKER_RULE_ENV, env_name, error);
+            return -1;
+        }
+        snprintf(out->why, sizeof out->why, "%s", env_name);
+        found(out, DOCKER_RULE_ENV, out->path);
+        return 1;
+    }
+    return 0;
+}
+
+bool podman_endpoint_find(const DockerLookup *l, DockerEndpoint *out) {
+    memset(out, 0, sizeof *out);
+    int asked = from_asked(l, "podman.host", "CONTAINER_HOST", l->container_host, out);
+    if (asked != 0) return asked > 0;
+    if (from_sockets(l, l->sockets ? l->sockets : k_podman_sockets, out)) return true;
+    out->rule = DOCKER_RULE_NONE;
+    return false;
+}
+
+bool docker_endpoint_find(const DockerLookup *l, DockerEndpoint *out) {
+    memset(out, 0, sizeof *out);
+    int asked = from_asked(l, "containers.host", "DOCKER_HOST", l->docker_host, out);
+    if (asked != 0) return asked > 0;
+    int c = from_context(l, out);
+    if (c != 0) return c > 0;
+    if (from_sockets(l, l->sockets ? l->sockets : k_known_sockets, out)) return true;
     out->rule = DOCKER_RULE_NONE;
     if (!out->error[0])
         snprintf(out->error, sizeof out->error,

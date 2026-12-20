@@ -1,6 +1,7 @@
 #include "test.h"
 
 #include "editor/editor.h"
+#include "editor/html_tags.h"
 
 static bool text_is(Editor *ed, const char *want) {
     ArenaMark scratch = scratch_begin(NULL);
@@ -820,8 +821,92 @@ TEST(editor_brackets_ignore_strings_with_syntax) {
     CHECK(editor_matching_bracket(ed, &open, &close) && open == first && close == last);
     editor_jump_to_bracket(ed);
     CHECK(CURSOR_AT(ed, last));
-    editor_set_cursor(ed, (u32)str_find(str_from_cstr(src), S("} not")));
+    // A brace inside the string has no partner: the quote before the cursor is what pairs.
+    u32 brace = (u32)str_find(str_from_cstr(src), S("} not"));
+    editor_set_cursor(ed, brace);
+    CHECK(editor_matching_bracket(ed, &open, &close) && open == brace - 1 &&
+          close == (u32)str_find(str_from_cstr(src), S("\");")));
+    editor_set_cursor(ed, brace + 1);
     CHECK(!editor_matching_bracket(ed, &open, &close));
+    syntax_free(syn);
+    editor_free(ed);
+    buf_free(b);
+    registry_free(reg);
+}
+
+// The two ends of the pair at the cursor, or false.
+static bool pair_at(Editor *ed, u32 cursor, u32 *open, u32 *close) {
+    editor_set_cursor(ed, cursor);
+    return editor_matching_bracket(ed, open, close);
+}
+
+TEST(editor_quotes_match_along_the_line) {
+    Buffer *b;
+    //                 0         1         2         3
+    //                 0123456789012345678901234567890123456789
+    Editor *ed = make("a = 'x' + \"y\\\"z\" + `w` + it's 'q\nn'", &b);
+    u32 open, close;
+    CHECK(pair_at(ed, 4, &open, &close) && open == 4 && close == 6);
+    CHECK(pair_at(ed, 7, &open, &close) && open == 4 && close == 6); // the quote before
+    // An escaped quote is not one.
+    CHECK(pair_at(ed, 10, &open, &close) && open == 10 && close == 15);
+    CHECK(pair_at(ed, 15, &open, &close) && open == 10 && close == 15);
+    CHECK(!pair_at(ed, 13, &open, &close));
+    CHECK(pair_at(ed, 19, &open, &close) && open == 19 && close == 21);
+    // An apostrophe between letters is not a quote; a quote left alone on its line pairs with
+    // nothing on the next one.
+    CHECK(!pair_at(ed, 27, &open, &close));
+    CHECK(!pair_at(ed, 30, &open, &close));
+    CHECK(!pair_at(ed, 34, &open, &close));
+    editor_jump_to_bracket(ed);
+    CHECK(CURSOR_AT(ed, 34));
+    CHECK(pair_at(ed, 4, &open, &close));
+    editor_jump_to_bracket(ed);
+    CHECK(CURSOR_AT(ed, 6));
+    editor_free(ed);
+    buf_free(b);
+}
+
+TEST(editor_quotes_match_with_syntax) {
+    LanguageRegistry *reg = registry_new(true);
+    const char *src = "s = f'{a}' + \"\"\"it's\n\"\"\"  # don't 'x'\nt = ''\n";
+    Buffer *b = buf_new(1, str_from_cstr(src));
+    Editor *ed = editor_new(b);
+    Syntax *syn = syntax_new(b, reg, registry_find(reg, S("python")), NULL);
+    editor_set_syntax(ed, syn);
+    Str text = str_from_cstr(src);
+    u32 open, close, f = (u32)str_find(text, S("'{")), triple = (u32)str_find(text, S("\"\"\"i"));
+    u32 end = (u32)str_find(text, S("\"\"\"  ")) + 2;
+    CHECK(pair_at(ed, f, &open, &close) && open == f && close == f + 4);
+    CHECK(pair_at(ed, f + 4, &open, &close) && open == f && close == f + 4);
+    // A string of three quotes pairs its outer ones, and spans lines.
+    CHECK(pair_at(ed, triple, &open, &close) && open == triple && close == end);
+    CHECK(pair_at(ed, end, &open, &close) && open == triple && close == end);
+    // An apostrophe inside the string, or quotes in a comment, are not quotes.
+    CHECK(!pair_at(ed, triple + 5, &open, &close));
+    CHECK(!pair_at(ed, (u32)str_find(text, S("'x'")), &open, &close));
+    u32 empty = (u32)str_find(text, S("''\n"));
+    CHECK(pair_at(ed, empty, &open, &close) && open == empty && close == empty + 1);
+    syntax_free(syn);
+    editor_free(ed);
+    buf_free(b);
+    registry_free(reg);
+}
+
+TEST(editor_backticks_match_with_syntax) {
+    LanguageRegistry *reg = registry_new(true);
+    const char *src = "let s = `a ${'b'}\nc`; // it's `x`\n";
+    Buffer *b = buf_new(1, str_from_cstr(src));
+    Editor *ed = editor_new(b);
+    Syntax *syn = syntax_new(b, reg, registry_find(reg, S("javascript")), NULL);
+    editor_set_syntax(ed, syn);
+    Str text = str_from_cstr(src);
+    u32 open, close, start = (u32)str_find(text, S("`a")), last = (u32)str_find(text, S("`;"));
+    u32 inner = (u32)str_find(text, S("'b'"));
+    CHECK(pair_at(ed, start, &open, &close) && open == start && close == last);
+    CHECK(pair_at(ed, last, &open, &close) && open == start && close == last);
+    CHECK(pair_at(ed, inner, &open, &close) && open == inner && close == inner + 2);
+    CHECK(!pair_at(ed, (u32)str_find(text, S("`x")), &open, &close));
     syntax_free(syn);
     editor_free(ed);
     buf_free(b);
@@ -925,4 +1010,549 @@ TEST(editor_group_ends_where_it_ends) {
     CHECK(text_is(ed, "af"));
     editor_free(ed);
     buf_free(b);
+}
+
+// The text is copied into a buffer of its exact size, so that a read past its end is seen.
+static u32 count_hits_max(const char *query, u32 flags, const char *text, u32 max,
+                          SearchHit *first) {
+    Search *s = search_new(str_from_cstr(query), flags, NULL);
+    usize len = strlen(text);
+    char *exact = malloc(len ? len : 1);
+    memcpy(exact, text, len);
+    SearchHits hits = {0};
+    if (s) search_all(s, (Str){exact, len}, max, &hits);
+    u32 n = (u32)hits.len;
+    if (first) *first = n ? hits.items[0] : (SearchHit){0, 0};
+    array_free(&hits);
+    search_free(s);
+    free(exact);
+    return n;
+}
+
+static u32 count_hits(const char *query, u32 flags, const char *text, SearchHit *first) {
+    return count_hits_max(query, flags, text, 1000, first);
+}
+
+TEST(search_ignoring_case_folds_every_script) {
+    SearchHit h;
+    CHECK_EQ(count_hits("hello", 0, "Hello HELLO hello", NULL), 3);
+    CHECK_EQ(count_hits("hello", FIND_CASE, "Hello HELLO hello", NULL), 1);
+    // é and É, a Greek word with its final sigma, Cyrillic, Georgian.
+    CHECK_EQ(count_hits("\xC3\xA9t\xC3\xA9", 0, "\xC3\x89T\xC3\x89 \xC3\xA9t\xC3\xA9", &h), 2);
+    CHECK_EQ(h.start, 0);
+    CHECK_EQ(h.end, 5);
+    CHECK_EQ(
+        count_hits("\xCE\xBF\xCE\xB4\xCF\x8C\xCF\x82", 0, "\xCE\x9F\xCE\x94\xCF\x8C\xCE\xA3", NULL),
+        1); // οδός, ΟΔόΣ
+    CHECK_EQ(count_hits("\xD0\xBC\xD0\xB8\xD1\x80", 0, "\xD0\x9C\xD0\x98\xD0\xA0", NULL), 1);
+    CHECK_EQ(count_hits("\xE1\x82\xA0", 0, "\xE2\xB4\x80", NULL), 1);
+    // A match may be longer or shorter in bytes than the query: K is three bytes, k one.
+    CHECK_EQ(count_hits("ok", 0, "O\xE2\x84\xAA!", &h), 1);
+    CHECK_EQ(h.end, 4);
+    CHECK_EQ(count_hits("O\xE2\x84\xAA", 0, "xok", &h), 1);
+    CHECK_EQ(h.start, 1);
+    CHECK_EQ(h.end, 3);
+    CHECK_EQ(count_hits("\xC5\xBF", 0, "S s", NULL), 2); // long s
+    // Matches do not overlap, and whole word still holds.
+    CHECK_EQ(count_hits("aa", 0, "AAAA", NULL), 2);
+    CHECK_EQ(count_hits("\xC3\xA9", FIND_WORD, "\xC3\x89 x\xC3\x89", NULL), 1);
+    CHECK_EQ(count_hits("\xC3\xA9", FIND_CASE, "\xC3\x89", NULL), 0);
+    // ß and İ have no simple folding: they match only themselves.
+    CHECK_EQ(count_hits("\xC3\x9F", 0, "ss SS \xC3\x9F", NULL), 1);
+    CHECK_EQ(count_hits("i", 0, "\xC4\xB0", NULL), 0);
+}
+
+TEST(search_stays_inside_its_text) {
+    SearchHit h;
+    // A query or a text cut in the middle of a character, a text that ends inside a match.
+    CHECK_EQ(count_hits("x\xC3", 0, "x\xC3", NULL), 1);
+    CHECK_EQ(count_hits("abc", 0, "ab", NULL), 0);
+    CHECK_EQ(count_hits("a\xC3\xA9", 0, "A\xC3", NULL), 0);
+    // With match case: at the very start and the very end, and no more than asked for.
+    CHECK_EQ(count_hits("abc", FIND_CASE, "abcx", &h), 1);
+    CHECK_EQ(h.start, 0);
+    CHECK_EQ(count_hits("abc", FIND_CASE, "x abc", &h), 1);
+    CHECK_EQ(h.start, 2);
+    CHECK_EQ(count_hits("ab", FIND_CASE, "aab", &h), 1); // the last place it can start
+    CHECK_EQ(h.start, 1);
+    CHECK_EQ(count_hits_max("a", FIND_CASE, "a a a", 2, NULL), 2);
+    CHECK_EQ(count_hits_max("a", 0, "A a A", 2, NULL), 2);
+    CHECK_EQ(count_hits_max("a", FIND_REGEX, "A a A", 2, NULL), 2);
+}
+
+TEST(transform_swap_case) {
+    Arena *a = arena_new(0);
+    CHECK_STR(text_change_case(a, S("Hello wORLD 42_x"), CASE_SWAP), S("hELLO World 42_X"));
+    CHECK_STR(text_change_case(a, S("\xc3\x80\xc3\xa9\xce\xa3\xcf\x83"), CASE_SWAP),
+              S("\xc3\xa0\xc3\x89\xcf\x83\xce\xa3"));                        // Àé Σσ
+    CHECK_STR(text_change_case(a, S("\xc3\x9f"), CASE_SWAP), S("\xc3\x9f")); // ß stays
+    arena_free(a);
+}
+
+// The text is copied into a buffer of its exact size, so that a read past its end is seen.
+static Str wrap(Arena *a, const char *s, u32 width, const char *comment, bool stars) {
+    WrapOptions o = {width, 4, str_from_cstr(comment), stars};
+    usize len = strlen(s);
+    char *exact = malloc(len ? len : 1);
+    memcpy(exact, s, len);
+    Str out = text_wrap_paragraphs(a, (Str){exact, len}, o);
+    free(exact);
+    return out;
+}
+
+TEST(transform_wrap_paragraphs) {
+    Arena *a = arena_new(0);
+    CHECK_STR(wrap(a, "one two three four five", 10, "", false), S("one two\nthree four\nfive"));
+    // Lines are joined again before they are filled; blank lines separate paragraphs.
+    CHECK_STR(wrap(a, "one\ntwo three\n\nfour   five six", 9, "", false),
+              S("one two\nthree\n\nfour five\nsix"));
+    // A word longer than the width gets a line of its own.
+    CHECK_STR(wrap(a, "a supercalifragilistic b", 5, "", false), S("a\nsupercalifragilistic\nb"));
+    // The indentation and the comment markers stay on every line.
+    CHECK_STR(wrap(a, "    // one two three four", 17, "//", false),
+              S("    // one two\n    // three four"));
+    CHECK_STR(wrap(a, "/// one two three", 12, "//", false), S("/// one two\n/// three"));
+    CHECK_STR(wrap(a, "# a b c d e f", 7, "#", false), S("# a b c\n# d e f"));
+    CHECK_STR(wrap(a, "/*\n * one two three\n */", 12, "//", true),
+              S("/*\n * one two\n * three\n */"));
+    CHECK_STR(wrap(a, "> quoted text here", 10, "", false), S("> quoted\n> text\n> here"));
+    // A list item goes on under its text; each item is a paragraph of its own.
+    CHECK_STR(wrap(a, "- one two three\n- four", 9, "", false), S("- one two\n  three\n- four"));
+    CHECK_STR(wrap(a, "12. one two three", 10, "", false), S("12. one\n    two\n    three"));
+    // The second line's prefix is the one for the lines after the first: a hanging indent.
+    CHECK_STR(wrap(a, "Note: one two\n      three four", 14, "", false),
+              S("Note: one two\n      three\n      four"));
+    // Code and a comment after it are different paragraphs; a comment line with nothing after
+    // its marker separates them too.
+    CHECK_STR(wrap(a, "x = 1\n// a b\n//\n// c", 20, "//", false), S("x = 1\n// a b\n//\n// c"));
+    // Tabs count to their stop; wide characters count two columns.
+    CHECK_STR(wrap(a, "\tab cd", 7, "", false), S("\tab\n\tcd"));
+    CHECK_STR(wrap(a, "\xe4\xb8\xad\xe6\x96\x87 \xe4\xb8\xad", 5, "", false),
+              S("\xe4\xb8\xad\xe6\x96\x87\n\xe4\xb8\xad"));
+    // Lines ending with CR keep it, the last of each paragraph too.
+    CHECK_STR(wrap(a, "a b\r\nc\r", 3, "", false), S("a b\r\nc\r"));
+    CHECK_STR(wrap(a, "a b c\r\n\r\nd\r\n", 3, "", false), S("a b\r\nc\r\n\r\nd\r\n"));
+    CHECK_STR(wrap(a, "- a b\r\n- c\r\n", 3, "", false), S("- a\r\n  b\r\n- c\r\n"));
+    CHECK_STR(wrap(a, "", 10, "", false), S(""));
+    CHECK_STR(wrap(a, "  \n", 10, "", false), S("  \n"));
+    // A marker of several different characters; a lone star is a line of the block comment.
+    CHECK_STR(wrap(a, "rem aaa bbb", 7, "rem", false), S("rem aaa\nrem bbb"));
+    CHECK_STR(wrap(a, " * aa bb\n *\n * cc", 80, "//", true), S(" * aa bb\n *\n * cc"));
+    // Texts that end inside a prefix.
+    CHECK_STR(wrap(a, "a b\n  ", 3, "", true), S("a b\n  "));
+    CHECK_STR(wrap(a, "a b\n//", 3, "//", false), S("a b\n//"));
+    CHECK_STR(wrap(a, "a b\n>", 3, "", false), S("a b\n>"));
+    CHECK_STR(wrap(a, "a b\n *", 3, "", true), S("a b\n *"));
+    CHECK_STR(wrap(a, "a b\n1", 3, "", false), S("a b\n1"));
+    CHECK_STR(wrap(a, "\na b", 80, "", false), S("\na b"));
+    // List markers: -, + and * (when stars are not comment decorations), numbers with . or ),
+    // always followed by a blank; up to nine digits.
+    CHECK_STR(wrap(a, "+ a b", 3, "", false), S("+ a\n  b"));
+    CHECK_STR(wrap(a, "* a b", 3, "", false), S("* a\n  b"));
+    CHECK_STR(wrap(a, "* a b", 3, "", true), S("* a\n* b"));
+    CHECK_STR(wrap(a, "1) a b", 4, "", false), S("1) a\n   b"));
+    CHECK_STR(wrap(a, "-x y", 2, "", false), S("-x\ny"));
+    CHECK_STR(wrap(a, "1.x y", 3, "", false), S("1.x\ny"));
+    CHECK_STR(wrap(a, "1. a\n2.", 80, "", false), S("1. a 2."));
+    CHECK_STR(wrap(a, "123456789. a b", 13, "", false), S("123456789. a\n           b"));
+    CHECK_STR(wrap(a, "1234567890. a b", 13, "", false), S("1234567890. a\nb"));
+    // An item's next lines join it; a line with other decorations is another paragraph.
+    CHECK_STR(wrap(a, "- a\n  b c", 5, "", false), S("- a b\n  c"));
+    CHECK_STR(wrap(a, "// a\nb", 80, "//", false), S("// a\nb"));
+    CHECK_STR(wrap(a, "> a\n>> b", 80, "", false), S("> a\n>> b"));
+    // A tab goes to the next stop from where it is, at most 16 columns wide.
+    CHECK_STR(wrap(a, " \tab cd", 9, "", false), S(" \tab cd"));
+    CHECK_STR(wrap(a, " \tab cd", 8, "", false), S(" \tab\n \tcd"));
+    WrapOptions wide = {18, 100, S(""), false};
+    CHECK_STR(text_wrap_paragraphs(a, S("\ta b"), wide), S("\ta\n\tb"));
+    wide.width = 19;
+    CHECK_STR(text_wrap_paragraphs(a, S("\ta b"), wide), S("\ta b"));
+    wide.tab_width = 0; // taken as 1
+    CHECK_STR(text_wrap_paragraphs(a, S("\ta b"), wide), S("\ta b"));
+    arena_free(a);
+}
+
+TEST(editor_pairs_quotes_and_backticks) {
+    Buffer *b;
+    Editor *ed = make("", &b);
+    type(ed, "'");
+    CHECK(text_is(ed, "''") && CURSOR_AT(ed, 1));
+    type(ed, "a'"); // steps over the closer
+    CHECK(text_is(ed, "'a'") && CURSOR_AT(ed, 3));
+    type(ed, " don't");
+    CHECK(text_is(ed, "'a' don't")); // an apostrophe after a letter is not paired
+    // Backticks pair only where they are asked for.
+    type(ed, " `");
+    CHECK(text_is(ed, "'a' don't `"));
+    editor_set_pairs(ed, S("([{\"'`"));
+    type(ed, " `");
+    CHECK(text_is(ed, "'a' don't ` ``"));
+    editor_delete(ed, MOVE_LEFT); // an empty pair goes together
+    CHECK(text_is(ed, "'a' don't ` "));
+    editor_select(ed, 0, 3);
+    type(ed, "`"); // wraps a selection
+    CHECK(text_is(ed, "`'a'` don't ` ") && sel_is(ed, 0, 1, 4));
+    // With no pairs, typing writes only what is typed, and a closer is not stepped over.
+    editor_set_pairs(ed, S(""));
+    editor_set_cursor(ed, 0);
+    type(ed, "(\")");
+    CHECK(text_is(ed, "(\")`'a'` don't ` "));
+    editor_set_cursor(ed, 1);
+    type(ed, "\"");
+    CHECK(text_is(ed, "(\"\")`'a'` don't ` "));
+    // Unknown openers are ignored.
+    editor_set_pairs(ed, S("<(x"));
+    editor_move(ed, MOVE_DOC_END, false);
+    type(ed, "<(");
+    CHECK(text_is(ed, "(\"\")`'a'` don't ` <()"));
+    editor_free(ed);
+    buf_free(b);
+
+    // The openers given replace the previous ones, the first one counts, and one given twice
+    // or not an opener at all is left out.
+    ed = make("", &b);
+    editor_set_pairs(ed, S("("));
+    editor_set_pairs(ed, S("'"));
+    type(ed, "(");
+    CHECK(text_is(ed, "("));
+    type(ed, " '");
+    CHECK(text_is(ed, "( ''"));
+    editor_set_pairs(ed, S("x[[x"));
+    editor_move(ed, MOVE_DOC_END, false);
+    type(ed, "x[");
+    CHECK(text_is(ed, "( ''x[]"));
+    editor_free(ed);
+    buf_free(b);
+
+    // Enter after anything but an opener, at the end of the text, adds one line only.
+    ed = make("x", &b);
+    editor_set_cursor(ed, 1);
+    editor_newline(ed);
+    CHECK(text_is(ed, "x\n"));
+    editor_free(ed);
+    buf_free(b);
+
+    // Enter between quotes does not open a block: only brackets do.
+    ed = make("x = \"\"", &b);
+    editor_set_cursor(ed, 5);
+    editor_newline(ed);
+    CHECK(text_is(ed, "x = \"\n\""));
+    editor_free(ed);
+    buf_free(b);
+}
+
+TEST(editor_expand_to_line) {
+    Buffer *b;
+    Editor *ed = make("one\ntwo\nthree", &b);
+    editor_set_cursor(ed, 5);
+    editor_expand_to_line(ed);
+    CHECK(sel_is(ed, 0, 4, 8));
+    editor_expand_to_line(ed); // whole lines already: one more
+    CHECK(sel_is(ed, 0, 4, 13));
+    editor_expand_to_line(ed); // the last line has no break: nothing more
+    CHECK(sel_is(ed, 0, 4, 13));
+    // A selection over parts of two lines takes both whole; each cursor its own line.
+    editor_select(ed, 1, 5);
+    editor_expand_to_line(ed);
+    CHECK(sel_is(ed, 0, 0, 8));
+    editor_set_cursor(ed, 0);
+    editor_add_selection(ed, 9, 9);
+    editor_expand_to_line(ed);
+    CHECK(editor_sel_count(ed) == 2 && sel_is(ed, 0, 0, 4) && sel_is(ed, 1, 8, 13));
+    editor_free(ed);
+    buf_free(b);
+}
+
+TEST(editor_expand_to_brackets) {
+    Buffer *b;
+    //               0123456789012345678901
+    Editor *ed = make("f(a, [b, c], {d})", &b);
+    editor_set_cursor(ed, 7);
+    CHECK(editor_expand_to_brackets(ed));
+    CHECK(sel_is(ed, 0, 6, 10)); // inside [ ]
+    CHECK(editor_expand_to_brackets(ed));
+    CHECK(sel_is(ed, 0, 5, 11)); // the brackets too
+    CHECK(editor_expand_to_brackets(ed));
+    CHECK(sel_is(ed, 0, 2, 16)); // inside ( )
+    CHECK(editor_expand_to_brackets(ed));
+    CHECK(sel_is(ed, 0, 1, 17));
+    CHECK(!editor_expand_to_brackets(ed)); // nothing around
+    CHECK(sel_is(ed, 0, 1, 17));
+    // Brackets of another kind in between must balance; ((x)) grows by one pair at a time.
+    editor_free(ed);
+    buf_free(b);
+    ed = make("((x))", &b);
+    editor_set_cursor(ed, 2);
+    editor_expand_to_brackets(ed);
+    CHECK(sel_is(ed, 0, 2, 3));
+    editor_expand_to_brackets(ed);
+    CHECK(sel_is(ed, 0, 1, 4));
+    editor_expand_to_brackets(ed);
+    CHECK(sel_is(ed, 0, 0, 5));
+    editor_free(ed);
+    buf_free(b);
+    ed = make("(a ] b)", &b);
+    editor_set_cursor(ed, 5);
+    CHECK(!editor_expand_to_brackets(ed));
+    editor_free(ed);
+    buf_free(b);
+}
+
+TEST(editor_expand_to_brackets_skips_strings_with_syntax) {
+    LanguageRegistry *reg = registry_new(true);
+    const char *src = "f(\"(\", x);";
+    Buffer *b = buf_new(1, str_from_cstr(src));
+    Editor *ed = editor_new(b);
+    Syntax *syn = syntax_new(b, reg, registry_find(reg, S("c")), NULL);
+    editor_set_syntax(ed, syn);
+    editor_set_cursor(ed, 7); // at x
+    CHECK(editor_expand_to_brackets(ed));
+    CHECK(sel_is(ed, 0, 2, 8));
+    syntax_free(syn);
+    editor_free(ed);
+    buf_free(b);
+    registry_free(reg);
+}
+
+TEST(editor_expand_to_indentation) {
+    Buffer *b;
+    Editor *ed = make("def f():\n    a = 1\n\n    if a:\n        b\n    c\nend\n", &b);
+    editor_set_cursor(ed, 15); // in "a = 1"
+    CHECK(editor_expand_to_indentation(ed));
+    CHECK(sel_is(ed, 0, 9, 46)); // from "    a = 1" to "    c", the blank line between too
+    CHECK(editor_expand_to_indentation(ed)); // then the level around: every line
+    CHECK(sel_is(ed, 0, 0, 50));
+    editor_set_cursor(ed, 39); // in "b": only its line
+    CHECK(editor_expand_to_indentation(ed));
+    CHECK(sel_is(ed, 0, 30, 40));
+    editor_set_cursor(ed, 19); // a blank line has no indentation to go by
+    CHECK(!editor_expand_to_indentation(ed));
+    editor_free(ed);
+    buf_free(b);
+}
+
+TEST(editor_expand_to_tag) {
+    Buffer *b;
+    const char *src = "<div><p>one <b>two</b></p><br></div>";
+    Editor *ed = make(src, &b);
+    u32 two = (u32)str_find(str_from_cstr(src), S("two"));
+    editor_set_cursor(ed, two + 1);
+    CHECK(editor_expand_to_tag(ed, false, false));
+    CHECK(sel_is(ed, 0, two, two + 3)); // inside <b>
+    CHECK(editor_expand_to_tag(ed, false, false));
+    CHECK(sel_is(ed, 0, two - 3, two + 7)); // <b>two</b>
+    CHECK(editor_expand_to_tag(ed, false, false));
+    CHECK(sel_is(ed, 0, 8, two + 7)); // inside <p>
+    CHECK(editor_expand_to_tag(ed, false, false));
+    CHECK(sel_is(ed, 0, 5, two + 11)); // <p>...</p>
+    CHECK(editor_expand_to_tag(ed, false, false));
+    CHECK(sel_is(ed, 0, 5, (u32)strlen(src) - 6)); // inside <div>; <br> is void
+    CHECK(editor_expand_to_tag(ed, false, false));
+    CHECK(sel_is(ed, 0, 0, (u32)strlen(src)));
+    CHECK(!editor_expand_to_tag(ed, false, false));
+    editor_free(ed);
+    buf_free(b);
+}
+
+TEST(html_enclosing_element) {
+    HtmlElement el;
+    Str s = S("<a><b/>x<!-- </a> --></a>");
+    CHECK(html_enclosing_element(s, 7, 7, false, true, &el));
+    CHECK_EQ(el.open_start, 0);
+    CHECK_EQ(el.open_end, 3);
+    CHECK_EQ(el.close_start, 21);
+    CHECK_EQ(el.close_end, 25);
+    CHECK(!html_enclosing_element(s, 0, 25, false, true, &el));
+    // HTML: <li> left open is closed by its list; names ignore case.
+    s = S("<UL><li>one<li>two</ul>");
+    CHECK(html_enclosing_element(s, 16, 16, false, false, &el));
+    CHECK_EQ(el.open_start, 0);
+    CHECK_EQ(el.close_end, (u32)s.len);
+    // JSX fragments.
+    s = S("<>x</>");
+    CHECK(html_enclosing_element(s, 2, 3, true, false, &el));
+    CHECK_EQ(el.open_end, 2);
+    CHECK_EQ(el.close_start, 3);
+    CHECK(!html_enclosing_element(S("<a>"), 3, 3, false, false, &el));
+    CHECK(!html_enclosing_element(S("x"), 2, 1, false, false, &el));
+    CHECK(!html_enclosing_element(S("<a>x</a>"), 1, 9, false, false, &el)); // past the end
+    // <br> is void in HTML, an element like another in JSX.
+    s = S("<br>x</br>");
+    CHECK(!html_enclosing_element(s, 4, 4, false, false, &el));
+    CHECK(html_enclosing_element(s, 4, 4, true, false, &el));
+    // A closing tag with no opening one is passed over; an element before the selection, or
+    // equal to it, is not around it.
+    s = S("<i>y</i><a>x</b></a>");
+    CHECK(html_enclosing_element(s, 11, 11, false, false, &el));
+    CHECK_EQ(el.open_start, 8);
+    s = S("<a><a>x</a></a>");
+    CHECK(html_enclosing_element(s, 3, 11, false, false, &el)); // the inner one, whole
+    CHECK_EQ(el.open_start, 0);
+    CHECK_EQ(el.close_end, 15);
+    // A selection that starts or ends with the element's tags is inside it.
+    s = S("<b>x</b>");
+    CHECK(html_enclosing_element(s, 0, 3, false, false, &el));
+    CHECK(html_enclosing_element(s, 4, 8, false, false, &el));
+    // Tags farther than half a megabyte from the selection are not looked at.
+    ArenaMark scratch = scratch_begin(NULL);
+    Str far = str_fmt(scratch.arena, "<a>%*s</a>", 600 * 1024, "");
+    CHECK(!html_enclosing_element(far, 4, 4, false, false, &el));
+    CHECK(!html_enclosing_element(far, (u32)far.len - 5, (u32)far.len - 5, false, false, &el));
+    scratch_end(scratch);
+}
+
+TEST(editor_skip_occurrence) {
+    Buffer *b;
+    Editor *ed = make("foo foo foo foo", &b);
+    editor_set_cursor(ed, 1);
+    editor_skip_occurrence(ed); // a cursor: selects the word first
+    CHECK(editor_sel_count(ed) == 1 && sel_is(ed, 0, 0, 3));
+    editor_skip_occurrence(ed); // skips it for the next one
+    CHECK(editor_sel_count(ed) == 1 && sel_is(ed, 0, 4, 7));
+    editor_select_next_occurrence(ed);
+    CHECK(editor_sel_count(ed) == 2);
+    editor_skip_occurrence(ed); // the last added goes, the next one comes
+    CHECK(editor_sel_count(ed) == 2 && sel_is(ed, 0, 4, 7) && sel_is(ed, 1, 12, 15));
+    CHECK(sel_is(ed, 0, 4, 7) && editor_primary(ed).start == 12);
+    editor_skip_occurrence(ed); // wraps around to the first
+    CHECK(editor_sel_count(ed) == 2 && sel_is(ed, 0, 0, 3) && sel_is(ed, 1, 4, 7));
+    CHECK(editor_primary(ed).start == 0);
+    editor_free(ed);
+    buf_free(b);
+    // With no other occurrence nothing changes.
+    ed = make("foo bar", &b);
+    editor_select(ed, 0, 3);
+    editor_skip_occurrence(ed);
+    CHECK(editor_sel_count(ed) == 1 && sel_is(ed, 0, 0, 3));
+    editor_free(ed);
+    buf_free(b);
+}
+
+TEST(editor_soft_undo) {
+    Buffer *b;
+    Editor *ed = make("hello world", &b);
+    editor_set_time(ed, 1000);
+    editor_set_cursor(ed, 5);
+    type(ed, "!");
+    editor_move(ed, MOVE_DOC_END, false);
+    editor_select(ed, 0, 2);
+    CHECK(text_is(ed, "hello! world") && sel_is(ed, 0, 0, 2));
+    editor_soft_undo(ed); // the selection
+    CHECK(CURSOR_AT(ed, 12) && text_is(ed, "hello! world"));
+    editor_soft_undo(ed); // the move
+    CHECK(CURSOR_AT(ed, 6) && text_is(ed, "hello! world"));
+    editor_soft_undo(ed); // the typing
+    CHECK(CURSOR_AT(ed, 5) && text_is(ed, "hello world"));
+    editor_soft_undo(ed); // the cursor placed
+    CHECK(CURSOR_AT(ed, 0));
+    editor_soft_redo(ed);
+    CHECK(CURSOR_AT(ed, 5));
+    editor_soft_redo(ed);
+    CHECK(CURSOR_AT(ed, 6) && text_is(ed, "hello! world"));
+    editor_soft_redo(ed);
+    CHECK(CURSOR_AT(ed, 12));
+    // A new move forgets what soft redo had left.
+    editor_move(ed, MOVE_LEFT, false);
+    editor_soft_redo(ed); // nothing soft: a redo, of which there is none
+    CHECK(CURSOR_AT(ed, 11) && text_is(ed, "hello! world"));
+    editor_soft_undo(ed);
+    CHECK(CURSOR_AT(ed, 12));
+    // An undo that is not soft forgets the soft steps; soft undo is then an undo.
+    editor_undo(ed);
+    CHECK(text_is(ed, "hello world"));
+    editor_redo(ed);
+    editor_soft_undo(ed);
+    CHECK(text_is(ed, "hello world"));
+    // A closer stepped over is a move, not an edit.
+    editor_free(ed);
+    buf_free(b);
+    ed = make("()", &b);
+    editor_set_cursor(ed, 1);
+    type(ed, ")");
+    CHECK(CURSOR_AT(ed, 2));
+    editor_soft_undo(ed);
+    CHECK(CURSOR_AT(ed, 1) && text_is(ed, "()"));
+    editor_free(ed);
+    buf_free(b);
+}
+
+TEST(editor_transpose) {
+    Buffer *b;
+    Editor *ed = make("abc\nxy", &b);
+    editor_set_cursor(ed, 1);
+    CHECK(editor_transpose(ed));
+    CHECK(text_is(ed, "bac\nxy") && CURSOR_AT(ed, 2));
+    editor_set_cursor(ed, 3); // at the end of a line: the two before
+    editor_transpose(ed);
+    CHECK(text_is(ed, "bca\nxy") && CURSOR_AT(ed, 3));
+    editor_set_cursor(ed, 4); // at the start of a line: nothing
+    editor_transpose(ed);
+    CHECK(text_is(ed, "bca\nxy") && CURSOR_AT(ed, 4));
+    editor_undo(ed);
+    CHECK(text_is(ed, "bac\nxy"));
+    editor_free(ed);
+    buf_free(b);
+    // Graphemes, not bytes: e + combining accent moves as one.
+    ed = make("e\xcc\x81x", &b);
+    editor_set_cursor(ed, 3);
+    editor_transpose(ed);
+    CHECK(text_is(ed, "xe\xcc\x81") && CURSOR_AT(ed, 4));
+    editor_free(ed);
+    buf_free(b);
+    // Selections rotate their texts.
+    ed = make("one two three", &b);
+    editor_select(ed, 0, 3);
+    editor_add_selection(ed, 4, 7);
+    editor_add_selection(ed, 8, 13);
+    CHECK(editor_transpose(ed));
+    CHECK(text_is(ed, "three one two"));
+    CHECK(sel_is(ed, 0, 0, 5) && sel_is(ed, 1, 6, 9) && sel_is(ed, 2, 10, 13));
+    // One selection, or a cursor among selections: nothing.
+    editor_select(ed, 0, 5);
+    CHECK(!editor_transpose(ed));
+    editor_add_selection(ed, 7, 7);
+    CHECK(!editor_transpose(ed));
+    CHECK(text_is(ed, "three one two"));
+    editor_free(ed);
+    buf_free(b);
+}
+
+TEST(editor_wrap_paragraphs) {
+    Buffer *b;
+    Editor *ed = make("one two three\nfour\n\nfive six seven", &b);
+    WrapOptions o = {9, 4, S("//"), true};
+    editor_set_cursor(ed, 2);
+    editor_wrap_paragraphs(ed, o);
+    CHECK(text_is(ed, "one two\nthree\nfour\n\nfive six seven"));
+    CHECK(CURSOR_AT(ed, 18)); // at the end of the paragraph
+    editor_undo(ed);
+    CHECK(text_is(ed, "one two three\nfour\n\nfive six seven"));
+    // Two cursors, two paragraphs, one undo step; a cursor on a blank line wraps nothing.
+    editor_set_cursor(ed, 0);
+    editor_add_selection(ed, 22, 22);
+    editor_add_selection(ed, 19, 19);
+    editor_wrap_paragraphs(ed, o);
+    CHECK(text_is(ed, "one two\nthree\nfour\n\nfive six\nseven"));
+    editor_undo(ed);
+    CHECK(text_is(ed, "one two three\nfour\n\nfive six seven"));
+    // A selection wraps its lines only.
+    editor_select(ed, 20, 25);
+    o.width = 4;
+    editor_wrap_paragraphs(ed, o);
+    CHECK(text_is(ed, "one two three\nfour\n\nfive\nsix\nseven"));
+    editor_free(ed);
+    buf_free(b);
+}
+
+TEST(html_enclosing_element_passes_over_stray_closing_tags) {
+    HtmlElement el;
+    // "</c>" closes nothing: the element around "x" ends at "</a>", and inside two, at "</b>".
+    CHECK(html_enclosing_element(S("<a>x</c></a>"), 3, 3, false, false, &el));
+    CHECK_EQ(el.open_start, 0);
+    CHECK_EQ(el.close_start, 8);
+    CHECK(html_enclosing_element(S("<a><b>x</c></b></a>"), 6, 6, false, false, &el));
+    CHECK_EQ(el.open_start, 3);
+    CHECK_EQ(el.close_start, 11);
+    // A range given backwards is no range, even inside an element.
+    CHECK(!html_enclosing_element(S("<a>xy</a>"), 5, 4, false, false, &el));
 }

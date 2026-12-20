@@ -1,6 +1,6 @@
-// Containers: where Docker listens, the decoders of its replies, the machine, the topology of
-// Compose projects, the layout of the graph, and the engine against tests/fake_docker.c run as
-// a real process on a Unix socket.
+// Containers: where Docker and Podman listen, the decoders of their replies, the machine, the
+// topology of Compose projects and pods, the layout of the graph, and the engine and the podman
+// program against tests/fake_docker.c run as a real process on a Unix socket.
 #include "test.h"
 
 #include "base/arena.h"
@@ -10,13 +10,17 @@
 #include "docker/engine.h"
 #include "docker/layout.h"
 #include "docker/model.h"
+#include "docker/podman.h"
 #include "docker/topology.h"
 #include "platform/os.h"
 #include "platform/process.h"
 
 #include <math.h>
+#include <signal.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -516,6 +520,96 @@ TEST(docker_machine_stats_ring) {
     arena_free(a);
 }
 
+// An entry whose ring holds readings at the given milliseconds, the value of each its index + 1.
+static DockerEntry *entry_with_readings(const u64 *ms, u32 n) {
+    DockerEntry *e = calloc(1, sizeof *e);
+    for (u32 i = 0; i < n; i++) {
+        e->sample_ns[i] = ms[i] * 1000000ull;
+        e->cpu_ring[i] = (f32)(i + 1);
+        e->memory_ring[i] = (f32)(i + 1) * 10;
+    }
+    e->ring_head = n % DOCKER_STATS_RING;
+    e->ring_count = n;
+    return e;
+}
+
+TEST(docker_stats_columns_place_readings_by_time) {
+    u64 sec = 1000000000ull;
+    // A reading a second for four seconds: the last four columns of ten.
+    u64 steady[] = {1000, 2000, 3000, 4000};
+    DockerEntry *e = entry_with_readings(steady, 4);
+    f32 cpu[10], mem[10];
+    docker_stats_columns(e, 4 * sec, sec, 10, cpu, mem);
+    for (u32 i = 0; i < 6; i++) CHECK(cpu[i] < 0);
+    CHECK(fabsf(cpu[6] - 1) < 1e-6f && fabsf(cpu[9] - 4) < 1e-6f);
+    CHECK(fabsf(mem[9] - 40) < 1e-6f);
+    free(e);
+}
+
+TEST(docker_stats_columns_leave_a_pause_as_a_gap) {
+    u64 sec = 1000000000ull;
+    // Two seconds of readings, a pause of five, two more: the pause stays empty.
+    u64 paused[] = {1000, 2000, 8000, 9000};
+    DockerEntry *e = entry_with_readings(paused, 4);
+    f32 cpu[10], mem[10];
+    docker_stats_columns(e, 9 * sec, sec, 10, cpu, mem);
+    CHECK(fabsf(cpu[1] - 1) < 1e-6f && fabsf(cpu[2] - 2) < 1e-6f);
+    for (u32 i = 3; i < 8; i++) CHECK(cpu[i] < 0);
+    CHECK(fabsf(cpu[8] - 3) < 1e-6f && fabsf(cpu[9] - 4) < 1e-6f);
+    free(e);
+}
+
+TEST(docker_stats_columns_cover_a_reading_a_little_late) {
+    u64 sec = 1000000000ull;
+    // Columns end at 1, 2 ... 6 s. 1.9 s to 3.2 s skips a column; the later reading fills it.
+    // 3.2 s to 5.9 s is too far.
+    u64 late[] = {1900, 3200, 5900};
+    DockerEntry *e = entry_with_readings(late, 3);
+    f32 cpu[6], mem[6];
+    docker_stats_columns(e, 6 * sec, sec, 6, cpu, mem);
+    CHECK(fabsf(cpu[1] - 1) < 1e-6f);
+    CHECK(fabsf(cpu[2] - 2) < 1e-6f && fabsf(cpu[3] - 2) < 1e-6f);
+    CHECK(cpu[4] < 0);
+    CHECK(fabsf(cpu[5] - 3) < 1e-6f);
+    // Two readings in one column: the later one.
+    u64 twice[] = {4100, 4900};
+    DockerEntry *f = entry_with_readings(twice, 2);
+    docker_stats_columns(f, 5 * sec, sec, 6, cpu, mem);
+    CHECK(fabsf(cpu[5] - 2) < 1e-6f);
+    CHECK(cpu[4] < 0);
+    free(e);
+    free(f);
+}
+
+TEST(docker_stats_columns_bridge_one_and_a_half_columns_at_most) {
+    u64 sec = 1000000000ull;
+    // 1.5 s apart exactly: the column between is the later reading's.
+    u64 edge[] = {1000, 2500};
+    DockerEntry *e = entry_with_readings(edge, 2);
+    f32 cpu[3], mem[3];
+    docker_stats_columns(e, 3 * sec, sec, 3, cpu, mem);
+    CHECK(fabsf(cpu[0] - 1) < 1e-6f);
+    CHECK(fabsf(cpu[1] - 2) < 1e-6f && fabsf(cpu[2] - 2) < 1e-6f);
+    // No width for a column: every column is a gap.
+    docker_stats_columns(e, 3 * sec, 0, 3, cpu, mem);
+    for (u32 i = 0; i < 3; i++) CHECK(cpu[i] < 0 && mem[i] < 0);
+    free(e);
+}
+
+TEST(docker_stats_columns_start_at_the_window) {
+    u64 sec = 1000000000ull;
+    // The first reading is older than the window: its successor still covers from column 0.
+    u64 old[] = {1000, 2200};
+    DockerEntry *e = entry_with_readings(old, 2);
+    f32 cpu[2], mem[2];
+    docker_stats_columns(e, 3500ull * 1000000ull, sec, 2, cpu, mem);
+    CHECK(fabsf(cpu[0] - 2) < 1e-6f && cpu[1] < 0);
+    // A reading after the chart's now is left out.
+    docker_stats_columns(e, 1500ull * 1000000ull, sec, 2, cpu, mem);
+    CHECK(fabsf(cpu[1] - 1) < 1e-6f && cpu[0] < 0);
+    free(e);
+}
+
 TEST(docker_machine_events) {
     Arena *a = arena_new(KB(4));
     DockerMachine m = {0};
@@ -677,7 +771,7 @@ static void t_scene(Arena *a, const TSpec *specs, u32 n, TScene *sc) {
             in->env[in->env_count++] =
                 (DockerEnv){str_sub(items[j], 0, eq), str_sub(items[j], eq + 1, items[j].len)};
         }
-        sc->nodes[i] = (DockerNode){c, in};
+        sc->nodes[i] = (DockerNode){c, in, S("")};
     }
     docker_topology_build(a, sc->nodes, n, &sc->t);
 }
@@ -1303,7 +1397,8 @@ TEST(docker_generated_scene) {
     Arena *a = arena_new(MB(1));
     DockerNode *nodes = arena_alloc_n(a, DockerNode, m.entries.len);
     for (usize i = 0; i < m.entries.len; i++)
-        nodes[i] = (DockerNode){&m.entries.items[i]->c, m.entries.items[i]->inspect};
+        nodes[i] = (DockerNode){&m.entries.items[i]->c, m.entries.items[i]->inspect,
+                                str_from_cstr(m.entries.items[i]->pod)};
     DockerTopology t;
     u64 t0 = os_now_ns();
     docker_topology_build(a, nodes, (u32)m.entries.len, &t);
@@ -1616,8 +1711,11 @@ TEST(docker_engine_list_inspect_stats) {
     DockerEngine *e = engine_on(&f, 0, 100);
     CHECK_EQ(docker_engine_requests(e), 1); // the ping, nothing else yet
     CHECK_EQ(docker_engine_state(e), DOCKER_CONNECTING);
+    CHECK(docker_engine_busy(e));
     CHECK(docker_engine_version(e) == NULL);
     CHECK(pump(e, 3000, all_known, (void *)(uintptr_t)4));
+    // Every container listed and inspected, no stats asked yet: nothing more is to come.
+    CHECK(!docker_engine_busy(e));
     const DockerVersion *v = docker_engine_version(e);
     CHECK(v && v->api_major == 1 && v->api_minor == 47);
     CHECK_STR(str_from_cstr(docker_engine_error(e)), S(""));
@@ -1889,7 +1987,8 @@ TEST(docker_demo_topology) {
     u32 n = (u32)m->entries.len;
     DockerNode *nodes = arena_alloc_n(a, DockerNode, n + 1);
     for (u32 i = 0; i < n; i++)
-        nodes[i] = (DockerNode){&m->entries.items[i]->c, m->entries.items[i]->inspect};
+        nodes[i] = (DockerNode){&m->entries.items[i]->c, m->entries.items[i]->inspect,
+                                str_from_cstr(m->entries.items[i]->pod)};
     DockerTopology t;
     docker_topology_build(a, nodes, n, &t);
     Array(char *) lines = {0};
@@ -1935,4 +2034,424 @@ TEST(docker_names_that_read_as_options_are_refused) {
     CHECK(!docker_argument_ok(S("--privileged")));
     CHECK(!docker_argument_ok(S("-v/:/host")));
     CHECK(!docker_argument_ok(S("a\nb")));
+}
+
+// --- Podman ------------------------------------------------------------------------------------
+
+TEST(podman_endpoint_rules) {
+    TempTree t;
+    tree_new(&t);
+    tree_file(&t, "run/podman/podman.sock", "");
+    char runtime[600];
+    snprintf(runtime, sizeof runtime, "%s/run", t.root);
+    DockerLookup l = {.home = t.root, .xdg_runtime_dir = runtime};
+    DockerEndpoint ep;
+
+    l.setting = "unix:///from/settings.sock";
+    l.container_host = "unix:///from/env.sock";
+    l.docker_host = "unix:///docker/is/not/asked.sock";
+    CHECK(podman_endpoint_find(&l, &ep));
+    CHECK_EQ(ep.rule, DOCKER_RULE_SETTINGS);
+    CHECK_STR(str_from_cstr(ep.path), S("/from/settings.sock"));
+    CHECK_STR(str_from_cstr(ep.why), S("podman.host in the settings"));
+
+    l.setting = NULL;
+    CHECK(podman_endpoint_find(&l, &ep));
+    CHECK_EQ(ep.rule, DOCKER_RULE_ENV);
+    CHECK_STR(str_from_cstr(ep.path), S("/from/env.sock"));
+    CHECK_STR(str_from_cstr(ep.why), S("CONTAINER_HOST"));
+
+    // Podman's usual remote host is refused, not skipped for a socket.
+    l.container_host = "ssh://core@127.0.0.1:52000/run/user/501/podman/podman.sock";
+    CHECK(!podman_endpoint_find(&l, &ep));
+    CHECK_EQ(ep.rule, DOCKER_RULE_ENV);
+    CHECK(strstr(ep.error, "CONTAINER_HOST") && strstr(ep.error, "ssh://"));
+
+    // The rootless socket under XDG_RUNTIME_DIR; DOCKER_HOST plays no part.
+    l.container_host = NULL;
+    CHECK(podman_endpoint_find(&l, &ep));
+    CHECK_EQ(ep.rule, DOCKER_RULE_SOCKET);
+    CHECK(strstr(ep.path, "run/podman/podman.sock") != NULL);
+    CHECK(!ep.error[0]);
+
+    // Nothing: no error, the podman program is asked.
+    const char *const none[] = {"~/missing.sock", NULL};
+    l.sockets = none;
+    CHECK(!podman_endpoint_find(&l, &ep));
+    CHECK_EQ(ep.rule, DOCKER_RULE_NONE);
+    CHECK(!ep.error[0]);
+    CHECK_STR(str_from_cstr(docker_rule_name(DOCKER_RULE_PROGRAM)), S("program"));
+
+    l.setting = "tcp://10.0.0.1:2375";
+    CHECK(!podman_endpoint_find(&l, &ep));
+    CHECK_EQ(ep.rule, DOCKER_RULE_SETTINGS);
+    CHECK(strstr(ep.error, "podman.host") != NULL);
+    tree_free(&t);
+}
+
+TEST(podman_machine_socket_reads_inspect) {
+    char path[128], name[64];
+    Str running = S("[{\"Name\": \"old\", \"State\": \"stopped\", \"ConnectionInfo\": "
+                    "{\"PodmanSocket\": {\"Path\": \"/tmp/old.sock\"}}},"
+                    " {\"Name\": \"podman-machine-default\", \"State\": \"running\", "
+                    "\"ConnectionInfo\": {\"PodmanSocket\": {\"Path\": "
+                    "\"/var/folders/x/T/podman/podman-machine-default-api.sock\"}}}]");
+    CHECK_EQ(podman_machine_socket(running, path, sizeof path, name, sizeof name),
+             PODMAN_MACHINE_RUNNING);
+    CHECK_STR(str_from_cstr(path), S("/var/folders/x/T/podman/podman-machine-default-api.sock"));
+    CHECK_STR(str_from_cstr(name), S("podman-machine-default"));
+
+    Str stopped = S("[{\"Name\": \"dev\", \"State\": \"stopped\", \"ConnectionInfo\": "
+                    "{\"PodmanSocket\": {\"Path\": \"/tmp/dev.sock\"}}}]");
+    CHECK_EQ(podman_machine_socket(stopped, path, sizeof path, name, sizeof name),
+             PODMAN_MACHINE_STOPPED);
+    CHECK_STR(str_from_cstr(name), S("dev"));
+    CHECK(!path[0]);
+
+    // A socket that is not an absolute path, or holds a control character, or does not fit, is
+    // not used.
+    const char *bad[] = {
+        "[{\"Name\": \"m\", \"State\": \"running\", \"ConnectionInfo\": {\"PodmanSocket\": "
+        "{\"Path\": \"relative.sock\"}}}]",
+        "[{\"Name\": \"m\", \"State\": \"running\", \"ConnectionInfo\": {\"PodmanSocket\": "
+        "{\"Path\": \"/tmp/a\\nb.sock\"}}}]",
+        "[{\"Name\": \"m\", \"State\": \"running\", \"ConnectionInfo\": {\"PodmanSocket\": "
+        "{\"Path\": \"/a/path/that/is/far/too/long/for/the/buffer/of/this/test/of/the/socket/"
+        "and/it/goes/on/and/on/past/one/hundred/and/twenty/eight/bytes/w.sock\"}}}]",
+    };
+    for (u32 i = 0; i < ARRAY_LEN(bad); i++)
+        CHECK_EQ(podman_machine_socket(str_from_cstr(bad[i]), path, sizeof path, name, sizeof name),
+                 PODMAN_MACHINE_STOPPED);
+    CHECK_EQ(podman_machine_socket(S("[]"), path, sizeof path, name, sizeof name),
+             PODMAN_MACHINE_NONE);
+    CHECK_EQ(
+        podman_machine_socket(S("Error: VM does not exist"), path, sizeof path, name, sizeof name),
+        PODMAN_MACHINE_NONE);
+    CHECK_EQ(podman_machine_socket(S("{\"Name\": \"m\"}"), path, sizeof path, name, sizeof name),
+             PODMAN_MACHINE_NONE);
+    CHECK(!path[0] && !name[0]);
+    // Items that are not machines are passed over.
+    CHECK_EQ(podman_machine_socket(S("[1, \"m\", null]"), path, sizeof path, name, sizeof name),
+             PODMAN_MACHINE_NONE);
+
+    // Two that run: the first.
+    Str two = S("[{\"Name\": \"a\", \"State\": \"running\", \"ConnectionInfo\": "
+                "{\"PodmanSocket\": {\"Path\": \"/tmp/a.sock\"}}},"
+                " {\"Name\": \"b\", \"State\": \"running\", \"ConnectionInfo\": "
+                "{\"PodmanSocket\": {\"Path\": \"/tmp/b.sock\"}}}]");
+    CHECK_EQ(podman_machine_socket(two, path, sizeof path, name, sizeof name),
+             PODMAN_MACHINE_RUNNING);
+    CHECK_STR(str_from_cstr(path), S("/tmp/a.sock"));
+    CHECK_STR(str_from_cstr(name), S("a"));
+
+    // A socket fits when it and its terminator do.
+    char small[12], label[3];
+    Str fits = S("[{\"Name\": \"m\", \"State\": \"running\", \"ConnectionInfo\": "
+                 "{\"PodmanSocket\": {\"Path\": \"/tmp/a.sock\"}}}]");
+    CHECK_EQ(podman_machine_socket(fits, small, sizeof small, label, sizeof label),
+             PODMAN_MACHINE_RUNNING);
+    CHECK_STR(str_from_cstr(small), S("/tmp/a.sock"));
+    Str one_more = S("[{\"Name\": \"m\", \"State\": \"running\", \"ConnectionInfo\": "
+                     "{\"PodmanSocket\": {\"Path\": \"/tmp/ab.sock\"}}}]");
+    CHECK_EQ(podman_machine_socket(one_more, small, sizeof small, label, sizeof label),
+             PODMAN_MACHINE_STOPPED);
+
+    // A long name is cut on a character's boundary: "aé" in three bytes is "a".
+    Str accented = S("[{\"Name\": \"a\u00e9\", \"State\": \"stopped\"}]");
+    CHECK_EQ(podman_machine_socket(accented, small, sizeof small, label, sizeof label),
+             PODMAN_MACHINE_STOPPED);
+    CHECK_STR(str_from_cstr(label), S("a"));
+}
+
+TEST(podman_pods_decode_and_reach_the_entries) {
+    Arena *a = arena_new(KB(16));
+    DockerPod *pods;
+    u32 n;
+    Str err = {0};
+    Str json = S("[{\"Id\": \"p1\", \"Name\": \"web\", \"InfraId\": \"infra-id\", \"Containers\": "
+                 "[{\"Id\": \"infra-id\"}, {\"Id\": \"app-id\"}, {\"Names\": \"no id\"}]},"
+                 " {\"Id\": \"p2\", \"Name\": \"empty\"}]");
+    CHECK(docker_decode_pods(a, json, &pods, &n, &err));
+    CHECK_EQ(n, 2);
+    CHECK_STR(pods[0].name, S("web"));
+    CHECK_STR(pods[0].infra_id, S("infra-id"));
+    CHECK_EQ(pods[0].container_count, 2);
+    CHECK_EQ(pods[1].container_count, 0);
+    CHECK(!docker_decode_pods(a, S("{}"), &pods, &n, &err));
+    CHECK(!docker_decode_pods(a, S("[1]"), &pods, &n, &err));
+    CHECK(!docker_decode_pods(a, S("[{"), &pods, &n, &err));
+    CHECK(docker_decode_pods(a, json, &pods, &n, &err));
+
+    DockerMachine m = {0};
+    DockerContainer list[2] = {mk_container(a, "app", DOCKER_RUNNING, "Up"),
+                               mk_container(a, "infra", DOCKER_RUNNING, "Up")};
+    docker_machine_merge(&m, list, 1, 1000);
+    u64 g = m.generation;
+    docker_machine_set_pods(&m, pods, n);
+    CHECK(m.generation > g);
+    DockerEntry *app = docker_machine_find(&m, S("app-id"));
+    CHECK(app && !strcmp(app->pod, "web") && !app->infra);
+    // The same pods again: nothing changed.
+    g = m.generation;
+    docker_machine_set_pods(&m, pods, n);
+    CHECK_EQ(m.generation, g);
+    // A container that comes after the pods were read gets its pod at once.
+    docker_machine_merge(&m, list, 2, 2000);
+    DockerEntry *infra = docker_machine_find(&m, S("infra-id"));
+    CHECK(infra && !strcmp(infra->pod, "web") && infra->infra);
+    // Not counted: it is not shown.
+    u32 running = 0, total = 0;
+    docker_machine_counts(&m, &running, &total);
+    CHECK_EQ(total, 1);
+    CHECK_EQ(running, 1);
+    // Out of its pod.
+    docker_machine_set_pods(&m, pods + 1, 1);
+    app = docker_machine_find(&m, S("app-id"));
+    CHECK(app && !app->pod[0]);
+    docker_machine_free(&m);
+    arena_free(a);
+}
+
+TEST(podman_pods_are_boxes) {
+    Arena *a = arena_new(KB(16));
+    DockerContainer c[4] = {mk_container(a, "web-app", DOCKER_RUNNING, "Up"),
+                            mk_container(a, "web-cache", DOCKER_RUNNING, "Up"),
+                            mk_container(a, "shop-db-1", DOCKER_RUNNING, "Up"),
+                            mk_container(a, "lonely", DOCKER_RUNNING, "Up")};
+    // A Compose project wins over the pod it was put in; a pod of a project's name is its own box.
+    DockerLabel labels[1] = {{S("com.docker.compose.project"), S("web")}};
+    c[2].labels = labels;
+    c[2].label_count = 1;
+    DockerNode nodes[4] = {{&c[0], NULL, S("web")},
+                           {&c[1], NULL, S("web")},
+                           {&c[2], NULL, S("other")},
+                           {&c[3], NULL, S("")}};
+    DockerTopology t;
+    docker_topology_build(a, nodes, 4, &t);
+    CHECK_EQ(t.project_count, 3);
+    CHECK_STR(t.projects[0].title, S("pod web"));
+    CHECK(t.projects[0].pod && !t.projects[0].standalone);
+    CHECK_EQ(t.projects[0].member_count, 2);
+    CHECK_STR(t.projects[1].title, S("web"));
+    CHECK(!t.projects[1].pod);
+    CHECK(t.projects[2].standalone);
+    CHECK_EQ(t.project_of[2], 1);
+    CHECK_EQ(t.project_of[3], 2);
+    arena_free(a);
+}
+
+static const char k_pod_scene[] =
+    "{\"containers\": ["
+    "{\"name\": \"web-infra\", \"image\": \"k8s.gcr.io/pause:3.5\", \"pod\": \"web\","
+    " \"infra\": true},"
+    "{\"name\": \"web-app\", \"image\": \"nginx:1.27\", \"pod\": \"web\"},"
+    "{\"name\": \"lonely\", \"image\": \"busybox\"}"
+    "]}";
+
+static bool pods_known(DockerEngine *e, void *arg) {
+    UNUSED(arg);
+    DockerEntry *app = entry_named(e, "web-app");
+    return all_known(e, (void *)(uintptr_t)3) && app && app->pod[0];
+}
+
+static bool idle(DockerEngine *e, void *arg) {
+    UNUSED(arg);
+    return !docker_engine_busy(e);
+}
+
+TEST(podman_engine_reads_the_pods) {
+    FakeDocker f;
+    if (!fake_start(&f, k_pod_scene, "--engine", "podman", NULL)) return;
+    DockerEngineOptions o = {.socket = f.socket, .pods = true};
+    DockerEngine *e = docker_engine_new(&o, NULL, NULL);
+    CHECK(pump(e, 10000, pods_known, NULL));
+    CHECK_STR(docker_engine_version(e)->version, S("5.2.0-fake"));
+    DockerEntry *infra = entry_named(e, "web-infra");
+    CHECK(infra && infra->infra && !strcmp(infra->pod, "web"));
+    DockerEntry *lonely = entry_named(e, "lonely");
+    CHECK(lonely && !lonely->pod[0]);
+    // A list asked again (the events reopened, under load) may still be on its way: it ends.
+    CHECK(pump(e, 10000, idle, NULL));
+    docker_engine_free(e);
+    fake_stop(&f);
+}
+
+// Docker has no pods: the error is said once, and the containers are there all the same.
+TEST(podman_engine_says_once_when_pods_cannot_be_read) {
+    FakeDocker f;
+    if (!fake_start(&f, k_pod_scene, NULL)) return;
+    DockerEngineOptions o = {.socket = f.socket, .pods = true};
+    DockerEngine *e = docker_engine_new(&o, NULL, NULL);
+    CHECK(pump(e, 10000, all_known, (void *)(uintptr_t)3));
+    docker_engine_refresh(e);
+    pump(e, 500, NULL, NULL);
+    u32 said = 0;
+    DockerNotice notice;
+    while (docker_engine_notice(e, &notice))
+        if (notice.kind == DOCKER_NOTICE_ERROR && strstr(notice.message, "pods")) said++;
+    CHECK_EQ(said, 1);
+    docker_engine_free(e);
+    fake_stop(&f);
+}
+
+// The podman program, a link to the fake named so.
+static void podman_link(TempTree *t, char *out, usize cap) {
+    snprintf(out, cap, "%s/podman", t->root);
+    CHECK(symlink(WYE_FAKE_DOCKER, out) == 0);
+    array_push(&t->made, strdup(out));
+}
+
+static bool service_settled(PodmanService *s, u32 ms) {
+    u64 end = os_now_ns() + (u64)ms * 1000000ull;
+    while (os_now_ns() < end) {
+        podman_service_poll(s, os_now_ns());
+        PodmanServiceState st = podman_service_state(s);
+        if (st == PODMAN_READY || st == PODMAN_FAILED) return true;
+        os_sleep_ms(5);
+    }
+    return false;
+}
+
+TEST(podman_service_finds_a_running_machine) {
+    TempTree t;
+    tree_new(&t);
+    char program[600];
+    podman_link(&t, program, sizeof program);
+    setenv("FAKE_PODMAN_MACHINE", "running:podman-machine-default:/tmp/machine-api.sock", 1);
+    PodmanService *s = podman_service_new(program, NULL, NULL);
+    // Asking sleeps as long as the caller likes: the child's end wakes the loop.
+    CHECK_EQ(podman_service_wait_ms(s, 1000), 1000);
+    // A poll says when the state changed, and only then.
+    bool changed = false;
+    u64 end = os_now_ns() + 10000 * 1000000ull;
+    while (podman_service_state(s) == PODMAN_ASKING && os_now_ns() < end) {
+        changed |= podman_service_poll(s, os_now_ns());
+        os_sleep_ms(5);
+    }
+    CHECK(changed);
+    CHECK(!podman_service_poll(s, os_now_ns()));
+    CHECK_EQ(podman_service_state(s), PODMAN_READY);
+    CHECK_EQ(podman_service_wait_ms(s, 1000), 1000);
+    CHECK_STR(str_from_cstr(podman_service_socket(s)), S("/tmp/machine-api.sock"));
+    CHECK_STR(str_from_cstr(podman_service_why(s)), S("podman machine podman-machine-default"));
+    podman_service_free(s);
+
+    setenv("FAKE_PODMAN_MACHINE", "stopped:dev", 1);
+    s = podman_service_new(program, NULL, NULL);
+    CHECK(service_settled(s, 10000));
+    CHECK_EQ(podman_service_state(s), PODMAN_FAILED);
+    CHECK(strstr(podman_service_error(s), "dev") &&
+          strstr(podman_service_error(s), "podman machine start"));
+    CHECK_STR(str_from_cstr(podman_service_socket(s)), S(""));
+    podman_service_free(s);
+    unsetenv("FAKE_PODMAN_MACHINE");
+    tree_free(&t);
+}
+
+static void count_wake(void *user) {
+    atomic_fetch_add((_Atomic u32 *)user, 1);
+}
+
+TEST(podman_service_finds_podman_on_the_path_and_wakes) {
+    TempTree t;
+    tree_new(&t);
+    char program[600];
+    podman_link(&t, program, sizeof program);
+    const char *was = getenv("PATH");
+    char *path = was ? strdup(was) : NULL;
+    setenv("PATH", t.root, 1);
+    setenv("FAKE_PODMAN_MACHINE", "running:m:/tmp/m.sock", 1);
+    _Atomic u32 wakes = 0;
+    PodmanService *s = podman_service_new("", count_wake, (void *)&wakes);
+    CHECK(service_settled(s, 10000));
+    CHECK_EQ(podman_service_state(s), PODMAN_READY);
+    CHECK(atomic_load(&wakes) > 0);
+    podman_service_free(s);
+    if (path) setenv("PATH", path, 1);
+    free(path);
+    unsetenv("FAKE_PODMAN_MACHINE");
+    tree_free(&t);
+}
+
+TEST(podman_service_starts_podman_system_service) {
+    TempTree t;
+    tree_new(&t);
+    char program[600], scene[600], pid_file[600];
+    podman_link(&t, program, sizeof program);
+    tree_file(&t, "scene.json", k_pod_scene);
+    snprintf(scene, sizeof scene, "%s/scene.json", t.root);
+    snprintf(pid_file, sizeof pid_file, "%s/service.pid", t.root);
+    array_push(&t.made, strdup(pid_file));
+    unsetenv("FAKE_PODMAN_MACHINE");
+    setenv("FAKE_PODMAN_SCENARIO", scene, 1);
+    setenv("FAKE_PODMAN_PID", pid_file, 1);
+    PodmanService *s = podman_service_new(program, NULL, NULL);
+    u64 end = os_now_ns() + 10000 * 1000000ull;
+    while (podman_service_state(s) == PODMAN_ASKING && os_now_ns() < end) {
+        podman_service_poll(s, os_now_ns());
+        os_sleep_ms(5);
+    }
+    // The service was started in that poll, too soon to have made its socket: nothing wakes the
+    // loop when the file appears, so it looks often.
+    CHECK_EQ(podman_service_state(s), PODMAN_STARTING);
+    CHECK_EQ(podman_service_wait_ms(s, 1000), 50);
+    CHECK_EQ(podman_service_wait_ms(s, 10), 10);
+    CHECK(service_settled(s, 10000));
+    CHECK_EQ(podman_service_state(s), PODMAN_READY);
+    CHECK_STR(str_from_cstr(podman_service_why(s)), S("podman system service, run by Wye"));
+    char socket[256];
+    snprintf(socket, sizeof socket, "%s", podman_service_socket(s));
+    CHECK(strncmp(socket, "/tmp/wye-podman-", 16) == 0);
+    // The engine talks to the service it started.
+    DockerEngineOptions o = {.socket = socket, .pods = true};
+    DockerEngine *e = docker_engine_new(&o, NULL, NULL);
+    CHECK(pump(e, 10000, pods_known, NULL));
+    docker_engine_free(e);
+    // The service and its folder go with it.
+    podman_service_free(s);
+    CHECK(!os_file_info(socket).exists);
+    *strrchr(socket, '/') = 0;
+    CHECK(!os_file_info(socket).exists);
+    FILE *f = fopen(pid_file, "r");
+    int pid = 0;
+    CHECK(f && fscanf(f, "%d", &pid) == 1 && pid > 0);
+    if (f) fclose(f);
+    CHECK(pid > 0 && kill(pid, 0) != 0);
+    unsetenv("FAKE_PODMAN_SCENARIO");
+    unsetenv("FAKE_PODMAN_PID");
+    tree_free(&t);
+}
+
+TEST(podman_service_says_why_it_failed) {
+    // No such program.
+    PodmanService *s = podman_service_new("/nonexistent/podman", NULL, NULL);
+    CHECK(service_settled(s, 5000));
+    CHECK_EQ(podman_service_state(s), PODMAN_FAILED);
+    CHECK(strstr(podman_service_error(s), "\"podman\": {\"program\"") != NULL);
+    podman_service_free(s);
+    // The service ends at once: what it said on stderr.
+    TempTree t;
+    tree_new(&t);
+    char program[600];
+    podman_link(&t, program, sizeof program);
+    unsetenv("FAKE_PODMAN_MACHINE");
+    unsetenv("FAKE_PODMAN_SCENARIO");
+    s = podman_service_new(program, NULL, NULL);
+    CHECK(service_settled(s, 10000));
+    CHECK_EQ(podman_service_state(s), PODMAN_FAILED);
+    CHECK_STR(str_from_cstr(podman_service_error(s)),
+              S("podman system service ended: Error: fake podman: system service needs "
+                "unix://PATH and FAKE_PODMAN_SCENARIO"));
+    podman_service_free(s);
+    tree_free(&t);
+    // It ends saying nothing: no colon and nothing after it.
+    tree_new(&t);
+    podman_link(&t, program, sizeof program);
+    setenv("FAKE_PODMAN_SCENARIO", "", 1);
+    s = podman_service_new(program, NULL, NULL);
+    CHECK(service_settled(s, 10000));
+    CHECK_STR(str_from_cstr(podman_service_error(s)), S("podman system service ended"));
+    podman_service_free(s);
+    unsetenv("FAKE_PODMAN_SCENARIO");
+    tree_free(&t);
 }

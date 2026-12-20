@@ -1,9 +1,10 @@
 // docker/topology: Compose projects, services, the links between containers and their kinds.
 // Headless.
 //
-// Containers go in the box of their com.docker.compose.project label, or in one "Standalone"
-// box. A link goes from the container that uses to the one used (backend -> postgres). For two
-// containers that share a network, a link exists when any of:
+// Containers go in the box of their com.docker.compose.project label, else in the box of their
+// Podman pod (titled "pod NAME"), else in one "Standalone" box. A link goes from the container that
+// uses to the one used (backend -> postgres). For two containers that share a network, a link
+// exists when any of:
 //   1. the first's com.docker.compose.depends_on names the second's service (same project);
 //   2. a value of the first's environment names the second as a whole host: its service name,
 //      its container name or one of its aliases on the shared network ("postgres",
@@ -74,6 +75,7 @@ typedef struct DockerProject {
     Str working_dir;  // com.docker.compose.project.working_dir
     Str config_files; // the label as it is: paths separated by commas
     bool standalone;
+    bool pod;     // a Podman pod, not a Compose project: name is the pod's
     u32 *members; // indices into the containers, sorted by service then name
     u32 member_count;
 } DockerProject;
@@ -82,6 +84,7 @@ typedef struct DockerProject {
 typedef struct DockerNode {
     const DockerContainer *c;
     const DockerInspect *inspect; // NULL while not known: rules 2 and 3 (env) then do not apply
+    Str pod;                      // Podman: its pod; empty for none
 } DockerNode;
 
 typedef struct DockerTopology {

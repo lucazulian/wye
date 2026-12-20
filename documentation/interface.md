@@ -34,6 +34,7 @@ and does not light up. A button that opens a menu ends with a small V.
 | Options of a text field | The find bar and the project search draw `Aa`, `W` and `.*` inside the field, at its right end, where the text stops before them |
 | File title | A file's icon, its folders dimmed and its name, as in the headers of search results and of a review's cards (`ui_file_title`) |
 | Badge | A pill in the color of what it says: the state of a pull request, the count of a tab |
+| Chart | Values over time (`ui_chart`): a title, the value now in the series' color, the average and the peak dim at the right, then bars, with gaps where there were no values, under faint lines at half and at the top of the scale, and a line in `warn` for a budget or a limit once the values come near it. The Performance panel and a container's Stats |
 | Card, popup, menu | Corners of 6 points, a thin border, 12 points before what it holds |
 
 ## Fonts

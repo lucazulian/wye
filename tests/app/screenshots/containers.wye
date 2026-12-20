@@ -1,0 +1,18 @@
+# The picture of the Containers tab in the README and documentation/containers.md:
+# `make screenshots`. The scripted Docker's 34 containers in nine Compose projects, with their
+# links and live CPU and memory.
+project basic
+tags screenshot
+docker demo
+window 1440 900
+---
+action toggle-sidebar
+action containers-show
+advance 2000
+advance 2000
+advance 2000
+action containers-fit
+action containers-zoom-in
+expect tab Containers
+shot build/screenshots/containers.bmp
+quit

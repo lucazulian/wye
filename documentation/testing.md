@@ -17,7 +17,8 @@ make app-test ALL=1 JOBS=4          # slow ones too, four at a time
 make screenshots                    # macOS: the tests tagged screenshot, which take the README's
                                     # pictures of the review (documentation/screenshots/review-*.png)
                                     # of the agent (agent-threads*.png, agent-follow.png) and
-                                    # of the Markdown preview (markdown-preview.png) and
+                                    # of the Markdown preview (markdown-preview.png), of
+                                    # Mermaid diagrams (mermaid.png) and
                                     # of a notebook (notebook.png), of Python (python.png)
                                     # and of a value as a table (data-table.png); then
                                     # tests/app/readme/*.wye on a copy of Wye's sources, for
@@ -101,7 +102,11 @@ ends without it is malformed, so a truncated file cannot pass.
 | `model` | The agent talks to the scripted model (`tests/fake_model.c`), which the runner starts once for the run; its address replaces `@MODEL@` in `settings` and in the commands (an address typed for the agent to fetch, `@MODEL@/page`). `@BIN@` in `settings` is the folder of the editor and of the stand-ins built beside it (`@BIN@/fake_acp` as an external agent's command). A test with it waits while a turn of the agent is under way, as it waits for anything pending |
 | `git` | The copy of the fixture is made a git repository, everything committed on `main` |
 | `github` | As `git`, and a scripted hosting service (`tests/fake_github.c`) of the test's own, whose address replaces `@GITHUB@` in `settings` (`{"git": {"hosting_api": "@GITHUB@"}}`). The remote `origin` is `https://github.com/acme/widgets.git`, the repository the stand-in serves, and git fetches that address from the project itself. Each folder `tests/app/fixtures/NAME.pulls/N` is the project as pull request `N` has it, committed as `refs/pull/N/head`. `GH_TOKEN` is a placeholder. The requests the service got are in `.git/fake-github.log`, one a line, without the token. It also answers the check for updates, which sends no token, for `{"updates": {"api": "@GITHUB@/repos/wye/newer"}}` (a release 99.1.0 and six commits), `wye/current` (nothing newer) and `wye/broken` (an answer cut short) |
+| `gitlab`, `bitbucket` | As `github`, with a scripted GitLab (`tests/fake_gitlab.c`) or Bitbucket Cloud (`tests/fake_bitbucket.c`) serving the same three pull requests. Its address is still `@GITHUB@`. The remote `origin` is `https://gitlab.com/acme/widgets.git` or `https://bitbucket.org/acme/widgets.git`; the placeholder token is `GITLAB_TOKEN` or `BITBUCKET_TOKEN`; the requests are in `.git/fake-gitlab.log` or `.git/fake-bitbucket.log`. A pull request's project is committed as `refs/merge-requests/N/head` on GitLab, and on Bitbucket as the branch `tests/app/fixtures/NAME.pulls/branches` names for it (`15 fix-handshake`, a line each) |
 | `signed-out` | As `git`, with the remote `origin` set to `https://github.com/acme/widgets.git` and nothing to answer for it: the repository of someone who never signed in. A test's window looks for no token and asks no service that is not on this machine |
+| `kube NAME` | `tests/fake_kube` plays the cluster of `tests/data/kube/NAME.json` (`FAKE_KUBE_SCENARIO`); name it as kubectl with `settings {"kubernetes": {"kubectl": "@BIN@/fake_kube"}}`. A test settles until the cluster is listed |
+| `docker NAME` | The runner starts a `tests/fake_docker` for that test alone, on a socket of its own, with `tests/data/docker/NAME.json`, and gives it as `DOCKER_HOST`. A test settles until Docker answered, listed and inspected its containers; `advance` brings rounds of stats |
+| `podman NAME` | The runner puts a `podman`, a link to `tests/fake_docker`, in a folder first on the `PATH`, names `tests/data/docker/NAME.json` in `FAKE_PODMAN_SCENARIO`, and unsets `CONTAINER_HOST` and `XDG_RUNTIME_DIR`: the Podman tab finds no socket, asks that program, and it serves the scenario as `podman system service`. A test settles until the service answered, listed and inspected its containers |
 | `stash FILE` | As `git`, then the line `stashed` added to `FILE` and stashed with the message `kept for later` |
 | `repo FOLDER NAME BRANCH` | A second repository beside the project: a copy of `tests/app/fixtures/NAME` in `@PROJECT@/../FOLDER`, everything committed, then the branch `BRANCH` checked out. Add it with `action add-folder-to-project:@PROJECT@/../FOLDER`. `FOLDER` cannot be `project`, `config`, `trash`, `data` or `devices` |
 | `# ...` | A comment |
@@ -121,7 +126,7 @@ place.
 | `unicode` | `wide.txt`: CJK, a combining accent, an emoji, a tab |
 | `code` | `main.c`: nested blocks for folds, brackets and indentation |
 | `pdf` | `guide.pdf` (three pages: Letter, Letter turned by `/Rotate 90`, A4), `square.pdf` (one page of 400 x 400 points), `broken.pdf` (not a PDF) |
-| `attachments` | `guide.pdf` (the `pdf` fixture's) and `archive.zip` (binary bytes that start as a ZIP archive): files that go to the agent as themselves |
+| `attachments` | Files for the agent: `guide.pdf` (the `pdf` fixture's) and `blob.bin` (bytes that are no text), which go as themselves; `report.docx` (a heading and two paragraphs), `archive.zip` (`notes.txt`, `report.docx` and the binary `logo.bin`), `long.docx` (1500 paragraphs, more than a message takes) and `locked.docx` (a compound file as Office writes one for a document behind a password), which go as their text or are refused. All but `guide.pdf` are written by `tools/make_office_fixtures.py` |
 | `encodings` | Files that are not plain UTF-8: `latin1.txt` (`café`, `naïve`), `long-latin1.txt` (forty lines `élément NN`), `cp1251.txt` (`Привет` in Windows 1251), `euro15.txt` (`10 €` in ISO 8859-15), `utf16le.txt` (`hé €`, with a byte order mark), `utf16be-no-mark.txt` (`hi`), `bom.txt` (UTF-8 with a mark), and `utf8.txt` (`plain café`) |
 | `lines` | `a.txt` (twenty lines `line 01`...), `sub/b.txt`, an ignored `.env`, and `.agents/linked` naming it: what the scripted model's "edit three" changes |
 
@@ -215,6 +220,7 @@ values.
 | `window.frame` | Where the window is on the desktop and its size, in points: `X,Y WxH` |
 | `lsp.instances` | How many language servers the process runs, over every project. Two windows on one project share its servers, which count once |
 | `text` | Text of the active tab: its buffer, or a terminal's screen |
+| `terminal.pictures` | The pictures on the active terminal's screen, one line each where it starts: `COLSxROWS cells, WxH px, at ROW:COL` (the cell of the picture that row and column show), then `textures N`, the pictures drawn |
 | `line N` | Text of line `N` of the active tab, from 1, without its line break |
 | `colors N` | Line `N` as it is colored: each run of a style written `{style:text}` (`{number:e4236de}`), plain text as it is |
 | `lines` | Number of lines |
@@ -227,7 +233,7 @@ values.
 | `focus` | `editor`, `find`, `replace`, `picker`, `tree`, `project-find`, `git`, `commit`, `debug`, `collab`, `agent`, `extensions`, `outline`, `database`, `review` or `compare-old` (the left column of a split comparison) |
 | `tabs` | Names of the active pane's tabs, comma separated, the active one marked with `*`: `a.txt,*b.txt` |
 | `tab` | Name of the active tab |
-| `tab.kind` | What the active tab shows: `text`, `markdown` (a rendered Markdown file), `image` (a picture, an SVG drawn or a PDF), `terminal`, `grid`, `containers`, `container`, `statistics`, `settings` or `notebook` (a notebook shown as its cells) |
+| `tab.kind` | What the active tab shows: `text`, `markdown` (a rendered Markdown file), `image` (a picture, an SVG drawn or a PDF), `terminal`, `grid`, `containers`, `container`, `kubernetes`, `kubernetes-object`, `statistics`, `settings` or `notebook` (a notebook shown as its cells) |
 | `panes` | Number of panes that hold tabs |
 | `pane` | Number of the focused pane, or `dock` |
 | `layout` | The pane tree: `row(tabs:2, column(tabs:1, tabs:1))` |
@@ -270,6 +276,11 @@ values.
 | `agent.queued` | Number of messages waiting |
 | `agent.kept`, `agent.closed` | Number of threads kept on disk for the project; of those, the closed ones |
 | `agent.mode` | `ask`, `auto` or `plan` |
+| `agent.plan` | The text of the thread's plan, written with `write_plan`; empty for none |
+| `agent.plan_version`, `agent.plan_approved` | The plan's version, from 1; the version approved with Proceed; `0` for none |
+| `agent.plan_comments` | The comments on the plan not sent yet, one a line, as `STEP:TEXT`: `STEP` from 1, `all` for the whole plan, `earlier` for a step of an earlier version |
+| `agent.parent` | The title of the thread that delegated this one; `(closed)` when it is not open; empty for none |
+| `agent.delegations` | Number of delegate calls under way, of every thread |
 | `agent.model` | The model named under the field: the external agent's, or Wye's own; empty while an external agent has told none |
 | `agent.undo` | The change of the agent's settings that Undo would take back, as the conversation says it; empty for none |
 | `agent.commands` | `none` (the folder is not trusted), `confined` or `not confined` |
@@ -318,7 +329,10 @@ An `agent.` query is about the thread shown; `agent.last:2` asks the same of the
 | `notebook.text` | The text of the selected cell |
 | `notebook.error` | Why the file is not shown as a notebook; empty when it is |
 | `data` | The table of a Python value in the dock ([View as Table](notebooks.md#view-as-table)): a line `order: column 3 descending, read` (`as it is` with no order, `waiting` until its rows came), a line `grid result rows=200 tag=DataFrame · 450 rows`, the view's first row, then the column names and the rows, cells separated by tabs. `complete` is there once every row is read |
-| `debug` | The debugger's state as text, as `wait-debug` reads it: state, frames, variables, watches |
+| `kube` | The Kubernetes tab: a line `kubernetes context=NAME state=ready synced version=V` (`kubernetes closed` when it is not open), `error ...`, `kind KIND why` for a kind not listed, then `box NS cards=N`, `card Kind/ns/name HEALTH ready=R/D pods=P restarts=N` with ` reason=...`, ` dimmed`, ` selected`, `link FROM -> TO`, `filter TEXT`, and with the detail open `detail KEY view=VIEW` and its `row KEY: VALUE` lines |
+| `docker`, `podman` | The Containers or the Podman tab: `endpoint RULE PATH (WHY)` (`endpoint none: ERROR`, `endpoint asking podman` while the podman program is asked), `version V`, `state ready`, then `box TITLE count=N` (a pod's title is `pod NAME`), `card PROJECT SERVICE NAME STATE x= y=` with ` dimmed`, ` locked`, `link FROM -> TO KIND LABEL`, `selected NAME`, `filter TEXT`, and the detail's lines; `containers closed` or `podman closed` when the tab is not open |
+| `debug` | The debugger's state as text, as `wait-debug` reads it: state, frames, variables, watches, breakpoints with their settings (`break: prog.c:3 placed hit 2`), on functions (`function: inner placed`) and on data, the sessions when there are several (`session: * worker`), the current instruction of the disassembly, the console |
+| `hover` | The text of the hover box, from a language server or the debugger (`counter = 5`); empty when it is closed |
 | `tests` | The last test run: `none`, `running`, or `N passed, N failed, N skipped` |
 | `find.options` | The options on: `case`, `word`, `regex`, space separated |
 | `search.options` | The options of the project search that are on: `case`, `word`, `regex`, space separated |
@@ -341,7 +355,7 @@ An `agent.` query is about the thread shown; `agent.last:2` asks the same of the
 | `scroll-x` | How far the active editor is scrolled sideways, in points |
 | `rows` | Display rows of the active view, soft wrap and folds included |
 | `markdown.text` | The text of the Markdown preview in the active tab, as copying the whole page gives it |
-| `markdown.diagrams` | How many flowcharts that preview draws |
+| `markdown.diagrams` | How many Mermaid diagrams that preview draws |
 | `dock.header` | The tabs at the top of the dock that holds the files: the first one's title (`project` for the project's name, or the panel's, `Agent`...), then the others, drawn as icons: `files`, and `git` with the number of changed files beside it; the one shown is marked with `*`: `*Agent, files, git 3` |
 | `window.opacity` | How opaque the window is, in hundredths: `100` hides what is behind it |
 | `tab.preview` | `true` when the active tab is a preview, which the next file opened by one click in the tree replaces |
@@ -367,6 +381,7 @@ An `agent.` query is about the thread shown; `agent.last:2` asks the same of the
 | `conflict.hover` | The button above a merge conflict under the pointer: `ours`, `theirs`, `both`, `base` or `agent`; empty for none |
 | `conflict.note N` | What is written after line `N` when it is a conflict's marker line: `current change (ours)`, `common ancestor (base)` or `incoming change (theirs)`; empty for any other line |
 | `extensions` | The installed extensions with their versions, `example 1.0.0 (off), quill 0.1.0 (update 0.2.0)` |
+| `problems` | The problems of the active file, its language server's and Wye's own inspections, as `row:col message`, separated by `; `, in order |
 | `misspelled` | The misspelled words of the active file, comma separated, in order |
 | `highlights` | Number of uses of the name at the cursor the language server pointed out |
 | `lens N` | What the code lenses of line `N` say, `1 reference \| Run`; empty for none |
@@ -427,6 +442,7 @@ An `agent.` query is about the thread shown; `agent.last:2` asks the same of the
 | `review.selected` | The commit or thread of a page the keys are on, from 1; 0 on the changes |
 | `review.state` | `listing`, `ready` or `error` |
 | `hosting.state` | `off` (`git.hosting` is `"none"`), `asking` while a request is out, else `idle` |
+| `hosting.service` | The service of the last answer: `GitHub`, `GitLab` or `Bitbucket`; empty before one |
 | `hosting.pull` | The pull request opened in the review: `#15 Fix the session handshake`; empty for none |
 | `hosting.checks` | What its checks say: `5 passed, 1 failed` |
 | `hosting.viewed` | The files the service has as viewed, comma separated |
@@ -477,7 +493,7 @@ the last frame drawn, so it follows the layout, the font size and the window siz
 | `find-option NAME`, `search-option NAME` | A button of the find bar, or of the project search: `case` (Aa), `word` (W) or `regex` (.*) |
 | `dock-icon NAME` | An icon at the top of the dock that holds the files: `files` or `git` |
 | `minimap N%` | The point of the active editor's minimap `N` percent of the way down its strip; `minimap` alone is its middle |
-| `agent PART` | A control of the agent's panel: `send` (the round button in the message box while the agent is idle), `code-N` (the `N`-th code block of the conversation on screen), `image-N` (the `N`-th picture of the conversation on screen), `time-N` (the `N`-th mark of time on screen, from the top), `note-N` (the first row of the `N`-th note of the conversation, from 1, when it is on screen), `queued-N` (the text of the `N`-th queued message, left of its arrow and cross), `copy` (the Copy button over the code block under the pointer), `stop` (the same button while it works), `follow` (the sight icon under it), `where` (the branch where the thread works, under the message box), `thread-N` (the tab of the `N`-th thread) |
+| `agent PART` | A control of the agent's panel: `send` (the round button in the message box while the agent is idle), `code-N` (the `N`-th code block of the conversation on screen), `image-N` (the `N`-th picture of the conversation on screen), `time-N` (the `N`-th mark of time on screen, from the top), `note-N` (the first row of the `N`-th note of the conversation, from 1, when it is on screen), `queued-N` (the text of the `N`-th queued message, left of its arrow and cross), `copy` (the Copy button over the code block under the pointer), `stop` (the same button while it works), `link:HREF` (the first link to `HREF` on screen, as `link:wye-plan:proceed` on a plan's card), `follow` (the sight icon under it), `where` (the branch where the thread works, under the message box), `thread-N` (the tab of the `N`-th thread) |
 | `menu-item "LABEL"` | A row of the open context menu, by its label: `menu-item "Record Tab"` |
 | `update-button "LABEL"` | A button of the card of an update, by its label: `update-button "View Release"` |
 | `record-control NAME` | A control of a screen recording floating at the bottom right when there is no status bar: `mark`, `pause` or `stop`. With a status bar, use `status-item record-stop` and `status-item record-pause` |

@@ -1,0 +1,12 @@
+# A Word document added to a message goes to the model as its text, in Markdown, under its name
+# and its kind, as a text file goes.
+project attachments
+model
+---
+action agent-panel
+action agent-add-file
+text report.docx
+key enter
+expect agent.attached report.docx
+expect-match agent.attached-text ^From report\.docx \(Word document, as text\):\n```markdown\n# Quarterly report\n\nSales grew by 12% in the third quarter\.\n\nCaffè e tè\.\n```\n
+quit

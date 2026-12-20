@@ -16,8 +16,8 @@ graph TD
 ```
 
 ```mermaid
-sequenceDiagram
-    Alice->>Bob: not a flowchart
+zenuml
+    Alice->Bob: not drawn here
 ```
 
 Ice melts[^m].

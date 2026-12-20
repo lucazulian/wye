@@ -44,6 +44,8 @@
 //   tab_switcher.c Ctrl+Tab: the tabs in the order they were last used
 //   assistant.c    the inline assistant: a selection rewritten, a terminal command written
 //   tags.c         HTML, XML and JSX tags closed and renamed in pairs as they are typed; Emmet
+//   refactor.c     Wye's own Python tools: inspections and their fixes, Extract Method, Change
+//                  Signature, Move, live and postfix templates
 //   agent_context.c  @-mentions and slash commands in the agent's message box, the rules
 //                  library, agent profiles, checkpoints
 //   database.c     data sources: the Database panel, connections, passwords, the catalog
@@ -59,6 +61,7 @@
 //   conflicts.c    merge conflicts in a file: their colors, the buttons above each, the choices
 //   telemetry.c    what the editor measures about itself: its panel and status bar button
 //   containers.c   Docker containers as a graph, by Compose project
+//   kube.c         a Kubernetes cluster as a graph by namespace, and an object's detail
 //   container_detail.c  a container's detail in the dock, its logs, shell and actions
 //   stats_view.c   statistics of the project or a folder: languages, lines, folders, files
 //   settings_view.c  the Settings tab: every key of settings.json with a control
@@ -478,6 +481,10 @@ struct OpenDoc {
 
     bool language_chosen;     // by the person, not by the name of the file
     const Language *language; // then this one; NULL for plain text
+    // For a file whose name names no language: the one its text names ("#!/bin/sh", a mode
+    // line), as of the text whose edit count gave detected_key (0: never looked at).
+    const Language *detected;
+    u64 detected_key;
 
     char *shared_name; // guest of another Wye: the name of the host's file
     LspDoc *lsp;       // NULL when no language server follows this file
@@ -523,6 +530,8 @@ struct OpenDoc {
     Outline outline;
     Arena *outline_arena;
     u64 outline_gen;
+    // Wye's own Python inspections, for the text they were found in (refactor.c).
+    struct Inspections *inspections;
     // The code cells of the cells query, for the syntax generation cells_gen (outline.c).
     CodeCells cells;
     Arena *cells_arena;
@@ -552,13 +561,15 @@ typedef enum TabKind {
     TAB_TEXT,
     TAB_MARKDOWN, // the document as it reads
     TAB_IMAGE,
-    TAB_TERMINAL,   // only in the dock
-    TAB_GRID,       // a table or a query result (grid.c)
-    TAB_CONTAINERS, // the containers of the machine as a graph (containers.c), one per window
-    TAB_CONTAINER,  // one container's detail, in the dock (container_detail.c)
-    TAB_STATS,      // what the files of a folder are made of (stats_view.c), one per window
-    TAB_NOTEBOOK,   // a Jupyter notebook as its cells (notebook.c); TAB_TEXT shows its JSON
-    TAB_SETTINGS,   // every setting with a control (settings_view.c), one per project
+    TAB_TERMINAL,    // only in the dock
+    TAB_GRID,        // a table or a query result (grid.c)
+    TAB_CONTAINERS,  // the containers of the machine as a graph (containers.c), one per window
+    TAB_CONTAINER,   // one container's detail, in the dock (container_detail.c)
+    TAB_STATS,       // what the files of a folder are made of (stats_view.c), one per window
+    TAB_NOTEBOOK,    // a Jupyter notebook as its cells (notebook.c); TAB_TEXT shows its JSON
+    TAB_SETTINGS,    // every setting with a control (settings_view.c), one per project
+    TAB_KUBE,        // a Kubernetes cluster as a graph, read only (kube.c), one per project
+    TAB_KUBE_OBJECT, // the selected Kubernetes object's detail, in the dock (kube.c)
 } TabKind;
 
 typedef struct TermView TermView;
@@ -567,6 +578,13 @@ typedef struct MarkdownView MarkdownView;
 
 typedef struct Grid Grid;
 typedef struct NotebookView NotebookView;
+
+// The engines the containers' graph is drawn for, each in a tab of its own (containers.c).
+typedef enum ContainerEngine {
+    CONTAINER_DOCKER,
+    CONTAINER_PODMAN,
+    CONTAINER_ENGINES
+} ContainerEngine;
 
 typedef struct ContainerDetail ContainerDetail;
 
@@ -1029,7 +1047,28 @@ typedef struct Popup {
     u32 start, end; // hover: the word it is about
     u64 seen_revision;
     bool by_mouse;
+    bool debug; // hover: the value comes from the debugger, not from a language server
 } Popup;
+
+// A link drawn in a hover or in completion documentation: where it is, its text and target.
+typedef struct DocLink {
+    RectF rect;
+    char text[200];
+    char href[1024];
+} DocLink;
+
+// The colors of a code block in documentation, kept while the same code is shown.
+typedef struct DocCodeStyles {
+    u64 key; // of its language and text
+    u8 *styles;
+} DocCodeStyles;
+
+// A code action a server offered, and that server's document of the file.
+typedef struct CodeAction {
+    const JsonValue *action;
+    struct LspDoc *doc;
+    u32 server; // the server's place among the file's (0 its own)
+} CodeAction;
 
 // Buffers changed by one command (a rename): undone and redone together.
 typedef struct EditGroup {
@@ -1043,6 +1082,7 @@ typedef struct EditGroup {
 typedef struct Assist {
     Completion menu;
     Popup hover, signature;
+    u32 debug_hovers_asked, debug_hovers_answered; // the debugger answers in order
     f32 mouse_x, mouse_y;
     u64 symbols_request;            // the last workspace/symbol request, cancelled by the next
     LspDoc *symbols_doc;            // and the document it was asked through
@@ -1051,8 +1091,18 @@ typedef struct Assist {
     u64 mouse_ns;        // when the pointer last moved; 0 once it has been dealt with
     Array(Place) places; // behind the open list
     Array(Place) back, forward;
-    Arena *actions_arena;
-    const JsonValue *actions;
+    // Code actions, gathered from every server of the file before they are listed: the
+    // replies' arenas, each action with the server's document it goes back to, how many
+    // replies are still to come for the round (the tag of its requests, shifted by 8).
+    Array(DocLink) links;             // in the documentation drawn this frame
+    Array(DocLink) link_choices;      // those Go > Open Link listed
+    Array(DocCodeStyles) code_styles; // of its code blocks, the latest last
+    u32 code_colored;                 // runs of code drawn in a color of syntax, this frame
+    Array(Arena *) actions_arenas;
+    Array(CodeAction) actions;
+    u32 actions_waiting;
+    u64 actions_round;
+    Tab *actions_tab;
     OpenDoc *actions_od;
     usize actions_edits;
     Array(EditGroup) groups;
@@ -1077,6 +1127,7 @@ typedef struct Options {
     u32 bench_windows;     // --bench-windows N: what N more windows on the project cost
     bool new_window;       // --new-window: the path opens in a window of its own
     bool new_process;      // --new-process: never hand the path to a Wye that is running
+    bool wait;             // -w, --wait: the command ends once what it opened is closed
     const char *test;      // --test FILE: an application test, with a controlled clock
     bool watch;            // with --test: the real file watchers run (its header says "watcher")
 } Options;
@@ -1250,6 +1301,7 @@ struct App {
     bool start_empty;            // opened with no folder (New Window): nothing to scan
     char compare_selected[4096]; // compare.c: the file "Select for Compare" chose
     char default_branch[200];    // review.c: the repository's, once git has said
+    struct Refactor *refactor;   // refactor.c: what a refactoring asked so far, and its change
     Str user_sources_text;       // database.c: "data_sources" of the settings, as JSON; malloc'd
     // large_files.c: the document whose text has just come in, while its tabs are told.
     OpenDoc *loaded_doc;
@@ -1353,8 +1405,11 @@ struct App {
     struct Mic *mic;                        // mic.c: the microphone, for voice.c and record.c
     struct Recorder *rec;                   // record.c: one recording of a window at a time
     struct Database *db;                    // database.c, grid.c, console.c
-    struct Containers *containers;          // containers.c, container_detail.c
-    struct Stats *stats;                    // stats_view.c
+    // containers.c, container_detail.c: one per engine, made when its tab first opens.
+    struct Containers *containers[CONTAINER_ENGINES];
+    u8 containers_last;  // ContainerEngine: whose tab was used last, for actions from elsewhere
+    struct Kube *kube;   // kube.c
+    struct Stats *stats; // stats_view.c
     struct SettingsView *settings_view;     // settings_view.c
     FrameMeter meter; // everything from `settings` to here belongs to the open project
     struct {
@@ -1387,6 +1442,15 @@ struct App {
     bool quit, quit_confirmed;
 };
 
+// A `wye -w` waiting on the instance socket: its request "wait" is answered once none of
+// its paths is open in a window (main.c).
+typedef struct InstanceWaiter {
+    u32 client;
+    char *id;     // the request's id, as JSON
+    char **paths; // as wye_open_path resolves them
+    u32 path_count;
+} InstanceWaiter;
+
 // The process: the projects that are open, each in one window or more, and what they share.
 // main.c holds the only one.
 struct Wye {
@@ -1410,6 +1474,7 @@ struct Wye {
     // NULL when "windows.single_instance" is off or the socket could not be made.
     struct ControlServer *instance;
     bool single_instance; // this run listens there
+    Array(InstanceWaiter) waiters;
     // update.c: the check for a newer Wye and what it found. NULL until it is first needed.
     struct UpdateCheck *update;
     // macros.c: the macro last recorded, played back in whichever window asks.
@@ -1476,6 +1541,7 @@ void wye_close_app(Wye *wye, App *app);
 typedef enum FontPart {
     FONT_PART_MARKDOWN,
     FONT_PART_CONTAINERS,
+    FONT_PART_KUBE,
     FONT_PART_STATS,
     FONT_PART_KEYCAST,
     FONT_PART_ABOUT,
@@ -1895,6 +1961,22 @@ void ui_checkbox(App *app, RectF box, bool on, bool partly);
 f32 ui_badge_width(const App *app, Str label);
 void ui_badge(App *app, RectF box, Str label, Color color, bool lit);
 void ui_card(App *app, RectF box, Color fill, Color border);
+// A chart of values over time: its title, the value now, the average and the peak on a line,
+// then bars under lines at half and at the top of the scale. The newest value is at the right
+// and `slots` values fill the width, so a short history starts part of the way across.
+typedef struct UiChart {
+    const char *title, *unit; // "MB" turns into GB from 1024
+    // count of each, oldest first; a negative value is a gap, neither drawn nor counted. peaks
+    // may be NULL: drawn behind, fainter.
+    const f32 *values, *peaks;
+    u32 count, slots;
+    f32 floor_full; // the scale is at least this
+    f32 line;       // a line across while it is on the scale, 0 for none; bars above it are red
+    const char *line_name; // said after the line's value: "budget", "limit"
+    Color color;
+    u32 decimals;
+} UiChart;
+void ui_chart(App *app, const UiChart *c, RectF box);
 // The options of a search as three buttons, lit while on: Aa (case), W (whole words) and .*
 // (regular expression). Fills where each was drawn, in that order.
 f32 ui_find_options_width(const App *app);
@@ -2387,6 +2469,9 @@ u32 terminal_find_count(const Tab *t);
 i32 terminal_find_current(const Tab *t); // -1 when none is chosen
 // Everything a terminal tab holds, its scrollback and its screen, as text (scripted tests).
 Str terminal_screen_text(const Tab *t, Arena *arena);
+// The pictures on a terminal's screen, one per line: "3x2 cells, 30x40 px, at 1:5", then how
+// many textures the last frame drew them with (scripted tests).
+Str terminal_pictures_text(const Tab *t, Arena *arena);
 // A serial monitor in the dock: what a board prints on a serial port, and what is typed sent
 // to it. `port` says which (the path, the name or a part of the name; "" for the only one on
 // USB) and baud the speed (0: the settings'). The monitor of that port is shown when there is
@@ -2725,6 +2810,8 @@ void act_agent_rules_library(App *app, int a, int b);
 void act_agent_new_rule(App *app, int a, int b);
 void act_agent_toggle_default_rule(App *app, int a, int b);
 void act_agent_profile(App *app, int a, int b);
+void act_agent_reasoning(App *app, int a, int b);
+void act_mcp_servers(App *app, int sign_out, int b);
 void act_agent_restore_checkpoint(App *app, int a, int b);
 // The profile chosen and the person's default rules, into a thread's tools (agent.c env_apply).
 struct ToolEnv;
@@ -2744,6 +2831,8 @@ bool agent_context_query(App *app, Str name, Str arg, Arena *arena, Str *out);
 
 // tags.c: closing and renaming HTML, XML and JSX tags, and Emmet.
 void tags_typed(App *app, Str s); // after text was typed in the editor
+// Expand Selection to Tag in the tab's HTML, XML or JSX; says so in the status bar elsewhere.
+void tags_expand_selection(App *app, Tab *t);
 void tags_tick(App *app);
 // Whether Tab would expand an Emmet abbreviation before the cursor ("emmet" key context).
 bool emmet_tab_applies(App *app);
@@ -2922,6 +3011,9 @@ void assist_close(App *app); // the menu and the popups
 bool assist_mouse_down(App *app, const Event *ev);
 // The wheel over a box of documentation scrolls it. False when it is elsewhere.
 bool assist_scroll(App *app, const Event *ev);
+// Go > Open Link while a hover or completion documentation shows links: opens the one there
+// is, or lists them. False when the documentation shows none.
+bool assist_open_doc_link(App *app);
 // Starts formatting before a save. False when there is nothing to wait for.
 bool assist_format_then_save(App *app, OpenDoc *od);
 // Undo or redo of a change that spans several files. False when the next
@@ -2961,6 +3053,10 @@ enum {
 };
 // Applies an edit a server sent; places: how many edits were made. False when it was refused.
 bool assist_apply_edit(App *app, const LspWorkspaceEdit *we, u32 *places);
+// The snippets of the person, of the project and Wye's own templates.
+const UserSnippets *assist_snippets(App *app);
+// Expands a snippet's body at the cursor of `t`, over the `before` bytes before it.
+void assist_insert_snippet(App *app, Tab *t, u32 before, Str body);
 // The rename picker, with a name to start from.
 void assist_ask_rename(App *app, Str name);
 
@@ -2991,6 +3087,9 @@ bool lspx_prepare_rename(App *app, Tab *t, OpenDoc *od, u32 offset, Str word);
 // waited for a moment. After: the servers are told.
 void lspx_will_rename(App *app, const char *from, const char *to, bool folder);
 void lspx_did_rename(App *app, const char *from, const char *to, bool folder);
+// Opens what a link points at: a file: URI in Wye (#L12 at that line), a web address in the
+// browser; anything else is refused with a message.
+void lspx_open_target(App *app, Str target);
 // From a watcher's thread: paths below the project's folder changed.
 void lspx_paths_changed(App *app, const char *const *paths, u32 count);
 // Opens the link the server reports at an offset of a tab; false when there is none.
@@ -3281,10 +3380,21 @@ enum {
     DEBUG_PANEL_ACTIVATE,
     DEBUG_PANEL_REMOVE,
     DEBUG_EVALUATE,
+    DEBUG_EDIT_BREAKPOINT,
+    DEBUG_ADD_LOGPOINT,
+    DEBUG_ADD_FUNCTION_BREAKPOINT,
+    DEBUG_BREAK_ON_VALUE_CHANGE,
+    DEBUG_SET_VALUE,
+    DEBUG_DISASSEMBLY,
+    DEBUG_INSTRUCTION_STEPS,
+    DEBUG_HISTORY_PREVIOUS,
+    DEBUG_HISTORY_NEXT,
 };
 void act_debug(App *app, int what, int b);
 // The console's document: Enter evaluates there.
 bool debug_is_console(App *app, const OpenDoc *od);
+// Up and Down in the console's last line go through what was evaluated before.
+bool debug_history_applies(App *app);
 // The document is about to be freed: its breakpoints become rows again.
 void debug_doc_dropped(App *app, const OpenDoc *od);
 // A click beside the line numbers sets or removes a breakpoint.
@@ -3295,6 +3405,8 @@ enum {
     DEBUG_MARK_PENDING = 2, // one the adapter could not place
     DEBUG_MARK_HERE = 4,    // the program stands here
     DEBUG_MARK_FRAME = 8,   // a caller's frame, chosen in the panel, is here
+    DEBUG_MARK_COND = 16,   // the breakpoint has a condition or a hit count
+    DEBUG_MARK_LOG = 32,    // the breakpoint logs instead of stopping
 };
 u32 debug_row_marks(const OpenDoc *od, u32 row);
 void debug_draw_marks(Renderer *r, u32 marks, RectF line, f32 gutter_w, f32 scale);
@@ -3308,6 +3420,9 @@ Str debug_state_text(App *app, Arena *arena);
 // always called, once. For what is not typed by the person: nothing is written in the console.
 typedef void (*DebugEvalFn)(void *user, bool ok, Str result);
 void debug_evaluate(App *app, Str expr, DebugEvalFn fn, void *user);
+// The value of an expression under the pointer in a file, while the program is stopped. False
+// when the debugger has nothing to say about it, and fn is then not called.
+bool debug_hover(App *app, const OpenDoc *od, Str expr, DebugEvalFn fn, void *user);
 
 // collab.c: sharing a project over the network.
 void collab_init(App *app);
@@ -3503,6 +3618,11 @@ enum {
     AGENT_OPTIONS,
     AGENT_UNDO_CHANGE,
     AGENT_FOLLOW,
+    AGENT_PLAN_PROCEED,
+    AGENT_PLAN_PROCEED_IN_THREADS,
+    AGENT_PLAN_REVISE,
+    AGENT_PLAN_COMMENT,
+    AGENT_PLAN_OPEN,
 };
 void act_agent(App *app, int what, int b);
 
@@ -3645,6 +3765,8 @@ bool agent_ghost_shown(App *app);
 // Whether the external agent of the thread shown is still opening its session: it ends by
 // itself, ready or failed, and a test waits for it.
 bool agent_starting(App *app);
+// An MCP server of the settings is starting (or renewing its token).
+bool agent_mcp_starting(App *app);
 // Whether the external agent of the thread shown was asked for another model or option and
 // has not answered: it answers by itself, and a test waits for it.
 bool agent_changing(App *app);
@@ -3660,6 +3782,32 @@ void ext_panel_draw(App *app, RectF area);
 void ext_panel_click(App *app, const Event *ev);
 void ext_panel_scroll(App *app, f64 dy);
 void ext_panel_context(App *app, const Event *ev);
+
+// refactor.c: Wye's own Python tools.
+// The document's problems: its language server's (`lsp`, or the host's for a shared one) and
+// Wye's own inspections, sorted by where they start.
+u32 app_diagnostics(App *app, OpenDoc *od, const LspDoc *lsp, Arena *arena, LspDiagnostic **out);
+// The problems of the active text as "row:col message; ...", for tests.
+Str refactor_problems_text(App *app, Arena *arena);
+// Fixes of the inspections between start and end, as code actions; returns how many.
+u32 refactor_code_actions(App *app, Tab *t, u32 start, u32 end, Arena *arena, const JsonValue **out,
+                          u32 cap);
+// The SNIPPET_CONTEXT bits at `at` in `text` (every one outside Python).
+u32 templates_context(App *app, Tab *t, Str text, u32 at);
+// Postfix templates for the text before `at`, as completion items.
+u32 templates_postfix(App *app, Tab *t, Str text, u32 at, Arena *arena, LspCompletionItem **out);
+// Tab expands a template: one's abbreviation is before the cursor, where it may be expanded.
+bool template_tab_applies(App *app);
+void act_extract_method(App *app, int a, int b);
+void act_change_signature(App *app, int a, int b);
+void act_move_definition(App *app, int a, int b);
+void act_expand_template(App *app, int from_tab, int b);
+void act_insert_template(App *app, int a, int b);
+void act_surround_with_template(App *app, int a, int b);
+// Whether one of refactor.c's actions, or Code Actions for its fixes, can be used now.
+bool refactor_enabled(App *app, const char *action);
+void refactor_doc_free(OpenDoc *od);
+void refactor_shutdown(App *app);
 
 // outline.c: the symbols of a file, the Outline panel and the breadcrumbs.
 // The outline of a document, recomputed when its syntax tree changes; NULL without one.
@@ -3777,6 +3925,7 @@ enum {
     DB_NEW_CONSOLE,
     DB_OPEN_TABLE,
     DB_SHOW_DDL,
+    DB_IMPORT,
     DB_COPY_NAME,
     DB_COPY_QUALIFIED,
     DB_PROPERTIES,
@@ -3819,11 +3968,16 @@ enum {
     GRID_SUBMIT,       // shows the UPDATEs, then asks
     GRID_PLAN_COMPARE, // a plan: next to its baseline, or alone
     GRID_PLAN_KEEP,    // a plan: it is the baseline of the plans that follow, or no more
+    GRID_ADD_ROW,      // b: 1 a copy of the current row
+    GRID_DELETE_ROWS,  // the selected rows
+    GRID_IMPORT,       // asks for a file and imports it into the table
 };
 void act_grid(App *app, int what, int b);
 // "grid-export:FORMAT:PATH": the active grid's rows to PATH (relative to the project) in FORMAT
 // (csv, tsv, json, sql, md, html), without questions; an existing file is not replaced.
 bool grid_export_to(App *app, const char *spec);
+// grid-import:PATH: the file at PATH imported into the active table grid, once confirmed.
+bool grid_import_from(App *app, const char *path);
 
 // console.c: SQL consoles and statements run from SQL files.
 enum {
@@ -3847,13 +4001,17 @@ bool console_complete(App *app, Tab *t, Arena *arena, LspCompletionItem **items,
 void console_tick(App *app);
 void console_shutdown(App *app);
 
-// containers.c: the Docker containers of the machine as a graph. Nothing talks to
-// Docker before the tab opens, and everything stops when it closes.
+// containers.c: the containers of the machine as a graph, Docker's in the Containers tab and
+// Podman's in the Podman tab. Nothing talks to an engine before its tab opens, and everything
+// stops when it closes.
 void containers_init(App *app);
 void containers_shutdown(App *app);
 void containers_tick(App *app);
 // `ms`, or less when the engine has something due sooner, or a card is flashing.
 u32 containers_wait_ms(App *app, u32 ms);
+// While Docker's first answers, a list, an inspect or stats are on their way: a test settles
+// after them.
+bool containers_busy(App *app);
 // Its font sets share the atlas of app->win->fonts: freed before those.
 // A tab of either kind is going away.
 void containers_tab_free(App *app, Tab *t);
@@ -3869,19 +4027,23 @@ void containers_context(App *app, Tab *t, const Event *ev);
 // Typed text, while the graph has the keyboard: the filter. True when taken.
 bool containers_type(App *app, Str text);
 bool containers_enabled(App *app, const char *action);
-// The status bar's segment, "31/34 containers", once the tab has been opened.
-bool containers_status_text(App *app, char *out, usize cap);
+// The engine of a tab of either kind; CONTAINER_ENGINES when it is not one.
+ContainerEngine containers_tab_engine(App *app, Tab *t);
+// The status bar's segment, "31/34 containers" ("3/4 Podman"), once the engine's tab has been
+// opened.
+bool containers_status_text(App *app, ContainerEngine engine, char *out, usize cap);
 // Boxes, cards, links, the selection and the detail, as text (scripted tests). Never an
 // environment value.
-Str containers_state_text(App *app, Arena *arena);
-// "container-select:NAME": selects a container by name and brings it into view.
+Str containers_state_text(App *app, ContainerEngine engine, Arena *arena);
+// "container-select:NAME": selects a container by name in the tab actions are about
+// (containers_current) and brings it into view.
 bool containers_select_named(App *app, const char *name);
 // --bench with --bench-containers: a generated scene of 200 containers, and a step per frame
 // that pans and zooms between the overview and zoom 1.
 void containers_bench_start(App *app);
 void containers_bench_step(App *app, u64 frame);
 enum {
-    CONTAINERS_SHOW,
+    CONTAINERS_SHOW, // b: ContainerEngine
     CONTAINERS_FIT,
     CONTAINERS_ZOOM_IN,
     CONTAINERS_ZOOM_OUT,
@@ -3915,9 +4077,62 @@ enum {
 };
 void act_containers(App *app, int what, int b);
 
+// kube.c: a Kubernetes cluster as a graph, read only, through `kubectl proxy`. Nothing talks
+// to the cluster before the tab opens, and everything stops when it closes.
+void kube_shutdown(App *app);
+void kube_tick(App *app);
+// `ms`, or less when the engine has something due sooner.
+u32 kube_wait_ms(App *app, u32 ms);
+// While kubectl starts and the first lists come: a test settles after them.
+bool kube_busy(App *app);
+// A tab of either kind is going away.
+void kube_tab_free(App *app, Tab *t);
+// TAB_KUBE and TAB_KUBE_OBJECT alike.
+void kube_draw(App *app, Tab *t, RectF area, bool focused);
+void kube_mouse_down(App *app, Tab *t, const Event *ev);
+void kube_mouse_drag(App *app, Tab *t, f32 x, f32 y);
+void kube_mouse_up(App *app, Tab *t, f32 x, f32 y);
+void kube_scroll(App *app, Tab *t, const Event *ev);
+void kube_context(App *app, Tab *t, const Event *ev);
+// Typed text, while the graph has the keyboard: the filter, or + - 0. True when taken.
+bool kube_type(App *app, Str text);
+bool kube_enabled(App *app, const char *action);
+// The engine, boxes, cards, links, the selection and the detail, as text (scripted tests).
+Str kube_state_text(App *app, Arena *arena);
+// "kube-select:NAME": a card by "Kind/namespace/name", "namespace/name" or name.
+bool kube_select_named(App *app, const char *name);
+// "kube-context:NAME": follows another context of kubectl's configuration.
+bool kube_use_context(App *app, const char *name);
+enum {
+    KUBE_SHOW,
+    KUBE_FIT, // the selected card's namespace, else everything
+    KUBE_ZOOM_IN,
+    KUBE_ZOOM_OUT,
+    KUBE_REFRESH,
+    KUBE_CHOOSE_CONTEXT,
+    KUBE_OPEN,
+    KUBE_VIEW_INFO,
+    KUBE_VIEW_PODS,
+    KUBE_VIEW_EVENTS,
+    KUBE_LOGS,
+    KUBE_DESCRIBE,
+    KUBE_YAML,
+    KUBE_COPY_NAME,
+    KUBE_LEFT,
+    KUBE_RIGHT,
+    KUBE_UP,
+    KUBE_DOWN,
+    KUBE_ESCAPE,
+    KUBE_BACKSPACE,
+};
+void act_kube(App *app, int what, int b);
+
 // agent.c: how long the lines an agent wrote stay tinted (ai.change_highlight_ms), and at most.
 #define AGENT_TINT_MS 2000
 #define AGENT_TINT_MAX_MS 60000
+// ai.max_delegates: the delegated threads one thread may have at work at once.
+#define AGENT_DELEGATES 4
+#define AGENT_DELEGATES_MAX 8
 
 // stats_view.c: the Statistics tab, what the files of the project or of one of its folders are
 // made of, counted on the thread pool (workspace/code_stats.h).

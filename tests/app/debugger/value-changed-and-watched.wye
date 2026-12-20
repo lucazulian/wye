@@ -1,0 +1,40 @@
+# A variable of the stopped program gets a new value from the panel; another one is watched,
+# and the program stops at the next line that writes it.
+project debugger
+open prog.c
+window 1100 800
+---
+key cmd-up
+key down
+key f9
+key f5
+key enter
+wait-debug mark: prog.c:2
+action debugger-panel
+key down
+key down
+key down
+key down
+key down
+action debug-break-on-value-change
+wait-debug data: counter (4 bytes) placed
+expect-match status stops when counter \(4 bytes\) changes
+key down
+action debug-set-value
+expect picker.text "wye"
+key cmd-a
+text "editor"
+key enter
+wait-debug var:   name = "editor"
+expect-match status now "editor"
+# A value the adapter refuses changes nothing, and says why.
+action debug-set-value
+key cmd-a
+text 12
+key enter
+expect-match status not changed: not a string
+expect-match debug var:   name = "editor"
+key f5
+wait-debug mark: prog.c:3
+expect-match debug ^state: stopped: data breakpoint
+quit

@@ -31,6 +31,17 @@ Str html_close_tag(Arena *arena, Str before, bool jsx, bool xml);
 bool html_tag_pair(Str text, u32 offset, bool jsx, bool xml, u32 *name_start, u32 *name_end,
                    u32 *other_start, u32 *other_end);
 
+// An element: from the '<' of its opening tag to just after the '>' of its closing tag.
+typedef struct HtmlElement {
+    u32 open_start, open_end;   // the opening tag
+    u32 close_start, close_end; // the closing tag
+} HtmlElement;
+
+// The innermost element whose tags pair (as html_tag_pair pairs them) that holds [start, end)
+// and is larger than it: [start, end) within [open_start, close_end) and not equal to it.
+// Looked for within 512 KB on either side; false when there is none.
+bool html_enclosing_element(Str text, u32 start, u32 end, bool jsx, bool xml, HtmlElement *out);
+
 // Whether c can be part of a tag name: letters (any non-ASCII too), digits, '-', '_', ':', '.'.
 bool html_tag_name_char(u32 c);
 

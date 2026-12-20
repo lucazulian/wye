@@ -1,0 +1,16 @@
+# Wye's own inspections find problems in a Python file without a language server, and Code
+# Actions offers their fixes.
+project refactoring
+open checks.py
+---
+expect-match problems ^1:8 Unused import 'os' \[wye unused-import\]
+expect-match problems 5:16 Default argument value is mutable \[wye mutable-default\]
+expect-match problems Comparison with None performed with equality operators \[wye none-comparison\]
+click text 1:8
+action code-actions
+expect picker Code actions
+expect picker.item 1 Remove unused import
+key enter
+expect line 1 import json
+expect-no-match problems unused-import
+quit

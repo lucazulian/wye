@@ -263,6 +263,16 @@ static Str answer(Arena *a, Str method, const JsonValue *params, Doc *d) {
                  "1. one\\n2. two\\n3. three\\n4. four\\n5. five\\n6. six\\n7. seven\\n"
                  "8. eight\\n9. nine\\n10. ten\\n11. eleven\\n12. twelve\\n13. thirteen\\n"
                  "14. fourteen\\n15. fifteen\\n16. the last line\"}}");
+    if (str_eq(method, S("textDocument/hover")) && str_eq(word_at(a, &d->text, at), S("main"))) {
+        // Markdown with code in the file's language and links: to a file beside it, to the web.
+        Str dir = str_from_cstr(d->uri);
+        while (dir.len && dir.ptr[dir.len - 1] != '/') dir.len--;
+        return str_fmt(a,
+                       "{\"contents\":{\"kind\":\"markdown\",\"value\":\"```\\nint main(void);"
+                       "\\n```\\n\\nCalls [helper](%.*stwo.c#L2), see [the manual]"
+                       "(https://example.com/manual).\"}}",
+                       STR_ARG(dir));
+    }
     if (str_eq(method, S("textDocument/hover")))
         return str_fmt(a, "{\"contents\":{\"kind\":\"plaintext\",\"value\":\"%sword %.*s\"}}",
                        g_tag, STR_ARG(word_at(a, &d->text, at)));
@@ -307,11 +317,26 @@ static Str answer(Arena *a, Str method, const JsonValue *params, Doc *d) {
         const JsonValue *diags = json_path(params, "context.diagnostics");
         if (diags) count = diags->item_count;
         Str fixes = each(a, &d->text, S("BAD"), "{\"range\":", ",\"newText\":\"GOOD\"}");
+        // A refactoring that makes a file, writes it, renames old.c and deletes stale.c, all
+        // in the folder of the document.
+        Str dir = uri;
+        while (dir.len && dir.ptr[dir.len - 1] != '/') dir.len--;
+        if (dir.len) dir.len--;
+        Str files =
+            str_fmt(a,
+                    "{\"kind\":\"create\",\"uri\":\"%.*s/moved.c\"},"
+                    "{\"textDocument\":{\"uri\":\"%.*s/moved.c\",\"version\":null},\"edits\":[{"
+                    "\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,"
+                    "\"character\":0}},\"newText\":\"int moved;\\n\"}]},"
+                    "{\"kind\":\"rename\",\"oldUri\":\"%.*s/old.c\",\"newUri\":\"%.*s/renamed.c\"},"
+                    "{\"kind\":\"delete\",\"uri\":\"%.*s/stale.c\"}",
+                    STR_ARG(dir), STR_ARG(dir), STR_ARG(dir), STR_ARG(dir), STR_ARG(dir));
         return str_fmt(a,
-                       "[{\"title\":\"Fix %u\",\"kind\":\"quickfix\",\"edit\":{\"changes\":{"
+                       "[{\"title\":\"%sFix %u\",\"kind\":\"quickfix\",\"edit\":{\"changes\":{"
                        "\"%.*s\":[%.*s]}}},{\"title\":\"Shout\",\"command\":\"shout\","
-                       "\"arguments\":[\"%.*s\"]}]",
-                       count, STR_ARG(uri), STR_ARG(fixes), STR_ARG(uri));
+                       "\"arguments\":[\"%.*s\"]},{\"title\":\"Move to a new file\","
+                       "\"kind\":\"refactor.move\",\"edit\":{\"documentChanges\":[%.*s]}}]",
+                       g_tag, count, STR_ARG(uri), STR_ARG(fixes), STR_ARG(uri), STR_ARG(files));
     }
     if (str_eq(method, S("textDocument/documentSymbol")))
         return str_fmt(a,

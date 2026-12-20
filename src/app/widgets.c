@@ -5,6 +5,8 @@
 #include "app/app.h"
 
 #include <math.h>
+#include <stdio.h>
+#include <string.h>
 
 f32 ui_text_base(FontSet *fonts, f32 y, f32 h) {
     FontMetrics m = fontset_metrics(fonts);
@@ -176,5 +178,86 @@ void ui_find_options(App *app, f32 x, f32 y, f32 h, u32 flags, RectF out[3]) {
         out[i] = (RectF){x, y, ui_button_width(app, label, 0), h};
         ui_button(app, out[i], label, UI_BUTTON_FLAT, flags & k_flags[i] ? UI_ON : 0);
         x += out[i].w + px(app, 2);
+    }
+}
+
+static void chart_value(char *out, usize cap, f32 v, const UiChart *c) {
+    if (!strcmp(c->unit, "MB") && v >= 1024)
+        snprintf(out, cap, "%.2f GB", (double)v / 1024);
+    else
+        snprintf(out, cap, "%.*f%s%s", (int)c->decimals, (double)v, strcmp(c->unit, "%") ? " " : "",
+                 c->unit);
+}
+
+void ui_chart(App *app, const UiChart *c, RectF box) {
+    Renderer *r = app->win->renderer;
+    FontMetrics m = fontset_metrics(app->win->ui_fonts);
+    u32 n = MIN(c->count, c->slots);
+    const f32 *values = c->values + (c->count - n);
+    const f32 *peaks = c->peaks ? c->peaks + (c->count - n) : NULL;
+    f32 now = 0, sum = 0, peak = 0;
+    u32 present = 0;
+    for (u32 i = 0; i < n; i++) {
+        if (values[i] < 0) continue;
+        now = values[i];
+        sum += values[i];
+        present++;
+        peak = MAX(peak, peaks ? peaks[i] : values[i]);
+    }
+    // Title and the value now on the first line, average and peak dim after it.
+    char value[48], avg[48], top[48], line[160];
+    chart_value(value, sizeof value, now, c);
+    chart_value(avg, sizeof avg, present ? sum / (f32)present : 0, c);
+    chart_value(top, sizeof top, peak, c);
+    f32 baseline = box.y + m.baseline;
+    f32 x = draw_text(r, app->win->ui_fonts, str_from_cstr(c->title), box.x, baseline, g_theme.text,
+                      box.x, box.x + box.w);
+    x = draw_text(r, app->win->ui_fonts, str_from_cstr(value), x + px(app, 10), baseline, c->color,
+                  box.x, box.x + box.w);
+    snprintf(line, sizeof line, "average %s   peak %s", avg, top);
+    f32 lw = text_width(app->win->ui_fonts, str_from_cstr(line));
+    draw_text(r, app->win->ui_fonts, str_from_cstr(line), box.x + box.w - lw, baseline, g_theme.dim,
+              x, box.x + box.w);
+    // The plot: bars over a faint ground, scaled so the peak fits.
+    RectF plot = {box.x, box.y + m.line_height + px(app, 4), box.w,
+                  box.h - m.line_height - px(app, 4)};
+    gfx_rect_styled(r, plot, color_alpha(g_theme.background, 0.6f), px(app, UI_RADIUS),
+                    ui_hair(app), g_theme.panel_border);
+    f32 full = MAX(c->floor_full, peak * 1.1f);
+    f32 inner_h = plot.h - px(app, 8), base = plot.y + plot.h - px(app, 4);
+    f32 bar_w = (plot.w - px(app, 8)) / (f32)c->slots;
+    f32 x0 = plot.x + px(app, 4) + (f32)(c->slots - n) * bar_w;
+    for (u32 i = 0; i < n; i++) {
+        if (values[i] < 0) continue;
+        f32 bx = floorf(x0 + (f32)i * bar_w), bw = MAX(1, floorf(x0 + (f32)(i + 1) * bar_w) - bx);
+        if (peaks) {
+            f32 ph = roundf(inner_h * CLAMP(peaks[i] / full, 0, 1));
+            if (ph > 0) gfx_rect(r, (RectF){bx, base - ph, bw, ph}, color_alpha(c->color, 0.3f));
+        }
+        f32 bh = roundf(inner_h * CLAMP(values[i] / full, 0, 1));
+        bh = MAX(bh, 1);
+        Color col = c->line > 0 && values[i] > c->line ? g_theme.bad : c->color;
+        gfx_rect(r, (RectF){bx, base - bh, bw, bh}, col);
+    }
+    // Lines at half and at the top of the scale, and the caller's line while it is on the
+    // scale, with their values.
+    f32 marks[3] = {full * 0.5f, full, c->line <= full ? c->line : 0};
+    // The half line gives way to the caller's when their labels would collide.
+    if (marks[2] > 0 && fabsf(marks[0] - marks[2]) * inner_h / full < m.line_height * 1.2f)
+        marks[0] = 0;
+    for (int i = 0; i < 3; i++) {
+        if (marks[i] <= 0) continue;
+        f32 y = roundf(base - inner_h * marks[i] / full);
+        Color lc =
+            i == 2 ? color_alpha(g_theme.warn, 0.8f) : color_alpha(g_theme.panel_border, 0.9f);
+        gfx_rect(r, (RectF){plot.x + px(app, 4), y, plot.w - px(app, 8), ui_hair(app)}, lc);
+        char label[64];
+        chart_value(label, sizeof label, marks[i], c);
+        if (i == 2)
+            snprintf(label + strlen(label), sizeof label - strlen(label), " %s", c->line_name);
+        // Under its line, inside the plot.
+        draw_text(r, app->win->ui_fonts, str_from_cstr(label), plot.x + px(app, 8),
+                  y + m.baseline + px(app, 1), i == 2 ? g_theme.warn : g_theme.dim, plot.x,
+                  plot.x + plot.w);
     }
 }

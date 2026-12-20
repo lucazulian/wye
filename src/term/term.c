@@ -4,7 +4,12 @@
 // 8-bit C1 controls are not recognised because the stream is UTF-8, and the
 // CSI sub-states are folded into one state with an "ignore" flag.
 #include "term/term.h"
+#include "term/sixel.h"
 
+#include "base/arena.h"
+#include "base/base64.h"
+#include "base/inflate.h"
+#include "base/png.h"
 #include "base/regex.h"
 #include "base/utf8.h"
 
@@ -18,6 +23,41 @@
 #define TERM_PARAM_LIMIT 65535u
 #define TERM_OSC_MAX 1024u
 #define TERM_TAB 8u
+#define TERM_STRING_MAX MB(32)     // of a DCS or APC string: a sixel picture, a kitty chunk
+#define TERM_KITTY_MAX MB(96)      // of a kitty picture's data sent in chunks
+#define TERM_IMAGE_MEMORY MB(256)  // the pixels of every picture together
+#define TERM_IMAGE_TIDY MB(32)     // past this, or after TERM_IMAGE_TIDY_EVERY pictures, what
+#define TERM_IMAGE_TIDY_EVERY 64u  // no cell names any more is looked for and let go
+#define TERM_IMAGE_MAX_SIDE 4096u  // of one picture, in pixels
+#define TERM_IMAGE_SLOTS 4096u     // pictures kept at once
+#define TERM_PLACEMENTS 65535u     // pictures shown at once: TermCell.image is 16 bits
+#define TERM_IMAGE_MAX_CELLS 1024u // of a picture's side, in cells
+#define TERM_NONE UINT32_MAX
+
+// The pixels of a picture. A kitty picture keeps its id, by which it is shown again.
+typedef struct Image {
+    u8 *rgba; // NULL for a free slot
+    u32 w, h;
+    u64 serial;
+    u32 kitty_id;
+    bool live; // named by a cell, when last looked
+} Image;
+
+// A picture laid over cells, which name it by its index + 1. Its cells may scroll far away
+// from the picture's slot being reused: the serial says whether it is still the same.
+typedef struct Placement {
+    u32 image; // TERM_NONE for a free slot
+    u64 serial;
+    f32 cols, rows;
+    bool live;
+} Placement;
+
+// What a kitty graphics command says, its keys with their defaults.
+typedef struct KittyCmd {
+    char action, medium, compression, del;
+    u32 format, id, placement, width, height, cols, rows, quiet;
+    bool more, stay; // m=1; C=1, the cursor does not move
+} KittyCmd;
 
 typedef struct Line {
     TermCell *cells;
@@ -92,6 +132,21 @@ struct Term {
     u32 last_cp; // for REP
     u64 generation;
     TermCallbacks cb;
+
+    // DCS and APC strings, kept for pictures: 'P' or '_', 0 for one skipped.
+    u8 str_kind;
+    bool str_full; // longer than TERM_STRING_MAX: dropped whole
+    ByteBuf str;
+    Array(Image) images;
+    Array(Placement) placements;
+    usize image_bytes;
+    u64 image_serial;
+    u32 images_untidy; // pictures added since what is unused was last let go
+    u32 cell_w, cell_h;
+    // A kitty picture sent in chunks: the keys of its first, and the data so far.
+    bool kitty_more;
+    KittyCmd kitty_first;
+    ByteBuf kitty_data;
 };
 
 // ---------------------------------------------------------------------------
@@ -373,6 +428,8 @@ static void soft_reset(Term *t) {
     t->wrap_pending = false;
 }
 
+static void images_clear(Term *t);
+
 // RIS.
 static void hard_reset(Term *t) {
     soft_reset(t);
@@ -381,6 +438,7 @@ static void hard_reset(Term *t) {
     for (u32 s = 0; s < 2; s++)
         for (u32 y = 0; y < t->rows; y++) line_blank(t, &t->screen[s][y]);
     sb_clear(t);
+    images_clear(t);
     t->cx = t->cy = 0;
     t->bracketed = t->mouse_sgr = t->focus_events = false;
     t->mouse_mode = 0;
@@ -394,7 +452,7 @@ static void hard_reset(Term *t) {
 static void reply(Term *t, const char *fmt, ...) WYE_PRINTF(2, 3);
 static void reply(Term *t, const char *fmt, ...) {
     if (!t->cb.write) return;
-    char buf[64];
+    char buf[128];
     va_list ap;
     va_start(ap, fmt);
     int n = vsnprintf(buf, sizeof buf, fmt, ap);
@@ -787,6 +845,20 @@ static void csi_dispatch(Term *t, u8 final) {
         case 'n':
             if (t->params[0] == 6) reply(t, "\x1b[?%u;%uR", t->cy + 1, t->cx + 1);
             break;
+        case 'S': // XTSMGRAPHICS: what sixel pictures may use; nothing can be changed
+            if (t->params[0] == 1 && t->params[1] >= 1 && t->params[1] <= 4)
+                reply(t, "\x1b[?1;0;%uS", 256u);
+            else if (t->params[0] == 2 && (t->params[1] == 1 || t->params[1] == 4))
+                reply(t, "\x1b[?2;0;%u;%uS",
+                      t->params[1] == 4 ? TERM_IMAGE_MAX_SIDE
+                                        : MIN(t->cols * t->cell_w, TERM_IMAGE_MAX_SIDE),
+                      t->params[1] == 4 ? TERM_IMAGE_MAX_SIDE
+                                        : MIN(t->rows * t->cell_h, TERM_IMAGE_MAX_SIDE));
+            else if (t->params[0] == 2 && (t->params[1] == 2 || t->params[1] == 3))
+                reply(t, "\x1b[?2;3;0;0S");
+            else
+                reply(t, "\x1b[?%u;1;0S", (u32)t->params[0]);
+            break;
         default:
             break;
         }
@@ -903,11 +975,17 @@ static void csi_dispatch(Term *t, u8 final) {
         }
         break;
     case 'c':
-        // VT100 with advanced video: the answer programs least second-guess.
-        if (t->params[0] == 0) reply(t, "\x1b[?1;2c");
+        // A VT220 with sixel graphics (4) and ANSI color (22), as xterm and foot answer:
+        // programs look for the 4 before they send pictures.
+        if (t->params[0] == 0) reply(t, "\x1b[?62;4;22c");
         break;
     case 'd':
         cursor_to(t, t->cx, n - 1);
+        break;
+    case 't': // window reports, in pixels for pictures and in cells
+        if (t->params[0] == 14) reply(t, "\x1b[4;%u;%ut", t->rows * t->cell_h, t->cols * t->cell_w);
+        if (t->params[0] == 16) reply(t, "\x1b[6;%u;%ut", t->cell_h, t->cell_w);
+        if (t->params[0] == 18) reply(t, "\x1b[8;%u;%ut", t->rows, t->cols);
         break;
     case 'g':
         if (t->params[0] == 0)
@@ -954,6 +1032,414 @@ static void csi_dispatch(Term *t, u8 final) {
 // ---------------------------------------------------------------------------
 // Parser
 
+// ---------------------------------------------------------------------------
+// Pictures
+
+static void image_free(Term *t, u32 index) {
+    Image *im = &t->images.items[index];
+    if (!im->rgba) return;
+    t->image_bytes -= (usize)im->w * im->h * 4;
+    free(im->rgba);
+    im->rgba = NULL;
+    im->kitty_id = 0;
+}
+
+static void images_clear(Term *t) {
+    for (u32 i = 0; i < t->images.len; i++) image_free(t, i);
+    array_clear(&t->images);
+    array_clear(&t->placements);
+    array_clear(&t->kitty_data);
+    t->kitty_more = false;
+}
+
+// The placement a cell names, while its picture is still the one it was made of.
+static Placement *placement_of(const Term *t, u16 id) {
+    if (!id || id > t->placements.len) return NULL;
+    Placement *p = &t->placements.items[id - 1];
+    if (p->image == TERM_NONE) return NULL;
+    const Image *im = &t->images.items[p->image];
+    return im->rgba && im->serial == p->serial ? p : NULL;
+}
+
+// Every line of both screens and the scrollback, in no particular order.
+static Line *line_any(Term *t, u32 i) {
+    if (i < t->rows) return &t->screen[0][i];
+    if (i < 2 * t->rows) return &t->screen[1][i - t->rows];
+    return &t->sb[(t->sb_head + i - 2 * t->rows) % t->sb_cap];
+}
+
+// Notes which placements and pictures some cell still names.
+static void images_mark(Term *t) {
+    for (u32 i = 0; i < t->placements.len; i++) t->placements.items[i].live = false;
+    for (u32 i = 0; i < t->images.len; i++) t->images.items[i].live = false;
+    for (u32 i = 0; i < 2 * t->rows + t->sb_count; i++) {
+        const TermCell *cells = line_any(t, i)->cells;
+        for (u32 x = 0; x < t->cols; x++) {
+            Placement *p = placement_of(t, cells[x].image);
+            if (p) p->live = true;
+        }
+    }
+    for (u32 i = 0; i < t->placements.len; i++) {
+        Placement *p = &t->placements.items[i];
+        if (p->live) t->images.items[p->image].live = true;
+    }
+}
+
+// Cells that show a picture become blank.
+static void cells_unpicture(Term *t, u32 first_line, u32 lines, u32 image, u32 kitty_id) {
+    for (u32 i = first_line; i < first_line + lines; i++) {
+        TermCell *cells = line_any(t, i)->cells;
+        for (u32 x = 0; x < t->cols; x++) {
+            const Placement *p = placement_of(t, cells[x].image);
+            if (!cells[x].image) continue;
+            bool chosen = image == TERM_NONE && !kitty_id;
+            chosen |= p && image != TERM_NONE && p->image == image;
+            chosen |= p && kitty_id && t->images.items[p->image].kitty_id == kitty_id;
+            chosen |= !p; // names nothing any more
+            if (chosen) cells[x].image = cells[x].image_col = cells[x].image_row = 0;
+        }
+    }
+}
+
+// Lets go of what no cell names; then, while `need` more bytes would be too many, of kitty
+// pictures kept for later, and at last of the oldest pictures shown, their cells blanked.
+static void images_collect(Term *t, usize need) {
+    t->images_untidy = 0;
+    images_mark(t);
+    for (u32 i = 0; i < t->placements.len; i++)
+        if (!t->placements.items[i].live) t->placements.items[i].image = TERM_NONE;
+    for (u32 i = 0; i < t->images.len; i++)
+        if (!t->images.items[i].live && !t->images.items[i].kitty_id) image_free(t, i);
+    for (int pass = 0; pass < 2; pass++) {
+        while (t->image_bytes + need > TERM_IMAGE_MEMORY) {
+            u32 oldest = TERM_NONE;
+            for (u32 i = 0; i < t->images.len; i++) {
+                const Image *im = &t->images.items[i];
+                if (!im->rgba || im->live != (pass == 1)) continue;
+                if (oldest == TERM_NONE || im->serial < t->images.items[oldest].serial) oldest = i;
+            }
+            if (oldest == TERM_NONE) break;
+            if (pass == 1) cells_unpicture(t, 0, 2 * t->rows + t->sb_count, oldest, 0);
+            image_free(t, oldest);
+        }
+    }
+}
+
+// Keeps a picture's pixels (taking rgba); TERM_NONE when there is no room for it.
+static u32 image_add(Term *t, u8 *rgba, u32 w, u32 h, u32 kitty_id) {
+    usize bytes = (usize)w * h * 4;
+    u32 slot = TERM_NONE;
+    if (bytes <= TERM_IMAGE_MEMORY) {
+        // Looking costs a pass over every line: not at every picture of an animation.
+        if (t->image_bytes + bytes > TERM_IMAGE_TIDY || ++t->images_untidy >= TERM_IMAGE_TIDY_EVERY)
+            images_collect(t, bytes);
+        for (u32 i = 0; i < t->images.len && slot == TERM_NONE; i++)
+            if (!t->images.items[i].rgba) slot = i;
+        if (slot == TERM_NONE && t->images.len >= TERM_IMAGE_SLOTS) {
+            images_collect(t, bytes);
+            for (u32 i = 0; i < t->images.len && slot == TERM_NONE; i++)
+                if (!t->images.items[i].rgba) slot = i;
+        }
+        if (slot == TERM_NONE && t->images.len < TERM_IMAGE_SLOTS) {
+            array_push(&t->images, (Image){0});
+            slot = (u32)t->images.len - 1;
+        }
+    }
+    if (slot == TERM_NONE || t->image_bytes + bytes > TERM_IMAGE_MEMORY) {
+        free(rgba);
+        return TERM_NONE;
+    }
+    // Another picture with this kitty id is replaced: it is no longer shown by that id.
+    for (u32 i = 0; kitty_id && i < t->images.len; i++)
+        if (t->images.items[i].kitty_id == kitty_id) t->images.items[i].kitty_id = 0;
+    t->images.items[slot] = (Image){rgba, w, h, ++t->image_serial, kitty_id, false};
+    t->image_bytes += bytes;
+    return slot;
+}
+
+static u16 placement_add(Term *t, u32 image, f32 cols, f32 rows) {
+    u32 slot = TERM_NONE;
+    for (int pass = 0; pass < 2 && slot == TERM_NONE; pass++) {
+        if (pass) images_collect(t, 0);
+        for (u32 i = 0; i < t->placements.len && slot == TERM_NONE; i++)
+            if (t->placements.items[i].image == TERM_NONE) slot = i;
+        if (slot == TERM_NONE && t->placements.len < TERM_PLACEMENTS) {
+            array_push(&t->placements, (Placement){0});
+            slot = (u32)t->placements.len - 1;
+        }
+    }
+    // The picture may have gone to make room for its placement.
+    if (slot == TERM_NONE || !t->images.items[image].rgba) return 0;
+    t->placements.items[slot] =
+        (Placement){image, t->images.items[image].serial, cols, rows, false};
+    return (u16)(slot + 1);
+}
+
+// Shows a picture from the cursor, over `cols` by `rows` cells (0 for its own size). Sixel
+// leaves the cursor on the line below, at the column it began; kitty to the right of the
+// picture on its last row, or where it was when told to stay. Rows that do not fit below
+// scroll the screen, except for a picture that stays, which is cut at the bottom.
+static void picture_show(Term *t, u32 image, u32 cols, u32 rows, bool kitty, bool stay) {
+    const Image *im = &t->images.items[image];
+    f32 fc = (f32)im->w / (f32)t->cell_w, fr = (f32)im->h / (f32)t->cell_h;
+    if (cols && rows) {
+        fc = (f32)cols, fr = (f32)rows;
+    } else if (cols) { // the other side keeps the picture's proportions
+        fr = (f32)cols * (f32)t->cell_w * (f32)im->h / (f32)im->w / (f32)t->cell_h;
+        fc = (f32)cols;
+    } else if (rows) {
+        fc = (f32)rows * (f32)t->cell_h * (f32)im->w / (f32)im->h / (f32)t->cell_w;
+        fr = (f32)rows;
+    }
+    fc = CLAMP(fc, 1.0f / (f32)t->cell_w, (f32)TERM_IMAGE_MAX_CELLS);
+    fr = CLAMP(fr, 1.0f / (f32)t->cell_h, (f32)TERM_IMAGE_MAX_CELLS);
+    u16 id = placement_add(t, image, fc, fr);
+    if (!id) return;
+    u32 wide = (u32)fc, high = (u32)fr, x0 = t->cx, y0 = t->cy;
+    wide += (f32)wide < fc; // a part of a cell takes the cell
+    high += (f32)high < fr;
+    t->wrap_pending = false;
+    if (stay) high = MIN(high, t->rows - y0);
+    for (u32 r = 0; r < high; r++) {
+        if (r && !stay) index_down(t);
+        Line *l = &t->lines[stay ? y0 + r : t->cy];
+        u32 n = MIN(wide, t->cols - x0);
+        wide_break(t, l, x0);
+        wide_break(t, l, x0 + n);
+        for (u32 c = 0; c < n; c++)
+            l->cells[x0 + c] = (TermCell){.image = id, .image_col = (u16)c, .image_row = (u16)r};
+    }
+    if (stay) {
+        t->cx = x0;
+        t->cy = y0;
+    } else if (kitty) {
+        t->cx = MIN(x0 + wide, t->cols - 1);
+        t->wrap_pending = x0 + wide >= t->cols && t->autowrap;
+    } else {
+        index_down(t);
+        t->cx = x0;
+    }
+}
+
+// DCS: "P1;P2;P3 q" and sixel data is a picture; any other is ignored.
+static void dcs_end(Term *t) {
+    Str s = {(const char *)t->str.items, t->str.len};
+    u32 p[3] = {0}, n = 0;
+    usize i = 0;
+    for (; i < s.len && ((s.ptr[i] >= '0' && s.ptr[i] <= '9') || s.ptr[i] == ';'); i++) {
+        if (s.ptr[i] == ';')
+            n++;
+        else if (n < 3)
+            p[n] = MIN(p[n] * 10 + (u32)(s.ptr[i] - '0'), 65535u);
+    }
+    if (i >= s.len || s.ptr[i] != 'q') return;
+    u32 w, h;
+    u8 *rgba = sixel_decode(str_sub(s, i + 1, s.len), p[1] == 1, &w, &h);
+    if (!rgba) return;
+    u32 image = image_add(t, rgba, w, h, 0);
+    if (image != TERM_NONE) picture_show(t, image, 0, 0, false, false);
+}
+
+// "k=v,k=v;payload": numbers, or one letter for the action, medium, compression and what
+// to delete. False for anything else.
+static bool kitty_parse(Str s, KittyCmd *k, Str *payload) {
+    *k = (KittyCmd){.format = 32};
+    usize i = 0;
+    while (i < s.len && s.ptr[i] != ';') {
+        if (i + 2 > s.len || s.ptr[i + 1] != '=') return false;
+        char key = s.ptr[i];
+        i += 2;
+        usize from = i;
+        while (i < s.len && s.ptr[i] != ',' && s.ptr[i] != ';') i++;
+        Str v = str_sub(s, from, i);
+        if (i < s.len && s.ptr[i] == ',') i++;
+        if (!v.len) return false;
+        u64 number = 0;
+        bool numeric = true;
+        for (usize d = v.ptr[0] == '-'; d < v.len; d++) {
+            if (v.ptr[d] < '0' || v.ptr[d] > '9') numeric = false;
+            number = MIN(number * 10 + (u64)(v.ptr[d] - '0'), (u64)UINT32_MAX);
+        }
+        u32 value = numeric && v.ptr[0] != '-' ? (u32)number : 0;
+        bool letter = v.len == 1 && ((v.ptr[0] | 0x20) >= 'a' && (v.ptr[0] | 0x20) <= 'z');
+        switch (key) {
+        case 'a':
+        case 't':
+        case 'o':
+        case 'd':
+            if (!letter) return false;
+            *(key == 'a'   ? &k->action
+              : key == 't' ? &k->medium
+              : key == 'o' ? &k->compression
+                           : &k->del) = v.ptr[0];
+            break;
+        default:
+            if (!numeric) return false;
+            if (key == 'f') k->format = value;
+            if (key == 'i') k->id = value;
+            if (key == 'p') k->placement = value;
+            if (key == 's') k->width = value;
+            if (key == 'v') k->height = value;
+            if (key == 'c') k->cols = value;
+            if (key == 'r') k->rows = value;
+            if (key == 'q') k->quiet = value;
+            if (key == 'm') k->more = value == 1;
+            if (key == 'C') k->stay = value == 1;
+            break; // the others (offsets, cropping, z-index) are not used
+        }
+    }
+    *payload = i < s.len ? str_sub(s, i + 1, s.len) : S("");
+    return true;
+}
+
+// Kitty answers a command that names its picture, unless told to be quiet.
+static void kitty_reply(Term *t, const KittyCmd *k, const char *message) {
+    bool ok = !strcmp(message, "OK");
+    if (!k->id || (ok && k->quiet >= 1) || k->quiet >= 2) return;
+    if (k->placement)
+        reply(t, "\x1b_Gi=%u,p=%u;%s\x1b\\", k->id, k->placement, message);
+    else
+        reply(t, "\x1b_Gi=%u;%s\x1b\\", k->id, message);
+}
+
+// The pixels of a transmission, as RGBA with premultiplied alpha; NULL with the reason.
+static u8 *kitty_pixels(const KittyCmd *k, Str payload, u32 *w, u32 *h, const char **why) {
+    ArenaMark scratch = scratch_begin(NULL);
+    Str data;
+    u8 *rgba = NULL;
+    *why = "EINVAL:bad image data";
+    usize channels = k->format == 24 ? 3 : 4;
+    usize raw = (usize)k->width * k->height * channels;
+    if (k->format != 24 && k->format != 32 && k->format != 100) {
+        *why = "EINVAL:unknown format";
+    } else if (k->compression && (k->compression != 'z' || k->format == 100)) {
+        *why = "ENOTSUP:compression";
+    } else if (!base64_decode(scratch.arena, payload, &data)) {
+        *why = "EINVAL:bad base64";
+    } else if (k->format == 100) {
+        int pw, ph;
+        rgba = png_decode(data, &pw, &ph);
+        *w = (u32)pw;
+        *h = (u32)ph;
+    } else if (k->width && k->height && k->width <= TERM_IMAGE_MAX_SIDE &&
+               k->height <= TERM_IMAGE_MAX_SIDE) {
+        u8 *bytes = (u8 *)data.ptr;
+        bool whole = data.len >= raw;
+        if (k->compression == 'z') {
+            bytes = arena_push(scratch.arena, raw, 1);
+            whole = zlib_inflate(data, bytes, raw);
+        }
+        rgba = whole ? malloc((usize)k->width * k->height * 4) : NULL;
+        for (usize i = 0; rgba && i < (usize)k->width * k->height; i++) {
+            const u8 *in = bytes + i * channels;
+            u32 a = channels == 4 ? in[3] : 255;
+            for (int c = 0; c < 3; c++) rgba[i * 4 + c] = (u8)((in[c] * a + 127) / 255);
+            rgba[i * 4 + 3] = (u8)a;
+        }
+        *w = k->width;
+        *h = k->height;
+    }
+    if (rgba && (*w > TERM_IMAGE_MAX_SIDE || *h > TERM_IMAGE_MAX_SIDE)) {
+        free(rgba);
+        rgba = NULL;
+        *why = "EFBIG:too large";
+    }
+    scratch_end(scratch);
+    return rgba;
+}
+
+static u32 kitty_find(const Term *t, u32 id) {
+    for (u32 i = 0; id && i < t->images.len; i++)
+        if (t->images.items[i].rgba && t->images.items[i].kitty_id == id) return i;
+    return TERM_NONE;
+}
+
+static void kitty_run(Term *t, const KittyCmd *k, Str payload) {
+    char action = k->action ? k->action : 't';
+    if (action == 'd') {
+        // On the screen in front; the upper-case kinds also forget the pictures.
+        char what = k->del ? k->del : 'a';
+        u32 first = t->on_alt ? t->rows : 0;
+        bool by_id = (what | 0x20) == 'i';
+        if (!by_id && (what | 0x20) != 'a') return; // other kinds are not done
+        if (by_id && !k->id) return;
+        cells_unpicture(t, first, t->rows, TERM_NONE, by_id ? k->id : 0);
+        u32 forget = by_id ? kitty_find(t, k->id) : TERM_NONE;
+        if (what == 'I' && forget != TERM_NONE) t->images.items[forget].kitty_id = 0;
+        for (u32 i = 0; what == 'A' && i < t->images.len; i++) t->images.items[i].kitty_id = 0;
+        if (what == 'A' || what == 'I') images_collect(t, 0);
+        return;
+    }
+    if (action == 'p') {
+        u32 image = kitty_find(t, k->id);
+        if (image == TERM_NONE) {
+            kitty_reply(t, k, "ENOENT:no such image");
+            return;
+        }
+        picture_show(t, image, k->cols, k->rows, true, k->stay);
+        kitty_reply(t, k, "OK");
+        return;
+    }
+    if (action != 't' && action != 'T' && action != 'q') {
+        kitty_reply(t, k, "EINVAL:unknown action");
+        return;
+    }
+    if (k->medium && k->medium != 'd') {
+        kitty_reply(t, k, "EBADF:direct data only");
+        return;
+    }
+    const char *why;
+    u32 w = 0, h = 0;
+    u8 *rgba = kitty_pixels(k, payload, &w, &h, &why);
+    if (!rgba) {
+        kitty_reply(t, k, why);
+        return;
+    }
+    if (action == 'q') {
+        free(rgba);
+        kitty_reply(t, k, "OK");
+        return;
+    }
+    u32 image = image_add(t, rgba, w, h, k->id);
+    if (image == TERM_NONE) {
+        kitty_reply(t, k, "ENOSPC:no room for the image");
+        return;
+    }
+    if (action == 'T') picture_show(t, image, k->cols, k->rows, true, k->stay);
+    kitty_reply(t, k, "OK");
+}
+
+// APC: "G" and a kitty graphics command; any other is ignored. A picture may come in chunks,
+// the keys with the first, until one without m=1.
+static void apc_end(Term *t) {
+    Str s = {(const char *)t->str.items, t->str.len};
+    KittyCmd k;
+    Str payload;
+    if (!s.len || s.ptr[0] != 'G' || !kitty_parse(str_sub(s, 1, s.len), &k, &payload)) return;
+    if (!t->kitty_more && !k.more) {
+        kitty_run(t, &k, payload);
+        return;
+    }
+    if (!t->kitty_more) {
+        t->kitty_first = k;
+        t->kitty_more = true;
+        array_clear(&t->kitty_data);
+    }
+    if (t->kitty_data.len + payload.len > TERM_KITTY_MAX) {
+        t->kitty_more = false;
+        array_free(&t->kitty_data);
+        kitty_reply(t, &t->kitty_first, "EFBIG:too much data");
+        return;
+    }
+    array_append(&t->kitty_data, (const u8 *)payload.ptr, payload.len);
+    if (k.more) return;
+    t->kitty_more = false;
+    KittyCmd first = t->kitty_first;
+    kitty_run(t, &first, (Str){(const char *)t->kitty_data.items, t->kitty_data.len});
+    if (t->kitty_data.cap > MB(1)) array_free(&t->kitty_data);
+    array_clear(&t->kitty_data);
+}
+
 static void esc_enter(Term *t) {
     t->state = ST_ESC;
     t->n_inter = 0;
@@ -971,15 +1457,28 @@ static void csi_enter(Term *t) {
     memset(t->is_sub, 0, sizeof t->is_sub);
 }
 
-static void string_enter(Term *t, bool osc) {
+static void string_enter(Term *t, bool osc, u8 kind) {
     t->state = osc ? ST_OSC : ST_STR;
     t->str_is_osc = osc;
     t->osc_len = 0;
+    t->str_kind = kind;
+    t->str_full = false;
+    array_clear(&t->str);
 }
+
+static void dcs_end(Term *t);
+static void apc_end(Term *t);
 
 static void string_end(Term *t) {
     t->state = ST_GROUND;
-    if (!t->str_is_osc) return;
+    if (!t->str_is_osc) {
+        if (t->str_kind == 'P' && !t->str_full) dcs_end(t);
+        if (t->str_kind == '_' && !t->str_full) apc_end(t);
+        // A large picture's bytes are not kept for the next string.
+        if (t->str.cap > MB(1)) array_free(&t->str);
+        array_clear(&t->str);
+        return;
+    }
     // "<number>;<text>": 0 sets icon name and title, 2 the title alone.
     u32 i = 0, code = 0;
     while (i < t->osc_len && t->osc[i] >= '0' && t->osc[i] <= '9' && i < 6)
@@ -1006,13 +1505,15 @@ static void esc_dispatch(Term *t, u8 b) {
             csi_enter(t);
             break;
         case ']':
-            string_enter(t, true);
+            string_enter(t, true, 0);
             break;
         case 'P':
+        case '_':
+            string_enter(t, false, b);
+            break;
         case 'X':
         case '^':
-        case '_':
-            string_enter(t, false);
+            string_enter(t, false, 0);
             break;
         case '7':
             save_cursor(t);
@@ -1138,6 +1639,10 @@ static void feed_byte(Term *t, u8 b) {
             t->state = ST_GROUND;
         else if (t->str_is_osc && b >= 0x20 && t->osc_len < TERM_OSC_MAX)
             t->osc[t->osc_len++] = b; // anything past the bound is dropped
+        else if (t->str_kind && b >= 0x20 && b < 0x7F && t->str.len < TERM_STRING_MAX)
+            array_push(&t->str, b);
+        else if (t->str_kind && b >= 0x20 && b < 0x7F)
+            t->str_full = true;
         return;
     case ST_STR_ESC:
         if (b == '\\') {
@@ -1215,6 +1720,8 @@ Term *term_new(u32 cols, u32 rows, u32 scrollback_lines, TermCallbacks callbacks
     t->sb_cap = MIN(scrollback_lines, TERM_MAX_SCROLLBACK);
     t->sb = xalloc(t->sb_cap, sizeof(Line));
     t->tabs = xalloc(t->cols, 1);
+    t->cell_w = 10;
+    t->cell_h = 20;
     hard_reset(t);
     return t;
 }
@@ -1228,6 +1735,11 @@ void term_free(Term *t) {
     }
     free(t->sb);
     free(t->tabs);
+    images_clear(t);
+    array_free(&t->images);
+    array_free(&t->placements);
+    array_free(&t->kitty_data);
+    array_free(&t->str);
     free(t);
 }
 
@@ -1285,7 +1797,7 @@ typedef struct Reflow {
 } Reflow;
 
 static bool cell_pristine(const TermCell *c) {
-    return c->cp == 0 && c->combining[0] == 0 && c->attrs == 0;
+    return c->cp == 0 && c->combining[0] == 0 && c->attrs == 0 && c->image == 0;
 }
 
 static void reflow_row(Reflow *rf) {
@@ -1453,6 +1965,19 @@ void term_resize(Term *t, u32 cols, u32 rows) {
     t->generation++;
 }
 
+void term_set_cell_size(Term *t, u32 width, u32 height) {
+    t->cell_w = CLAMP(width, 1u, 1000u);
+    t->cell_h = CLAMP(height, 1u, 1000u);
+}
+
+bool term_image(const Term *t, u16 id, TermImage *out) {
+    const Placement *p = placement_of(t, id);
+    if (!p) return false;
+    const Image *im = &t->images.items[p->image];
+    *out = (TermImage){im->rgba, im->w, im->h, im->serial, p->cols, p->rows};
+    return true;
+}
+
 u32 term_cols(const Term *t) {
     return t->cols;
 }
@@ -1478,7 +2003,8 @@ u32 term_scrollback_count(const Term *t) {
 usize term_memory(const Term *t) {
     usize lines = (usize)t->sb_count + 2 * (usize)t->rows;
     return sizeof *t + lines * t->cols * sizeof(TermCell) +
-           ((usize)t->sb_cap + 2 * (usize)t->rows) * sizeof(Line) + t->cols;
+           ((usize)t->sb_cap + 2 * (usize)t->rows) * sizeof(Line) + t->cols + t->image_bytes +
+           t->str.cap + t->kitty_data.cap;
 }
 
 void term_cursor(const Term *t, u32 *col, u32 *row, bool *visible) {

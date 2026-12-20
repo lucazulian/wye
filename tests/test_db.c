@@ -12,6 +12,7 @@
 #include "db/export.h"
 #include "db/pg.h"
 #include "db/pg_proto.h"
+#include "db/session.h"
 #include "db/sources.h"
 #include "db/sql.h"
 #include "pg_server.h"
@@ -611,7 +612,7 @@ TEST(sql_split_statements) {
                  "SELECT CASE WHEN true THEN 1 END; END;\n"
                  "SELECT (1;2)");
     SqlRange r[8];
-    u32 n = sql_split(text, r, 8);
+    u32 n = sql_split(SQL_POSTGRES, text, r, 8);
     CHECK_EQ(n, 5);
     CHECK_STR(piece(text, r[0]), S("SELECT 'a;b', \"c;d\" FROM t"));
     CHECK_STR(piece(text, r[1]), S("SELECT $$ x; y $$, $tag$ ; $tag$"));
@@ -621,36 +622,37 @@ TEST(sql_split_statements) {
     CHECK_STR(piece(text, r[4]), S("SELECT (1;2)"));
     // BEGIN ATOMIC is those two words side by side: columns of those names, or a BEGIN that
     // ended a statement before, open no body.
-    CHECK_EQ(sql_split(S("SELECT 1; SELECT begin, atomic FROM t; DROP TABLE x"), r, 8), 3);
-    CHECK_EQ(sql_split(S("BEGIN; atomic; DROP TABLE x"), r, 8), 3);
+    CHECK_EQ(
+        sql_split(SQL_POSTGRES, S("SELECT 1; SELECT begin, atomic FROM t; DROP TABLE x"), r, 8), 3);
+    CHECK_EQ(sql_split(SQL_POSTGRES, S("BEGIN; atomic; DROP TABLE x"), r, 8), 3);
     // A comment ends at a carriage return too, as the server reads it.
     text = S("SELECT 2 --\r; DROP TABLE x\n; SELECT 3");
-    CHECK_EQ(sql_split(text, r, 8), 3);
+    CHECK_EQ(sql_split(SQL_POSTGRES, text, r, 8), 3);
     CHECK_STR(piece(text, r[1]), S("DROP TABLE x"));
 }
 
 TEST(sql_statement_under_cursor) {
     Str text = S("SELECT 1;\n\nSELECT 2;  \nSELECT\n  3;");
     SqlRange r;
-    CHECK(sql_statement_at(text, 3, &r));
+    CHECK(sql_statement_at(SQL_POSTGRES, text, 3, &r));
     CHECK_STR(piece(text, r), S("SELECT 1"));
-    CHECK(sql_statement_at(text, 9, &r)); // just after the ';'
+    CHECK(sql_statement_at(SQL_POSTGRES, text, 9, &r)); // just after the ';'
     CHECK_STR(piece(text, r), S("SELECT 1"));
-    CHECK(sql_statement_at(text, 10, &r)); // the blank line: the next one
+    CHECK(sql_statement_at(SQL_POSTGRES, text, 10, &r)); // the blank line: the next one
     CHECK_STR(piece(text, r), S("SELECT 2"));
-    CHECK(sql_statement_at(text, 21, &r)); // after "SELECT 2;" on its line
+    CHECK(sql_statement_at(SQL_POSTGRES, text, 21, &r)); // after "SELECT 2;" on its line
     CHECK_STR(piece(text, r), S("SELECT 2"));
-    CHECK(sql_statement_at(text, (u32)text.len, &r));
+    CHECK(sql_statement_at(SQL_POSTGRES, text, (u32)text.len, &r));
     CHECK_STR(piece(text, r), S("SELECT\n  3"));
-    CHECK(!sql_statement_at(S("  -- nothing\n"), 0, &r));
+    CHECK(!sql_statement_at(SQL_POSTGRES, S("  -- nothing\n"), 0, &r));
 }
 
 static SqlKind kind_of(const char *s) {
-    return sql_classify(str_from_cstr(s)).kind;
+    return sql_classify(SQL_POSTGRES, str_from_cstr(s)).kind;
 }
 
 static bool dangerous(const char *s) {
-    return sql_classify(str_from_cstr(s)).dangerous;
+    return sql_classify(SQL_POSTGRES, str_from_cstr(s)).dangerous;
 }
 
 TEST(sql_classify_kinds) {
@@ -690,7 +692,7 @@ TEST(sql_classify_kinds) {
     CHECK_EQ(kind_of("DECLARE c CURSOR FOR SELECT * FROM t"), SQL_SESSION);
     CHECK_EQ(kind_of("EXECUTE p"), SQL_WRITE);
     CHECK_EQ(kind_of("-- only a comment"), SQL_EMPTY);
-    SqlInfo info = sql_classify(S("delete from t"));
+    SqlInfo info = sql_classify(SQL_POSTGRES, S("delete from t"));
     CHECK_STR(str_from_cstr(info.verb), S("DELETE"));
 }
 
@@ -713,25 +715,122 @@ TEST(sql_classify_dangerous) {
     CHECK(!dangerous("SELECT * FROM t FOR UPDATE"));
     CHECK(!dangerous("CREATE TABLE t (a int REFERENCES u ON DELETE CASCADE)"));
     CHECK(!dangerous("SELECT 1"));
-    CHECK(sql_classify(S("DELETE FROM t")).why[0]);
+    CHECK(sql_classify(SQL_POSTGRES, S("DELETE FROM t")).why[0]);
 }
 
 TEST(sql_quoting) {
     ArenaMark s = scratch_begin(NULL);
-    CHECK_STR(sql_quote_ident(s.arena, S("my \"table\"")), S("\"my \"\"table\"\"\""));
-    CHECK_STR(sql_quote_literal(s.arena, S("it's a \\ test")), S("E'it''s a \\\\ test'"));
-    CHECK_STR(sql_qualified(s.arena, S("public"), S("Users")), S("\"public\".\"Users\""));
+    CHECK_STR(sql_quote_ident(s.arena, SQL_POSTGRES, S("my \"table\"")), S("\"my \"\"table\"\"\""));
+    CHECK_STR(sql_quote_literal(s.arena, SQL_POSTGRES, S("it's a \\ test")),
+              S("E'it''s a \\\\ test'"));
+    CHECK_STR(sql_qualified(s.arena, SQL_POSTGRES, S("public"), S("Users")),
+              S("\"public\".\"Users\""));
     const char *why;
-    CHECK(sql_fragment_ok(S("status = 'a;b' AND (x > 1)"), &why));
-    CHECK(!sql_fragment_ok(S("1 = 1; DROP TABLE t"), &why));
-    CHECK(!sql_fragment_ok(S("1 = 1) OR (1 = 1"), &why));
-    CHECK(!sql_fragment_ok(S("name = 'open"), &why));
-    CHECK(!sql_fragment_ok(S("a /* open"), &why));
-    CHECK(sql_fragment_ok(S("a = 1 -- comment"), &why));
+    CHECK(sql_fragment_ok(SQL_POSTGRES, S("status = 'a;b' AND (x > 1)"), &why));
+    CHECK(!sql_fragment_ok(SQL_POSTGRES, S("1 = 1; DROP TABLE t"), &why));
+    CHECK(!sql_fragment_ok(SQL_POSTGRES, S("1 = 1) OR (1 = 1"), &why));
+    CHECK(!sql_fragment_ok(SQL_POSTGRES, S("name = 'open"), &why));
+    CHECK(!sql_fragment_ok(SQL_POSTGRES, S("a /* open"), &why));
+    CHECK(sql_fragment_ok(SQL_POSTGRES, S("a = 1 -- comment"), &why));
     // Positions count characters, not bytes.
     CHECK_EQ(sql_position_offset(S("SELECT 'è' FRM"), 12), 12);
     CHECK_EQ(sql_position_offset(S("SELECT 1"), 1), 0);
     scratch_end(s);
+}
+
+// --- what the sessions of the other servers share ---------------------------------------
+
+TEST(db_script_statements_and_atomic_wrapping) {
+    DbScript s;
+    const char *why;
+    Str values[] = {S("it's")};
+    PgQuery q = {
+        .sql = S("SELECT $1; -- one\n\nUPDATE t SET a = 1;"), .params = values, .param_count = 1};
+    CHECK(db_script_make(&s, SQL_MYSQL, &q, "START TRANSACTION", "COMMIT", &why));
+    CHECK_EQ(s.count, 2);
+    CHECK_STR(s.steps[0].sql, S("SELECT 'it''s'"));
+    CHECK_EQ(s.steps[1].statement, 1);
+    CHECK(!s.steps[1].control);
+    db_script_free(&s);
+    q.atomic = true;
+    CHECK(db_script_make(&s, SQL_MYSQL, &q, "START TRANSACTION", "COMMIT", &why));
+    CHECK_EQ(s.count, 4);
+    CHECK(s.steps[0].control);
+    CHECK_STR(s.steps[0].sql, S("START TRANSACTION"));
+    CHECK_EQ(s.steps[1].statement, 0);
+    CHECK(s.steps[3].control);
+    CHECK_STR(s.steps[3].sql, S("COMMIT"));
+    db_script_free(&s);
+    // SQL Server's units are batches: the statements between GO lines go together.
+    PgQuery batch = {.sql = S("DECLARE @a int = 1\nSELECT @a\nGO\nSELECT 2\n")};
+    CHECK(db_script_make(&s, SQL_SQLSERVER, &batch, "BEGIN TRANSACTION", "COMMIT", &why));
+    CHECK_EQ(s.count, 2);
+    CHECK_STR(s.steps[0].sql, S("DECLARE @a int = 1\nSELECT @a"));
+    db_script_free(&s);
+    // Nothing to run: no step, not even a transaction.
+    PgQuery empty = {.sql = S("-- nothing\n"), .atomic = true};
+    CHECK(db_script_make(&s, SQL_SQLITE, &empty, "BEGIN", "COMMIT", &why));
+    CHECK_EQ(s.count, 0);
+    db_script_free(&s);
+    // A quote left open would swallow what is sent after it.
+    PgQuery open = {.sql = S("SELECT 'unfinished")};
+    CHECK(!db_script_make(&s, SQL_SQLITE, &open, "BEGIN", "COMMIT", &why));
+    CHECK(why != NULL);
+    db_script_free(&s);
+}
+
+TEST(db_results_pages_and_cap) {
+    DbResults r;
+    db_results_init(&r, 200);
+    Str names[] = {S("a"), S("b")};
+    u32 types[] = {DB_OID_INT8, 0};
+    db_results_columns(&r, 7, 2, names, types, 2);
+    Str row[] = {S("1"), S("")};
+    bool nulls[] = {false, true};
+    for (int i = 0; i < 10; i++) db_results_row(&r, row, nulls);
+    CHECK_EQ(db_results_rows(&r), 10);
+    db_results_complete(&r, 7, 2, S("SELECT 10"), db_results_rows(&r), 5);
+    db_results_done(&r, 7, 6);
+    PgEvent e;
+    CHECK(db_results_next(&r, &e));
+    CHECK_EQ(e.kind, PG_EV_COLUMNS);
+    CHECK_EQ(e.column_count, 2);
+    CHECK_EQ(e.columns[0].type_oid, DB_OID_INT8);
+    CHECK_EQ(e.columns[1].type_oid, DB_OID_TEXT); // 0 is text
+    CHECK_EQ(e.statement, 2);
+    pg_event_free(&e);
+    CHECK(db_results_next(&r, &e));
+    CHECK_EQ(e.kind, PG_EV_ROWS);
+    // The cap of 200 bytes holds some rows, not all: the rest are counted, not kept.
+    CHECK(e.page->rows > 0 && e.page->rows < 10);
+    CHECK(e.page->nulls[1]);
+    CHECK_STR(e.page->cells[0], S("1"));
+    pg_event_free(&e);
+    CHECK(db_results_next(&r, &e));
+    CHECK_EQ(e.kind, PG_EV_COMPLETE);
+    CHECK(e.truncated);
+    CHECK_EQ(e.rows, 10);
+    CHECK_STR(e.text, S("SELECT 10"));
+    pg_event_free(&e);
+    CHECK(db_results_next(&r, &e));
+    CHECK_EQ(e.kind, PG_EV_DONE);
+    CHECK_EQ(e.request, 7);
+    pg_event_free(&e);
+    CHECK(!db_results_next(&r, &e));
+    // An error drops the rows of the result it ends.
+    db_results_columns(&r, 8, 0, names, types, 2);
+    db_results_row(&r, row, nulls);
+    PgNotice n = {.severity = S("ERROR"), .code = S("1064"), .message = S("bad")};
+    db_results_error(&r, 8, 0, &n);
+    CHECK(db_results_next(&r, &e));
+    pg_event_free(&e);
+    CHECK(db_results_next(&r, &e));
+    CHECK_EQ(e.kind, PG_EV_ERROR);
+    CHECK_STR(e.text, S("bad"));
+    CHECK_STR(e.notice.code, S("1064"));
+    pg_event_free(&e);
+    CHECK(!db_results_next(&r, &e));
+    db_results_free(&r);
 }
 
 // --- sources and secrets -----------------------------------------------------------------
@@ -776,6 +875,54 @@ TEST(sources_settings) {
     CHECK_EQ(tunnel->ssh.port, 22);
     CHECK_EQ(sources_color(S("#102030")), 0x102030ff);
     CHECK_EQ(sources_color(S("chartreuse")), 0);
+    array_free(&src);
+    scratch_end(s);
+}
+
+TEST(sources_drivers) {
+    ArenaMark s = scratch_begin(NULL);
+    Str json = S("{ \"pg\": { \"driver\": \"postgresql\", \"user\": \"me\" },"
+                 "\"my\": { \"driver\": \"mysql\", \"host\": \"db\", \"user\": \"me\" },"
+                 "\"maria\": { \"driver\": \"mariadb\", \"port\": 3307, \"database\": \"shop\" },"
+                 "\"ms\": { \"driver\": \"sqlserver\", \"user\": \"sa\", \"database\": \"app\" },"
+                 "\"ms_nouser\": { \"driver\": \"sqlserver\" },"
+                 "\"lite\": { \"driver\": \"sqlite\", \"file\": \"data/app.db\" },"
+                 "\"lite_nofile\": { \"driver\": \"sqlite\" },"
+                 "\"oracle\": { \"driver\": \"oracle\" } }");
+    JsonValue *v = json_parse(s.arena, json, NULL);
+    DataSources src = {0};
+    sources_load(&src, v, false);
+    const DataSource *pg = &src.items[sources_find(&src, S("pg"))];
+    CHECK_EQ(pg->driver, SQL_POSTGRES);
+    CHECK_EQ(pg->port, 5432);
+    CHECK_STR(str_from_cstr(pg->database), S("me")); // libpq's default
+    const DataSource *my = &src.items[sources_find(&src, S("my"))];
+    CHECK_EQ(my->driver, SQL_MYSQL);
+    CHECK_EQ(my->port, 3306);
+    CHECK(!my->database[0]); // the server's default for the login
+    CHECK(!my->error[0]);
+    const DataSource *maria = &src.items[sources_find(&src, S("maria"))];
+    CHECK_EQ(maria->driver, SQL_MYSQL);
+    CHECK_EQ(maria->port, 3307);
+    const DataSource *ms = &src.items[sources_find(&src, S("ms"))];
+    CHECK_EQ(ms->driver, SQL_SQLSERVER);
+    CHECK_EQ(ms->port, 1433);
+    CHECK(!ms->error[0]);
+    CHECK(src.items[sources_find(&src, S("ms_nouser"))].error[0]);
+    const DataSource *lite = &src.items[sources_find(&src, S("lite"))];
+    CHECK_EQ(lite->driver, SQL_SQLITE);
+    CHECK_STR(str_from_cstr(lite->file), S("data/app.db"));
+    CHECK(!lite->error[0]);
+    DbConnect o = sources_connect_options(lite);
+    CHECK_EQ(o.driver, SQL_SQLITE);
+    CHECK_STR(str_from_cstr(o.database), S("data/app.db"));
+    CHECK(src.items[sources_find(&src, S("lite_nofile"))].error[0]);
+    CHECK(src.items[sources_find(&src, S("oracle"))].error[0]);
+    // The password file is PostgreSQL's alone.
+    char out[64], err[128] = "";
+    CHECK_EQ(sources_resolve(my, out, sizeof out, err, sizeof err), SECRET_MISSING);
+    SqlDialect d;
+    CHECK(!sources_driver_parse(S("Postgres"), &d));
     array_free(&src);
     scratch_end(s);
 }
@@ -873,6 +1020,28 @@ static void fill(Catalog *c, CatNode *n, CatQuery q, const char *const *cells, u
     pg_page_free(p);
 }
 
+// Groups keep their order (tables, views, sequences, functions) whatever order the rows of
+// their objects came in: a view named before every table does not put views first.
+TEST(catalog_groups_keep_their_order) {
+    Catalog c;
+    catalog_init(&c, "dev", "app");
+    const char *dbs[] = {"app"};
+    fill(&c, c.root, CQ_DATABASES, dbs, 1, 1);
+    const char *schemas[] = {"2200", "public"};
+    fill(&c, c.root->children.items[0], CQ_SCHEMAS, schemas, 1, 2);
+    CatNode *pub = c.root->children.items[0]->children.items[0];
+    const char *rels[] = {"101", "active", "v",   "-1",    NULL, "102", "ids", "S",
+                          "1",   NULL,     "100", "users", "r",  "12",  NULL};
+    fill(&c, pub, CQ_RELATIONS, rels, 3, 5);
+    const char *funcs[] = {"200", "add", "a integer", "f"};
+    fill(&c, pub, CQ_FUNCTIONS, funcs, 1, 4);
+    CHECK_EQ(pub->children.len, 4);
+    const char *want[] = {"tables", "views", "sequences", "functions"};
+    for (u32 i = 0; i < 4 && i < pub->children.len; i++)
+        CHECK_STR(str_from_cstr(pub->children.items[i]->name), str_from_cstr(want[i]));
+    catalog_free(&c);
+}
+
 TEST(catalog_tree_and_ddl) {
     Catalog c;
     catalog_init(&c, "dev", "app");
@@ -928,7 +1097,7 @@ TEST(catalog_tree_and_ddl) {
     fill(&c, users, CQ_INDEXES, idx, 2, 4);
     CHECK(users->children.items[0]->primary);
     CHECK(!users->children.items[1]->primary);
-    Str ddl = catalog_table_ddl(users, s.arena);
+    Str ddl = catalog_table_ddl(&c, users, s.arena);
     CHECK(str_find(ddl, S("CREATE TABLE \"public\".\"users\" (")) != STR_NPOS);
     CHECK(str_find(ddl, S("\"id\" uuid DEFAULT gen_random_uuid() NOT NULL")) != STR_NPOS);
     CHECK(str_find(ddl, S("CONSTRAINT \"users_pkey\" PRIMARY KEY (id)")) != STR_NPOS);
@@ -940,8 +1109,8 @@ TEST(catalog_tree_and_ddl) {
     // A view's definition is wrapped; a refresh throws away what was below.
     CatNode *active = pub->children.items[1]->children.items[0];
     CHECK_EQ(active->kind, CAT_VIEW);
-    CHECK(catalog_ddl_query(active, s.arena, &q));
-    Str view = catalog_ddl_wrap(active, S(" SELECT 1;"), s.arena);
+    CHECK(catalog_ddl_query(&c, active, s.arena, &q));
+    Str view = catalog_ddl_wrap(&c, active, S(" SELECT 1;"), s.arena);
     CHECK_STR(view, S("CREATE OR REPLACE VIEW \"public\".\"active\" AS\nSELECT 1;\n"));
     u64 serial = users->serial;
     CHECK(catalog_find(&c, serial) == users);
@@ -973,8 +1142,96 @@ TEST(catalog_table_pages) {
     catalog_table_query(&p, s.arena, &q);
     CHECK(str_find(q.sql, S("ORDER BY\nemail DESC\n LIMIT 500 OFFSET 1000")) != STR_NPOS);
     CHECK_EQ(q.param_count, 0);
-    catalog_count_query("public", "users", S(""), s.arena, &q);
+    catalog_count_query(SQL_POSTGRES, "public", "users", S(""), s.arena, &q);
     CHECK_STR(q.sql, S("SELECT count(*) FROM \"public\".\"users\""));
+    scratch_end(s);
+}
+
+TEST(catalog_table_pages_of_sql_server) {
+    ArenaMark s = scratch_begin(NULL);
+    PgQuery q;
+    const char *keys[] = {"a", "b"};
+    TablePage p = {.dialect = SQL_SQLSERVER,
+                   .schema = "dbo",
+                   .table = "t",
+                   .key_columns = keys,
+                   .key_count = 2,
+                   .limit = 500};
+    catalog_table_query(&p, s.arena, &q);
+    CHECK_STR(q.sql, S("SELECT * FROM [dbo].[t] ORDER BY [a], [b] OFFSET 0 ROWS FETCH NEXT 500 "
+                       "ROWS ONLY"));
+    // No row values in T-SQL: the keyset is spelled out.
+    Str after[] = {S("1"), S("x")};
+    p.after = after;
+    catalog_table_query(&p, s.arena, &q);
+    CHECK_STR(q.sql, S("SELECT * FROM [dbo].[t] WHERE (([a] > $1) OR ([a] = $1 AND [b] > $2)) "
+                       "ORDER BY [a], [b] OFFSET 0 ROWS FETCH NEXT 500 ROWS ONLY"));
+    CHECK_EQ(q.param_count, 2);
+    // Without a key, the order is the server's, which OFFSET needs written.
+    p.key_count = 0;
+    p.after = NULL;
+    p.offset = 1000;
+    catalog_table_query(&p, s.arena, &q);
+    CHECK_STR(q.sql, S("SELECT * FROM [dbo].[t] ORDER BY (SELECT NULL) OFFSET 1000 ROWS FETCH "
+                       "NEXT 500 ROWS ONLY"));
+    p.dialect = SQL_MYSQL;
+    catalog_table_query(&p, s.arena, &q);
+    CHECK_STR(q.sql, S("SELECT * FROM `dbo`.`t` LIMIT 500 OFFSET 1000"));
+    scratch_end(s);
+}
+
+// The other servers find objects by name, and say which database is connected to.
+TEST(catalog_queries_of_the_other_servers) {
+    ArenaMark s = scratch_begin(NULL);
+    Catalog c;
+    catalog_init(&c, "lite", "/data/app.db");
+    c.dialect = SQL_SQLITE;
+    PgQuery q;
+    catalog_query(&c, c.root, CQ_DATABASES, s.arena, &q);
+    CHECK_EQ(q.param_count, 1);
+    CHECK_STR(q.params[0], S("app.db"));
+    Str cells[] = {S("app.db"), S("t")};
+    bool nulls[2] = {0};
+    PgPage page = {.rows = 1, .cols = 2, .cells = cells, .nulls = nulls};
+    catalog_begin(&c, c.root, CQ_DATABASES);
+    catalog_rows(&c, c.root, CQ_DATABASES, &page);
+    catalog_end(&c, c.root, CQ_DATABASES, NULL);
+    CatNode *db = c.root->children.items[0];
+    CHECK(db->current);
+    Str schema_cells[] = {S("0"), S("my \"main\"")};
+    page.cells = schema_cells;
+    catalog_begin(&c, db, CQ_SCHEMAS);
+    catalog_rows(&c, db, CQ_SCHEMAS, &page);
+    catalog_end(&c, db, CQ_SCHEMAS, NULL);
+    CatNode *main = db->children.items[0];
+    catalog_query(&c, main, CQ_RELATIONS, s.arena, &q);
+    CHECK(str_find(q.sql, S("FROM \"my \"\"main\"\"\".sqlite_master")) != STR_NPOS);
+    Str rel_cells[] = {S("0"), S("users"), S("r"), S(""), S("")};
+    bool rel_nulls[5] = {0, 0, 0, 1, 1};
+    PgPage rels = {.rows = 1, .cols = 5, .cells = rel_cells, .nulls = rel_nulls};
+    catalog_begin(&c, main, CQ_RELATIONS);
+    catalog_rows(&c, main, CQ_RELATIONS, &rels);
+    catalog_end(&c, main, CQ_RELATIONS, NULL);
+    CatNode *users = main->children.items[0]->children.items[0];
+    CHECK_STR(str_from_cstr(users->name), S("users"));
+    catalog_query(&c, users, CQ_COLUMNS, s.arena, &q);
+    CHECK_EQ(q.param_count, 2);
+    CHECK_STR(q.params[0], S("my \"main\""));
+    CHECK_STR(q.params[1], S("users"));
+    // SQLite writes the statement of a table: the DDL is asked for, not assembled.
+    CHECK(catalog_ddl_query(&c, users, s.arena, &q));
+    CHECK_STR(q.params[0], S("users"));
+    CHECK_STR(catalog_ddl_wrap(&c, users, S("CREATE TABLE users(id)"), s.arena),
+              S("CREATE TABLE users(id);\n"));
+    c.dialect = SQL_MYSQL;
+    CHECK(catalog_ddl_query(&c, users, s.arena, &q));
+    CHECK_STR(q.sql, S("SHOW CREATE TABLE `my \"main\"`.`users`"));
+    CHECK_EQ(catalog_ddl_column(&c, users), 1);
+    c.dialect = SQL_SQLSERVER;
+    CHECK(!catalog_ddl_query(&c, users, s.arena, &q)); // assembled from the catalog
+    catalog_query(&c, main, CQ_SCHEMAS, s.arena, &q);
+    CHECK_STR(q.params[0], S("false"));
+    catalog_free(&c);
     scratch_end(s);
 }
 
@@ -1430,6 +1687,13 @@ static bool grid_cell(void *user, u64 row, u32 col, Str *value) {
     return true;
 }
 
+// The statements for a table of PostgreSQL whose rows are grid_cell's.
+static bool changes_sql(Arena *a, const DbChangeSet *cs, Str schema, Str table, const Str *names,
+                        u32 cols, const u32 *keys, u32 key_count, Str *sql, Str *error) {
+    DbTable t = {SQL_POSTGRES, schema, table, names, cols, keys, key_count};
+    return db_changes_sql(a, cs, &t, grid_cell, NULL, sql, error);
+}
+
 TEST(db_edit_changes_are_kept_per_cell) {
     DbChangeSet cs = {0};
     Str v;
@@ -1475,8 +1739,7 @@ TEST(db_edit_updates_by_primary_key) {
     db_changes_set(&cs, 1, 1, S("it's"), false, S("o'brien"), false);
     db_changes_set(&cs, 2, 1, S("a\\b"), false, S("back\\slash"), false);
     db_changes_set(&cs, 1, 0, S("20"), false, S("2"), false); // the key itself
-    CHECK(db_changes_sql(a, &cs, S("public"), S("my \"users\""), names, 3, &key, 1, grid_cell, NULL,
-                         &sql, &error));
+    CHECK(changes_sql(a, &cs, S("public"), S("my \"users\""), names, 3, &key, 1, &sql, &error));
     CHECK_STR(sql, S("UPDATE \"public\".\"my \"\"users\"\"\" SET \"id\" = E'20', \"name\" = "
                      "E'it''s' WHERE \"id\" = E'2';\n"
                      "UPDATE \"public\".\"my \"\"users\"\"\" SET \"name\" = E'a\\\\b', "
@@ -1485,14 +1748,14 @@ TEST(db_edit_updates_by_primary_key) {
     u32 keys[2] = {0, 2};
     db_changes_clear(&cs);
     db_changes_set(&cs, 1, 1, S("x"), false, S("o'brien"), false);
-    CHECK(db_changes_sql(a, &cs, S("s"), S("t"), names, 3, keys, 2, grid_cell, NULL, &sql, &error));
+    CHECK(changes_sql(a, &cs, S("s"), S("t"), names, 3, keys, 2, &sql, &error));
     CHECK_STR(sql, S("UPDATE \"s\".\"t\" SET \"name\" = E'x' WHERE \"id\" = E'2' AND \"note\" "
                      "IS NULL;\n"));
     db_changes_clear(&cs);
     // Made backwards, they come out forwards: rows, and the columns of a row.
     for (u32 r = 3; r-- > 0;)
         for (u32 c = 3; c-- > 1;) db_changes_set(&cs, r, c, S("v"), false, S("x"), true);
-    CHECK(db_changes_sql(a, &cs, S("s"), S("t"), names, 3, &key, 1, grid_cell, NULL, &sql, &error));
+    CHECK(changes_sql(a, &cs, S("s"), S("t"), names, 3, &key, 1, &sql, &error));
     CHECK_STR(sql, S("UPDATE \"s\".\"t\" SET \"name\" = E'v', \"note\" = E'v' WHERE \"id\" = "
                      "E'1';\n"
                      "UPDATE \"s\".\"t\" SET \"name\" = E'v', \"note\" = E'v' WHERE \"id\" = "
@@ -1509,41 +1772,34 @@ TEST(db_edit_refuses_what_it_cannot_submit) {
     Str names[3] = {S("id"), S("name"), S("note")};
     u32 key = 0, bad_key = 7;
     Str sql, error;
-    CHECK(
-        !db_changes_sql(a, &cs, S("s"), S("t"), names, 3, &key, 1, grid_cell, NULL, &sql, &error));
+    CHECK(!changes_sql(a, &cs, S("s"), S("t"), names, 3, &key, 1, &sql, &error));
     CHECK(str_find(error, S("no changes")) != STR_NPOS);
     db_changes_set(&cs, 0, 1, S("x"), false, S("ada"), false);
-    CHECK(
-        !db_changes_sql(a, &cs, S("s"), S("t"), names, 3, &key, 0, grid_cell, NULL, &sql, &error));
+    CHECK(!changes_sql(a, &cs, S("s"), S("t"), names, 3, &key, 0, &sql, &error));
     CHECK(str_find(error, S("primary key")) != STR_NPOS);
-    CHECK(!db_changes_sql(a, &cs, S("s"), S("t"), names, 3, &bad_key, 1, grid_cell, NULL, &sql,
-                          &error));
+    CHECK(!changes_sql(a, &cs, S("s"), S("t"), names, 3, &bad_key, 1, &sql, &error));
     // The bounds are exact, and every column of the key is looked at.
     u32 edge_key = 3, two_keys[2] = {0, 3};
-    CHECK(!db_changes_sql(a, &cs, S("s"), S("t"), names, 3, &edge_key, 1, grid_cell, NULL, &sql,
-                          &error));
-    CHECK(!db_changes_sql(a, &cs, S("s"), S("t"), names, 3, two_keys, 2, grid_cell, NULL, &sql,
-                          &error));
+    CHECK(!changes_sql(a, &cs, S("s"), S("t"), names, 3, &edge_key, 1, &sql, &error));
+    CHECK(!changes_sql(a, &cs, S("s"), S("t"), names, 3, two_keys, 2, &sql, &error));
     CHECK(str_find(error, S("primary key")) != STR_NPOS);
     // A changed column at the edge, alone or sorted first.
     db_changes_clear(&cs);
     db_changes_set(&cs, 0, 3, S("x"), false, S(""), true);
     db_changes_set(&cs, 1, 1, S("x"), false, S("o'brien"), false);
-    CHECK(
-        !db_changes_sql(a, &cs, S("s"), S("t"), names, 3, &key, 1, grid_cell, NULL, &sql, &error));
+    CHECK(!changes_sql(a, &cs, S("s"), S("t"), names, 3, &key, 1, &sql, &error));
     CHECK(str_find(error, S("not in the grid")) != STR_NPOS);
     db_changes_clear(&cs);
     db_changes_set(&cs, 0, 1, S("x"), false, S("ada"), false);
     db_changes_set(&cs, 0, 9, S("x"), false, S(""), true);
-    CHECK(
-        !db_changes_sql(a, &cs, S("s"), S("t"), names, 3, &key, 1, grid_cell, NULL, &sql, &error));
+    CHECK(!changes_sql(a, &cs, S("s"), S("t"), names, 3, &key, 1, &sql, &error));
     CHECK(str_find(error, S("not in the grid")) != STR_NPOS);
     CHECK_EQ(sql.len, 0);
     // What is submitted is a write, as the console's safety rules see it.
     db_changes_clear(&cs);
     db_changes_set(&cs, 0, 1, S("x"), false, S("ada"), false);
-    CHECK(db_changes_sql(a, &cs, S("s"), S("t"), names, 3, &key, 1, grid_cell, NULL, &sql, &error));
-    SqlInfo info = sql_classify(sql);
+    CHECK(changes_sql(a, &cs, S("s"), S("t"), names, 3, &key, 1, &sql, &error));
+    SqlInfo info = sql_classify(SQL_POSTGRES, sql);
     CHECK_EQ(info.kind, SQL_WRITE);
     CHECK(!info.dangerous); // it has a WHERE
     db_changes_clear(&cs);

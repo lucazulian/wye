@@ -504,7 +504,7 @@ static void check_read_only(u16 port) {
     check(c && strchr(seen.kinds, 'c'), "a read-only source connects");
     if (!c) return;
     const char *sql = "UPDATE public.big SET v = v WHERE id = 1";
-    check(sql_classify(str_from_cstr(sql)).kind == SQL_WRITE,
+    check(sql_classify(SQL_POSTGRES, str_from_cstr(sql)).kind == SQL_WRITE,
           "the UPDATE is a write to the console's rules, which refuse it before sending");
     run_sql(c, sql, 0, false);
     Seen s = wait_events(c, "D", 5000, NULL, NULL);

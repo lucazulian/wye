@@ -1,5 +1,5 @@
-// ai/provider: talking to a model. Anthropic's Messages API and the chat
-// completions format that local servers (Ollama, llama.cpp...) share, both as
+// ai/provider: talking to a model. Anthropic's Messages API, Google's Gemini API (ai/gemini.h)
+// and the chat completions format of OpenAI and of local servers (Ollama, llama.cpp...), all as
 // streams of server-sent events. Headless.
 //
 // A conversation is kept in a neutral shape and written out in the provider's
@@ -15,7 +15,31 @@
 #define AI_MAX_BLOCKS 512        // content blocks in one answer
 #define AI_MAX_ERROR_BODY KB(64) // of an answer that is an error
 
-typedef enum AiProvider { AI_ANTHROPIC, AI_OPENAI } AiProvider;
+typedef enum AiProvider { AI_ANTHROPIC, AI_OPENAI, AI_GEMINI } AiProvider;
+
+// How the tools of MCP servers are offered to the agent's model (ai/agent.h).
+typedef enum AiMcpLoading {
+    AI_MCP_LOAD_AUTO,      // whole while they are few, on demand when they are many
+    AI_MCP_LOAD_ALL,       // whole, always
+    AI_MCP_LOAD_ON_DEMAND, // on demand, always
+} AiMcpLoading;
+
+// Where the views of MCP Apps show.
+typedef enum AiMcpApps {
+    AI_MCP_APPS_LINK, // a link in the thread, opened in the browser when followed
+    AI_MCP_APPS_OPEN, // opened in the browser at once
+    AI_MCP_APPS_OFF,  // none: the servers are not told Wye shows them
+} AiMcpApps;
+
+// Who makes pictures for the generate_image tool (ai/image_gen.h).
+typedef enum AiImageProvider { AI_IMAGE_NONE, AI_IMAGE_GEMINI, AI_IMAGE_OPENAI } AiImageProvider;
+
+// The levels of effort a model can be asked to think with, from the least; "" is the model's
+// own default. Each provider is sent its own form (Anthropic's effort, OpenAI's
+// reasoning_effort, Gemini's thinking level or budget).
+#define AI_EFFORT_LEVELS "low", "medium", "high", "xhigh", "max"
+// Whether `effort` is "" or one of the levels.
+bool ai_effort_valid(Str effort);
 
 typedef struct AiConfig {
     AiProvider provider;
@@ -29,6 +53,15 @@ typedef struct AiConfig {
     u32 max_tokens;
     bool notify;     // a notification when a thread finishes or asks, the window not active
     u8 notify_sound; // AiNotifySound
+    u8 mcp_tool_loading; // AiMcpLoading
+    u8 mcp_apps;         // AiMcpApps
+    // Pictures.
+    u8 image_provider; // AiImageProvider
+    char image_model[128];
+    char image_base_url[512];
+    char image_api_key_env[64];
+    char image_aspect_ratio[8]; // "1:1", "16:9"...
+    char *image_api_key;        // from the environment only
 } AiConfig;
 
 // When a thread that finishes or asks is heard.
@@ -65,6 +98,8 @@ typedef struct AiBlock {
     AiBlockKind kind;
     char *text, *id, *name;
     bool is_error;
+    char *signature; // what the provider asks to have back with the block (Gemini's thought
+                     // signature), or NULL
 } AiBlock;
 
 typedef struct AiMessage {
@@ -78,6 +113,8 @@ typedef struct AiConversation {
 
 AiMessage *ai_add_message(AiConversation *c, bool assistant);
 void ai_add_block(AiMessage *m, AiBlockKind kind, Str text, Str id, Str name, bool is_error);
+// Sets the signature of a block (empty: none).
+void ai_block_set_signature(AiBlock *b, Str signature);
 void ai_message_free(AiMessage *m);
 void ai_conversation_free(AiConversation *c);
 
@@ -99,7 +136,7 @@ typedef struct AiRequest {
 
 // The body of the request, and where it goes with which headers (in arena).
 void ai_build_body(const AiRequest *r, ByteBuf *out);
-Str ai_request_url(const AiConfig *c, Arena *arena);
+Str ai_request_url(const AiConfig *c, const char *model, Arena *arena);
 u32 ai_request_headers(const AiConfig *c, const char *model, bool completion, Arena *arena,
                        HttpHeader *out, u32 max);
 
@@ -108,7 +145,7 @@ u32 ai_request_headers(const AiConfig *c, const char *model, bool completion, Ar
 typedef struct AiPartial {
     AiBlockKind kind;
     bool open, used, thinking;
-    ByteBuf text, extra; // extra: a thinking block's signature
+    ByteBuf text, extra; // extra: a thinking block's signature, or the signature of a Gemini part
     char *id, *name;
 } AiPartial;
 
@@ -145,6 +182,9 @@ void model_stream_init(ModelStream *s, AiProvider provider);
 void model_stream_free(ModelStream *s);
 // One server-sent event.
 void model_stream_event(ModelStream *s, Str event, Str data);
+// The stream ended without an error. Gemini's ends with no event of its own: the answer is
+// complete if it said why it finished. A no-op for the others, whose last event says so.
+void model_stream_end(ModelStream *s);
 
 // A request under way: HTTP, events and the answer together.
 typedef struct ModelCall ModelCall;

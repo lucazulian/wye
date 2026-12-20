@@ -1,0 +1,10 @@
+# Edit > Transform > sWAP cASE turns capitals small and small letters capital.
+project basic
+open a.txt
+---
+key shift-cmd-right
+text Line ÉTÉ
+key shift-cmd-left
+menu Edit > Transform > sWAP cASE
+expect line 1 lINE été
+quit

@@ -1,0 +1,8 @@
+# Without kubectl the tab says why it shows nothing.
+project basic
+settings {"kubernetes": {"kubectl": "/nonexistent/wye-test/kubectl"}}
+---
+action kube-show
+expect tab Kubernetes
+expect-match kube ^error kubectl could not be started
+quit

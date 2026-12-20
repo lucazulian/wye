@@ -1,0 +1,30 @@
+# A snippet's variables take the file's name and the date; a transformation rewrites a
+# variable, or a placeholder, which it follows as it is typed.
+project code
+open main.c
+---
+disk-mkdir .wye
+disk-mkdir .wye/snippets
+disk-write .wye/snippets/c.json <<
+{
+    "Guard": {"prefix": "guardx", "body": "#ifndef ${TM_FILENAME/(\\w+)\\.(\\w+)/${1:/upcase}_${2:/upcase}/}"},
+    "Stamp": {"prefix": "stampx", "body": "// $TM_FILENAME_BASE $CURRENT_YEAR-$CURRENT_MONTH-$CURRENT_DATE $UNKNOWN${UNKNOWN:none}"},
+    "Field": {"prefix": "fieldx", "body": "${1:name} = ${1/(.*)/${1:/upcase}/};"}
+}
+>>
+key cmd-down
+text guardx
+key tab
+expect line 17 #ifndef MAIN_C
+key enter
+text stampx
+key tab
+expect-match line 18 ^// main 20[0-9][0-9]-[01][0-9]-[0-3][0-9] none$
+key enter
+text fieldx
+key tab
+expect selection name
+text count
+key tab
+expect line 19 count = COUNT;
+quit

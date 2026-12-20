@@ -17,7 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-// The same two shaders as the OpenGL backend, in Metal's language. Each draws
+// The same three shaders as the OpenGL backend, in Metal's language. Each draws
 // a quad of four vertices made from the vertex number, once per instance.
 static NSString *const k_shaders =
     @"#include <metal_stdlib>\n"
@@ -69,6 +69,62 @@ static NSString *const k_shaders =
      "        color = mix(in.border, in.fill, inside);\n"
      "    }\n"
      "    return float4(color.rgb * color.a, color.a) * coverage;\n"
+     "}\n"
+     "\n"
+     "struct ShapeVaryings {\n"
+     "    float4 position [[position]];\n"
+     "    float2 pos;\n"
+     "    float4 p01 [[flat]];\n"
+     "    float4 p2 [[flat]];\n"
+     "    float4 color [[flat]];\n"
+     "    float edges [[flat]];\n"
+     "};\n"
+     "// Line or triangle: the quad is the box around the points, grown so that the\n"
+     "// antialiased edge, and half the width of a line, fit.\n"
+     "vertex ShapeVaryings shape_vs(uint vid [[vertex_id]], uint iid [[instance_id]],\n"
+     "                              const device Instance *instances [[buffer(0)]],\n"
+     "                              constant Uniforms &u [[buffer(1)]]) {\n"
+     "    Instance in = instances[iid];\n"
+     "    bool tri = in.a.w > 0.5;\n"
+     "    float2 lo = min(in.rect.xy, in.rect.zw), hi = max(in.rect.xy, in.rect.zw);\n"
+     "    if (tri) { lo = min(lo, in.a.xy); hi = max(hi, in.a.xy); }\n"
+     "    float grow = tri ? 1.0 : in.a.z * 0.5 + 1.0;\n"
+     "    ShapeVaryings out;\n"
+     "    out.pos = mix(lo - grow, hi + grow, corner(vid));\n"
+     "    out.p01 = in.rect;\n"
+     "    out.p2 = in.a;\n"
+     "    out.color = in.b;\n"
+     "    out.edges = in.c.x;\n"
+     "    out.position = to_clip(out.pos, u.viewport);\n"
+     "    return out;\n"
+     "}\n"
+     "// How far p is inside the edge from a to b, in pixels, for a triangle turning way o.\n"
+     "static float inside(float2 p, float2 a, float2 b, float o) {\n"
+     "    float2 d = b - a;\n"
+     "    return o * (d.x * (p.y - a.y) - d.y * (p.x - a.x)) / max(length(d), 1e-4);\n"
+     "}\n"
+     "static float side(float d, bool smooth_edge) {\n"
+     "    // A hard edge is shared with the next triangle of a fan; computed from either side, a\n"
+     "    // pixel on it can be a rounding error outside both, so the edge reaches a little out.\n"
+     "    return smooth_edge ? clamp(d + 0.5, 0.0, 1.0) : (d >= -0.02 ? 1.0 : 0.0);\n"
+     "}\n"
+     "fragment float4 shape_fs(ShapeVaryings in [[stage_in]]) {\n"
+     "    float2 p0 = in.p01.xy, p1 = in.p01.zw;\n"
+     "    float coverage;\n"
+     "    if (in.p2.w < 0.5) {\n"
+     "        float2 d = p1 - p0;\n"
+     "        float t = clamp(dot(in.pos - p0, d) / max(dot(d, d), 1e-4), 0.0, 1.0);\n"
+     "        coverage = clamp(0.5 - (length(in.pos - p0 - d * t) - in.p2.z * 0.5), 0.0, 1.0);\n"
+     "    } else {\n"
+     "        float2 p2 = in.p2.xy;\n"
+     "        float o = (p1.x - p0.x) * (p2.y - p0.y) - (p1.y - p0.y) * (p2.x - p0.x) < 0.0 ? -1.0 "
+     ": 1.0;\n"
+     "        int e = int(in.edges + 0.5);\n"
+     "        coverage = side(inside(in.pos, p0, p1, o), (e & 1) != 0) *\n"
+     "                   side(inside(in.pos, p1, p2, o), (e & 2) != 0) *\n"
+     "                   side(inside(in.pos, p2, p0, o), (e & 4) != 0);\n"
+     "    }\n"
+     "    return float4(in.color.rgb * in.color.a, in.color.a) * coverage;\n"
      "}\n"
      "\n"
      "struct GlyphVaryings {\n"
@@ -233,7 +289,8 @@ static bool renderer_init(Renderer *r, void *surface) {
     }
     r->pipes[BATCH_RECT] = pipeline_new(r, library, @"rect_vs", @"rect_fs");
     r->pipes[BATCH_GLYPH] = pipeline_new(r, library, @"glyph_vs", @"glyph_fs");
-    if (!r->pipes[BATCH_RECT] || !r->pipes[BATCH_GLYPH]) return false;
+    r->pipes[BATCH_SHAPE] = pipeline_new(r, library, @"shape_vs", @"shape_fs");
+    if (!r->pipes[BATCH_RECT] || !r->pipes[BATCH_GLYPH] || !r->pipes[BATCH_SHAPE]) return false;
     r->atlas_sampler = sampler_new(r, false);
     r->image_sampler = sampler_new(r, true);
     r->textures = [NSMutableArray new];

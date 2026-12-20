@@ -134,9 +134,12 @@ static const DefaultBinding k_default_keymap[] = {
     {"backspace", "debug", "debug-panel-remove"},
     {"delete", "debug", "debug-panel-remove"},
     {"enter", "debug-console", "debug-evaluate"},
+    {"up", "debug-history", "debug-history-previous"},
+    {"down", "debug-history", "debug-history-next"},
     {"f5", NULL, "debug-start"},
     {"shift-f5", NULL, "debug-stop"},
     {"f9", NULL, "debug-toggle-breakpoint"},
+    {"shift-f9", NULL, "debug-edit-breakpoint"},
     {"f10", NULL, "debug-step-over"},
     {"f11", NULL, "debug-step-into"},
     {"shift-f11", NULL, "debug-step-out"},
@@ -149,6 +152,7 @@ static const DefaultBinding k_default_keymap[] = {
     {"escape", "agent", "agent-edit-cancel"},
     {"tab", "ghost", "accept-inline-completion"},
     {"tab", "emmet", "emmet-expand-or-tab"},
+    {"tab", "template", "expand-template"},
     {"escape", "ghost", "dismiss-inline-completion"},
     {"cmd-shift-a", NULL, "agent-panel"},
     {"alt-cmd-a", NULL, "agent-next-attention"},
@@ -226,6 +230,22 @@ static const DefaultBinding k_default_keymap[] = {
     {"cmd-0", "containers", "containers-fit"},
     {"shift-f10", "containers", "containers-context-menu"},
     {"cmd-r", "containers", "containers-refresh"},
+    // Kubernetes: the graph, the same keys as the Containers tab (kube_type for + - 0).
+    {"left", "kubernetes", "kube-left"},
+    {"right", "kubernetes", "kube-right"},
+    {"up", "kubernetes", "kube-up"},
+    {"down", "kubernetes", "kube-down"},
+    {"enter", "kubernetes", "kube-open"},
+    {"backspace", "kubernetes", "kube-erase"},
+    {"escape", "kubernetes", "kube-escape"},
+    {"cmd-=", "kubernetes", "kube-zoom-in"},
+    {"cmd-shift-=", "kubernetes", "kube-zoom-in"},
+    {"cmd--", "kubernetes", "kube-zoom-out"},
+    {"cmd-0", "kubernetes", "kube-fit"},
+    {"cmd-r", "kubernetes", "kube-refresh"},
+    {"cmd-l", "kubernetes", "kube-logs"},
+    {"cmd-r", "kubernetes-object", "kube-refresh"},
+    {"cmd-l", "kubernetes-object", "kube-logs"},
     // The Statistics tab: refresh, the folder above, and scrolling by keys.
     {"cmd-r", "statistics", "statistics-refresh"},
     {"backspace", "statistics", "statistics-up"},
@@ -259,6 +279,9 @@ static const DefaultBinding k_default_keymap[] = {
     {"cmd-alt-n", "grid", "grid-set-null"},
     {"cmd-alt-z", "grid", "grid-revert-changes"},
     {"cmd-enter", "grid", "grid-submit-changes"},
+    {"cmd-n", "grid", "grid-add-row"},
+    {"cmd-d", "grid", "grid-duplicate-row"},
+    {"cmd-backspace", "grid", "grid-delete-rows"},
     {"cmd-f", "grid", "grid-filter"},
     {"enter", "grid-field", "grid-apply"},
     {"enter", "settings-field", "settings-apply"},
@@ -469,6 +492,17 @@ static const DefaultBinding k_default_keymap[] = {
     {"alt-cmd-up", "editor", "add-cursor-above"},
     {"alt-cmd-down", "editor", "add-cursor-below"},
     {"cmd-d", "editor", "select-next-occurrence"},
+    {"cmd-k cmd-d", "editor", "skip-occurrence"},
+    {"cmd-k cmd-u", "editor", "convert-to-uppercase"},
+    {"cmd-k cmd-l", "editor", "convert-to-lowercase"},
+    {"cmd-l", "editor", "expand-selection-to-line"},
+    {"cmd-u", "editor", "soft-undo"},
+    {"cmd-shift-u", "editor", "soft-redo"},
+    {"alt-q", "editor", "wrap-paragraph"},
+#ifdef __APPLE__ // elsewhere these are Problems and Go to Symbol in Project
+    {"ctrl-shift-m", "editor", "expand-selection-to-brackets"},
+    {"ctrl-t", "editor", "transpose"},
+#endif
     {"cmd-shift-l", "editor", "select-all-occurrences"},
     {"alt-shift-cmd-up", "editor", "select-column-up"},
     {"alt-shift-cmd-down", "editor", "select-column-down"},
@@ -498,6 +532,11 @@ static const DefaultBinding k_default_keymap[] = {
     {"shift-f12", "editor", "find-references"},
     {"f2", "editor", "rename"},
     {"cmd-.", "editor", "code-actions"},
+    {"alt-cmd-m", "editor", "extract-method"},
+    {"cmd-f6", "editor", "change-signature"},
+    {"f6", "editor", "move-definition"},
+    {"cmd-j", "editor", "insert-template"},
+    {"alt-cmd-j", "editor", "surround-with-template"},
     {"alt-shift-f", "editor", "format-document"},
     {"f8", NULL, "next-problem"},
     {"shift-f8", NULL, "previous-problem"},
@@ -573,7 +612,7 @@ static const DefaultBinding k_default_keymap[] = {
     {"alt-shift-cmd-/", NULL, "toggle-shortcut-hints"},
 #endif
 #ifdef __APPLE__
-    // Not cmd-k z: cmd-k alone is focus-next-pane here.
+    // Not cmd-k z, which Zed uses: the keys after cmd-k are Sublime Text's here.
     {"ctrl-cmd-z", NULL, "toggle-zen-mode"},
 #else
     // Here ctrl-cmd-z would be Ctrl+Z, and alt-cmd-z reverts a change.
@@ -601,7 +640,7 @@ static const DefaultBinding k_default_keymap[] = {
     {"ctrl-shift-tab", NULL, "tab-switcher-previous"},
     {"cmd-\\", NULL, "split-right"},
     {"cmd-shift-\\", NULL, "split-down"},
-    {"cmd-k", NULL, "focus-next-pane"},
+    {"cmd-k cmd-right", NULL, "focus-next-pane"},
     {"cmd-b", NULL, "toggle-sidebar"},
     {"cmd-shift-e", NULL, "focus-file-tree"},
     {"cmd-,", NULL, "open-settings"},
@@ -946,10 +985,14 @@ static void load_settings(App *app) {
     telemetry_configure(app);
 }
 
+static const char *doc_name(const OpenDoc *od) {
+    return od->path ? od->path : od->shared_name ? od->shared_name : "";
+}
+
 const Language *app_doc_language(const App *app, const OpenDoc *od) {
     if (od->language_chosen) return od->language;
-    const char *name = od->path ? od->path : od->shared_name ? od->shared_name : "";
-    return registry_for_path(app->languages, str_from_cstr(name));
+    const Language *lang = registry_for_path(app->languages, str_from_cstr(doc_name(od)));
+    return lang ? lang : od->detected;
 }
 
 void app_indent_like(App *app, Tab *t, OpenDoc *od) {
@@ -968,6 +1011,7 @@ void app_indent_like(App *app, Tab *t, OpenDoc *od) {
     t->view.ec_guide =
         app->settings.show_wrap_guides ? editorconfig_rules(app, od)->max_line_length : 0;
     editor_set_indent(t->ed, indent, use_tabs);
+    editor_set_pairs(t->ed, app->settings.auto_close_brackets ? language_pairs(lang) : S(""));
     dmap_set_tab_width(editor_display(t->ed), tab);
     t->view.tab_width = tab;
 }
@@ -989,6 +1033,30 @@ static void doc_attach_syntax(App *app, OpenDoc *od) {
     od->syntax_seen = 0;
     assist_detach(app, od);
     if (!od->light) assist_attach(app, od);
+}
+
+// A file whose name names no language takes the one its first lines name, as they are typed
+// too: the syntax tree, the language server and the tabs' settings follow.
+static void doc_detect_language(App *app, OpenDoc *od) {
+    if (od->language_chosen || od->multi || od->title || od->load || od->light) return;
+    const Rope *text = buf_text(od->doc->buf);
+    u64 key = (u64)buf_text_edit_count(od->doc->buf) * 2 + 1;
+    if (key == od->detected_key) return;
+    od->detected_key = key;
+    const Language *lang = NULL;
+    if (!registry_for_path(app->languages, str_from_cstr(doc_name(od)))) {
+        char head[LANGUAGE_CONTENT_BYTES], tail[LANGUAGE_CONTENT_BYTES];
+        u32 len = rope_len(text), n = MIN(len, (u32)LANGUAGE_CONTENT_BYTES);
+        u32 got_head = rope_read(text, 0, n, head);
+        u32 got_tail = rope_read(text, len - n, len, tail);
+        lang = registry_for_content(app->languages, (Str){head, got_head}, (Str){tail, got_tail});
+    }
+    if (lang == od->detected) return;
+    od->detected = lang;
+    if (od->large & LARGE_FILE_PLAIN) return;
+    doc_attach_syntax(app, od);
+    app_each_editor_tab(app, tab_apply_settings);
+    app->dirty = true;
 }
 
 // Colors first; the language server only when it is being worked on.
@@ -1602,6 +1670,7 @@ void app_drop_doc(App *app, OpenDoc *od) {
         }
     }
     outline_doc_free(od);
+    refactor_doc_free(od);
     syntax_free(od->syntax);
     doc_load_free(od->load); // stops a load still running; it frees what it read
     doc_free(od->doc);
@@ -1630,6 +1699,7 @@ static void tab_free(App *app, Tab *t) {
     terminal_free(t);
     grid_free(app, t);
     containers_tab_free(app, t);
+    kube_tab_free(app, t);
     stats_tab_free(app, t);
     settings_view_tab_free(app, t);
     notebook_tab_free(app, t);
@@ -3140,7 +3210,8 @@ static void act_comment(App *app, int block, int b) {
     else
         editor_toggle_line_comment(tab->ed, line);
 }
-static void act_undo(App *app, int redo, int b) {
+// b: soft undo and redo, which take back changes of selection too.
+static void act_undo(App *app, int redo, int soft) {
     if (app->win->focus == FOCUS_EDITOR && notebook_undo(app, redo != 0)) return;
     NEED_EDITOR();
     if (app->win->focus == FOCUS_EDITOR && app_active_tab(app)->od->multi) {
@@ -3154,7 +3225,11 @@ static void act_undo(App *app, int redo, int b) {
     if (app->win->focus == FOCUS_EDITOR &&
         assist_undo_group(app, app_active_tab(app)->od, redo != 0))
         return;
-    if (redo)
+    if (soft && redo)
+        editor_soft_redo(ed);
+    else if (soft)
+        editor_soft_undo(ed);
+    else if (redo)
         editor_redo(ed);
     else
         editor_undo(ed);
@@ -3239,9 +3314,30 @@ static void act_add_cursor(App *app, int direction, int b) {
     NEED_TAB();
     editor_add_cursor_vertical(tab->ed, direction);
 }
-static void act_next_occurrence(App *app, int a, int b) {
+static void act_next_occurrence(App *app, int skip, int b) {
     NEED_TAB();
-    editor_select_next_occurrence(tab->ed);
+    if (skip)
+        editor_skip_occurrence(tab->ed);
+    else
+        editor_select_next_occurrence(tab->ed);
+}
+// Expand Selection to Line, Brackets, Indentation or Tag (`what`, in that order).
+static void act_expand_selection(App *app, int what, int b) {
+    NEED_TAB();
+    if (what == 0) {
+        editor_expand_to_line(tab->ed);
+    } else if (what == 1) {
+        if (!editor_expand_to_brackets(tab->ed)) app_set_status(app, "no brackets around");
+    } else if (what == 2) {
+        if (!editor_expand_to_indentation(tab->ed)) app_set_status(app, "no indented block");
+    } else {
+        tags_expand_selection(app, tab);
+    }
+}
+static void act_transpose(App *app, int a, int b) {
+    NEED_TAB();
+    if (!editor_transpose(tab->ed))
+        app_set_status(app, "transpose swaps characters at cursors, or two selections or more");
 }
 static void act_all_occurrences(App *app, int a, int b) {
     NEED_TAB();
@@ -3268,6 +3364,27 @@ static void act_order_lines(App *app, int order, int b) {
 static bool is_markdown(const App *app, const OpenDoc *od) {
     const Language *lang = app_doc_language(app, od);
     return lang && str_eq(language_name(lang), S("markdown"));
+}
+// Wrap Paragraph: up to paragraph_width, or an .editorconfig's max_line_length, keeping the
+// comment markers of the language at the cursor.
+static void act_wrap_paragraph(App *app, int a, int b) {
+    NEED_TAB();
+    if (tab->od->multi) {
+        app_set_status(app, "open the file to wrap its paragraphs: excerpts mix files");
+        return;
+    }
+    const Language *lang = app_doc_language(app, tab->od);
+    if (tab->od->syntax && lang == syntax_language(tab->od->syntax))
+        lang = syntax_language_at(tab->od->syntax, editor_sel(tab->ed, 0).start, has_comments);
+    LanguageSettings ls = lang ? language_settings(lang) : (LanguageSettings){0};
+    u32 width = editorconfig_rules(app, tab->od)->max_line_length;
+    WrapOptions o = {
+        .width = width ? width : app->settings.paragraph_width,
+        .tab_width = tab->view.tab_width,
+        .comment = str_from_cstr(ls.line_comment),
+        .stars = !strcmp(ls.block_comment[0], "/*"),
+    };
+    editor_wrap_paragraphs(tab->ed, o);
 }
 // Trim Trailing Whitespace: the lines of the selections, or every line when nothing is
 // selected.
@@ -4465,12 +4582,21 @@ static const Action k_actions[] = {
     {"outdent", act_tab, 1, 0},
     {"undo", act_undo, 0, 0},
     {"redo", act_undo, 1, 0},
+    {"soft-undo", act_undo, 0, 1},
+    {"soft-redo", act_undo, 1, 1},
     {"copy", act_copy, 0, 0},
     {"cut", act_copy, 1, 0},
     {"paste", act_paste, 0, 0},
     {"add-cursor-above", act_add_cursor, -1, 0},
     {"add-cursor-below", act_add_cursor, 1, 0},
     {"select-next-occurrence", act_next_occurrence, 0, 0},
+    {"skip-occurrence", act_next_occurrence, 1, 0},
+    {"expand-selection-to-line", act_expand_selection, 0, 0},
+    {"expand-selection-to-brackets", act_expand_selection, 1, 0},
+    {"expand-selection-to-indentation", act_expand_selection, 2, 0},
+    {"expand-selection-to-tag", act_expand_selection, 3, 0},
+    {"transpose", act_transpose, 0, 0},
+    {"wrap-paragraph", act_wrap_paragraph, 0, 0},
     {"select-all-occurrences", act_all_occurrences, 0, 0},
     {"find-select-all", act_find_select_all, 0, 0},
     {"select-column-up", act_column, MOVE_UP, 0},
@@ -4483,6 +4609,7 @@ static const Action k_actions[] = {
     {"convert-to-snake-case", act_case, CASE_SNAKE, 0},
     {"convert-to-camel-case", act_case, CASE_CAMEL, 0},
     {"convert-to-kebab-case", act_case, CASE_KEBAB, 0},
+    {"swap-case", act_case, CASE_SWAP, 0},
     {"sort-lines", act_order_lines, LINES_SORT, 0},
     {"sort-lines-case-insensitive", act_order_lines, LINES_SORT_NOCASE, 0},
     {"reverse-lines", act_order_lines, LINES_REVERSE, 0},
@@ -4548,6 +4675,12 @@ static const Action k_actions[] = {
     {"inline-assist-cancel", act_inline_assist_cancel, 0, 0},
     {"emmet-expand", act_emmet_expand, 0, 0},
     {"emmet-expand-or-tab", act_emmet_expand, 1, 0},
+    {"expand-template", act_expand_template, 0, 0},
+    {"insert-template", act_insert_template, 0, 0},
+    {"surround-with-template", act_surround_with_template, 0, 0},
+    {"extract-method", act_extract_method, 0, 0},
+    {"change-signature", act_change_signature, 0, 0},
+    {"move-definition", act_move_definition, 0, 0},
     {"agent-mention", act_agent_mention, 0, 0},
     {"agent-mention-symbol", act_agent_mention, 1, 0},
     {"agent-mention-thread", act_agent_mention, 2, 0},
@@ -4557,6 +4690,9 @@ static const Action k_actions[] = {
     {"agent-new-rule", act_agent_new_rule, 0, 0},
     {"agent-toggle-default-rule", act_agent_toggle_default_rule, 0, 0},
     {"agent-profile", act_agent_profile, 0, 0},
+    {"agent-reasoning", act_agent_reasoning, 0, 0},
+    {"mcp-servers", act_mcp_servers, 0, 0},
+    {"mcp-sign-out", act_mcp_servers, 1, 0},
     {"agent-restore-checkpoint", act_agent_restore_checkpoint, 0, 0},
     {"tab-switcher-previous", act_tab_switcher, 1, 0},
     {"split-right", act_split, UI_ROW, 0},
@@ -4860,6 +4996,15 @@ static const Action k_actions[] = {
     {"debug-panel-activate", act_debug, DEBUG_PANEL_ACTIVATE, 0},
     {"debug-panel-remove", act_debug, DEBUG_PANEL_REMOVE, 0},
     {"debug-evaluate", act_debug, DEBUG_EVALUATE, 0},
+    {"debug-history-previous", act_debug, DEBUG_HISTORY_PREVIOUS, 0},
+    {"debug-history-next", act_debug, DEBUG_HISTORY_NEXT, 0},
+    {"debug-edit-breakpoint", act_debug, DEBUG_EDIT_BREAKPOINT, 0},
+    {"debug-add-logpoint", act_debug, DEBUG_ADD_LOGPOINT, 0},
+    {"debug-add-function-breakpoint", act_debug, DEBUG_ADD_FUNCTION_BREAKPOINT, 0},
+    {"debug-break-on-value-change", act_debug, DEBUG_BREAK_ON_VALUE_CHANGE, 0},
+    {"debug-set-value", act_debug, DEBUG_SET_VALUE, 0},
+    {"debug-disassembly", act_debug, DEBUG_DISASSEMBLY, 0},
+    {"debug-instruction-steps", act_debug, DEBUG_INSTRUCTION_STEPS, 0},
     // Collaboration over the network.
     {"collab-panel", act_collab, COLLAB_PANEL, 0},
     {"collab-share-project", act_collab, COLLAB_SHARE, 0},
@@ -4924,6 +5069,11 @@ static const Action k_actions[] = {
     {"agent-options", act_agent, AGENT_OPTIONS, 0},
     {"agent-undo-change", act_agent, AGENT_UNDO_CHANGE, 0},
     {"agent-follow", act_agent, AGENT_FOLLOW, 0},
+    {"agent-plan-proceed", act_agent, AGENT_PLAN_PROCEED, 0},
+    {"agent-plan-proceed-in-threads", act_agent, AGENT_PLAN_PROCEED_IN_THREADS, 0},
+    {"agent-plan-revise", act_agent, AGENT_PLAN_REVISE, 0},
+    {"agent-plan-comment", act_agent, AGENT_PLAN_COMMENT, 0},
+    {"agent-plan-open", act_agent, AGENT_PLAN_OPEN, 0},
     {"prediction-accept", act_predict, PREDICT_ACCEPT, 0},
     {"prediction-accept-word", act_predict, PREDICT_ACCEPT_WORD, 0},
     {"prediction-accept-line", act_predict, PREDICT_ACCEPT_LINE, 0},
@@ -4988,6 +5138,7 @@ static const Action k_actions[] = {
     {"db-new-console", act_database, DB_NEW_CONSOLE, 0},
     {"db-open-table", act_database, DB_OPEN_TABLE, 0},
     {"db-show-ddl", act_database, DB_SHOW_DDL, 0},
+    {"db-import", act_database, DB_IMPORT, 0},
     {"db-copy-name", act_database, DB_COPY_NAME, 0},
     {"db-copy-qualified-name", act_database, DB_COPY_QUALIFIED, 0},
     {"db-properties", act_database, DB_PROPERTIES, 0},
@@ -5026,10 +5177,14 @@ static const Action k_actions[] = {
     {"grid-count-rows", act_grid, GRID_COUNT_ROWS, 0},
     {"grid-fetch-all", act_grid, GRID_FETCH_ALL, 0},
     {"grid-export", act_grid, GRID_EXPORT, 0},
+    {"grid-import", act_grid, GRID_IMPORT, 0},
     {"grid-edit-cell", act_grid, GRID_EDIT_CELL, 0},
     {"grid-set-null", act_grid, GRID_SET_NULL, 0},
     {"grid-revert-changes", act_grid, GRID_REVERT, 0},
     {"grid-submit-changes", act_grid, GRID_SUBMIT, 0},
+    {"grid-add-row", act_grid, GRID_ADD_ROW, 0},
+    {"grid-duplicate-row", act_grid, GRID_ADD_ROW, 1},
+    {"grid-delete-rows", act_grid, GRID_DELETE_ROWS, 0},
     {"grid-filter", act_grid, GRID_FILTER, 0},
     {"grid-order-by", act_grid, GRID_FILTER, 1},
     {"grid-apply", act_grid, GRID_APPLY, 0},
@@ -5112,7 +5267,8 @@ static const Action k_actions[] = {
     {"compare-show-all", act_compare, COMPARE_SHOW_ALL, 0},
     {"compare-copy-patch", act_compare, COMPARE_COPY_PATCH, 0},
     {"compare-open-file", act_compare, COMPARE_OPEN_FILE, 0},
-    {"containers-show", act_containers, CONTAINERS_SHOW, 0},
+    {"containers-show", act_containers, CONTAINERS_SHOW, CONTAINER_DOCKER},
+    {"podman-show", act_containers, CONTAINERS_SHOW, CONTAINER_PODMAN},
     {"project-statistics", act_stats, STATS_SHOW_PROJECT, 0},
     {"folder-statistics", act_stats, STATS_SHOW_FOLDER, 0},
     {"statistics-refresh", act_stats, STATS_REFRESH, 0},
@@ -5160,6 +5316,26 @@ static const Action k_actions[] = {
     {"compose-restart", act_containers, COMPOSE_RESTART, 0},
     {"compose-pull", act_containers, COMPOSE_PULL, 0},
     {"compose-down", act_containers, COMPOSE_DOWN, 0},
+    {"kube-show", act_kube, KUBE_SHOW, 0},
+    {"kube-fit", act_kube, KUBE_FIT, 0},
+    {"kube-zoom-in", act_kube, KUBE_ZOOM_IN, 0},
+    {"kube-zoom-out", act_kube, KUBE_ZOOM_OUT, 0},
+    {"kube-refresh", act_kube, KUBE_REFRESH, 0},
+    {"kube-choose-context", act_kube, KUBE_CHOOSE_CONTEXT, 0},
+    {"kube-open", act_kube, KUBE_OPEN, 0},
+    {"kube-info", act_kube, KUBE_VIEW_INFO, 0},
+    {"kube-pods", act_kube, KUBE_VIEW_PODS, 0},
+    {"kube-events", act_kube, KUBE_VIEW_EVENTS, 0},
+    {"kube-logs", act_kube, KUBE_LOGS, 0},
+    {"kube-describe", act_kube, KUBE_DESCRIBE, 0},
+    {"kube-yaml", act_kube, KUBE_YAML, 0},
+    {"kube-copy-name", act_kube, KUBE_COPY_NAME, 0},
+    {"kube-left", act_kube, KUBE_LEFT, 0},
+    {"kube-right", act_kube, KUBE_RIGHT, 0},
+    {"kube-up", act_kube, KUBE_UP, 0},
+    {"kube-down", act_kube, KUBE_DOWN, 0},
+    {"kube-escape", act_kube, KUBE_ESCAPE, 0},
+    {"kube-erase", act_kube, KUBE_BACKSPACE, 0},
     {"quit", act_quit, 0, 0},
 };
 
@@ -5171,9 +5347,11 @@ bool app_action_exists(const char *name) {
            !strncmp(name, "open-project-in-new-window:", 27) ||
            !strncmp(name, "focus-window:", 13) || !strncmp(name, "add-folder-to-project:", 22) ||
            !strncmp(name, "ext:", 4) || !strncmp(name, "install-extension:", 18) ||
-           !strncmp(name, "grid-export:", 12) || !strncmp(name, "review-open:", 12) ||
-           !strncmp(name, "container-select:", 17) || !strncmp(name, "open-remote-project:", 20) ||
-           !strncmp(name, "compare-files:", 14) || !strncmp(name, "macro-run:", 10);
+           !strncmp(name, "grid-export:", 12) || !strncmp(name, "grid-import:", 12) ||
+           !strncmp(name, "review-open:", 12) || !strncmp(name, "container-select:", 17) ||
+           !strncmp(name, "open-remote-project:", 20) || !strncmp(name, "compare-files:", 14) ||
+           !strncmp(name, "macro-run:", 10) || !strncmp(name, "kube-select:", 12) ||
+           !strncmp(name, "kube-context:", 13);
 }
 
 u32 app_action_count(void) {
@@ -5282,9 +5460,21 @@ bool app_run_action(App *app, const char *name) {
         app->dirty = true;
         return grid_export_to(app, name + 12);
     }
+    if (!strncmp(name, "grid-import:", 12)) {
+        app->dirty = true;
+        return grid_import_from(app, name + 12);
+    }
     if (!strncmp(name, "container-select:", 17)) {
         app->dirty = true;
         return containers_select_named(app, name + 17);
+    }
+    if (!strncmp(name, "kube-select:", 12)) {
+        app->dirty = true;
+        return kube_select_named(app, name + 12);
+    }
+    if (!strncmp(name, "kube-context:", 13)) {
+        app->dirty = true;
+        return kube_use_context(app, name + 13);
     }
     if (!strncmp(name, "install-extension:", 18)) {
         ext_install_folder(app, name + 18);
@@ -5352,6 +5542,8 @@ static const char *focus_context(const App *app) {
         if (t && t->kind == TAB_GRID) return grid_field(t) ? "grid-field" : "grid";
         if (t && t->kind == TAB_CONTAINERS) return "containers";
         if (t && t->kind == TAB_CONTAINER) return "container";
+        if (t && t->kind == TAB_KUBE) return "kubernetes";
+        if (t && t->kind == TAB_KUBE_OBJECT) return "kubernetes-object";
         if (t && t->kind == TAB_STATS) return "statistics";
         if (t && t->kind == TAB_SETTINGS) return settings_view_context((App *)app);
         if (notebook_is(t)) return notebook_context((App *)app, t);
@@ -5435,6 +5627,16 @@ static bool dispatch_key(App *app, u32 mods, u32 key) {
     if (app->win->focus == FOCUS_EDITOR && !app->win->chord.key &&
         bound_in(app, "emmet", mods, key) && emmet_tab_applies(app) &&
         dispatch_in(app, "emmet", true, mods, key))
+        return true;
+    // And a live template's abbreviation (refactor.c).
+    if (app->win->focus == FOCUS_EDITOR && !app->win->chord.key &&
+        bound_in(app, "template", mods, key) && template_tab_applies(app) &&
+        dispatch_in(app, "template", true, mods, key))
+        return true;
+    // Up and Down on the debug console's last line go through what was evaluated.
+    if (app->win->focus == FOCUS_EDITOR && !app->win->chord.key &&
+        bound_in(app, "debug-history", mods, key) && debug_history_applies(app) &&
+        dispatch_in(app, "debug-history", true, mods, key))
         return true;
     // A recording takes Enter and Escape.
     if (voice_listening(app) && dispatch_in(app, "voice", true, mods, key)) return true;
@@ -5561,6 +5763,7 @@ void app_type_text(App *app, Str s) {
         return;
     }
     if (!app->win->ctx.open && !app->win->picker.open && containers_type(app, s)) return;
+    if (!app->win->ctx.open && !app->win->picker.open && kube_type(app, s)) return;
     Tab *term = app_active_tab(app);
     if (app->win->focus == FOCUS_EDITOR && term && term->kind == TAB_TERMINAL &&
         !app->win->ctx.open) {
@@ -5857,6 +6060,7 @@ void app_tick(App *app) {
     for (usize i = 0; i < app->docs.len; i++) {
         OpenDoc *od = app->docs.items[i];
         if (!od->syntax) continue;
+        doc_detect_language(app, od);
         syntax_update(od->syntax);
         if (syntax_generation(od->syntax) != od->syntax_seen) {
             od->syntax_seen = syntax_generation(od->syntax);
@@ -5891,6 +6095,7 @@ void app_tick(App *app) {
     ext_tick(app);
     database_tick(app);
     containers_tick(app);
+    kube_tick(app);
     http_client_tick(app);
     images_tick(app);
     app_refresh_fields(app);
@@ -6107,6 +6312,7 @@ void app_shutdown_workspace(App *app) {
     agent_shutdown(app);
     agent_context_shutdown(app);
     inline_assist_shutdown(app);
+    refactor_shutdown(app);
     collab_shutdown(app);
     debug_shutdown(app);
     device_shutdown(app);
@@ -6121,6 +6327,7 @@ void app_shutdown_workspace(App *app) {
     python_shutdown(app);
     database_shutdown(app);   // after the grids, which give their portals back
     containers_shutdown(app); // after its tabs, which stopped its engine
+    kube_shutdown(app);       // after its tabs, which stopped its engine
     stats_shutdown(app);      // after its tab, which stopped its count
     settings_view_shutdown(app);
     share_stop(app);

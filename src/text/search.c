@@ -10,6 +10,11 @@ struct Search {
     usize len;
     u32 flags;
     Regex *regex;
+    // Without match case: the query's code points folded (unicode_fold), and the bytes a match
+    // can start with, the first bytes of every code point that folds to the query's first.
+    u32 *folded;
+    usize folded_len;
+    bool starts[256];
 };
 
 static u8 fold(u8 c) {
@@ -23,6 +28,43 @@ static bool is_word(u8 c) {
 static bool whole_word(Str t, usize start, usize end) {
     return (start == 0 || !is_word((u8)t.ptr[start - 1])) &&
            (end >= t.len || !is_word((u8)t.ptr[end]));
+}
+
+static void mark_start(Search *s, u32 cp) {
+    u8 bytes[4];
+    utf8_encode(cp, bytes);
+    s->starts[bytes[0]] = true;
+}
+
+static void prepare_folded(Search *s) {
+    s->folded = malloc(s->len * sizeof *s->folded);
+    ASSERT(s->folded);
+    for (usize i = 0; i < s->len;) {
+        u32 cp;
+        i += utf8_decode((const u8 *)s->query + i, s->len - i, &cp, NULL);
+        s->folded[s->folded_len++] = unicode_fold(cp);
+    }
+    // At most three code points fold to one (test utf8_case_folding): the room and its bound
+    // are not reached.
+    u32 first = s->folded[0], others[4]; // mutate: ignore (see above)
+    mark_start(s, first);
+    u32 n = MIN(unicode_fold_sources(first, others, 4), 4u); // mutate: ignore (see above)
+    for (u32 i = 0; i < n; i++) mark_start(s, others[i]);    // mutate: ignore (see above)
+}
+
+// The end of a match of the folded query at `at`, or 0 when there is none there.
+static usize folded_match_end(const Search *s, Str t, usize at) {
+    usize i = at;
+    for (usize k = 0; k < s->folded_len; k++) {
+        if (i >= t.len) return 0;
+        u32 cp = (u8)t.ptr[i];
+        if (cp < 0x80) // mutate: ignore (a fast path: utf8_decode gives the same)
+            i++;
+        else
+            i += utf8_decode((const u8 *)t.ptr + i, t.len - i, &cp, NULL);
+        if (unicode_fold(cp) != s->folded[k]) return 0;
+    }
+    return i;
 }
 
 Search *search_new(Str query, u32 flags, const char **error) {
@@ -41,12 +83,15 @@ Search *search_new(Str query, u32 flags, const char **error) {
     s->len = query.len;
     s->flags = flags;
     s->regex = re;
+    // Folding prepared and not used would change nothing but memory.
+    if (!re && !(flags & FIND_CASE)) prepare_folded(s); // mutate: ignore (see above)
     return s;
 }
 
 void search_free(Search *s) {
     if (!s) return;
     regex_free(s->regex);
+    free(s->folded); // mutate: ignore (a leak, not seen by LeakSanitizer on macOS)
     free(s->query);
     free(s);
 }
@@ -68,22 +113,22 @@ void search_all(const Search *s, Str t, u32 max, SearchHits *hits) {
         }
         return;
     }
-    const u8 *q = (const u8 *)s->query, *p = (const u8 *)t.ptr;
-    bool icase = !(s->flags & FIND_CASE);
-    u8 lo = icase ? fold(q[0]) : q[0], up = icase && lo >= 'a' && lo <= 'z' ? (u8)(lo - 32) : lo;
-    for (usize i = 0; i + s->len <= t.len && hits->len < max;) {
-        if (lo == up) { // the common letters have two cases; for the rest, skip fast
-            const u8 *at = memchr(p + i, lo, t.len - s->len + 1 - i);
-            if (!at) return;
-            i = (usize)(at - p);
-        } else if (p[i] != lo && p[i] != up) {
-            i++;
-            continue;
+    if (!(s->flags & FIND_CASE)) {
+        for (usize i = 0; i < t.len && hits->len < max;) {
+            usize end = s->starts[(u8)t.ptr[i]] ? folded_match_end(s, t, i) : 0;
+            usize before = hits->len;
+            if (end) add_hit(s, t, i, end, hits);
+            i = hits->len > before ? end : i + 1;
         }
-        usize k = 1;
-        while (k < s->len && (icase ? fold(p[i + k]) == fold(q[k]) : p[i + k] == q[k])) k++;
+        return;
+    }
+    const u8 *q = (const u8 *)s->query, *p = (const u8 *)t.ptr;
+    for (usize i = 0; i + s->len <= t.len && hits->len < max;) {
+        const u8 *at = memchr(p + i, q[0], t.len - s->len + 1 - i);
+        if (!at) return;
+        i = (usize)(at - p); // mutate: ignore (without it the same match is found later)
         usize before = hits->len;
-        if (k == s->len) add_hit(s, t, i, i + k, hits);
+        if (!memcmp(p + i, q, s->len)) add_hit(s, t, i, i + s->len, hits);
         i += hits->len > before ? s->len : 1;
     }
 }

@@ -37,12 +37,14 @@
 #   make smoke-ext  an extension brings a language and a command
 #   make smoke-db   the Database panel, a table, a SQL console and query plans against a scripted server
 #   make smoke-containers  the Containers tab against a scripted Docker: graph, stop, logs, remove
+#   make smoke-kube        the Kubernetes tab against a scripted kubectl: graph, watch, detail, logs
 #   make smoke-notebook  a notebook run in a scripted kernel: cells, input, interrupt, restart, the file saved
 #   make smoke-windows  several windows in one process: a shared edit, a tab moved, `wye PATH` handed over
 #   make smoke-hot-exit  unsaved changes and an untitled tab back after Wye is killed, and after a quit
 #   make lsp        check the language server client against a real clangd, on Wye's sources
 #   make dap        check the debugger against a real lldb-dap, on a crash and on Wye's tests
 #   make pg         check data sources against a real PostgreSQL started for the run
+#   make sqlite     check SQLite data sources against the real sqlite3 program
 #   make docker     check the Containers tab's engine against the real Docker, on a throwaway project
 #   make jupyter    check the notebook's kernel client against a real ipykernel (JUPYTER_PYTHON, or a venv made in build/jupyter)
 #   make servers    download every language server Wye knows and try it
@@ -68,7 +70,7 @@ BASE ?= main
 WERROR ?= OFF
 CMAKE_FLAGS := -DWYE_WERROR=$(WERROR)
 
-.PHONY: all debug tsan sanopt release test fuzz converge properties mutate app-test screenshots smoke smoke-lsp smoke-share smoke-menus smoke-preview smoke-keycast smoke-search smoke-terminal smoke-tests smoke-git smoke-review smoke-compare smoke-debug smoke-gdb smoke-device smoke-collab smoke-remote collab-soak smoke-agent smoke-control smoke-predict smoke-voice smoke-record smoke-ext smoke-db smoke-containers smoke-notebook smoke-windows smoke-hot-exit pg docker jupyter lsp dap predict servers app run format format-check werror check ci-linux ci-linux-image ci-linux-shell coverage clean
+.PHONY: all debug tsan sanopt release test fuzz converge properties mutate app-test screenshots smoke smoke-lsp smoke-share smoke-menus smoke-preview smoke-keycast smoke-search smoke-terminal smoke-tests smoke-git smoke-review smoke-compare smoke-debug smoke-gdb smoke-device smoke-collab smoke-remote collab-soak smoke-agent smoke-control smoke-predict smoke-voice smoke-record smoke-ext smoke-db smoke-containers smoke-kube smoke-notebook smoke-windows smoke-hot-exit pg sqlite docker jupyter lsp dap predict servers app run format format-check werror check ci-linux ci-linux-image ci-linux-shell coverage clean
 
 all: debug
 
@@ -96,8 +98,8 @@ test: debug tsan
 	ctest --test-dir build/tsan --output-on-failure -LE app -j $(CPUS)
 
 fuzz: sanopt
-	@for t in utf8 rope ops converge editor regex json diff term syntax lsp snippets preview multi \
-			dap net http wasm pg sql git telemetry docker voice icons thread history control http_file testresults spell merge3 hosting proposal plan pcb uf2 gdbmi svd code_stats editorconfig emmet html_tags inline_assist html_text rule python_env pip_list notebook zmtp jupyter_msg python_data instance jsonc_edit update encoding hot_exit macro; do \
+	@for t in utf8 rope ops converge editor regex json diff term sixel syntax lsp snippets preview multi \
+			dap net http wasm pg sql sqlite mysql tds git telemetry docker kube voice icons thread history control http_file testresults spell merge3 hosting proposal plan pcb uf2 gdbmi svd code_stats editorconfig emmet html_tags inline_assist html_text rule python_env pip_list python_code notebook zmtp jupyter_msg python_data instance jsonc_edit update encoding hot_exit macro agent_plan zip office import oauth mcp_remote; do \
 		echo "== fuzz_$$t ($(FUZZ_SECONDS)s)"; \
 		build/sanopt/fuzz_$$t --seconds $(FUZZ_SECONDS) || exit 1; \
 	done
@@ -144,10 +146,10 @@ screenshots: debug
 		sips -s format png build/screenshots/$$name.bmp \
 			--out documentation/screenshots/review-$$name.png > /dev/null || exit 1; \
 	done
-	@for name in agent-threads agent-threads-overview agent-follow markdown-preview notebook python data-table settings-editor update theme-picker; do \
+	@for name in agent-threads agent-threads-overview agent-plan agent-delegate agent-follow markdown-preview mermaid notebook python data-table settings-editor update theme-picker containers podman kubernetes; do \
 		sips -s format png build/screenshots/$$name.bmp \
 			--out documentation/screenshots/$$name.png > /dev/null || exit 1; \
-	done; echo "screenshots: documentation/screenshots/review-*.png, agent-threads*.png, agent-follow.png, markdown-preview.png, notebook.png, python.png, data-table.png, settings-editor.png, update.png, theme-picker.png"
+	done; echo "screenshots: documentation/screenshots/review-*.png, agent-threads*.png, agent-plan.png, agent-delegate.png, agent-follow.png, markdown-preview.png, mermaid.png, notebook.png, python.png, data-table.png, settings-editor.png, update.png, theme-picker.png, containers.png, podman.png, kubernetes.png"
 	@rm -rf $(README_SHOTS) && mkdir -p $(README_SHOTS)/project/queries $(README_SHOTS)/project/tests
 	@cp -R documentation extensions icons src AGENTS.md CMakeLists.txt Makefile README.md $(README_SHOTS)/project/
 	@cp -R queries/c $(README_SHOTS)/project/queries/ && cp tests/*.c tests/*.h $(README_SHOTS)/project/tests/
@@ -187,10 +189,18 @@ smoke-lsp: debug
 		> $(SMOKE_LSP)/config/snippets/c.json
 	@printf 'int helper(int a);   \n\nint main(void) {\n    return helper(1);\n}\n' > $(SMOKE_LSP)/project/one.c
 	@printf 'int helper(int a) {\n    return a;\n}\n' > $(SMOKE_LSP)/project/two.c
-	WYE_CONFIG_DIR=$(CURDIR)/$(SMOKE_LSP)/config build/debug/wye --hidden --no-session \
-		--script tests/app/lsp.script $(SMOKE_LSP)/project
+	@rm -rf $(SMOKE_LSP)/trash $(SMOKE_LSP)/project/moved.c $(SMOKE_LSP)/project/renamed.c
+	@mkdir -p $(SMOKE_LSP)/trash
+	@printf 'int old;\n' > $(SMOKE_LSP)/project/old.c
+	@printf 'int stale;\n' > $(SMOKE_LSP)/project/stale.c
+	WYE_CONFIG_DIR=$(CURDIR)/$(SMOKE_LSP)/config WYE_TRASH_DIR=$(CURDIR)/$(SMOKE_LSP)/trash \
+		build/debug/wye --hidden --no-session --script tests/app/lsp.script $(SMOKE_LSP)/project
 	@cmp $(SMOKE_LSP)/project/one.c tests/app/lsp-one.expected \
-		&& cmp $(SMOKE_LSP)/project/two.c tests/app/lsp-two.expected && echo "smoke-lsp: ok"
+		&& cmp $(SMOKE_LSP)/project/two.c tests/app/lsp-two.expected \
+		&& printf 'int moved;\n' | cmp - $(SMOKE_LSP)/project/moved.c \
+		&& printf 'int old;\n' | cmp - $(SMOKE_LSP)/project/renamed.c \
+		&& test ! -e $(SMOKE_LSP)/project/old.c && test ! -e $(SMOKE_LSP)/project/stale.c \
+		&& ls -R $(SMOKE_LSP)/trash | grep -q stale.c && echo "smoke-lsp: ok"
 
 # Both instances type at the same time; their copies must end up the same.
 SMOKE_SHARE := build/smoke-share
@@ -764,7 +774,45 @@ smoke-db: debug
 	@grep -q '^in_transaction$$' $(DB_RUN)/plan-rolled-back.txt && grep -q '^f$$' $(DB_RUN)/plan-rolled-back.txt
 	@grep -q 'FROM Xmissing_table' $(DB_RUN)/config/consoles/dev.sql
 	@grep -q '^panel top=[1-9][0-9]* selected=0$$' $(DB_RUN)/scrolled.txt
-	@! grep -rq smoke-pass $(DB_RUN)/config $(DB_RUN)/project $(DB_RUN)/*.txt \
+	@# The other engines, one source each: SQLite in the real sqlite3 program, MySQL and SQL
+	@# Server against their stand-ins.
+	@mkdir -p $(DB_RUN)/engines/project/data $(DB_RUN)/engines/config
+	@sqlite3 $(DB_RUN)/engines/project/data/app.db "CREATE TABLE users(id INTEGER PRIMARY KEY, \
+		email TEXT); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 30) \
+		INSERT INTO users SELECT i, 'user' || i || '@example.com' FROM n; \
+		CREATE VIEW active_users AS SELECT id FROM users;"
+	@build/debug/fake_mysql --password smoke-pass > $(DB_RUN)/engines/mysql.port & my=$$!; \
+	build/debug/fake_mssql --password smoke-pass > $(DB_RUN)/engines/mssql.port & ms=$$!; \
+	trap "kill $$my $$ms" EXIT; \
+	for i in $$(seq 600); do test -s $(DB_RUN)/engines/mysql.port && \
+		test -s $(DB_RUN)/engines/mssql.port && break; sleep 0.1; done; \
+	for e in sqlite mysql sqlserver; do \
+		case $$e in \
+		sqlite) src='"driver": "sqlite", "file": "data/app.db"'; schema=main; rows=30;; \
+		mysql) src="\"driver\": \"mysql\", \"host\": \"127.0.0.1\", \"port\": $$(cat $(DB_RUN)/engines/mysql.port), \"user\": \"me\""; schema=app; rows=500;; \
+		sqlserver) src="\"driver\": \"sqlserver\", \"host\": \"127.0.0.1\", \"port\": $$(cat $(DB_RUN)/engines/mssql.port), \"user\": \"sa\""; schema=dbo; rows=500;; \
+		esac; \
+		printf '{ "data_sources": { "src": { %s, "database": "app", "password": "$$WYE_SMOKE_PG_PASSWORD", "read_only": false } } }\n' \
+			"$$src" > $(DB_RUN)/engines/config/settings.json; \
+		sed "s|@DIR@|$(DB_RUN)/engines|g;s|@NAME@|$$e|g;s|@SCHEMA@|$$schema|g;s|@ROWS@|$$rows|g" \
+			tests/app/db-engines.script > $(DB_RUN)/engines/$$e.script; \
+		PGPASSFILE=$(DB_RUN)/no-pgpass WYE_SMOKE_PG_PASSWORD=smoke-pass \
+			WYE_CONFIG_DIR=$(DB_RUN)/engines/config build/debug/wye --hidden --no-lsp --no-session \
+			--script $(DB_RUN)/engines/$$e.script $(DB_RUN)/engines/project \
+			2> $(DB_RUN)/engines/$$e.errors || { cat $(DB_RUN)/engines/$$e.errors; exit 1; }; \
+		test ! -s $(DB_RUN)/engines/$$e.errors || { cat $(DB_RUN)/engines/$$e.errors; exit 1; }; \
+	done
+	@grep -q '^  app.db$$' $(DB_RUN)/engines/sqlite-tree.txt \
+		&& grep -q '^grid main.users rows=30 complete' $(DB_RUN)/engines/sqlite-table.txt \
+		&& test "$$(sqlite3 $(DB_RUN)/engines/project/data/app.db 'SELECT email FROM users WHERE id = 1')" = new@example.com
+	@grep -q '^grid app.users rows=500' $(DB_RUN)/engines/mysql-table.txt \
+		&& grep -q '^grid dbo.users rows=500' $(DB_RUN)/engines/sqlserver-table.txt
+	@for e in sqlite mysql sqlserver; do \
+		grep -q 'src> 1 row updated$$' $(DB_RUN)/engines/$$e-final.txt \
+			&& grep -q '^grid result rows=1 complete' $(DB_RUN)/engines/$$e-final.txt || exit 1; \
+	done
+	@grep -q '^30$$' $(DB_RUN)/engines/sqlite-final.txt
+	@! grep -rq smoke-pass $(DB_RUN)/config $(DB_RUN)/project $(DB_RUN)/*.txt $(DB_RUN)/engines \
 		&& echo "smoke-db: ok"
 
 # The Containers tab against tests/fake_docker.c serving 34 containers in 9 projects. A
@@ -790,9 +838,28 @@ smoke-containers: debug
 	@grep -q '^card shop backend shop-backend-1 running ' $(DK_RUN)/graph.txt
 	@grep -q '^card shop backend shop-backend-1 exited ' $(DK_RUN)/stopped.txt
 	@grep -q '^detail shop-backend-1 view=Env' $(DK_RUN)/detail.txt
+	@grep -q '^stats shop-backend-1 readings=[1-9]' $(DK_RUN)/detail.txt
+	@grep -q '^chart shop-backend-1 Memory · limit 512.0 MB · stopped, last reading$$' $(DK_RUN)/detail.txt
 	@grep -q '^env shop-backend-1 DATABASE_URL password-masked' $(DK_RUN)/detail.txt
 	@grep -q '^card shop backend shop-backend-1 ' $(DK_RUN)/final.txt
 	@! grep -rq smoke-secret $(DK_RUN) && echo "smoke-containers: ok"
+
+smoke-kube: debug
+	$(eval KB_RUN := $(CURDIR)/build/smoke-kube/$(shell date +%s))
+	@mkdir -p $(KB_RUN)/project $(KB_RUN)/config $(KB_RUN)/bin
+	@ln -sf $(CURDIR)/build/debug/fake_kube $(KB_RUN)/bin/kubectl
+	@sed "s|@DIR@|$(KB_RUN)|" tests/app/kube.script > $(KB_RUN)/script
+	@PATH=$(KB_RUN)/bin:$$PATH FAKE_KUBE_SCENARIO=$(CURDIR)/tests/data/kube/demo.json \
+		WYE_CONFIG_DIR=$(KB_RUN)/config build/debug/wye --hidden --no-lsp --no-session \
+		--script $(KB_RUN)/script $(KB_RUN)/project 2> $(KB_RUN)/errors.txt; \
+	cat $(KB_RUN)/errors.txt; test ! -s $(KB_RUN)/errors.txt
+	@grep -q '^card Deployment/shop/backend failing ready=2/3 pods=3 restarts=7 reason=CrashLoopBackOff$$' $(KB_RUN)/graph.txt
+	@grep -q '^link Ingress/shop/shop -> Service/shop/backend$$' $(KB_RUN)/graph.txt
+	@grep -q '^card Deployment/shop/worker idle ready=0/0 ' $(KB_RUN)/graph.txt
+	@grep -q '^detail Deployment/shop/backend view=Pods$$' $(KB_RUN)/detail.txt
+	@grep -q '^row backend-7c9f8d-ax9q: .*CrashLoopBackOff$$' $(KB_RUN)/detail.txt
+	@grep -q '^kubernetes context=prod-eu state=ready synced' $(KB_RUN)/context.txt
+	@! pgrep -f '$(KB_RUN)/bin/kubectl' > /dev/null && echo "smoke-kube: ok"
 
 # The Containers engine against the real Docker: a throwaway Compose project of Postgres, Redis,
 # RabbitMQ, Nginx and two services (tests/docker/compose.yml) under build/docker, the links and
@@ -812,6 +879,12 @@ pg: debug
 	rm -rf build/pg/cluster
 	@mkdir -p build/pg
 	build/debug/pg_check $(CURDIR)/build/pg/cluster
+
+# SQLite data sources against the real sqlite3 program, on a database made in build/sqlite.
+sqlite: debug
+	rm -rf build/sqlite
+	@mkdir -p build/sqlite
+	build/debug/sqlite_check $(CURDIR)/build/sqlite
 
 # A notebook run in a kernel, against tests/fake_kernel.c: the project's own interpreter (a
 # script in its .venv) starts it, as an environment with ipykernel would. The outputs are then
@@ -883,9 +956,9 @@ dap: debug
 		cat $(DAP_RUN)/errors.txt; test ! -s $(DAP_RUN)/errors.txt
 	@grep -q '^state: stopped: exception (EXC_BAD_ACCESS' $(DAP_RUN)/crash.txt
 	@grep -q '^frame: \* poke .*tests/dap_crash.c:10$$' $(DAP_RUN)/crash.txt
-	@grep -q '^frame:   fill .*tests/dap_crash.c:17$$' $(DAP_RUN)/crash.txt
+	@grep -q '^frame:   fill .*tests/dap_crash.c:19$$' $(DAP_RUN)/crash.txt
 	@grep -q '^mark: .*tests/dap_crash.c:10$$' $(DAP_RUN)/crash.txt
-	@grep -q '^frame: \* fill ' $(DAP_RUN)/caller.txt && grep -q '^mark: .*tests/dap_crash.c:17$$' $(DAP_RUN)/caller.txt \
+	@grep -q '^frame: \* fill ' $(DAP_RUN)/caller.txt && grep -q '^mark: .*tests/dap_crash.c:19$$' $(DAP_RUN)/caller.txt \
 		&& echo "dap: the crash was investigated in the editor"
 
 # Downloads every language server into build/servers (about 600 MB) and checks
@@ -930,7 +1003,7 @@ werror:
 
 SMOKE_TARGETS := smoke smoke-lsp smoke-menus smoke-preview smoke-keycast smoke-search \
 	smoke-terminal smoke-tests smoke-git smoke-review smoke-compare smoke-share smoke-debug smoke-gdb smoke-device smoke-collab smoke-agent smoke-control \
-	smoke-predict smoke-voice smoke-record smoke-ext smoke-db smoke-containers smoke-remote smoke-notebook \
+	smoke-predict smoke-voice smoke-record smoke-ext smoke-db smoke-containers smoke-kube smoke-remote smoke-notebook \
 	smoke-windows smoke-hot-exit
 
 # What a change must pass before it is done (AGENTS.md), one after the other, stopping at the

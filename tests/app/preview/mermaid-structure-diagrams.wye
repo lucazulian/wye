@@ -1,0 +1,15 @@
+# The Markdown preview draws Mermaid's sequence, class, state and entity-relationship
+# diagrams: their labels are text of the page, their source is not.
+project mermaid
+open structure.md
+---
+action markdown-preview
+expect tab Preview structure.md
+expect markdown.diagrams 4
+expect-match markdown.text Open the page
+expect-match markdown.text Every request is logged
+expect-match markdown.text Animal
+expect-match markdown.text Moving
+expect-match markdown.text CUSTOMER
+expect-no-match markdown.text sequenceDiagram|classDiagram|stateDiagram|erDiagram
+quit

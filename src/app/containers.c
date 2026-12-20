@@ -1,8 +1,8 @@
-// The Containers tab: the Docker containers of the machine drawn as a graph, one
-// tinted box per Compose project, one card per container, and the links between them coloured
-// by the kind of service they lead to. The canvas pans and zooms; what is drawn depends on the
-// zoom (levels of detail), and only what is in the pane is drawn at all, so a machine of two
-// hundred containers costs little more than one of ten.
+// The Containers tab and the Podman tab: the containers of the machine drawn as a graph, one
+// tinted box per Compose project (or Podman pod), one card per container, and the links between
+// them coloured by the kind of service they lead to. The canvas pans and zooms; what is drawn
+// depends on the zoom (levels of detail), and only what is in the pane is drawn at all, so a
+// machine of two hundred containers costs little more than one of ten.
 //
 // The engine, and so every request to the Docker socket, lives exactly as long as the tab. The
 // headless modules do the work: docker/engine.c talks to Docker, docker/topology.c finds the
@@ -29,6 +29,35 @@
 
 static bool same_str(Str a, const char *b) {
     return str_eq(a, str_from_cstr(b));
+}
+
+// What differs between the engines, beyond where the socket is found.
+typedef struct EngineInfo {
+    const char *name;     // in messages
+    const char *tab;      // the graph tab's title
+    const char *program;  // run in a terminal: logs, shells, Compose
+    const char *host_env; // that program's variable for the socket
+    const char *ask;      // how to point Wye at it, when it was not found
+    const char *counted;  // the status bar's word: "31/34 containers"
+    const char *show;     // the action that opens the tab
+} EngineInfo;
+
+static const EngineInfo k_engines[CONTAINER_ENGINES] = {
+    [CONTAINER_DOCKER] = {"Docker", "Containers", "docker", "DOCKER_HOST",
+                          "Set \"containers\": {\"host\": \"unix:///path\"} or DOCKER_HOST.",
+                          "containers", "containers-show"},
+    [CONTAINER_PODMAN] = {"Podman", "Podman", "podman", "CONTAINER_HOST",
+                          "Set \"podman\": {\"host\": \"unix:///path\"} or CONTAINER_HOST, or "
+                          "install podman.",
+                          "Podman", "podman-show"},
+};
+
+static const EngineInfo *engine_info(const Containers *c) {
+    return &k_engines[c->engine_kind];
+}
+
+const char *containers_engine_name(const Containers *c) {
+    return engine_info(c)->name;
 }
 
 // --- fonts --------------------------------------------------------------------------------------
@@ -79,14 +108,35 @@ static void begin_fonts(App *app) {
 
 // --- state --------------------------------------------------------------------------------------
 
-Containers *containers_of(App *app) {
-    if (!app->containers) {
-        app->containers = calloc(1, sizeof *app->containers);
-        ASSERT(app->containers);
-        app->containers->drag_card = -1;
-        app->containers->last_click_card = -1;
+Containers *containers_of(App *app, ContainerEngine engine) {
+    Containers **slot = &app->containers[engine];
+    if (!*slot) {
+        *slot = calloc(1, sizeof **slot);
+        ASSERT(*slot);
+        (*slot)->engine_kind = engine;
+        (*slot)->drag_card = -1;
+        (*slot)->last_click_card = -1;
     }
-    return app->containers;
+    return *slot;
+}
+
+Containers *containers_for_tab(App *app, Tab *t) {
+    if (t->kind == TAB_CONTAINER) return detail_owner(t);
+    if (t->kind != TAB_CONTAINERS) return NULL;
+    for (u32 k = 0; k < CONTAINER_ENGINES; k++)
+        if (app->containers[k] && app->containers[k]->tab == t) return app->containers[k];
+    return NULL;
+}
+
+Containers *containers_current(App *app) {
+    Tab *t = app_active_tab(app);
+    Containers *c = t ? containers_for_tab(app, t) : NULL;
+    return c ? c : app->containers[app->containers_last];
+}
+
+// The tab was used: its instance is the one actions from elsewhere are about.
+static void used(App *app, Containers *c) {
+    app->containers_last = (u8)c->engine_kind;
 }
 
 void containers_init(App *app) {
@@ -110,15 +160,16 @@ static void free_graph(Containers *c) {
 static void stop_engine(Containers *c) {
     docker_engine_free(c->engine);
     c->engine = NULL;
+    // The service Wye started for Podman ends with the tab, as the engine does.
+    podman_service_free(c->service);
+    c->service = NULL;
     docker_machine_free(&c->bench_machine);
     c->bench = false;
     free_graph(c);
     c->built_generation = 0;
 }
 
-void containers_shutdown(App *app) {
-    Containers *c = app->containers;
-    if (!c) return;
+static void free_instance(Containers *c) {
     stop_engine(c);
     for (usize i = 0; i < c->memory.len; i++) array_free(&c->memory.items[i].pos);
     array_free(&c->memory);
@@ -127,7 +178,13 @@ void containers_shutdown(App *app) {
     array_free(&c->hidden);
     array_free(&c->details);
     free(c);
-    app->containers = NULL;
+}
+
+void containers_shutdown(App *app) {
+    for (u32 k = 0; k < CONTAINER_ENGINES; k++) {
+        if (app->containers[k]) free_instance(app->containers[k]);
+        app->containers[k] = NULL;
+    }
 }
 
 static DockerMachine *machine_of(Containers *c) {
@@ -139,7 +196,16 @@ static void wake_window(void *user) {
     platform_wake();
 }
 
-static void start_engine(App *app, Containers *c) {
+static void start_docker_engine(App *app, Containers *c) {
+    const ContainersSettings *s = &app->settings.containers;
+    DockerEngineOptions o = {.socket = c->endpoint.path,
+                             .pods = c->engine_kind == CONTAINER_PODMAN,
+                             .stats = s->stats,
+                             .stats_interval_ms = s->stats_interval_ms};
+    c->engine = docker_engine_new(&o, wake_window, app->win->window);
+}
+
+static void find_docker(App *app, Containers *c) {
     const ContainersSettings *s = &app->settings.containers;
     DockerLookup lookup;
     docker_lookup_from_env(&lookup, s->host);
@@ -150,10 +216,47 @@ static void start_engine(App *app, Containers *c) {
                  "supported");
         c->endpoint_found = false;
     }
-    if (!c->endpoint_found) return;
-    DockerEngineOptions o = {
-        .socket = c->endpoint.path, .stats = s->stats, .stats_interval_ms = s->stats_interval_ms};
-    c->engine = docker_engine_new(&o, wake_window, app->win->window);
+}
+
+static void find_podman(App *app, Containers *c) {
+    const PodmanSettings *s = &app->settings.podman;
+    DockerLookup lookup;
+    docker_lookup_from_env(&lookup, s->host);
+    c->endpoint_found = podman_endpoint_find(&lookup, &c->endpoint);
+    if (s->host_refused && !s->host[0]) {
+        snprintf(c->endpoint.error, sizeof c->endpoint.error,
+                 "\"podman\": \"host\" must be unix:///path; Podman over the network is not "
+                 "supported");
+        c->endpoint_found = false;
+        return;
+    }
+    // No socket: the podman program says where a machine's is, or serves one.
+    if (!c->endpoint_found && c->endpoint.rule == DOCKER_RULE_NONE)
+        c->service = podman_service_new(s->program, wake_window, app->win->window);
+}
+
+static void start_engine(App *app, Containers *c) {
+    if (c->engine_kind == CONTAINER_PODMAN)
+        find_podman(app, c);
+    else
+        find_docker(app, c);
+    if (c->endpoint_found) start_docker_engine(app, c);
+}
+
+// The podman program's answer: the socket, then the engine on it.
+static void poll_service(App *app, Containers *c) {
+    if (podman_service_poll(c->service, app->now_ns)) app->dirty = true;
+    // Failed from the start too, when the program could not be run.
+    PodmanServiceState st = podman_service_state(c->service);
+    if (st == PODMAN_FAILED)
+        snprintf(c->endpoint.error, sizeof c->endpoint.error, "%s",
+                 podman_service_error(c->service));
+    if (st != PODMAN_READY) return;
+    c->endpoint = (DockerEndpoint){.rule = DOCKER_RULE_PROGRAM, .ok = true};
+    snprintf(c->endpoint.path, sizeof c->endpoint.path, "%s", podman_service_socket(c->service));
+    snprintf(c->endpoint.why, sizeof c->endpoint.why, "%s", podman_service_why(c->service));
+    c->endpoint_found = true;
+    start_docker_engine(app, c);
 }
 
 // --- the graph ----------------------------------------------------------------------------------
@@ -346,13 +449,15 @@ static void rebuild(App *app, Containers *c) {
     bool show_stopped = app->settings.containers.show_stopped;
     for (usize i = 0; i < m->entries.len; i++) {
         DockerEntry *e = m->entries.items[i];
-        if (!show_stopped && docker_state_stopped(e->c.state)) continue;
+        // A pod's infra container only holds its namespaces: nothing to look at.
+        if (e->infra || (!show_stopped && docker_state_stopped(e->c.state))) continue;
         array_push(&c->nodes, e);
     }
     u32 n = (u32)c->nodes.len;
     DockerNode *nodes = arena_alloc_n(c->topo_arena, DockerNode, n + 1);
     for (u32 i = 0; i < n; i++)
-        nodes[i] = (DockerNode){&c->nodes.items[i]->c, c->nodes.items[i]->inspect};
+        nodes[i] = (DockerNode){&c->nodes.items[i]->c, c->nodes.items[i]->inspect,
+                                str_from_cstr(c->nodes.items[i]->pod)};
     docker_topology_build(c->topo_arena, nodes, n, &c->topo);
     // Boxes and cards, for the projects shown.
     i32 *card_of = arena_alloc_n(c->topo_arena, i32, n + 1);
@@ -533,13 +638,9 @@ static void reveal_card(App *app, Containers *c, Tab *t, const CCard *card) {
     app->dirty = true;
 }
 
-static Tab *graph_tab(App *app) {
-    Containers *c = app->containers;
-    return c ? c->tab : NULL;
-}
-
-static void show_tab(App *app) {
-    Containers *c = containers_of(app);
+static void show_tab(App *app, ContainerEngine engine) {
+    Containers *c = containers_of(app, engine);
+    used(app, c);
     if (c->tab) {
         // One per window: the open one is brought forward.
         Pane *found = NULL;
@@ -568,7 +669,7 @@ static void show_tab(App *app) {
             return;
         }
     }
-    OpenDoc *od = app_add_virtual(app, doc_new(1), "Containers");
+    OpenDoc *od = app_add_virtual(app, doc_new(1), k_engines[engine].tab);
     Tab *t = app_show_doc(app, od);
     t->kind = TAB_CONTAINERS;
     t->zoom = 1;
@@ -600,9 +701,8 @@ static void want_stats(App *app, Containers *c) {
     scratch_end(scratch);
 }
 
-void containers_tick(App *app) {
-    Containers *c = app->containers;
-    if (!c) return;
+static void tick_one(App *app, Containers *c) {
+    if (c->service && !c->engine) poll_service(app, c);
     if (c->engine) {
         const ContainersSettings *s = &app->settings.containers;
         docker_engine_set_stats(c->engine, s->stats, s->stats_interval_ms);
@@ -618,7 +718,7 @@ void containers_tick(App *app) {
                 app_set_status(app, "%s %.*s: done", docker_action_name(notice.action),
                                STR_ARG(name));
             else
-                app_set_status(app, "Docker: %s", notice.message);
+                app_set_status(app, "%s: %s", containers_engine_name(c), notice.message);
         }
     }
     DockerMachine *m = machine_of(c);
@@ -631,12 +731,28 @@ void containers_tick(App *app) {
         app->dirty = true;
     }
     want_stats(app, c);
-    detail_tick(app);
+    detail_tick(app, c);
 }
 
-u32 containers_wait_ms(App *app, u32 ms) {
-    Containers *c = app->containers;
-    if (!c) return ms;
+void containers_tick(App *app) {
+    for (u32 k = 0; k < CONTAINER_ENGINES; k++)
+        if (app->containers[k]) tick_one(app, app->containers[k]);
+}
+
+bool containers_busy(App *app) {
+    for (u32 k = 0; k < CONTAINER_ENGINES; k++) {
+        Containers *c = app->containers[k];
+        if (c && c->engine && docker_engine_busy(c->engine)) return true;
+        if (c && c->service && !c->engine) {
+            PodmanServiceState st = podman_service_state(c->service);
+            if (st == PODMAN_ASKING || st == PODMAN_STARTING) return true;
+        }
+    }
+    return false;
+}
+
+static u32 wait_one(App *app, Containers *c, u32 ms) {
+    if (c->service) ms = podman_service_wait_ms(c->service, ms);
     if (c->engine) ms = docker_engine_wait_ms(c->engine, ms, app->now_ns);
     DockerMachine *m = machine_of(c);
     for (usize i = 0; m && c->tab && i < m->entries.len; i++) {
@@ -647,8 +763,14 @@ u32 containers_wait_ms(App *app, u32 ms) {
     return ms;
 }
 
+u32 containers_wait_ms(App *app, u32 ms) {
+    for (u32 k = 0; k < CONTAINER_ENGINES; k++)
+        if (app->containers[k]) ms = wait_one(app, app->containers[k], ms);
+    return ms;
+}
+
 bool containers_update(App *app, Tab *t) {
-    Containers *c = app->containers;
+    Containers *c = containers_for_tab(app, t);
     if (!c || t->kind != TAB_CONTAINERS) return false;
     DockerMachine *m = machine_of(c);
     for (usize i = 0; m && i < m->entries.len; i++) {
@@ -659,7 +781,7 @@ bool containers_update(App *app, Tab *t) {
 }
 
 void containers_tab_free(App *app, Tab *t) {
-    Containers *c = app->containers;
+    Containers *c = containers_for_tab(app, t);
     if (!c) return;
     if (t->kind == TAB_CONTAINER) {
         detail_free(app, t);
@@ -1093,16 +1215,27 @@ static void draw_message(App *app, Containers *c, const char *const *lines, u32 
     }
 }
 
-// Nothing to draw yet: where Docker was looked for, and why it does not answer.
+// Nothing to draw yet: where the engine was looked for, and why it does not answer.
 static bool draw_empty(App *app, Containers *c) {
     char a[600], b[600], d[600];
     const char *lines[3] = {a, b, d};
+    const char *name = containers_engine_name(c);
     if (c->bench) return false;
+    PodmanServiceState asking = c->service ? podman_service_state(c->service) : PODMAN_FAILED;
+    if (!c->endpoint_found && (asking == PODMAN_ASKING || asking == PODMAN_STARTING)) {
+        snprintf(a, sizeof a, asking == PODMAN_ASKING ? "Looking for Podman…" : "Starting Podman…");
+        snprintf(b, sizeof b,
+                 asking == PODMAN_ASKING
+                     ? "podman machine inspect"
+                     : "podman system service, run by Wye while this tab is open");
+        draw_message(app, c, lines, 2);
+        return true;
+    }
     if (!c->endpoint_found) {
-        snprintf(a, sizeof a, "Docker was not found.");
+        snprintf(a, sizeof a, "%s was not found.", name);
         snprintf(b, sizeof b, "%s",
                  c->endpoint.error[0] ? c->endpoint.error : "No socket answers.");
-        snprintf(d, sizeof d, "Set \"containers\": {\"host\": \"unix:///path\"} or DOCKER_HOST.");
+        snprintf(d, sizeof d, "%s", engine_info(c)->ask);
         draw_message(app, c, lines, 3);
         return true;
     }
@@ -1111,7 +1244,8 @@ static bool draw_empty(App *app, Containers *c) {
         DockerMachine *m = machine_of(c);
         if (m && !m->entries.len) {
             snprintf(a, sizeof a, "No containers.");
-            snprintf(b, sizeof b, "Docker at %s (%s) has none.", c->endpoint.path, c->endpoint.why);
+            snprintf(b, sizeof b, "%s at %s (%s) has none.", name, c->endpoint.path,
+                     c->endpoint.why);
             draw_message(app, c, lines, 2);
             return true;
         }
@@ -1125,16 +1259,15 @@ static bool draw_empty(App *app, Containers *c) {
         }
         return false;
     }
-    snprintf(a, sizeof a,
-             st == DOCKER_CONNECTING ? "Connecting to Docker…" : "Docker does not answer.");
+    snprintf(a, sizeof a, st == DOCKER_CONNECTING ? "Connecting to %s…" : "%s does not answer.",
+             name);
     snprintf(b, sizeof b, "%s (%s)", c->endpoint.path, c->endpoint.why);
     snprintf(d, sizeof d, "%s", docker_engine_error(c->engine));
     draw_message(app, c, lines, d[0] ? 3 : 2);
     return true;
 }
 
-static void graph_draw(App *app, Tab *t, RectF area) {
-    Containers *c = containers_of(app);
+static void graph_draw(App *app, Containers *c, Tab *t, RectF area) {
     Renderer *r = app->win->renderer;
     begin_fonts(app);
     bool resized = area.w != c->area.w || area.h != c->area.h;
@@ -1172,7 +1305,8 @@ void containers_draw(App *app, Tab *t, RectF area, bool focused) {
         detail_draw(app, t, area, focused);
         return;
     }
-    graph_draw(app, t, area);
+    Containers *c = containers_for_tab(app, t);
+    if (c) graph_draw(app, c, t, area);
 }
 
 // --- input ---------------------------------------------------------------------------------------
@@ -1209,7 +1343,9 @@ void containers_mouse_down(App *app, Tab *t, const Event *ev) {
         detail_mouse_down(app, t, ev);
         return;
     }
-    Containers *c = containers_of(app);
+    Containers *c = containers_for_tab(app, t);
+    if (!c) return;
+    used(app, c);
     for (u32 i = 0; i < 4; i++) {
         if (!rect_contains(c->buttons[i], ev->x, ev->y)) continue;
         static const char *const names[] = {"containers-zoom-in", "containers-zoom-out",
@@ -1245,7 +1381,7 @@ void containers_mouse_down(App *app, Tab *t, const Event *ev) {
             // keeps the keyboard.
             Pane *pane = app->win->active_pane;
             u32 index = pane->active;
-            detail_open(app, card->entry, false);
+            detail_open(app, c, card->entry, false);
             app_activate(app, pane, index);
             app->win->focus = FOCUS_EDITOR;
         }
@@ -1269,7 +1405,7 @@ void containers_mouse_down(App *app, Tab *t, const Event *ev) {
 }
 
 void containers_mouse_drag(App *app, Tab *t, f32 x, f32 y) {
-    Containers *c = app->containers;
+    Containers *c = containers_for_tab(app, t);
     if (!c || t->kind != TAB_CONTAINERS) return;
     if (c->minimap_drag) {
         minimap_go(app, c, t, x, y);
@@ -1298,7 +1434,7 @@ void containers_mouse_drag(App *app, Tab *t, f32 x, f32 y) {
 void containers_mouse_up(App *app, Tab *t, f32 x, f32 y) {
     UNUSED(x);
     UNUSED(y);
-    Containers *c = app->containers;
+    Containers *c = containers_for_tab(app, t);
     if (!c || t->kind != TAB_CONTAINERS) return;
     if (c->dragging_card && c->drag_card >= 0 && c->drag_card < (i32)c->cards.len) {
         // Dropped: pinned there, relative to its box, and the graph laid out again around it.
@@ -1328,7 +1464,8 @@ void containers_scroll(App *app, Tab *t, const Event *ev) {
         detail_scroll(app, t, ev);
         return;
     }
-    Containers *c = containers_of(app);
+    Containers *c = containers_for_tab(app, t);
+    if (!c) return;
     if (ev->mods & (MOD_SUPER | MOD_CTRL)) {
         zoom_at(app, c, t, powf(1.01f, -ev->scroll_y / app->win->scale), ev->x, ev->y);
         return;
@@ -1345,8 +1482,8 @@ void containers_scroll(App *app, Tab *t, const Event *ev) {
 
 bool containers_type(App *app, Str text) {
     Tab *t = app_active_tab(app);
-    Containers *c = app->containers;
-    if (!c || !t || t->kind != TAB_CONTAINERS || app->win->focus != FOCUS_EDITOR) return false;
+    Containers *c = t ? containers_for_tab(app, t) : NULL;
+    if (!c || t->kind != TAB_CONTAINERS || app->win->focus != FOCUS_EDITOR) return false;
     if (!c->filter[0] && text.len == 1) {
         // While nothing is typed, these are the zoom keys.
         if (text.ptr[0] == '+' || text.ptr[0] == '=')
@@ -1406,7 +1543,9 @@ static const MenuRowDef k_canvas_menu[] = {
 };
 
 void containers_context(App *app, Tab *t, const Event *ev) {
-    Containers *c = containers_of(app);
+    Containers *c = containers_for_tab(app, t);
+    if (!c) return;
+    used(app, c);
     if (t->kind == TAB_CONTAINER) {
         menus_open_rows(app, ev->x, ev->y, k_card_menu, ARRAY_LEN(k_card_menu));
         return;
@@ -1431,16 +1570,16 @@ void containers_context(App *app, Tab *t, const Event *ev) {
 
 // --- docker in a terminal ------------------------------------------------------------------------
 
-char *containers_docker_path(App *app, Arena *arena) {
-    UNUSED(app);
-    return process_find(arena, "docker");
+char *containers_docker_path(App *app, Containers *c, Arena *arena) {
+    const char *own = c->engine_kind == CONTAINER_PODMAN ? app->settings.podman.program : "";
+    return process_find(arena, own[0] ? own : engine_info(c)->program);
 }
 
-char **containers_docker_env(App *app, Arena *arena) {
-    Containers *c = app->containers;
+char **containers_docker_env(Containers *c, Arena *arena) {
     char **env = arena_alloc_n(arena, char *, 2);
     if (c && c->endpoint_found)
-        env[0] = str_cstr(arena, str_fmt(arena, "DOCKER_HOST=unix://%s", c->endpoint.path));
+        env[0] = str_cstr(
+            arena, str_fmt(arena, "%s=unix://%s", engine_info(c)->host_env, c->endpoint.path));
     return env;
 }
 
@@ -1473,16 +1612,16 @@ static const DockerProject *target_project(App *app, Containers *c) {
         for (u32 p = 0; p < c->topo.project_count; p++)
             if (same_str(c->topo.projects[p].name, c->ctx_project)) return &c->topo.projects[p];
     }
-    DockerEntry *e = detail_target(app);
+    DockerEntry *e = detail_target(app, c);
     i32 p = containers_project_of(c, e);
     return p >= 0 ? &c->topo.projects[p] : NULL;
 }
 
 // A Compose command for a project, or for one service of it: run in a terminal tab, in the
 // project's working folder, with its project name and files, so the person sees what it does.
-static Str compose_command(App *app, Arena *arena, const DockerProject *p, const char *verb,
-                           Str service) {
-    char *docker = containers_docker_path(app, arena);
+static Str compose_command(App *app, Containers *c, Arena *arena, const DockerProject *p,
+                           const char *verb, Str service) {
+    char *docker = containers_docker_path(app, c, arena);
     if (!docker || p->standalone) return S("");
     Str cmd = str_fmt(arena, "%.*s compose -p %.*s",
                       STR_ARG(containers_quote(arena, str_from_cstr(docker))),
@@ -1503,16 +1642,15 @@ static Str compose_command(App *app, Arena *arena, const DockerProject *p, const
     return cmd;
 }
 
-
 static void run_compose_now(App *app) {
-    Containers *c = app->containers;
+    Containers *c = containers_current(app);
     const DockerProject *p = NULL;
     for (u32 i = 0; c && i < c->topo.project_count; i++)
         if (same_str(c->topo.projects[i].name, app->win->asked.compose.project))
             p = &c->topo.projects[i];
     if (!p) return;
     ArenaMark scratch = scratch_begin(NULL);
-    Str cmd = compose_command(app, scratch.arena, p, app->win->asked.compose.verb,
+    Str cmd = compose_command(app, c, scratch.arena, p, app->win->asked.compose.verb,
                               str_from_cstr(app->win->asked.compose.service));
     if (cmd.len) {
         const char *cwd = os_file_info(app->win->asked.compose.dir).is_dir
@@ -1521,7 +1659,7 @@ static void run_compose_now(App *app) {
         char label[256];
         snprintf(label, sizeof label, "compose %s %s", app->win->asked.compose.project,
                  app->win->asked.compose.verb);
-        terminal_run(app, label, cmd, cwd, containers_docker_env(app, scratch.arena));
+        terminal_run(app, label, cmd, cwd, containers_docker_env(c, scratch.arena));
     }
     scratch_end(scratch);
 }
@@ -1535,7 +1673,8 @@ static void trust_then_compose(App *app, const PickItem *item, Str text) {
 
 static void down_answer(App *app, const PickItem *item, Str text);
 
-static void compose(App *app, const DockerProject *p, const char *verb, Str service, bool ask) {
+static void compose(App *app, Containers *c, const DockerProject *p, const char *verb, Str service,
+                    bool ask) {
     if (!p) {
         app_set_status(app, "no Compose project chosen");
         return;
@@ -1544,7 +1683,6 @@ static void compose(App *app, const DockerProject *p, const char *verb, Str serv
         app_set_status(app, "these containers are not from a Compose project");
         return;
     }
-    Containers *c = app->containers;
     const char *why = NULL;
     for (u32 k = 0; c && k < p->member_count; k++)
         if (!containers_may_change(app, c->nodes.items[p->members[k]], &why)) break;
@@ -1553,8 +1691,9 @@ static void compose(App *app, const DockerProject *p, const char *verb, Str serv
         return;
     }
     ArenaMark scratch = scratch_begin(NULL);
-    if (!containers_docker_path(app, scratch.arena)) {
-        app_set_status(app, "the docker program is not installed: Compose commands need it");
+    if (!containers_docker_path(app, c, scratch.arena)) {
+        app_set_status(app, "the %s program is not installed: Compose commands need it",
+                       engine_info(c)->program);
         scratch_end(scratch);
         return;
     }
@@ -1606,7 +1745,7 @@ static void down_answer(App *app, const PickItem *item, Str text) {
 
 static void remove_answer(App *app, const PickItem *item, Str text) {
     UNUSED(text);
-    Containers *c = app->containers;
+    Containers *c = containers_current(app);
     if (item->ref != 0 || !c || !c->engine) return;
     docker_engine_action(c->engine, DOCKER_ACT_REMOVE, str_from_cstr(app->win->asked.container));
 }
@@ -1615,7 +1754,7 @@ static void choose_projects(App *app);
 
 static void projects_answer(App *app, const PickItem *item, Str text) {
     UNUSED(text);
-    Containers *c = app->containers;
+    Containers *c = containers_current(app);
     if (!c) return;
     if (item->ref == UINT32_MAX) {
         for (usize i = 0; i < c->hidden.len; i++) free(c->hidden.items[i]);
@@ -1644,7 +1783,7 @@ static void projects_answer(App *app, const PickItem *item, Str text) {
 }
 
 static void choose_projects(App *app) {
-    Containers *c = app->containers;
+    Containers *c = containers_current(app);
     if (!c || !c->tab) return;
     array_clear(&app->win->picker.all);
     PickItem all = {.ref = UINT32_MAX};
@@ -1662,17 +1801,19 @@ static void choose_projects(App *app) {
     picker_open_list(app, "Projects shown (choose one to show or hide it)", projects_answer);
 }
 
-void containers_open_logs(App *app, const DockerEntry *e, bool shell) {
+void containers_open_logs(App *app, Containers *c, const DockerEntry *e, bool shell) {
     if (!e) return;
     ArenaMark scratch = scratch_begin(NULL);
-    char *docker = containers_docker_path(app, scratch.arena);
+    char *docker = containers_docker_path(app, c, scratch.arena);
     if (!docker) {
-        app_set_status(app, "the docker program is not installed: logs and shells need it");
+        app_set_status(app, "the %s program is not installed: logs and shells need it",
+                       engine_info(c)->program);
         scratch_end(scratch);
         return;
     }
     if (!docker_argument_ok(e->c.id)) {
-        app_set_status(app, "the container's id would be read as an option of docker: not run");
+        app_set_status(app, "the container's id would be read as an option of %s: not run",
+                       engine_info(c)->program);
         scratch_end(scratch);
         return;
     }
@@ -1686,7 +1827,7 @@ void containers_open_logs(App *app, const DockerEntry *e, bool shell) {
                               STR_ARG(d), STR_ARG(id));
     char label[200];
     snprintf(label, sizeof label, "%s %.*s", shell ? "shell" : "logs", STR_ARG(e->c.name));
-    terminal_run(app, label, cmd, app->root, containers_docker_env(app, scratch.arena));
+    terminal_run(app, label, cmd, app->root, containers_docker_env(c, scratch.arena));
     scratch_end(scratch);
 }
 
@@ -1742,7 +1883,7 @@ static void reset_layout(App *app, Containers *c) {
 }
 
 bool containers_select_named(App *app, const char *name) {
-    Containers *c = app->containers;
+    Containers *c = containers_current(app);
     if (!c || !c->tab) {
         app_set_status(app, "the Containers tab is not open");
         return false;
@@ -1759,9 +1900,8 @@ bool containers_select_named(App *app, const char *name) {
     return false;
 }
 
-static void container_action(App *app, DockerAction a) {
-    Containers *c = app->containers;
-    DockerEntry *e = detail_target(app);
+static void container_action(App *app, Containers *c, DockerAction a) {
+    DockerEntry *e = detail_target(app, c);
     if (!c || !c->engine || !e) {
         app_set_status(app, "no container chosen");
         return;
@@ -1785,9 +1925,8 @@ static void container_action(App *app, DockerAction a) {
     app_set_status(app, "%s %.*s…", docker_action_name(a), STR_ARG(e->c.name));
 }
 
-static void service_compose(App *app, const char *verb) {
-    Containers *c = app->containers;
-    DockerEntry *e = detail_target(app);
+static void service_compose(App *app, Containers *c, const char *verb) {
+    DockerEntry *e = detail_target(app, c);
     i32 p = c ? containers_project_of(c, e) : -1;
     if (!e || p < 0) {
         app_set_status(app, "no container chosen");
@@ -1799,20 +1938,21 @@ static void service_compose(App *app, const char *verb) {
         return;
     }
     if (!docker_argument_ok(service)) {
-        app_set_status(app, "the service's name would be read as an option of docker: not run");
+        app_set_status(app, "the service's name would be read as an option of %s: not run",
+                       engine_info(c)->program);
         return;
     }
-    compose(app, &c->topo.projects[p], verb, service, false);
+    compose(app, c, &c->topo.projects[p], verb, service, false);
 }
 
 void act_containers(App *app, int what, int b) {
     if (what == CONTAINERS_SHOW) {
-        show_tab(app);
+        show_tab(app, (ContainerEngine)b);
         return;
     }
-    Containers *c = app->containers;
-    Tab *t = graph_tab(app);
-    DockerEntry *e = detail_target(app);
+    Containers *c = containers_current(app);
+    Tab *t = c ? c->tab : NULL;
+    DockerEntry *e = detail_target(app, c);
     switch (what) {
     case CONTAINERS_FIT:
         if (!c || !t) return;
@@ -1861,7 +2001,7 @@ void act_containers(App *app, int what, int b) {
         CCard *card = c ? selected_card(c) : NULL;
         if (!card) return;
         // The detail first; when it already shows this container, the logs.
-        detail_open(app, card->entry, detail_showing(app, card->entry));
+        detail_open(app, c, card->entry, detail_showing(app, card->entry));
         return;
     }
     case CONTAINERS_ERASE:
@@ -1901,22 +2041,22 @@ void act_containers(App *app, int what, int b) {
         return;
     }
     case CONTAINER_START:
-        container_action(app, DOCKER_ACT_START);
+        container_action(app, c, DOCKER_ACT_START);
         return;
     case CONTAINER_STOP:
-        container_action(app, DOCKER_ACT_STOP);
+        container_action(app, c, DOCKER_ACT_STOP);
         return;
     case CONTAINER_RESTART:
-        container_action(app, DOCKER_ACT_RESTART);
+        container_action(app, c, DOCKER_ACT_RESTART);
         return;
     case CONTAINER_REMOVE:
-        container_action(app, DOCKER_ACT_REMOVE);
+        container_action(app, c, DOCKER_ACT_REMOVE);
         return;
     case CONTAINER_RECREATE:
-        service_compose(app, "up -d --force-recreate --no-deps");
+        service_compose(app, c, "up -d --force-recreate --no-deps");
         return;
     case CONTAINER_REBUILD:
-        service_compose(app, "up -d --build --force-recreate --no-deps");
+        service_compose(app, c, "up -d --build --force-recreate --no-deps");
         return;
     case CONTAINER_LOGS:
     case CONTAINER_SHELL: {
@@ -1925,7 +2065,7 @@ void act_containers(App *app, int what, int b) {
             app_set_status(app, "%s", why);
             return;
         }
-        containers_open_logs(app, e, what == CONTAINER_SHELL);
+        containers_open_logs(app, c, e, what == CONTAINER_SHELL);
         return;
     }
     case CONTAINER_OPEN_PORT:
@@ -1963,34 +2103,34 @@ void act_containers(App *app, int what, int b) {
         app_set_status(app, "copied %s", what == CONTAINER_COPY_NAME ? "the name" : "the id");
         return;
     case COMPOSE_UP:
-        compose(app, target_project(app, c), "up -d", S(""), false);
+        compose(app, c, target_project(app, c), "up -d", S(""), false);
         return;
     case COMPOSE_RESTART:
-        compose(app, target_project(app, c), "restart", S(""), false);
+        compose(app, c, target_project(app, c), "restart", S(""), false);
         return;
     case COMPOSE_PULL:
-        compose(app, target_project(app, c), "pull", S(""), false);
+        compose(app, c, target_project(app, c), "pull", S(""), false);
         return;
     case COMPOSE_DOWN:
-        compose(app, target_project(app, c), "down", S(""), true);
+        compose(app, c, target_project(app, c), "down", S(""), true);
         return;
     case CONTAINER_DETAIL_VIEW:
-        if (e && !detail_showing(app, e)) detail_open(app, e, false);
-        detail_set_view(app, b);
+        if (e && !detail_showing(app, e)) detail_open(app, c, e, false);
+        detail_set_view(app, c, b);
         return;
     }
 }
 
 bool containers_enabled(App *app, const char *action) {
-    if (!strcmp(action, "containers-show")) return true;
-    Containers *c = app->containers;
+    if (!strcmp(action, "containers-show") || !strcmp(action, "podman-show")) return true;
+    Containers *c = containers_current(app);
     if (!c || !c->tab) return false;
     if (!strncmp(action, "containers-", 11)) {
         if (!strcmp(action, "containers-refresh")) return c->engine != NULL;
         if (!strcmp(action, "containers-fit-project")) return target_project(app, c) != NULL;
         return true;
     }
-    DockerEntry *e = detail_target(app);
+    DockerEntry *e = detail_target(app, c);
     if (!strncmp(action, "compose-", 8)) {
         const DockerProject *p = target_project(app, c);
         return p && !p->standalone && p->working_dir.len;
@@ -2019,14 +2159,19 @@ bool containers_enabled(App *app, const char *action) {
     return true;
 }
 
-bool containers_status_text(App *app, char *out, usize cap) {
-    Containers *c = app->containers;
+bool containers_status_text(App *app, ContainerEngine engine, char *out, usize cap) {
+    Containers *c = app->containers[engine];
     DockerMachine *m = c ? machine_of(c) : NULL;
     if (!m) return false;
     u32 running, total;
     docker_machine_counts(m, &running, &total);
-    snprintf(out, cap, "%u/%u containers", running, total);
+    snprintf(out, cap, "%u/%u %s", running, total, engine_info(c)->counted);
     return true;
+}
+
+ContainerEngine containers_tab_engine(App *app, Tab *t) {
+    Containers *c = t ? containers_for_tab(app, t) : NULL;
+    return c ? c->engine_kind : CONTAINER_ENGINES;
 }
 
 // --- state text ----------------------------------------------------------------------------------
@@ -2035,20 +2180,26 @@ static int cmp_str(const void *a, const void *b) {
     return str_cmp(*(const Str *)a, *(const Str *)b);
 }
 
-Str containers_state_text(App *app, Arena *arena) {
-    Containers *c = app->containers;
-    if (!c || !c->tab) return S("containers closed\n");
+Str containers_state_text(App *app, ContainerEngine engine, Arena *arena) {
+    Containers *c = app->containers[engine];
+    if (!c || !c->tab)
+        return c && c->engine_kind == CONTAINER_PODMAN ? S("podman closed\n")
+                                                       : S("containers closed\n");
     ArenaMark scratch = scratch_begin(arena);
     Array(Str) lines = {0};
     Str head;
-    if (!c->endpoint_found && !c->bench)
+    const DockerVersion *v = c->engine ? docker_engine_version(c->engine) : NULL;
+    if (!c->endpoint_found && c->service && podman_service_state(c->service) != PODMAN_FAILED)
+        head = S("endpoint asking podman\n");
+    else if (!c->endpoint_found && !c->bench)
         head = str_fmt(scratch.arena, "endpoint none: %s\n", c->endpoint.error);
     else if (c->bench)
         head = S("endpoint bench\n");
     else
         head =
-            str_fmt(scratch.arena, "endpoint %s %s\nstate %s%s%s\n",
-                    docker_rule_name(c->endpoint.rule), c->endpoint.path,
+            str_fmt(scratch.arena, "endpoint %s %s (%s)\nversion %.*s\nstate %s%s%s\n",
+                    docker_rule_name(c->endpoint.rule), c->endpoint.path, c->endpoint.why,
+                    STR_ARG(v ? v->version : S("-")),
                     docker_engine_state(c->engine) == DOCKER_READY        ? "ready"
                     : docker_engine_state(c->engine) == DOCKER_CONNECTING ? "connecting"
                     : docker_engine_state(c->engine) == DOCKER_TOO_OLD    ? "too-old"
@@ -2093,7 +2244,7 @@ Str containers_state_text(App *app, Arena *arena) {
                        STR_ARG(sel ? sel->entry->c.name : S("-")), c->filter[0] ? c->filter : "-",
                        c->locked ? "yes" : "no", (double)c->tab->zoom);
     array_append(&out, tail.ptr, tail.len);
-    Str detail = detail_state_text(app, scratch.arena);
+    Str detail = detail_state_text(app, c, scratch.arena);
     array_append(&out, detail.ptr, detail.len);
     array_free(&lines);
     scratch_end(scratch);
@@ -2105,14 +2256,14 @@ Str containers_state_text(App *app, Arena *arena) {
 // --- benchmark -----------------------------------------------------------------------------------
 
 void containers_bench_start(App *app) {
-    Containers *c = containers_of(app);
+    Containers *c = containers_of(app, CONTAINER_DOCKER);
     c->bench = true;
     docker_machine_generate(&c->bench_machine, 20, 10, app->now_ns);
-    show_tab(app);
+    show_tab(app, CONTAINER_DOCKER);
 }
 
 void containers_bench_step(App *app, u64 frame) {
-    Containers *c = app->containers;
+    Containers *c = app->containers[CONTAINER_DOCKER];
     Tab *t = c ? c->tab : NULL;
     if (!t || !c->cards.len || c->area.w <= 0) return;
     // Two seconds at the overview, two at zoom 1 panning across the scene, and so on.

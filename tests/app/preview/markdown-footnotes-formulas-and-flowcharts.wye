@@ -1,6 +1,6 @@
 # The Markdown preview numbers the footnotes and shows them at the end, writes formulas with
 # the characters there are for them, and draws a flowchart written in Mermaid. A diagram of
-# another kind stays the code it is, and prices are not formulas.
+# a kind it does not draw stays the code it is, and prices are not formulas.
 project markdown
 open page.md
 ---
@@ -13,7 +13,7 @@ expect-match markdown.text ∑ᵢ₌₁ⁿ i = \(n\(n\+1\)\)/2
 expect-match markdown.text Open the file
 expect-match markdown.text Changed\?
 expect-not markdown.text graph TD
-expect-match markdown.text sequenceDiagram
+expect-match markdown.text zenuml
 # The notes at the end, in the order they are marked.
 expect-match markdown.text Ice melts\[2\]\.
 expect-match markdown.text 1\. At 100 degrees, under one atmosphere\.\n2\. At 0 degrees\.$

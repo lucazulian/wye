@@ -38,6 +38,8 @@ static const char *const k_groups[] = {
     "Telemetry",
     "Updates",
     "Containers",
+    "Podman",
+    "Kubernetes",
     "HTTP client",
     "Remote development",
     "Python",

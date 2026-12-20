@@ -28,6 +28,7 @@ struct Tls {
     bool system_roots; // they are checked against the system's roots, not a given file
     bool fatal;        // OpenSSL saw a fatal error: no other call is made, not even shutdown
     bool closed;       // the other side ended the stream
+    BIO *mem_in, *mem_out; // a handshake carried by the caller (tls_client_mem); owned by ssl
     char error[512];
 };
 
@@ -106,9 +107,21 @@ static Tls *tls_abandon(Tls *t) {
     return NULL;
 }
 
+// fd < 0: the handshake's bytes go through memory, carried by the caller.
 static bool attach(Tls *t, int fd, char *error, usize error_cap) {
     t->ssl = SSL_new(t->ctx);
-    if (!t->ssl || !SSL_set_fd(t->ssl, fd)) {
+    if (t->ssl && fd < 0) {
+        t->mem_in = BIO_new(BIO_s_mem());
+        t->mem_out = BIO_new(BIO_s_mem());
+        if (t->mem_in && t->mem_out) {
+            SSL_set_bio(t->ssl, t->mem_in, t->mem_out);
+            return true;
+        }
+        BIO_free(t->mem_in);
+        BIO_free(t->mem_out);
+        t->mem_in = t->mem_out = NULL;
+    }
+    if (!t->ssl || fd < 0 || !SSL_set_fd(t->ssl, fd)) {
         char why[256];
         openssl_reason(why, sizeof why);
         put(error, error_cap, "cannot set up TLS: %s", why);
@@ -118,7 +131,7 @@ static bool attach(Tls *t, int fd, char *error, usize error_cap) {
     return true;
 }
 
-Tls *tls_client(int fd, const TlsClientOptions *options, char *error, usize error_cap) {
+static Tls *client(int fd, const TlsClientOptions *options, char *error, usize error_cap) {
     ASSERT(options);
     put(error, error_cap, "%s", "");
     ERR_clear_error();
@@ -187,7 +200,8 @@ Tls *tls_client(int fd, const TlsClientOptions *options, char *error, usize erro
     return t;
 }
 
-Tls *tls_server(int fd, const char *cert_path, const char *key_path, char *error, usize error_cap) {
+static Tls *server(int fd, const char *cert_path, const char *key_path, char *error,
+                   usize error_cap) {
     put(error, error_cap, "%s", "");
     ERR_clear_error();
     Tls *t = tls_new(TLS_server_method(), error, error_cap);
@@ -219,6 +233,48 @@ Tls *tls_server(int fd, const char *cert_path, const char *key_path, char *error
     SSL_set_accept_state(t->ssl);
     ERR_clear_error();
     return t;
+}
+
+Tls *tls_client(int fd, const TlsClientOptions *options, char *error, usize error_cap) {
+    ASSERT(fd >= 0);
+    return client(fd, options, error, error_cap);
+}
+
+Tls *tls_server(int fd, const char *cert_path, const char *key_path, char *error, usize error_cap) {
+    ASSERT(fd >= 0);
+    return server(fd, cert_path, key_path, error, error_cap);
+}
+
+Tls *tls_client_mem(const TlsClientOptions *options, char *error, usize error_cap) {
+    return client(-1, options, error, error_cap);
+}
+
+Tls *tls_server_mem(const char *cert_path, const char *key_path, char *error, usize error_cap) {
+    return server(-1, cert_path, key_path, error, error_cap);
+}
+
+void tls_mem_put(Tls *t, const void *data, usize len) {
+    if (!t->mem_in || !len) return;
+    ASSERT(len <= 0x7fffffff);
+    BIO_write(t->mem_in, data, (int)len);
+}
+
+usize tls_mem_take(Tls *t, void *buf, usize cap) {
+    if (!t->mem_out || !cap) return 0;
+    int n = BIO_read(t->mem_out, buf, (int)MIN(cap, 0x7fffffff));
+    return n > 0 ? (usize)n : 0;
+}
+
+bool tls_mem_attach(Tls *t, int fd) {
+    if (!t->mem_in || t->fatal || BIO_ctrl_pending(t->mem_in) || BIO_ctrl_pending(t->mem_out))
+        return false;
+    BIO *sock = BIO_new_socket(fd, BIO_NOCLOSE);
+    if (!sock) return false;
+    // SSL_set_bio frees the memory BIOs it replaces.
+    SSL_set_bio(t->ssl, sock, sock);
+    t->mem_in = t->mem_out = NULL;
+    no_sigpipe(fd);
+    return true;
 }
 
 // Names from a certificate are the other side's text: only printable ASCII reaches a message.

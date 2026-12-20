@@ -34,6 +34,7 @@
 #include "base/utf8.h"
 #include "debug/gdb_adapter.h"
 #include "platform/os.h"
+#include "platform/process.h"
 
 #include <limits.h>
 #include <unistd.h>
@@ -360,6 +361,9 @@ static bool update_views(App *app, Pane *p, f64 dt, FontMetrics m) {
         p->tabs.items[p->active]->kind == TAB_CONTAINER)
         return containers_update(app, p->tabs.items[p->active]);
     if (p->tabs.items[p->active]->kind == TAB_STATS) return false;    // laid out as it is drawn
+    if (p->tabs.items[p->active]->kind == TAB_KUBE ||
+        p->tabs.items[p->active]->kind == TAB_KUBE_OBJECT)
+        return false; // laid out as it is drawn
     if (p->tabs.items[p->active]->kind == TAB_SETTINGS)
         return settings_view_update(app, p->tabs.items[p->active]);
     if (p->tabs.items[p->active]->kind == TAB_NOTEBOOK) return false; // the same
@@ -566,6 +570,11 @@ static void dispatch_event(App *app, const Event *ev) {
             stats_scroll(app, pane->tabs.items[pane->active], ev);
             break;
         }
+        if (pane->tabs.items[pane->active]->kind == TAB_KUBE ||
+            pane->tabs.items[pane->active]->kind == TAB_KUBE_OBJECT) {
+            kube_scroll(app, pane->tabs.items[pane->active], ev);
+            break;
+        }
         if (pane->tabs.items[pane->active]->kind == TAB_SETTINGS) {
             settings_view_scroll(app, pane->tabs.items[pane->active], ev);
             break;
@@ -660,6 +669,11 @@ static void dispatch_event(App *app, const Event *ev) {
         if (t->kind == TAB_CONTAINERS || t->kind == TAB_CONTAINER) {
             app->win->drag_tab = t; // an action may close it, and then clears this
             containers_mouse_down(app, t, ev);
+            break;
+        }
+        if (t->kind == TAB_KUBE || t->kind == TAB_KUBE_OBJECT) {
+            app->win->drag_tab = t; // an action may close it, and then clears this
+            kube_mouse_down(app, t, ev);
             break;
         }
         if (t->kind == TAB_STATS) {
@@ -780,6 +794,8 @@ static void dispatch_event(App *app, const Event *ev) {
             app->dirty = true;
         } else if (app->win->drag_tab && app->win->drag_tab->kind == TAB_CONTAINERS) {
             containers_mouse_drag(app, app->win->drag_tab, ev->x, ev->y);
+        } else if (app->win->drag_tab && app->win->drag_tab->kind == TAB_KUBE) {
+            kube_mouse_drag(app, app->win->drag_tab, ev->x, ev->y);
         } else if (app->win->drag_tab && app->win->drag_tab->kind == TAB_NOTEBOOK) {
             notebook_mouse_drag(app, app->win->drag_tab, ev->x, ev->y);
         } else if (app->win->drag_tab &&
@@ -810,6 +826,8 @@ static void dispatch_event(App *app, const Event *ev) {
                 grid_mouse_up(app, released);
             else if (released->kind == TAB_CONTAINERS || released->kind == TAB_CONTAINER)
                 containers_mouse_up(app, released, ev->x, ev->y);
+            else if (released->kind == TAB_KUBE || released->kind == TAB_KUBE_OBJECT)
+                kube_mouse_up(app, released, ev->x, ev->y);
             else if (released->kind == TAB_STATS)
                 stats_mouse_up(app, released, ev->x, ev->y);
             else if (released->kind == TAB_SETTINGS)
@@ -934,6 +952,10 @@ static void handle_event(App *app, const Event *ev) {
 //   keycast-state PATH     write the keystrokes overlay's bubbles and font to a file
 //   wait-docker TEXT       wait until the Containers tab's state, as text, contains TEXT
 //   docker-state PATH      write that text to a file
+//   wait-podman TEXT       the same for the Podman tab
+//   podman-state PATH      write that text to a file
+//   wait-kube TEXT         wait until the Kubernetes tab's state, as text, contains TEXT
+//   kube-state PATH        write that text to a file
 //   voice-audio PATH       a WAV file that stands for the microphone (voice input, recordings);
 //                          a relative path is in the project
 //   clipboard-image PATH   the bytes of a picture of the project put on the (private)
@@ -973,6 +995,8 @@ typedef struct Script {
     bool expect_debug;    // in the debugger's state rather than in the active file
     bool expect_db;       // in the data sources' state
     bool expect_docker;   // in the Containers tab's state
+    bool expect_podman;   // in the Podman tab's state
+    bool expect_kube;     // in the Kubernetes tab's state
     bool expect_voice;    // in voice input's state
     bool expect_record;   // in the state of screen recording
     bool expect_tests;    // in the summary of the last test run
@@ -1088,6 +1112,7 @@ static const char *app_pending(App *app, bool animating) {
     // waits for the test to answer.
     if (agent_activity(app) == AGENT_WORKING) return "an agent thread at work";
     if (agent_starting(app)) return "an external agent starting";
+    if (agent_mcp_starting(app)) return "an MCP server starting";
     if (agent_changing(app)) return "an external agent changing a setting";
     if (http_client_busy(app)) return "an HTTP request on its way";
     if (inline_assist_busy(app)) return "the inline assistant asking the model";
@@ -1096,6 +1121,8 @@ static const char *app_pending(App *app, bool animating) {
     if (hosting_busy(app)) return "the hosting service being asked";
     if (record_finishing(app)) return "a recording being written";
     if (update_busy(app)) return "a check for updates on its way";
+    if (containers_busy(app)) return "Docker being asked";
+    if (kube_busy(app)) return "the Kubernetes cluster being listed";
     return NULL;
 }
 
@@ -1142,7 +1169,9 @@ static bool script_waits(App *app, Script *s, bool animating) {
         if (t && t->kind == TAB_TERMINAL) text = terminal_screen_text(t, scratch.arena);
         if (s->expect_debug) text = debug_state_text(app, scratch.arena);
         if (s->expect_db) text = database_state_text(app, scratch.arena);
-        if (s->expect_docker) text = containers_state_text(app, scratch.arena);
+        if (s->expect_docker) text = containers_state_text(app, CONTAINER_DOCKER, scratch.arena);
+        if (s->expect_podman) text = containers_state_text(app, CONTAINER_PODMAN, scratch.arena);
+        if (s->expect_kube) text = kube_state_text(app, scratch.arena);
         if (s->expect_voice) text = voice_state_text(app, scratch.arena);
         if (s->expect_record) text = record_script_text(app, scratch.arena);
         if (s->expect_tests) text = tests_summary(app, scratch.arena);
@@ -1775,6 +1804,7 @@ static bool script_step(App *app, Script *s) {
             }
         } else if (!strcmp(cmd, "wait-for") || !strcmp(cmd, "wait-debug") ||
                    !strcmp(cmd, "wait-db") || !strcmp(cmd, "wait-docker") ||
+                   !strcmp(cmd, "wait-podman") || !strcmp(cmd, "wait-kube") ||
                    !strcmp(cmd, "wait-voice") || !strcmp(cmd, "wait-tests") ||
                    !strcmp(cmd, "wait-python") || !strcmp(cmd, "wait-notebook") ||
                    !strcmp(cmd, "wait-data") || !strcmp(cmd, "wait-record")) {
@@ -1782,6 +1812,8 @@ static bool script_step(App *app, Script *s) {
             s->expect_debug = !strcmp(cmd, "wait-debug");
             s->expect_db = !strcmp(cmd, "wait-db");
             s->expect_docker = !strcmp(cmd, "wait-docker");
+            s->expect_podman = !strcmp(cmd, "wait-podman");
+            s->expect_kube = !strcmp(cmd, "wait-kube");
             s->expect_voice = !strcmp(cmd, "wait-voice");
             s->expect_record = !strcmp(cmd, "wait-record");
             s->expect_tests = !strcmp(cmd, "wait-tests");
@@ -1804,7 +1836,15 @@ static bool script_step(App *app, Script *s) {
             scratch_end(scratch);
         } else if (!strcmp(cmd, "docker-state")) {
             ArenaMark scratch = scratch_begin(NULL);
-            os_write_file(arg, containers_state_text(app, scratch.arena));
+            os_write_file(arg, containers_state_text(app, CONTAINER_DOCKER, scratch.arena));
+            scratch_end(scratch);
+        } else if (!strcmp(cmd, "podman-state")) {
+            ArenaMark scratch = scratch_begin(NULL);
+            os_write_file(arg, containers_state_text(app, CONTAINER_PODMAN, scratch.arena));
+            scratch_end(scratch);
+        } else if (!strcmp(cmd, "kube-state")) {
+            ArenaMark scratch = scratch_begin(NULL);
+            os_write_file(arg, kube_state_text(app, scratch.arena));
             scratch_end(scratch);
         } else if (!strcmp(cmd, "keycast-state")) {
             ArenaMark scratch = scratch_begin(NULL);
@@ -1858,6 +1898,7 @@ static bool script_step(App *app, Script *s) {
 //   git                    for the runner: the project is made a git repository
 //   github                 for the runner: a scripted hosting service of the test's own, whose
 //                          address is in WYE_TEST_GITHUB; "@GITHUB@" in settings is that address
+//   gitlab, bitbucket      the same, a scripted GitLab or Bitbucket Cloud
 //   signed-out             for the runner: a repository whose "origin" is on the hosting
 //                          service, with no token to ask it anything
 //   repo FOLDER FIX BRANCH for the runner: the fixture FIX made a repository on BRANCH beside
@@ -1895,8 +1936,10 @@ static bool test_header(Script *s, Options *opt, TestSetup *setup) {
             ended = true;
         } else if (str_eq(word, S("project")) || str_eq(word, S("tags")) ||
                    str_eq(word, S("exits")) || str_eq(word, S("git")) || str_eq(word, S("stash")) ||
-                   str_eq(word, S("github")) || str_eq(word, S("signed-out")) ||
-                   str_eq(word, S("repo"))) {
+                   str_eq(word, S("github")) || str_eq(word, S("gitlab")) ||
+                   str_eq(word, S("bitbucket")) || str_eq(word, S("signed-out")) ||
+                   str_eq(word, S("repo")) || str_eq(word, S("kube")) ||
+                   str_eq(word, S("docker")) || str_eq(word, S("podman"))) {
             // the runner's
         } else if (str_eq(word, S("model"))) {
             if (!model_url || !*model_url) {
@@ -2079,11 +2122,13 @@ static bool parse_args(int argc, char **argv, Options *opt) {
             opt->new_window = true;
         else if (!strcmp(a, "--new-process"))
             opt->new_process = true;
+        else if (!strcmp(a, "-w") || !strcmp(a, "--wait"))
+            opt->wait = true;
         else if (a[0] == '-' && a[1] == '-') {
             fprintf(stderr,
                     "usage: wye [--size PT] [--wrap] [--line N] [--no-session] [--demo-peer]\n"
                     "           [--continuous] [--no-vsync] [--bench SECONDS] [--bench-windows N]\n"
-                    "           [--screenshot PATH] [--new-window] [--new-process]\n"
+                    "           [--screenshot PATH] [--new-window] [--new-process] [-w | --wait]\n"
                     "           [--script FILE] [--test FILE] [--host SOCKET] [--join SOCKET] "
                     "[--no-lsp]\n"
                     "           [--diff OLD NEW] [file or folder]\n");
@@ -2631,6 +2676,7 @@ static int idle_wait_ms(Wye *wye) {
         idle_ms = agent_wait_ms(app, idle_ms);
         idle_ms = control_wait_ms(app, idle_ms);
         idle_ms = containers_wait_ms(app, idle_ms);
+        idle_ms = kube_wait_ms(app, idle_ms);
         idle_ms = device_wait_ms(app, idle_ms);
         ms = MIN(ms, idle_ms);
     }
@@ -2656,33 +2702,76 @@ static bool run_is_its_own(const Options *opt) {
            opt->host || opt->join || opt->diff_old || opt->demo_peer;
 }
 
+// What the command line asks the Wye that is running for: its "open", and its "wait".
+static InstanceRequest instance_request(const Options *opt, const char *cwd, Str *one) {
+    InstanceRequest request = {
+        .cwd = str_from_cstr(cwd), .new_window = opt->new_window, .line = opt->start_line};
+    // `wye` alone in a folder opens that folder; from the Dock or a launcher, where the
+    // working folder is "/", it asks for nothing but the window in front.
+    *one = opt->path ? str_from_cstr(opt->path) : S(".");
+    if (opt->path || strcmp(cwd, "/") != 0) request.paths = one, request.path_count = 1;
+    return request;
+}
+
 // Hands what the command line asked for to the Wye that is running with this configuration.
-// True when it took it: this process has nothing left to do.
-static bool instance_hand_over(const Options *opt) {
+// Returns the exit status once it took it (with -w, once what it opened is closed), and -1
+// when no Wye answered: this process has to be the one.
+static int instance_hand_over(const Options *opt) {
     ArenaMark scratch = scratch_begin(NULL);
     Arena *a = scratch.arena;
-    bool taken = false;
+    int status = -1;
     Str path = instance_socket_path(a, config_dir(a), false);
     char cwd[PATH_MAX];
     if (path.len && os_file_info(str_cstr(a, path)).exists && getcwd(cwd, sizeof cwd)) {
-        InstanceRequest request = {
-            .cwd = str_from_cstr(cwd), .new_window = opt->new_window, .line = opt->start_line};
-        // `wye` alone in a folder opens that folder; from the Dock or a launcher, where the
-        // working folder is "/", it asks for nothing but the window in front.
-        Str one = opt->path ? str_from_cstr(opt->path) : S(".");
-        if (opt->path || strcmp(cwd, "/") != 0) request.paths = &one, request.path_count = 1;
+        Str one;
+        InstanceRequest request = instance_request(opt, cwd, &one);
+        Str params = instance_encode(a, &request);
         Str result, error = S("");
         int code = 0;
-        taken = control_call(str_cstr(a, path), S("open"), instance_encode(a, &request), 5000, a,
-                             &result, &error, &code);
-        // An answer that is an error is still an answer: the path was not one to open.
-        if (!taken && code != -1) {
-            fprintf(stderr, "wye: %.*s\n", STR_ARG(error));
-            taken = true;
+        if (control_call(str_cstr(a, path), S("open"), params, 5000, a, &result, &error, &code))
+            status = 0;
+        else if (code != -1) // an answer that is an error is still an answer
+            status = 1;
+        // The wait has no end but the files closed, or the Wye that holds them gone.
+        if (!status && opt->wait && request.path_count &&
+            !control_call(str_cstr(a, path), S("wait"), params, 0, a, &result, &error, &code)) {
+            if (code == -1) error = S("Wye ended before the file was closed");
+            status = 1;
         }
+        if (status == 1) fprintf(stderr, "wye: %.*s\n", STR_ARG(error));
     }
     scratch_end(scratch);
-    return taken;
+    return status;
+}
+
+// `wye -w` with no Wye running: one is started, on its own as if from the Dock, with the same
+// arguments but -w, and this command waits on it as on any other.
+static int instance_start_and_wait(int argc, char **argv, const Options *opt) {
+    ArenaMark scratch = scratch_begin(NULL);
+    char *self = process_self(scratch.arena);
+    char **args = arena_alloc_n(scratch.arena, char *, (usize)argc + 1);
+    int n = 0;
+    args[n++] = self;
+    for (int i = 1; i < argc; i++)
+        if (strcmp(argv[i], "-w") && strcmp(argv[i], "--wait")) args[n++] = argv[i];
+    args[n] = NULL;
+    int status = -1;
+    if (!self || !process_spawn_detached(args, NULL)) {
+        fprintf(stderr, "wye: cannot start Wye: %s\n", strerror(errno));
+        status = 1;
+    }
+    // Until its instance socket answers: the path is handed to it again, which shows what it
+    // opened already.
+    for (int tries = 0; status < 0 && tries < 300; tries++) {
+        os_sleep_ms(100);
+        status = instance_hand_over(opt);
+    }
+    if (status < 0) {
+        fprintf(stderr, "wye: the Wye started did not answer\n");
+        status = 1;
+    }
+    scratch_end(scratch);
+    return status;
 }
 
 static void instance_listen(Wye *wye) {
@@ -2695,7 +2784,99 @@ static void instance_listen(Wye *wye) {
     scratch_end(scratch);
 }
 
-// What other `wye` commands asked for since the last turn.
+// A path as wye_open_path resolves it: a file not there yet keeps its name as written.
+static char *resolved_path(const char *path) {
+    char resolved[PATH_MAX];
+    char *out = strdup(realpath(path, resolved) ? resolved : path);
+    ASSERT(out);
+    return out;
+}
+
+// Whether a window shows the path: a file in a tab, a folder as its project.
+static bool path_is_open(Wye *wye, const char *path) {
+    for (usize i = 0; i < wye->apps.len; i++) {
+        App *app = wye->apps.items[i];
+        if (app->root && app->windows.len && !strcmp(app->root, path)) return true;
+        OpenDoc *od = app_find_doc(app, path);
+        if (od && od->views) return true;
+    }
+    return false;
+}
+
+static void waiter_free(InstanceWaiter *w) {
+    for (u32 i = 0; i < w->path_count; i++) free(w->paths[i]);
+    free(w->paths);
+    free(w->id);
+}
+
+// Answers the waits whose paths are all closed, and forgets those whose command is gone.
+// `all` answers every one: this Wye is leaving.
+static void instance_answer_waits(Wye *wye, bool all) {
+    for (usize i = wye->waiters.len; i-- > 0;) {
+        InstanceWaiter *w = &wye->waiters.items[i];
+        bool alive = control_client_alive(wye->instance, w->client);
+        bool open = false;
+        for (u32 k = 0; k < w->path_count && !open; k++) {
+            // A file that was not there when it was opened keeps its name as written; once
+            // saved, a link in it (/tmp on macOS) resolves, and a tab opened since has that.
+            char *now = resolved_path(w->paths[k]);
+            open = path_is_open(wye, w->paths[k]) || path_is_open(wye, now);
+            free(now);
+        }
+        if (alive && open && !all) continue;
+        if (alive) control_reply(wye->instance, w->client, str_from_cstr(w->id), S("{}"));
+        waiter_free(w);
+        array_remove(&wye->waiters, i);
+    }
+}
+
+// Each waiting command holds one of the instance socket's CONTROL_CLIENTS_MAX connections:
+// half are left for the commands that only hand a path over.
+#define INSTANCE_WAITERS_MAX (CONTROL_CLIENTS_MAX / 2)
+
+static void instance_wait(Wye *wye, const ControlRequest *r, const InstanceRequest *request) {
+    if (wye->waiters.len >= INSTANCE_WAITERS_MAX) {
+        control_fail(wye->instance, r->client, r->id, CONTROL_FAILED,
+                     S("too many commands are waiting already"));
+        return;
+    }
+    InstanceWaiter w = {.client = r->client, .id = strndup(r->id.ptr, r->id.len)};
+    w.paths = calloc(request->path_count ? request->path_count : 1, sizeof *w.paths);
+    ASSERT(w.id && w.paths);
+    ArenaMark scratch = scratch_begin(NULL);
+    for (u32 k = 0; k < request->path_count; k++)
+        w.paths[w.path_count++] = resolved_path(str_cstr(scratch.arena, request->paths[k]));
+    scratch_end(scratch);
+    array_push(&wye->waiters, w);
+}
+
+static void instance_open(Wye *wye, const ControlRequest *r, const InstanceRequest *request) {
+    ArenaMark scratch = scratch_begin(NULL);
+    App *shown = NULL;
+    for (u32 k = 0; k < request->path_count; k++) {
+        // The line is the first file's; each further path gets no window of its own
+        // unless asked: a folder and a file in it end in one window.
+        App *app = wye_open_path(wye, str_cstr(scratch.arena, request->paths[k]),
+                                 request->new_window, k == 0 ? request->line : 0);
+        if (app) shown = app;
+    }
+    scratch_end(scratch);
+    if (!request->path_count && (request->new_window || !wye->apps.len)) {
+        int width, height;
+        new_window_size(wye, &width, &height);
+        shown = wye_open_app(wye, NULL, true, width, height);
+    } else if (!request->path_count && wye->front) {
+        shown = wye->front;
+        wye_focus_window(wye, shown, shown->win);
+    }
+    if (shown)
+        control_reply(wye->instance, r->client, r->id, S("{}"));
+    else
+        control_fail(wye->instance, r->client, r->id, CONTROL_FAILED, S("cannot open that"));
+}
+
+// What other `wye` commands asked for since the last turn: "open" a path, and "wait" until
+// the paths are closed (`wye -w`).
 static void instance_tick(Wye *wye) {
     if (!wye->instance) return;
     ArenaMark scratch = scratch_begin(NULL);
@@ -2706,7 +2887,8 @@ static void instance_tick(Wye *wye) {
         const ControlRequest *r = &requests[i];
         InstanceRequest request;
         Str error = S("");
-        if (!str_eq(r->method, S("open"))) {
+        bool open = str_eq(r->method, S("open"));
+        if (!open && !str_eq(r->method, S("wait"))) {
             control_fail(wye->instance, r->client, r->id, CONTROL_NO_METHOD, S("no such method"));
             continue;
         }
@@ -2714,29 +2896,15 @@ static void instance_tick(Wye *wye) {
             control_fail(wye->instance, r->client, r->id, CONTROL_INVALID_PARAMS, error);
             continue;
         }
-        App *shown = NULL;
-        for (u32 k = 0; k < request.path_count; k++) {
-            // The line is the first file's; each further path gets no window of its own
-            // unless asked: a folder and a file in it end in one window.
-            App *app = wye_open_path(wye, str_cstr(a, request.paths[k]), request.new_window,
-                                     k == 0 ? request.line : 0);
-            if (app) shown = app;
-        }
-        if (!request.path_count && (request.new_window || !wye->apps.len)) {
-            int width, height;
-            new_window_size(wye, &width, &height);
-            shown = wye_open_app(wye, NULL, true, width, height);
-        } else if (!request.path_count && wye->front) {
-            shown = wye->front;
-            wye_focus_window(wye, shown, shown->win);
-        }
-        if (shown)
-            control_reply(wye->instance, r->client, r->id, S("{}"));
+        if (open)
+            instance_open(wye, r, &request);
         else
-            control_fail(wye->instance, r->client, r->id, CONTROL_FAILED, S("cannot open that"));
+            instance_wait(wye, r, &request);
     }
+    usize waiting = wye->waiters.len;
+    instance_answer_waits(wye, false);
     // Written now: the client waits for its answer and leaves.
-    if (count) control_poll(wye->instance, a, &requests);
+    if (count || waiting != wye->waiters.len) control_poll(wye->instance, a, &requests);
     scratch_end(scratch);
 }
 
@@ -2776,7 +2944,11 @@ int main(int argc, char **argv) {
         ArenaMark scratch = scratch_begin(NULL);
         bool single = windows_settings(scratch.arena).single_instance;
         scratch_end(scratch);
-        if (single && !run_is_its_own(opt) && instance_hand_over(opt)) return 0;
+        if (single && !run_is_its_own(opt)) {
+            int status = instance_hand_over(opt);
+            if (status < 0 && opt->wait) status = instance_start_and_wait(argc, argv, opt);
+            if (status >= 0) return status;
+        }
         wye->single_instance = single && !opt->new_process && !opt->test;
     }
 
@@ -3064,7 +3236,16 @@ int main(int argc, char **argv) {
     macro_clear(&wye->macro.recorded);
     pool_free(wye->pool);
     array_free(&wye->font_groups);
-    if (wye->instance) control_close(wye->instance);
+    if (wye->instance) {
+        // Every `wye -w` ends with this Wye, as when its files are closed.
+        instance_answer_waits(wye, true);
+        ArenaMark scratch = scratch_begin(NULL);
+        ControlRequest *requests = NULL;
+        control_poll(wye->instance, scratch.arena, &requests);
+        scratch_end(scratch);
+        control_close(wye->instance);
+    }
+    array_free(&wye->waiters);
     update_forget(wye);
     winset_free(wye->set);
     platform_shutdown();

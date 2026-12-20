@@ -1,0 +1,12 @@
+# Cmd+K Cmd+D selects the next occurrence and lets go of the one selected last.
+project basic
+open a.txt
+---
+key cmd-d
+expect selections 1:1-1:5
+key cmd-d
+expect selections 1:1-1:5,2:1-2:5
+key cmd-k
+key cmd-d
+expect selections 1:1-1:5,3:1-3:5
+quit

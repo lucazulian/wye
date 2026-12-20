@@ -1,0 +1,3 @@
+// What to debug: the scripted adapter (tests/fake_dap.c), which the test runner names. The
+// program runs its lines three times, for hit counts.
+[{ "label": "fake", "command": ["/bin/sh", "-c", "exec \"$WYE_TEST_BIN/fake_dap\""], "program": "prog.c", "laps": 3 }]

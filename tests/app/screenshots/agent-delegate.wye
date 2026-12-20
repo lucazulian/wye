@@ -1,0 +1,15 @@
+# The picture of delegated threads in the README: `make screenshots`. The agent gave two tasks
+# to threads of its own at once; their tabs follow its own, and their results came back.
+project lines
+model
+tags screenshot
+window 1440 900
+settings {"ai": {"base_url": "@MODEL@"}, "sidebar_width": 520}
+open a.txt
+---
+action agent-panel
+text delegate two\n
+expect agent.threads 3
+expect-match agent.last ^delegated: The thread "Parser" finished
+shot build/screenshots/agent-delegate.bmp
+quit

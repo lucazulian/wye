@@ -1,6 +1,7 @@
 // ai/tools: what the built-in agent can do in a project: list files, read
 // one, search them all, propose new text for one, propose deleting or renaming
-// one, and, in a folder the person trusted, run a command. Headless.
+// one, in a folder the person trusted run a command, in plan mode write its plan
+// for the person to review, and give a task to a thread of its own. Headless.
 //
 // Nothing here writes a file: edits, deletions and renames are proposals. Every
 // path a model names is confined to the project folder, and what a tool reads is
@@ -40,6 +41,17 @@ typedef enum ToolVisit {
     TOOL_VISIT_WRITE, // it is about to change it, or changes it
     TOOL_VISIT_WROTE, // it has changed it
 } ToolVisit;
+
+// What a delegate call asks for. The strings are the model's, checked, valid during the call.
+typedef struct ToolDelegation {
+    Str title;    // the thread's name, at most TOOL_DELEGATE_TITLE_MAX bytes
+    Str task;     // its first message
+    Str worktree; // a git worktree of its own named so; empty for the parent's folder
+    u8 mode;      // a ToolMode, never more permissive than the parent's (tool_delegate_mode)
+} ToolDelegation;
+
+#define TOOL_DELEGATE_TITLE_MAX 60
+#define TOOL_DELEGATE_TASK_MAX KB(64)
 
 typedef struct ToolEnv {
     const char *root; // the project folder, absolute
@@ -83,7 +95,26 @@ typedef struct ToolEnv {
     bool mcp_off;   // nor the MCP servers' tools
     Str user_rules; // the person's default rules (ai/rule_library.h), as rule_library_prompt gives
                     // them; owned by the app
+    // The plan written in plan mode (write_plan), for the person to review: the app keeps it
+    // with the thread. NULL, or why it cannot be kept. May be NULL: write_plan is then not
+    // offered.
+    const char *(*plan_write)(void *user, Str plan);
+    // Delegation (the delegate tool): a thread of its own, which the person sees, is given a
+    // task; its last answer comes back as the result. delegate_start returns a handle, or 0 and
+    // why; delegate_poll is true once the thread has finished, with what to tell the model;
+    // delegate_cancel gives it up (the call was stopped), and stops the thread's turn. NULL:
+    // delegate is not offered, as in a thread that was itself delegated.
+    u64 (*delegate_start)(void *user, const ToolDelegation *d, const char **error);
+    bool (*delegate_poll)(void *user, u64 handle, Arena *arena, Str *result, bool *is_error);
+    void (*delegate_cancel)(void *user, u64 handle);
+    // Who makes pictures for generate_image (AiConfig.image_*); NULL, or one whose provider is
+    // none: generate_image is not offered. The app's.
+    const AiConfig *images;
 } ToolEnv;
+
+// The permission mode of a delegated thread: the one asked for (TOOL_MODE_COUNT: the parent's),
+// but never more permissive than the parent's. Plan is the least permissive, then ask, auto.
+ToolMode tool_delegate_mode(ToolMode parent, ToolMode asked);
 
 // Every tool, as they are described to a model.
 const AiTool *tools_builtin(u32 *count);
@@ -112,6 +143,10 @@ const char *tool_replace(Arena *arena, Str text, Str old, Str new_text, bool all
 
 // The text of a file: the editor's, or the disk's. NULL, or why it is not given.
 const char *tool_file_text(const ToolEnv *env, const char *abs, Arena *arena, Str *out,
+                           bool *exists);
+// The same for reading alone: a document (Word, Excel, PowerPoint, OpenDocument, EPUB, RTF) or
+// a ZIP archive gives its text as ai/office reads it.
+const char *tool_read_text(const ToolEnv *env, const char *abs, Arena *arena, Str *out,
                            bool *exists);
 
 // One call. Most finish at once; a search takes a few frames.

@@ -1,0 +1,13 @@
+# A tool call refused never reaches the server: the model is told the person declined.
+project lines
+model
+settings {"ai": {"base_url": "@MODEL@"}, "mcp_servers": {"fake": {"command": ["@BIN@/fake_mcp"]}}}
+---
+action agent-panel
+text use mcp
+key enter
+expect agent.state asking
+key enter
+expect-match agent.last ^mcp said: 
+expect-no-match agent.last echo: ping
+quit

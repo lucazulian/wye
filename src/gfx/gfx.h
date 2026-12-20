@@ -34,6 +34,7 @@ typedef struct GfxStats {
     u32 draw_calls;
     u32 rects;
     u32 glyphs;
+    u32 shapes; // lines and triangles
 } GfxStats;
 
 typedef struct Renderer Renderer;
@@ -54,6 +55,15 @@ void gfx_rect_styled(Renderer *r, RectF rect, Color fill, f32 radius, f32 border
 // Every radius given to gfx_rect_styled is multiplied by this (1 at first):
 // 0 makes all corners square.
 void gfx_set_radius_scale(Renderer *r, f32 scale);
+// A straight line from (x0, y0) to (x1, y1), `width` pixels wide, with round ends, its
+// edges antialiased.
+void gfx_line(Renderer *r, f32 x0, f32 y0, f32 x1, f32 y1, f32 width, Color color);
+// A filled triangle. `smooth_edges` has a bit for each edge that is antialiased: 1 for a to b,
+// 2 for b to c, 4 for c to a. The others end where the centres of pixels do, so that two
+// triangles sharing such an edge leave neither a seam nor an overlap between them: a shape
+// cut into triangles smooths only its outline.
+void gfx_triangle(Renderer *r, f32 ax, f32 ay, f32 bx, f32 by, f32 cx, f32 cy, Color color,
+                  u32 smooth_edges);
 // Draws a w x h region of the atlas whose top-left texel is (u, v) at (x, y).
 // Mask glyphs are tinted; color glyphs (emoji) keep their own colors.
 void gfx_glyph(Renderer *r, f32 x, f32 y, f32 w, f32 h, f32 u, f32 v, Color tint, bool color);

@@ -1,0 +1,17 @@
+# The Markdown preview draws Mermaid's charts: pie, Gantt, XY, quadrant, Sankey, radar,
+# treemap and packet.
+project mermaid
+open charts.md
+---
+action markdown-preview
+expect markdown.diagrams 8
+expect-match markdown.text Pets adopted
+expect-match markdown.text Sketch
+expect-match markdown.text Sales
+expect-match markdown.text Campaign A
+expect-match markdown.text Industry
+expect-match markdown.text Speed
+expect-match markdown.text Apples
+expect-match markdown.text Source Port
+expect-no-match markdown.text pie showData|gantt|xychart-beta|sankey-beta
+quit

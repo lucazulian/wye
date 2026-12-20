@@ -42,6 +42,20 @@ static Tab *editing_tab(App *app) {
     return s.start == s.end ? t : NULL;
 }
 
+// --- expanding the selection --------------------------------------------------------------------
+
+void tags_expand_selection(App *app, Tab *t) {
+    TagKind k = kind_of(app, t->od);
+    if (k == TAGS_NONE || k == TAGS_CSS) {
+        const Language *lang = app_doc_language(app, t->od);
+        Str name = lang ? language_name(lang) : S("plain text");
+        app_set_status(app, "%.*s has no tags", STR_ARG(name));
+        return;
+    }
+    if (!editor_expand_to_tag(t->ed, k == TAGS_JSX, k == TAGS_XML))
+        app_set_status(app, "no element around");
+}
+
 // --- closing tags -----------------------------------------------------------------------------
 
 void tags_typed(App *app, Str s) {
@@ -204,7 +218,7 @@ static bool expand(App *app, Tab *t, bool tab_key) {
     bool done = abbrev.len && (!tab_key || plainly_emmet(abbrev, before, k)) &&
                 emmet_expand(scratch.arena, abbrev, syntax_of(k), &out);
     if (done) {
-        Snippet sn = editor_expand_snippet(ed, scratch.arena, out);
+        Snippet sn = editor_expand_snippet(ed, scratch.arena, out, NULL);
         editor_complete(ed, (u32)abbrev.len, 0, &sn);
         app->dirty = true;
     }

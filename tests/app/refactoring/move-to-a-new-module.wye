@@ -1,0 +1,23 @@
+# Move takes a function to another module, made if it is not there, and the imports follow.
+project refactoring
+open geometry.py
+---
+click text 1:6
+action move-definition
+expect-match picker ^Move area to the module
+key cmd-a
+text shapes.py
+key enter
+expect-match picker.item 1 ^Make the change
+key enter
+action save-all
+expect file shapes.py <<
+def area(w, h):
+    return w * h
+>>
+expect file main.py <<
+from shapes import area
+
+print(area(2, 3))
+>>
+quit

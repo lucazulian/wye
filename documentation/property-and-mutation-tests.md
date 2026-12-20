@@ -132,6 +132,14 @@ reproducible without either: the default seed comes from the property's name.
 | Encodings | any bytes read in a single-byte encoding are written back as they were; text comes back from UTF-8 and UTF-16; any bytes decode to valid UTF-8 in every encoding, and what was read whole is written back byte for byte; the first character an encoding cannot write is where encoding stops; detection names an encoding the bytes can be read in; a document saved in any encoding, with or without a mark and with either line ending, reads back the same |
 | Buffer | every operation survives the wire format; undo all gives the base text and redo all the final one; three replicas converge when operations arrive late, out of order and twice |
 | Diff | the hunks rebuild the new text and are the shortest script; changed words are ordered ranges inside the lines |
+| Search | ignoring case, the matches agree with a naive comparison of case-folded code points, and a regular expression of the same text finds the same ones |
+| Snippets | a transformation that writes back each whole match leaves the text as it was, and replacing a letter everywhere agrees with a byte loop |
+| Python refactoring | code turned into a function by Extract Method gives the same result when run by a small interpreter; a postfix template keeps the expression it was typed after; removing unused imports keeps every import that is used and leaves no name undefined |
+| DEFLATE and ZIP | any bytes deflated, in stored or compressed blocks, inflate back to themselves; the entries of an archive written with any names, contents and methods read back as written |
+| Documents | the paragraphs of a Word document come back as its text, in order; an archive's text lists every entry it holds |
+| MCP and OAuth | any bytes put in a form come back out of it; a request written whole is parsed back to what was written and, cut short, is wanted longer; the canonical resource of an address is stable and has no fragment, query or trailing `/`; messages sent as server-sent events come out the same however the stream is cut |
+| Mermaid diagrams | a chain of nodes is read and laid out one layer after another; for every kind, a diagram made of generated elements draws each of them (class, state, entity, task, slice, commit...) and every item inside the picture; any text, or a diagram damaged at random, is drawn inside its picture or refused |
+| Gemini | the calls and texts of a streamed answer, with their thought signatures, are written back in the next request as they came |
 
 The framework's own tests are in `tests/test_prop.c` (`wye_tests prop_`).
 

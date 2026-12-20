@@ -1,0 +1,19 @@
+# GitLab keeps no viewed marks: a file marked as read in the review of a merge request stays
+# read here, nothing about it is sent, and asking the service again leaves the mark.
+project hosting
+gitlab
+settings {"git": {"hosting_api": "@GITHUB@"}}
+open README.md
+---
+action hosting-pull-requests
+key enter
+expect hosting.service GitLab
+expect review.reviewed 0 / 3
+expect hosting.viewed 
+action review-toggle-reviewed
+expect review.reviewed 1 / 3
+action hosting-refresh
+expect-match status ^#15 is as the service has it
+expect review.reviewed 1 / 3
+expect-no-match file .git/fake-gitlab.log viewed
+quit

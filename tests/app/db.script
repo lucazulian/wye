@@ -230,6 +230,47 @@ expect-match picker Submit 2 changed rows of users to scratch \(PRODUCTION\)
 key enter
 wait-db scratch> 2 rows updated
 expect-match status 2 rows updated
+# Rows added, one copied without its key, and one marked deleted: DELETE, then INSERT, in one
+# submission; a cell of a row added is edited like any other, the others take their default.
+click tab "users · scratch"
+wait-db grid public.users rows=500
+action grid-add-row
+wait-db added=1
+action grid-right
+action grid-edit-cell
+wait 200
+key cmd-a
+text added@example.com
+key enter
+action grid-duplicate-row
+wait-db added=2
+action grid-first-row
+action grid-delete-rows
+wait-db deleted=1
+db-state @DIR@/rows.txt
+action grid-submit-changes
+wait-for INSERT INTO "public"."users" ("email") VALUES (E'added@example.com');
+expect-match picker Submit 1 deleted row and 2 new rows of users to scratch
+key enter
+wait-db scratch> 1 row deleted, 2 rows inserted
+# A CSV file imported: its columns found by name, one skipped, the rest left to their default,
+# shown before it runs, and run once confirmed. A failing batch names its rows and lines, and
+# nothing of the file is kept.
+click tab "users · scratch"
+wait-db grid public.users rows=500
+disk-write people.csv id,email,nickname\n2001,a@example.com,x\n2002,b@example.com,y\n
+action grid-import:people.csv
+wait-for (skipped)  <-  nickname: no such column
+expect-match picker Import 2 rows into users on scratch \(PRODUCTION\)
+key enter
+wait-db public.users: 2 rows imported from people.csv
+click tab "users · scratch"
+wait-db grid public.users rows=500
+disk-write bad.csv email\ngood@example.com\nduplicate@example.com\n
+action grid-import:bad.csv
+wait-for created_at  <-  (not in the file: its default)
+key enter
+wait-db batch 1 of 1 (rows 1 to 2, lines 2 to 3 of bad.csv) failed: duplicate key value
 # The panel's filter is cleared, and the keyboard goes back to the editor.
 action database-panel
 action db-panel-escape

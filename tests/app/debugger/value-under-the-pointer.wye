@@ -1,0 +1,28 @@
+# While the program is stopped, the pointer resting on a name shows its value, a member with the
+# names it is reached through; Hover from the keyboard asks the same.
+project debugger
+open prog.c
+window 1100 800
+---
+key cmd-up
+key down
+key down
+key down
+key down
+key f9
+key f5
+key enter
+wait-debug mark: prog.c:5
+click text 5:1
+hover text 5:11
+advance 500
+expect hover point.x = 50
+hover text 3:5
+advance 500
+expect hover counter = 5
+key escape
+expect hover 
+click text 5:16
+action hover
+expect hover counter = 5
+quit

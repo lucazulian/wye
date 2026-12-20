@@ -514,8 +514,7 @@ static void compile_node(Compiler *c, const Node *n) {
         break;
     case NODE_CHAR: {
         u32 cp = n->value;
-        if (c->re->icase && cp >= 'A' && cp <= 'Z') cp += 'a' - 'A';
-        emit(c, OP_CHAR, cp, 0);
+        emit(c, OP_CHAR, c->re->icase ? unicode_fold(cp) : cp, 0); // mutate: ignore (y unused)
         break;
     }
     case NODE_ANY:
@@ -650,7 +649,18 @@ static bool class_has(const Regex *re, const Class *cls, u32 cp) {
 static bool class_match(const Regex *re, u32 index, u32 cp) {
     const Class *cls = &re->classes.items[index];
     bool in = class_has(re, cls, cp);
-    if (!in && re->icase && is_alpha(cp)) in = class_has(re, cls, cp ^ 0x20);
+    if (!in && re->icase) {
+        // Any code point of the same case-folding class will do: [a-z] takes "K" and the
+        // Kelvin sign, [Σ] takes "ς".
+        // At most three code points fold to one (test utf8_case_folding), so the room and
+        // its bound are not reached.
+        u32 folded = unicode_fold(cp), others[4] = {0}; // mutate: ignore (see above)
+        in = folded != cp && class_has(re, cls, folded);
+        u32 n = MIN(unicode_fold_sources(folded, others, 4), 4u); // mutate: ignore (see above)
+        // One slot more reads a 0: it differs only for a case-insensitive class holding NUL.
+        for (u32 i = 0; i < n && !in; i++) // mutate: ignore
+            in = others[i] != cp && class_has(re, cls, others[i]);
+    }
     return in != cls->negated;
 }
 
@@ -749,7 +759,7 @@ bool regex_search(const Regex *re, Str text, usize from, RegexMatch *groups, u32
         // At the end there is nothing to decode, and an empty text may have no pointer.
         usize n =
             pos < text.len ? utf8_decode((const u8 *)text.ptr + pos, text.len - pos, &cp, NULL) : 0;
-        u32 folded = re->icase && cp >= 'A' && cp <= 'Z' ? cp + ('a' - 'A') : cp;
+        u32 folded = re->icase ? unicode_fold(cp) : cp;
         vm.gen++;
         nlist->len = 0;
         for (usize i = 0; i < clist->len; i++) {

@@ -514,11 +514,27 @@ void console_finish(App *app, Grid *g) {
 
 // --- running -----------------------------------------------------------------------------
 
+static SqlDialect dialect_of(App *app, Console *c) {
+    DbSource *s = console_source(app, c);
+    return s ? s->cfg.driver : SQL_POSTGRES;
+}
+
+// The schema chosen for the console, as the session's default: PostgreSQL's search_path and
+// MySQL's current database. SQL Server and SQLite have no such setting; there the choice only
+// narrows completion.
 static void send_schema(App *app, Console *c) {
     if (!c->schema[0] || c->schema_sent || !c->link.conn) return;
+    SqlDialect d = dialect_of(app, c);
+    if (d == SQL_SQLSERVER || d == SQL_SQLITE) {
+        c->schema_sent = true;
+        return;
+    }
     ArenaMark scratch = scratch_begin(NULL);
-    Str q = sql_quote_ident(scratch.arena, str_from_cstr(c->schema));
-    PgQuery query = {.sql = str_fmt(scratch.arena, "SET search_path TO %.*s", STR_ARG(q))};
+    Str q = sql_quote_ident(scratch.arena, d, str_from_cstr(c->schema));
+    // MySQL's schemas are its databases.
+    PgQuery query = {.sql = d == SQL_MYSQL
+                                ? str_fmt(scratch.arena, "USE %.*s", STR_ARG(q))
+                                : str_fmt(scratch.arena, "SET search_path TO %.*s", STR_ARG(q))};
     database_link_run(app, &c->link, &query, (DbPending){.kind = WAIT_QUIET});
     c->schema_sent = true;
     scratch_end(scratch);
@@ -564,8 +580,9 @@ static void send(App *app, Console *c, const char *sql, Anchor at, bool multi, u
     send_schema(app, c);
     ConsoleRun run = {.start = at, .sql = strdup(sql), .multi = multi};
     if (multi)
-        run.range_count = MIN(sql_split(str_from_cstr(sql), run.ranges, CONSOLE_MAX_STATEMENTS),
-                              CONSOLE_MAX_STATEMENTS);
+        run.range_count = MIN(
+            sql_split(dialect_of(app, c), str_from_cstr(sql), run.ranges, CONSOLE_MAX_STATEMENTS),
+            CONSOLE_MAX_STATEMENTS);
     PgQuery q = {.sql = str_from_cstr(sql), .page_rows = multi ? 0 : 500, .simple = multi};
     run.request = database_link_run(app, &c->link, &q, (DbPending){.kind = WAIT_CONSOLE});
     if (!run.request) {
@@ -621,7 +638,7 @@ static void run_text(App *app, Console *c, Str text, u32 start) {
     DbSource *s = console_source(app, c);
     if (!s) return;
     SqlRange ranges[CONSOLE_MAX_STATEMENTS];
-    u32 n = sql_split(text, ranges, CONSOLE_MAX_STATEMENTS);
+    u32 n = sql_split(s->cfg.driver, text, ranges, CONSOLE_MAX_STATEMENTS);
     if (!n) {
         app_set_status(app, "no statement here");
         return;
@@ -634,7 +651,7 @@ static void run_text(App *app, Console *c, Str text, u32 start) {
     char question[300] = "";
     for (u32 i = 0; i < n; i++) {
         Str one = str_sub(text, ranges[i].start, ranges[i].end);
-        SqlInfo info = sql_classify(one);
+        SqlInfo info = sql_classify(s->cfg.driver, one);
         if (info.kind != SQL_WRITE) continue;
         if (s->cfg.read_only) {
             char line[120];
@@ -686,6 +703,10 @@ static void explain_text(App *app, Console *c, Str text, u32 start, bool analyze
     struct ConsoleConfirm *cf = console_confirm_of(app);
     DbSource *s = console_source(app, c);
     if (!s) return;
+    if (s->cfg.driver != SQL_POSTGRES) {
+        app_set_status(app, "query plans are shown for PostgreSQL sources only");
+        return;
+    }
     ArenaMark scratch = scratch_begin(NULL);
     Str built;
     const char *why = NULL;
@@ -695,11 +716,11 @@ static void explain_text(App *app, Console *c, Str text, u32 start, bool analyze
         return;
     }
     SqlRange range;
-    sql_split(text, &range, 1);
+    sql_split(dialect_of(app, c), text, &range, 1);
     Str one = str_sub(text, range.start, range.end);
     char *csql = str_cstr(scratch.arena, one);
     Anchor at = buf_anchor_at(c->od->doc->buf, start + range.start, BIAS_LEFT);
-    SqlInfo info = sql_classify(one);
+    SqlInfo info = sql_classify(dialect_of(app, c), one);
     u8 plan = PLAN_EXPLAIN | (analyze ? PLAN_ANALYZE : 0);
     if (analyze && info.kind == SQL_WRITE) {
         char line[120];
@@ -749,7 +770,8 @@ static void run_in(App *app, Tab *t, Console *c, int explain) {
     Str text = rope_to_str(buf_text(t->od->doc->buf), scratch.arena);
     SelRange sel = editor_sel(t->ed, 0);
     SqlRange r = {sel.start, sel.end};
-    if (sel.end <= sel.start && !sql_statement_at(text, sel_head(editor_primary(t->ed)), &r))
+    if (sel.end <= sel.start &&
+        !sql_statement_at(dialect_of(app, c), text, sel_head(editor_primary(t->ed)), &r))
         app_set_status(app, "no statement here");
     else if (explain)
         explain_text(app, c, str_sub(text, r.start, r.end), r.start, explain == 2);
@@ -871,6 +893,12 @@ bool console_enabled(App *app, const char *action) {
     if (!t || t->kind != TAB_TEXT || !console_is_sql(app, t->od)) return false;
     if (!strcmp(action, "db-choose-schema") || !strcmp(action, "db-history"))
         return console_of(app, t->od) != NULL;
+    // Plans are read from PostgreSQL's EXPLAIN only. A console without a source yet asks for
+    // one first.
+    if (!strncmp(action, "db-explain", 10)) {
+        Console *c = console_of(app, t->od);
+        return !c || dialect_of(app, c) == SQL_POSTGRES;
+    }
     return true;
 }
 
@@ -973,12 +1001,12 @@ static bool is_ident(char ch) {
 }
 
 // An identifier as it can be typed: as it is when it is plain lower case, quoted otherwise.
-static Str typed_ident(Arena *arena, const char *name) {
+static Str typed_ident(Arena *arena, SqlDialect d, const char *name) {
     bool plain = name[0] && !(name[0] >= '0' && name[0] <= '9');
     for (const char *p = name; *p && plain; p++)
         plain = (*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || *p == '_';
     return plain ? str_dup(arena, str_from_cstr(name))
-                 : sql_quote_ident(arena, str_from_cstr(name));
+                 : sql_quote_ident(arena, d, str_from_cstr(name));
 }
 
 bool console_complete(App *app, Tab *t, Arena *arena, LspCompletionItem **items, u32 *count) {
@@ -1023,7 +1051,7 @@ bool console_complete(App *app, Tab *t, Arena *arena, LspCompletionItem **items,
     // The statement around the cursor names the tables whose columns come first.
     Str text = rope_to_str(buf_text(t->od->doc->buf), scratch.arena);
     SqlRange stmt = {0, 0};
-    sql_statement_at(text, head, &stmt);
+    sql_statement_at(s->cfg.driver, text, head, &stmt);
     Str statement = str_sub(text, stmt.start, MAX(stmt.end, head));
     Array(LspCompletionItem) out = {0};
     const char *last_schema = "", *last_table = "";
@@ -1033,26 +1061,29 @@ bool console_complete(App *app, Tab *t, Arena *arena, LspCompletionItem **items,
         if (qual[0]) {
             // schema. -> its tables; table. -> its columns.
             if (!strcmp(qual, ci->schema) && new_table)
-                array_push(&out, ((LspCompletionItem){.label = typed_ident(arena, ci->table),
-                                                      .detail = str_dup(arena, S("table")),
-                                                      .kind = 7}));
+                array_push(&out, ((LspCompletionItem){
+                                     .label = typed_ident(arena, s->cfg.driver, ci->table),
+                                     .detail = str_dup(arena, S("table")),
+                                     .kind = 7}));
             if (!strcmp(qual, ci->table))
-                array_push(&out,
-                           ((LspCompletionItem){.label = typed_ident(arena, ci->column),
-                                                .detail = str_dup(arena, str_from_cstr(ci->type)),
-                                                .kind = 5}));
+                array_push(&out, ((LspCompletionItem){
+                                     .label = typed_ident(arena, s->cfg.driver, ci->column),
+                                     .detail = str_dup(arena, str_from_cstr(ci->type)),
+                                     .kind = 5}));
         } else {
             if (new_table) {
                 Str detail = str_fmt(arena, "table in %s", ci->schema);
-                array_push(&out, ((LspCompletionItem){.label = typed_ident(arena, ci->table),
-                                                      .detail = detail,
-                                                      .kind = 7}));
+                array_push(&out, ((LspCompletionItem){
+                                     .label = typed_ident(arena, s->cfg.driver, ci->table),
+                                     .detail = detail,
+                                     .kind = 7}));
             }
             if (str_find(statement, str_from_cstr(ci->table)) != STR_NPOS) {
                 Str detail = str_fmt(arena, "%s · %s", ci->table, ci->type);
-                array_push(&out, ((LspCompletionItem){.label = typed_ident(arena, ci->column),
-                                                      .detail = detail,
-                                                      .kind = 5}));
+                array_push(&out, ((LspCompletionItem){
+                                     .label = typed_ident(arena, s->cfg.driver, ci->column),
+                                     .detail = detail,
+                                     .kind = 5}));
             }
         }
         last_schema = ci->schema;
@@ -1063,7 +1094,7 @@ bool console_complete(App *app, Tab *t, Arena *arena, LspCompletionItem **items,
         for (usize i = 0; i < cat->columns.len; i++) {
             if (!strcmp(cat->columns.items[i].schema, seen)) continue;
             seen = cat->columns.items[i].schema;
-            array_push(&out, ((LspCompletionItem){.label = typed_ident(arena, seen),
+            array_push(&out, ((LspCompletionItem){.label = typed_ident(arena, s->cfg.driver, seen),
                                                   .detail = str_dup(arena, S("schema")),
                                                   .kind = 9}));
         }

@@ -1,0 +1,6 @@
+# An extension written in capitals names its language as the small one does.
+project kinds
+open Main.PY
+---
+expect syntax python
+quit
