@@ -510,6 +510,7 @@ bool db_import_read(Arena *arena, Str text, const DbImportOptions *o, DbImportDa
     bool ok = o->format == DB_IMPORT_JSON         ? read_json(&r)
               : o->format == DB_IMPORT_JSON_LINES ? read_json_lines(&r)
                                                   : read_delimited(&r, o);
+    if (ok && r.rows && !r.names.len) ok = fail(&r, "the objects name no column");
     if (ok)
         finish(&r, out);
     else

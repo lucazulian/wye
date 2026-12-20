@@ -592,6 +592,7 @@ static void civil(i64 days, i64 *y, u32 *m, u32 *d) {
 
 #define DAYS_1900 (-25567)  // 1900-01-01, from 1970-01-01
 #define DAYS_0001 (-719162) // 0001-01-01
+#define DAYS_MAX 3652058    // 9999-12-31, counted from 0001-01-01
 
 static Str date_text(Arena *a, i64 days) {
     i64 y;
@@ -781,7 +782,7 @@ bool tds_value_text(const TdsColumn *c, Str raw, Arena *a, Str *out) {
         *out = decimal(a, p[0] == 0, p + 1, n - 1, c->scale);
         return true;
     case T_DATEN:
-        if (n != 3) return false;
+        if (n != 3 || le(p, 3) > DAYS_MAX) return false;
         *out = date_text(a, (i64)le(p, 3) + DAYS_0001);
         return true;
     case T_TIMEN:
@@ -798,6 +799,7 @@ bool tds_value_text(const TdsColumn *c, Str raw, Arena *a, Str *out) {
             return true;
         }
         i64 days = (i64)le(p + tb, 3);
+        if (days > DAYS_MAX) return false;
         Str zone = S("");
         if (c->type == T_DATETIMEOFFSETN) {
             i16 offset = (i16)(u16)le(p + tb + 3, 2);

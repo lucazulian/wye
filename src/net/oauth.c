@@ -103,6 +103,8 @@ static bool split_url(Str url, Str *origin, Str *rest) {
     if (scheme == STR_NPOS) return false;
     usize hash = str_find_char(url, '#');
     if (hash != STR_NPOS) url = str_sub(url, 0, hash);
+    for (usize i = 0; i < url.len; i++)
+        if ((u8)url.ptr[i] <= ' ' || url.ptr[i] == 0x7f) return false; // not in an address
     usize at = scheme + 3, end = at;
     while (end < url.len && url.ptr[end] != '/' && url.ptr[end] != '?') end++;
     if (end == at) return false;

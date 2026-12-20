@@ -502,6 +502,11 @@ TEST(oauth_addresses) {
               S("https://mcp.example.com/Mcp"));
     CHECK_STR(oauth_canonical_resource(scratch.arena, S("https://mcp.example.com/")),
               S("https://mcp.example.com"));
+    // An address with a NUL, a space or a control character is not one.
+    CHECK_STR(oauth_canonical_resource(scratch.arena, (Str){"https://\0", 9}), S(""));
+    CHECK_STR(oauth_canonical_resource(scratch.arena, (Str){"https://a\0b/x", 14}), S(""));
+    CHECK_STR(oauth_canonical_resource(scratch.arena, S("https://a b/x")), S(""));
+    CHECK_STR(oauth_canonical_resource(scratch.arena, (Str){"https://a/\0", 11}), S(""));
     CHECK(oauth_url_allowed(S("https://mcp.example.com/mcp")));
     CHECK(oauth_url_allowed(S("http://localhost:8080/mcp")));
     CHECK(oauth_url_allowed(S("http://127.0.0.1/mcp")));

@@ -379,6 +379,13 @@ TEST(tds_values_that_do_not_fit_are_refused) {
     TdsColumn dto = {.type = 0x2B, .scale = 0};
     // An offset of 15 hours.
     CHECK(!tds_value_text(&dto, (Str){"\x00\x00\x00\x00\x00\x00\x84\x03", 8}, s.arena, &out));
+    // Past 9999-12-31 (day 3652058 from 0001-01-01) is no date SQL Server stores.
+    TdsColumn dto7 = {.type = 0x2B, .scale = 7};
+    CHECK(!tds_value_text(&dto7, (Str){"\0\0\0\0\0\xff\xff\xff\0\0", 10}, s.arena, &out));
+    CHECK(tds_value_text(&dto7, (Str){"\0\0\0\0\0\xda\xb9\x37\0\0", 10}, s.arena, &out));
+    CHECK_STR(out, S("9999-12-31 00:00:00.0000000 +00:00"));
+    TdsColumn date = {.type = 0x28};
+    CHECK(!tds_value_text(&date, S("\xdb\xb9\x37"), s.arena, &out));
     TdsColumn intn = {.type = 0x26};
     CHECK(!tds_value_text(&intn, S("\x01\x02\x03"), s.arena, &out));
     // A smallint is signed, a tinyint is not.

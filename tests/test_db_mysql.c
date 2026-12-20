@@ -214,6 +214,10 @@ TEST(mysql_decoders) {
     CHECK_STR(err.message, S("Table missing"));
     CHECK(my_decode_err(S("\xff\x15\x04no state"), &err));
     CHECK_STR(str_from_cstr(err.state), S("HY000"));
+    // '#' and five bytes that are not a SQLSTATE: the message, not the state.
+    CHECK(my_decode_err((Str){"\xff\x15\x04#R\x03\x00\x84\x10!", 10}, &err));
+    CHECK_STR(str_from_cstr(err.state), S("HY000"));
+    CHECK_EQ(err.message.len, 7);
     CHECK(!my_decode_err(S("\xff\x15"), &err));
     CHECK(!my_decode_err(S("\x00\x15\x04"), &err));
 

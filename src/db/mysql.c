@@ -177,13 +177,20 @@ bool my_decode_ok(Str p, MyOk *out) {
     return true;
 }
 
+// Five ASCII letters or digits, as every SQLSTATE is.
+static bool is_sqlstate(const char *s) {
+    for (int i = 0; i < 5; i++)
+        if (!((s[i] >= '0' && s[i] <= '9') || (s[i] >= 'A' && s[i] <= 'Z'))) return false;
+    return true;
+}
+
 bool my_decode_err(Str p, MyErr *out) {
     memset(out, 0, sizeof *out);
     if (p.len < 3 || (u8)p.ptr[0] != 0xff) return false;
     out->code = (u16)le((const u8 *)p.ptr + 1, 2);
     usize at = 3;
     snprintf(out->state, sizeof out->state, "HY000");
-    if (p.len - at >= 6 && p.ptr[at] == '#') {
+    if (p.len - at >= 6 && p.ptr[at] == '#' && is_sqlstate(p.ptr + at + 1)) {
         memcpy(out->state, p.ptr + at + 1, 5);
         out->state[5] = 0;
         at += 6;

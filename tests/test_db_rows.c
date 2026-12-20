@@ -360,6 +360,13 @@ TEST(db_import_tsv_and_json) {
     CHECK(!import_text(a, DB_IMPORT_JSON, false, "[1]", &d, &error));
     CHECK(!import_text(a, DB_IMPORT_JSON, false, "[{\"a\": \"\\q\"}]", &d, &error));
     CHECK(!import_text(a, DB_IMPORT_JSON, false, "[{\"a\": [}]", &d, &error));
+    // Objects that name no column give rows with nothing to insert.
+    CHECK(!import_text(a, DB_IMPORT_JSON, false, "[{}, {}]", &d, &error));
+    CHECK(str_find(error, S("no column")) != STR_NPOS);
+    CHECK(!import_text(a, DB_IMPORT_JSON_LINES, true, "{}\t\t", &d, &error));
+    CHECK(str_find(error, S("no column")) != STR_NPOS);
+    CHECK(import_text(a, DB_IMPORT_JSON, false, "[{}, {\"a\": 1}]", &d, &error));
+    CHECK(d.rows == 2 && d.cols == 1 && d.nulls[0]);
     CHECK(!import_text(a, DB_IMPORT_JSON, false, "[{\"a\": 1}] x", &d, &error));
     CHECK(!import_text(a, DB_IMPORT_JSON, false, "{\"a\": 1}", &d, &error));
     CHECK_EQ(db_import_format_of(S("x.TSV")), DB_IMPORT_TSV);

@@ -341,8 +341,8 @@ they come from, with the server's message, for example `batch 3 of 4 (rows 1001 
 The grid then loads its first page again.
 
 An import is refused on a read-only source, while the grid has changes not submitted, and when
-no column of the file names a column of the table. Files larger than 256 MB, or with more than
-1600 columns, are refused.
+no column of the file names a column of the table. Files larger than 256 MB, with more than
+1600 columns, or JSON whose objects have no key at all, are refused.
 
 The action `grid-import:PATH` imports into the active table grid without asking for the path; it
 still shows the tab and asks before running.
