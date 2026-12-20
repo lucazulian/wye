@@ -147,6 +147,11 @@ typedef struct Fetched {
 } Fetched;
 
 // A request of the HTTP client, while `serve` (may be NULL) answers whatever reaches it.
+// The serve callback of fetch_while: calling mcp_poll through a cast pointer type is undefined.
+static void poll_server(void *s) {
+    mcp_poll(s);
+}
+
 static Fetched fetch_while(Str url, const char *method, Str body, const HttpHeader *headers,
                            u32 header_count, void (*serve)(void *user), void *user) {
     Fetched f = {0};
@@ -978,7 +983,7 @@ static bool browse_sign_in(McpServer *s) {
     CHECK_EQ(page.status, 302);
     array_free(&page.body);
     Fetched back = fetch_while(str_dup(scratch.arena, str_from_cstr(page.location)), "GET", S(""),
-                               NULL, 0, (void (*)(void *))mcp_poll, s);
+                               NULL, 0, poll_server, s);
     CHECK_EQ(back.status, 200);
     bool ok = back.status == 200;
     array_free(&back.body);

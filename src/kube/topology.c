@@ -109,6 +109,7 @@ static int by_entry(const void *a, const void *b) {
 }
 
 static i64 find_card(const CardRef *refs, u32 n, const KubeEntry *e) {
+    if (!n) return -1; // no cards, and refs is NULL
     CardRef key = {e, 0};
     const CardRef *r = bsearch(&key, refs, n, sizeof key, by_entry);
     return r ? (i64)r->card : -1;

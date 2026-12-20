@@ -54,7 +54,8 @@ const char *py_inspection_name(PyInspection kind) {
 static PyFinding *report(Inspect *in, PyInspection kind, u32 start, u32 end, u8 severity,
                          Str message) {
     if (in->out.len >= PY_FINDINGS_MAX) return NULL;
-    PyFinding f = {kind, start, end, severity, message, {{0}}, 0};
+    PyFinding f = {
+        .kind = kind, .start = start, .end = end, .severity = severity, .message = message};
     array_push(&in->out, f);
     return &array_last(&in->out);
 }

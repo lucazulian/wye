@@ -4247,6 +4247,7 @@ static void *serve_pictures(void *arg) {
         os_sleep_ms(1);
     }
     arena_free(arena);
+    scratch_release(); // http_serve_respond's scratch arenas belong to this thread
     return NULL;
 }
 

@@ -17,7 +17,7 @@
 
 static void copy(char *out, usize cap, Str s) {
     usize n = MIN(s.len, cap - 1);
-    memcpy(out, s.ptr, n);
+    if (n) memcpy(out, s.ptr, n); // an empty Str may have a NULL ptr
     out[n] = 0;
 }
 

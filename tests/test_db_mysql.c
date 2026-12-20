@@ -4,6 +4,8 @@
 #include "base/sha1.h"
 #include "db/db.h"
 #include "db/mysql.h"
+#include "db/sqlite.h"
+#include "db/tds.h"
 #include "platform/os.h"
 #include "platform/process.h"
 #include "platform/tls.h"
@@ -909,4 +911,17 @@ TEST(mysql_session_asks_for_tls) {
     CHECK(strstr(text, "\"require\"") != NULL);
     direct_free(&d);
     scratch_end(a);
+}
+
+TEST(db_sessions_take_nothing_sent_before_writing) {
+    // The writer may ask with nothing queued, before any buffer exists.
+    const DbSessionOps *ops[] = {&k_mysql_session, &k_tds_session, &k_sqlite_session};
+    for (usize i = 0; i < ARRAY_LEN(ops); i++) {
+        DbSessionOptions o = {.user = "me"};
+        void *s = ops[i]->open(&o, NULL, 0);
+        CHECK_EQ(ops[i]->out(s).len, 0);
+        ops[i]->sent(s, 0);
+        CHECK_EQ(ops[i]->out(s).len, 0);
+        ops[i]->free(s);
+    }
 }

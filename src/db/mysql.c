@@ -891,7 +891,7 @@ static Str tag_of(MySession *m, Arena *arena, u64 rows, bool result) {
     const char *verb = result ? "SELECT" : info.verb[0] ? info.verb : "OK";
     bool counts = result || !strcmp(verb, "UPDATE") || !strcmp(verb, "DELETE") ||
                   !strcmp(verb, "INSERT") || !strcmp(verb, "REPLACE");
-    if (!counts) return str_from_cstr(verb);
+    if (!counts) return str_fmt(arena, "%s", verb); // info.verb lives on this stack
     if (!strcmp(verb, "INSERT")) return str_fmt(arena, "INSERT 0 %llu", (unsigned long long)rows);
     return str_fmt(arena, "%s %llu", verb, (unsigned long long)rows);
 }
@@ -1117,6 +1117,7 @@ static Str session_out(void *s) {
 static void session_sent(void *s, usize n) {
     MySession *m = s;
     n = MIN(n, m->out.len);
+    if (!n) return;               // nothing sent, and nothing may be allocated yet
     crypto_wipe(m->out.items, n); // sent bytes may hold a password
     memmove(m->out.items, m->out.items + n, m->out.len - n);
     m->out.len -= n;

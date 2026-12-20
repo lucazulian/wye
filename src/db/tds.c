@@ -1712,6 +1712,7 @@ static Str session_out(void *s) {
 static void session_sent(void *s, usize n) {
     TdsConn *c = s;
     ASSERT(n <= c->out.len);
+    if (!n) return; // nothing sent, and nothing may be allocated yet
     memmove(c->out.items, c->out.items + n, c->out.len - n);
     c->out.len -= n;
 }

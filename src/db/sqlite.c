@@ -792,6 +792,7 @@ static Str sq_out(void *p) {
 static void sq_sent(void *p, usize n) {
     Sqlite *s = p;
     n = MIN(n, s->out.len);
+    if (!n) return; // nothing sent, and nothing may be allocated yet
     memmove(s->out.items, s->out.items + n, s->out.len - n);
     s->out.len -= n;
 }

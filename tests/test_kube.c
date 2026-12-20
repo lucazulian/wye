@@ -392,6 +392,19 @@ TEST(kube_topology_ingress_to_a_missing_service) {
     arena_free(a);
 }
 
+TEST(kube_topology_of_pods_with_no_card) {
+    // Pods only in a system namespace, which is hidden: no card for them to join.
+    Arena *a = arena_new(KB(16));
+    KubeCluster c = {0};
+    KubeObject pod = {.kind = KUBE_POD, .name = S("dns"), .ns = S("kube-system")};
+    kube_cluster_replace(&c, KUBE_POD, &pod, 1);
+    KubeTopology t;
+    kube_topology_build(a, &c, false, &t);
+    CHECK_EQ(t.card_count, 0);
+    kube_cluster_free(&c);
+    arena_free(a);
+}
+
 // --- the engine ---------------------------------------------------------------------------
 
 // A scenario file: the demo's, or text of its own.
