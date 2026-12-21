@@ -230,17 +230,30 @@ static Color icon_color(App *app, Str kind, Str name, bool is_dir, Color asked) 
     return c;
 }
 
-f32 file_icon_draw(App *app, Str path, bool is_dir, bool open, f32 x, f32 y, f32 h, Color color) {
-    if (!app->settings.file_icons) return 0;
-    for (usize i = path.len; i-- > 0;) {
-        if (path.ptr[i] != '/') continue;
-        path = str_sub(path, i + 1, path.len);
+// The icon of a file or folder, and its color: `path` becomes its last name.
+static Str file_icon_svg(App *app, Str *path, bool is_dir, bool open, Color *color) {
+    for (usize i = path->len; i-- > 0;) {
+        if (path->ptr[i] != '/') continue;
+        *path = str_sub(*path, i + 1, path->len);
         break;
     }
-    IconPick pick = icon_theme_pick(app->icon_theme, path, is_dir, open);
-    Str svg = pick.svg.len ? pick.svg : kind_svg(app, pick.kind);
-    draw_svg(app, svg, x, y, h, icon_color(app, pick.kind, path, is_dir, color));
+    IconPick pick = icon_theme_pick(app->icon_theme, *path, is_dir, open);
+    *color = icon_color(app, pick.kind, *path, is_dir, *color);
+    return pick.svg.len ? pick.svg : kind_svg(app, pick.kind);
+}
+
+f32 file_icon_draw(App *app, Str path, bool is_dir, bool open, f32 x, f32 y, f32 h, Color color) {
+    if (!app->settings.file_icons) return 0;
+    Str svg = file_icon_svg(app, &path, is_dir, open, &color);
+    draw_svg(app, svg, x, y, h, color);
     return file_icon_width(app);
+}
+
+void file_icon_draw_px(App *app, Str path, f32 x, f32 y, f32 size, Color color) {
+    if (!app->settings.file_icons) return;
+    Str svg = file_icon_svg(app, &path, false, false, &color);
+    AtlasGlyph g = drawing(app, svg, (int)CLAMP(roundf(size), 4, 256));
+    if (g.w) gfx_glyph(app->win->renderer, roundf(x), roundf(y), g.w, g.h, g.x, g.y, color, false);
 }
 
 // In the order of UiIcon.

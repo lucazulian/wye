@@ -1,0 +1,25 @@
+# Lines attached to a message are a card under it that names them; a click on it opens the
+# file with those lines selected.
+project code
+model
+open main.c
+---
+key down
+key down
+key shift-down
+key shift-down
+action agent-add-selection
+expect agent.attached main.c:3-4
+text explain
+key enter
+expect agent.state idle
+expect agent.cards main.c: lines 3 to 4
+action close-tab
+expect-not tab main.c
+# the scripted answer is long: back up to the message
+scroll 100 300 -100000
+click agent card-1
+expect tab main.c
+expect focus editor
+expect selection static int helper(int a) {\n    if (a > 0) {
+quit

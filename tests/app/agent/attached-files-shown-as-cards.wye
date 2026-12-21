@@ -1,0 +1,27 @@
+# Under a message, each file that went with it and has no picture is a card: its icon, its
+# name, its type and size. A click on a card opens the file.
+project sheets
+model
+---
+action agent-panel
+action agent-add-file
+text budget.xlsx
+key enter
+action agent-add-file
+text people.csv
+key enter
+text what is in these?
+key enter
+expect agent.state idle
+expect-match agent.transcript what is in these\?\n\[budget\.xlsx, people\.csv\]
+expect agent.cards budget.xlsx: XLSX · 2 KB,people.csv: CSV · 52 bytes
+expect agent.images
+# the scripted answer is long: back up to the message
+scroll 100 300 -100000
+expect-visible agent card-1
+expect-visible agent card-2
+expect-not tab budget.xlsx
+click agent card-1
+expect tab budget.xlsx
+expect focus editor
+quit

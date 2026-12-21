@@ -317,12 +317,17 @@ is of selected (`agent-open-attachment` does it for the last one added).
   A file that the one answering does not take is not attached: the status bar says what it
   is and who would take it. At most 8 images and files in one message, 20 MB each for a file
   other than a picture. The conversation shows the file by its name, in the list under the
-  message.
+  message, and as a card under it (see below).
   A pasted picture is kept as `pasted-<hash>.png` in an `images` folder beside the project's
   threads (`<config>/threads/<hash>/images`), so the conversation can draw it later too.
   Once the message is sent, each image is drawn under it, and so is an SVG file, which goes to
-  the model as text. Other files are shown by their path only. A picture is drawn while its file
-  is still on disk, also in a thread from an earlier run.
+  the model as text. Every other file on disk that went with the message (a document, an
+  archive, a text file, lines of one) is a card under it, after the pictures: the file's icon,
+  its name, and under it its type and size (`XLSX · 48 KB`) or the lines (`lines 12 to 30`). A
+  click on a card opens the file, with those lines selected for lines. What is not a file (a
+  thread, a rule, an address, the time) stays a name in the list. A picture or a card is drawn
+  while its file is still on disk, also in a thread from an earlier run; the size is the
+  file's now, not when it was sent.
 - **Review comments**: Git > Send Review Comments to Agent (`review-send-comments`) adds the
   comments of the current review to the next message. See [review.md](review.md).
 - **Lines of a review**: `alt-cmd-q` (`review-ask`) in the review adds the lines selected, as a

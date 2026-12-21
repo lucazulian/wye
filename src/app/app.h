@@ -2605,6 +2605,8 @@ void project_find_shutdown(App *app);
 // the width it takes up, 0 when icons are off.
 f32 file_icon_draw(App *app, Str path, bool is_dir, bool open, f32 x, f32 y, f32 h, Color color);
 f32 file_icon_width(const App *app);
+// A file's icon `size` pixels high and wide, its top left at (x, y); nothing when icons are off.
+void file_icon_draw_px(App *app, Str path, f32 x, f32 y, f32 size, Color color);
 // The button that switches a Markdown tab: an eye, or a pencil to go back.
 void preview_icon_draw(App *app, bool editing, RectF box, Color color);
 
