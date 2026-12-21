@@ -822,6 +822,74 @@ TEST(command_runs_and_collects) {
     arena_free(arena);
 }
 
+// A program and its arguments are started as they are: no shell reads them, so nothing in
+// them is a command. What it is given to read is its standard input.
+TEST(command_runs_a_program_with_arguments_and_input) {
+    Arena *arena = arena_new(0);
+    char *dir = temp_dir(arena);
+    Str out;
+    const char *echo[] = {"echo", "a b", "$(echo no); echo no", "`x`", NULL};
+    CommandSpec spec = {.argv = echo, .cwd = dir};
+    CHECK_EQ(run_cmd(&spec, arena, &out), 0);
+    CHECK_STR(out, S("a b $(echo no); echo no `x`\n"));
+    // Standard input, with what a pipe's buffer would not hold at once.
+    usize big = 300000;
+    char *text = arena_alloc_n(arena, char, big);
+    for (usize i = 0; i < big; i++) text[i] = i % 50 == 49 ? '\n' : 'x';
+    const char *count[] = {"wc", "-c", NULL};
+    spec = (CommandSpec){.argv = count, .cwd = dir, .input = {text, big}};
+    CHECK_EQ(run_cmd(&spec, arena, &out), 0);
+    CHECK_STR(str_trim(out), S("300000"));
+    const char *cat[] = {"/bin/cat", NULL};
+    spec = (CommandSpec){.argv = cat, .cwd = dir, .input = S("one\ntwo\n")};
+    CHECK_EQ(run_cmd(&spec, arena, &out), 0);
+    CHECK_STR(out, S("one\ntwo\n"));
+    // Without input it reads nothing, and ends.
+    spec = (CommandSpec){.argv = cat, .cwd = dir};
+    CHECK_EQ(run_cmd(&spec, arena, &out), 0);
+    CHECK_STR(out, S(""));
+    // A shell command reads its input too.
+    spec = (CommandSpec){.command = "tr a-z A-Z", .cwd = dir, .input = S("shout\n")};
+    CHECK_EQ(run_cmd(&spec, arena, &out), 0);
+    CHECK_STR(out, S("SHOUT\n"));
+    // Its exit status and its time limit are the same as a shell command's.
+    const char *fails[] = {"false", NULL};
+    spec = (CommandSpec){.argv = fails, .cwd = dir};
+    CHECK_EQ(run_cmd(&spec, arena, &out), 1);
+    const char *sleeps[] = {"sleep", "30", NULL};
+    spec = (CommandSpec){.argv = sleeps, .cwd = dir, .timeout_ms = 200};
+    CHECK_EQ(run_cmd(&spec, arena, &out), -1);
+    // A program that is not there is said before anything starts.
+    const char *why = NULL;
+    const char *missing[] = {"wye-no-such-program", NULL};
+    spec = (CommandSpec){.argv = missing, .cwd = dir};
+    CHECK(command_start(&spec, NULL, NULL, &why) == NULL);
+    CHECK(why && strstr(why, "no such program"));
+    const char *nowhere[] = {"/no/such/program", NULL};
+    spec.argv = nowhere;
+    CHECK(command_start(&spec, NULL, NULL, &why) == NULL);
+    const char *empty[] = {"", NULL};
+    spec.argv = empty;
+    CHECK(command_start(&spec, NULL, NULL, &why) == NULL);
+    if (command_sandbox_available()) {
+        // Confined, it still reads its input and writes only where it may.
+        char *outside = temp_dir(arena);
+        char *target = str_cstr(arena, str_fmt(arena, "%s/made", outside));
+        const char *touch[] = {"touch", target, NULL};
+        spec = (CommandSpec){.argv = touch, .cwd = dir, .confined = true};
+        spec.writable[spec.writable_count++] = dir;
+        CHECK(run_cmd(&spec, arena, &out) != 0);
+        CHECK(!os_file_info(target).exists);
+        spec.argv = count;
+        spec.input = S("12345");
+        CHECK_EQ(run_cmd(&spec, arena, &out), 0);
+        CHECK_STR(str_trim(out), S("5"));
+        rm_tree(outside);
+    }
+    rm_tree(dir);
+    arena_free(arena);
+}
+
 // Confined, a command writes in its folder and its temporary one, and nowhere else.
 TEST(command_sandbox_confines_writing) {
     if (!command_sandbox_available()) {
