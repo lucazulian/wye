@@ -25,11 +25,15 @@
 #include "workspace/icon_theme.h"
 #include "workspace/settings_schema.h"
 
+#include "ext/extension.h"
+
 #include <dirent.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#define EXTENSION_NUMBER_MAX 9007199254740992.0
 
 // What the application reads itself (agent.c, collab.c, assist.c, database.c), and the
 // objects that are edited in the file.
@@ -124,8 +128,11 @@ typedef enum SvChoosing {
 
 typedef struct SettingsView {
     Tab *tab;
-    const SettingRow **rows; // every table, in their order
+    const SettingRow **rows; // every table, in their order, then what extensions declare
     u32 row_count;
+    u32 table_count;        // how many of them are the tables'
+    Arena *extension_arena; // the rows of installed extensions, and their texts
+    u64 extensions_seen;    // ext_generation when they were made
     Buffer *search_buf, *field_buf;
     Editor *search, *field;
     bool field_open;           // the field edits a value: of `editing`, item `editing_item`
@@ -185,6 +192,9 @@ static SettingsView *sv_of(App *app) {
     ASSERT(sv->rows);
     for (u32 t = 0; t < 5; t++)
         for (u32 i = 0; i < counts[t]; i++) sv->rows[sv->row_count++] = &tables[t][i];
+    sv->table_count = sv->row_count;
+    sv->extension_arena = arena_new(KB(4));
+    sv->extensions_seen = (u64)-1;
     sv->search_buf = buf_new(1, S(""));
     sv->search = editor_new(sv->search_buf);
     sv->field_buf = buf_new(1, S(""));
@@ -219,7 +229,57 @@ static const JsonValue *parse_written(SettingsView *sv, ByteBuf *out) {
     return v;
 }
 
+static void close_field(App *app, SettingsView *sv);
+
+// The settings installed extensions declare, one row each after the tables' rows:
+// "extensions.<id>.<key>", with the type and the description of the manifest. Made again
+// when the list of extensions is.
+static void extension_rows(App *app, SettingsView *sv) {
+    if (sv->extensions_seen == ext_generation(app)) return;
+    sv->extensions_seen = ext_generation(app);
+    // A row being edited may be one that goes.
+    if (sv->field_open) close_field(app, sv);
+    sv->editing = sv->choose_row = sv->hover = sv->pressed = -1;
+    array_clear(&sv->targets);
+    sv->fresh = false;
+    Arena *arena = sv->extension_arena;
+    arena_clear(arena);
+    u32 declared = 0;
+    for (u32 i = 0; i < ext_installed_count(app); i++) {
+        const char *id;
+        const Extension *ext = ext_installed(app, i, &id);
+        if (ext) declared += ext->setting_count;
+    }
+    sv->rows = realloc(sv->rows, (sv->table_count + declared + 1) * sizeof *sv->rows);
+    ASSERT(sv->rows);
+    sv->row_count = sv->table_count;
+    for (u32 i = 0; i < ext_installed_count(app); i++) {
+        const char *id;
+        const Extension *ext = ext_installed(app, i, &id);
+        for (u32 k = 0; ext && k < ext->setting_count; k++) {
+            const ExtSetting *setting = &ext->settings[k];
+            SettingRow *row = arena_alloc_n(arena, SettingRow, 1);
+            Str about = setting->description.len ? setting->description : S("A setting");
+            *row = (SettingRow){
+                .key = str_cstr(arena,
+                                str_fmt(arena, "extensions.%s.%.*s", id, STR_ARG(setting->key))),
+                .group = "Extensions",
+                .description = str_cstr(
+                    arena, str_fmt(arena, "%.*s (%.*s)", STR_ARG(about), STR_ARG(ext->name))),
+                .kind = setting->fallback->type == JSON_STRING   ? SETTING_STRING
+                        : setting->fallback->type == JSON_NUMBER ? SETTING_NUMBER
+                                                                 : SETTING_BOOL,
+                // A manifest gives a number no range: any a JSON number holds exactly.
+                .min = -EXTENSION_NUMBER_MAX,
+                .max = EXTENSION_NUMBER_MAX,
+            };
+            sv->rows[sv->row_count++] = row;
+        }
+    }
+}
+
 static void refresh(App *app, SettingsView *sv) {
+    extension_rows(app, sv);
     ArenaMark scratch = scratch_begin(NULL);
     char *path = str_cstr(scratch.arena, settings_path(scratch.arena));
     FileInfo info = os_file_info(path);
@@ -1212,6 +1272,7 @@ void settings_view_shutdown(App *app) {
     buf_free(sv->search_buf);
     buf_free(sv->field_buf);
     arena_free(sv->arena);
+    arena_free(sv->extension_arena);
     array_free(&sv->targets);
     forget_pending(sv);
     free(sv->rows);

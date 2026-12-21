@@ -46,6 +46,7 @@ typedef struct Command {
 
 struct Extensions {
     Array(Installed) items;
+    u64 generation; // grows whenever the list is made again
     Array(Command) commands;
     u32 selected;
     f64 scroll, content_h;
@@ -176,6 +177,7 @@ static void load_dev(App *app) {
 
 static void load_all(App *app) {
     struct Extensions *x = app->ext;
+    x->generation++;
     ArenaMark scratch = scratch_begin(NULL);
     const char *dir = extensions_dir(scratch.arena);
     DIR *d = opendir(dir);
@@ -307,6 +309,10 @@ void ext_tick(App *app) {
 }
 
 // --- what the rest of the editor asks ---------------------------------------------
+
+u64 ext_generation(App *app) {
+    return app->ext ? app->ext->generation : 0;
+}
 
 u32 ext_installed_count(App *app) {
     return app->ext ? (u32)app->ext->items.len : 0;

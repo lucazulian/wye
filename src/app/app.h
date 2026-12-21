@@ -4089,6 +4089,8 @@ u32 ext_runs_wait_ms(App *app, u32 ms);
 // The workspace is closing: every run ends and no event starts another.
 void ext_runs_stop(App *app);
 // The installed extensions in the order of their ids; NULL for one that is off or broken.
+// A number that changes whenever the list of installed extensions is made again.
+u64 ext_generation(App *app);
 u32 ext_installed_count(App *app);
 const struct Extension *ext_installed(App *app, u32 index, const char **id);
 // Runs a function of an extension's module: in the background, applied when it returns.
