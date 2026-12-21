@@ -5313,6 +5313,61 @@ PROP(command_rules_prop_deny_finds_its_words_anywhere, 300) {
     arena_free(arena);
 }
 
+// The folder of a command made of cd's and other commands is where a stack of folder names,
+// pushed and popped one name at a time, ends; always absolute, with no ".", ".." or empty part.
+PROP(command_rules_prop_folder_follows_every_cd, 300) {
+    static const char *const parts[] = {"a", "b", "..", ".", ""};
+    static const char *const others[] = {"make test", "echo cd", "git status", "ls -la"};
+    static const char *const seps[] = {" && ", "; ", "\n", " | ", " || "};
+    Arena *arena = arena_new(0);
+    Str stack[64] = {S("p"), S("wye")};
+    u32 depth = 2, n = 0;
+    bool named = false;
+    Str command = S("");
+    while (prop_more(p, &n, 4, 12)) {
+        Str sep = n > 1 ? prop_one_of(p, seps, ARRAY_LEN(seps)) : S("");
+        if (prop_bool(p)) {
+            Str other = prop_one_of(p, others, ARRAY_LEN(others));
+            command =
+                str_fmt(arena, "%.*s%.*s%.*s", STR_ARG(command), STR_ARG(sep), STR_ARG(other));
+            continue;
+        }
+        // A relative path starts with a name, so that it is never empty (cd alone goes home).
+        bool absolute = prop_bool(p);
+        if (absolute)
+            depth = 0;
+        else
+            stack[depth++] = S("a");
+        Str path = absolute ? S("/") : S("a");
+        u32 k = 0;
+        while (prop_more(p, &k, 2, 4)) {
+            Str part = prop_one_of(p, parts, ARRAY_LEN(parts));
+            path = str_fmt(arena, "%.*s/%.*s", STR_ARG(path), STR_ARG(part));
+            if (str_eq(part, S("..")))
+                depth -= depth > 0;
+            else if (part.len && !str_eq(part, S(".")))
+                stack[depth++] = part;
+        }
+        named = true;
+        command = str_fmt(arena, "%.*s%.*scd %.*s", STR_ARG(command), STR_ARG(sep), STR_ARG(path));
+    }
+    Str want = S("");
+    for (u32 i = 0; i < depth; i++)
+        want = str_fmt(arena, "%.*s/%.*s", STR_ARG(want), STR_ARG(stack[i]));
+    if (!want.len) want = S("/");
+    prop_note(p, "command \"%.*s\"", STR_ARG(command));
+    Str got;
+    bool ok = cmdrules_folder(arena, S("/p/wye"), command, &got);
+    PROP_CHECK(ok == named);
+    if (ok) {
+        PROP_CHECK_STR(got, want);
+        PROP_CHECK(got.ptr[0] == '/');
+        PROP_CHECK(str_find(got, S("//")) == STR_NPOS && str_find(got, S("/./")) == STR_NPOS &&
+                   str_find(got, S("/../")) == STR_NPOS);
+    }
+    arena_free(arena);
+}
+
 // --- circuit boards ----------------------------------------------------------------------------
 
 static f64 pcbp_area(const PcbLayer *layer, const PcbPrim *prim) {

@@ -40,6 +40,7 @@ typedef enum ToolVisit {
     TOOL_VISIT_READ,  // it reads it
     TOOL_VISIT_WRITE, // it is about to change it, or changes it
     TOOL_VISIT_WROTE, // it has changed it
+    TOOL_VISIT_RUN,   // it runs a command in that folder (abs is a folder, line 0)
 } ToolVisit;
 
 // What a delegate call asks for. The strings are the model's, checked, valid during the call.
@@ -70,10 +71,10 @@ typedef struct ToolEnv {
     const char *(*propose_rename)(void *user, const char *from, const char *to);
     // Texts being edited, searched instead of what is on disk. May be NULL.
     u32 (*open_texts)(void *user, Arena *arena, OpenText **out);
-    // The agent is at a file: it reads it, writes it, or says it works there (`how`). `line`
-    // counts from 1, 0 is no line in particular; `lines` is how many it reads from there, 0
-    // to the end or not known. For whoever follows the agent and shows where it is; may be
-    // NULL.
+    // The agent is at a file: it reads it, writes it, or says it works there (`how`); or at a
+    // folder, where a command of its runs (TOOL_VISIT_RUN). `line` counts from 1, 0 is no line
+    // in particular; `lines` is how many it reads from there, 0 to the end or not known. For
+    // whoever follows the agent and shows where it is; may be NULL.
     void (*visit)(void *user, const char *abs, u32 line, u32 lines, ToolVisit how);
     // Commands. The app sets these, and may change them between calls.
     u8 mode;         // ToolMode

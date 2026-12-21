@@ -1,4 +1,5 @@
 #include "ai/acp.h"
+#include "ai/command_rules.h"
 #include "platform/command.h"
 #include "base/base64.h"
 #include "base/sha256.h"
@@ -1541,7 +1542,18 @@ ToolVisit acp_tool_visit(Str kind) {
     if (str_eq(kind, S("read"))) return TOOL_VISIT_READ;
     if (str_eq(kind, S("edit")) || str_eq(kind, S("delete")) || str_eq(kind, S("move")))
         return TOOL_VISIT_WRITE;
+    if (str_eq(kind, S("execute"))) return TOOL_VISIT_RUN;
     return TOOL_VISIT_AT;
+}
+
+// A command is in the folder its words go to, if they name one: an agent that goes to a
+// worktree of its own with `cd` says so only there.
+static void visit_command(AcpAgent *a, const JsonValue *raw) {
+    ArenaMark scratch = scratch_begin(NULL);
+    Str command = json_str(json_get(raw, "command"), S("")), folder;
+    if (cmdrules_folder(scratch.arena, str_from_cstr(a->env->root), command, &folder))
+        a->env->visit(a->env->user, str_cstr(scratch.arena, folder), 0, 0, TOOL_VISIT_RUN);
+    scratch_end(scratch); // mutate: ignore: only the scratch arena would grow
 }
 
 // Tells whoever follows the agent where a tool call says it is. Only while it answers: an
@@ -1549,13 +1561,17 @@ ToolVisit acp_tool_visit(Str kind) {
 // A call that shows a diff changes that file whatever its kind says, and one with no
 // locations is at the file of its diff.
 static void visit_locations(AcpAgent *a, const JsonValue *locations, const JsonValue *content,
-                            ToolVisit how, bool done) {
+                            const JsonValue *raw, ToolVisit how, bool done) {
     Str path, diff;
     u32 line = 0;
     if (!a->env->visit || a->state != ACP_WORKING) return;
     bool diffs = acp_tool_diff_path(content, &diff);
     if (diffs) how = TOOL_VISIT_WRITE;
     if (how == TOOL_VISIT_WRITE && done) how = TOOL_VISIT_WROTE;
+    if (how == TOOL_VISIT_RUN) {
+        visit_command(a, raw);
+        return;
+    }
     if (!acp_tool_location(locations, &path, &line)) {
         if (!diffs) return;
         path = diff;
@@ -1628,8 +1644,8 @@ static void on_update(AcpAgent *a, const JsonValue *params) {
             n->visit = (u8)acp_tool_visit(call_kind->string);
         note_touch(n);
         if (n->status != NOTE_FAILED)
-            visit_locations(a, json_get(u, "locations"), content, (ToolVisit)n->visit,
-                            n->status == NOTE_DONE);
+            visit_locations(a, json_get(u, "locations"), content, json_get(u, "rawInput"),
+                            (ToolVisit)n->visit, n->status == NOTE_DONE);
         // A terminal of Wye's in it: its output is shown under the call as it comes.
         for (u32 i = 0; content && content->type == JSON_ARRAY && i < content->item_count; i++) {
             if (!str_eq(json_str(json_get(content->items[i], "type"), S("")), S("terminal")))

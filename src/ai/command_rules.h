@@ -1,4 +1,5 @@
-// ai/command_rules: which commands an agent may run without asking, and which it may never run.
+// ai/command_rules: which commands an agent may run without asking, and which it may never run;
+// and which folder a command goes to (cmdrules_folder).
 //
 // A rule is a few words, such as "make test" or "git push". An allow rule lets a command run
 // without the person's yes, in ask mode, when the command is one simple command whose first
@@ -52,6 +53,15 @@ const char *cmdrules_denies(const CommandRules *r, Str command);
 // is a plain name (a subcommand: "make test", "git status", "cargo build"), not an option or a
 // path. Empty when the command is not one simple command.
 Str cmdrules_suggest(Arena *arena, Str command);
+
+// The folder a shell command says it works in: the last one named by `cd DIR`, `pushd DIR` or
+// `git -C DIR`, a relative one taken from `root` (absolute, with no `.` or `..` parts) and from
+// the folders the command went to before it. False when no folder is named, or when the last
+// cannot be known without a shell: a variable, `~`, a substitution, a pattern, `cd` alone,
+// `cd -`, `popd`. The folder is written in `arena`, absolute, with no `.`, `..` or empty parts.
+// Nothing is read from disk: an agent's command tells where the agent went, so that the thread
+// can say which branch it works on.
+bool cmdrules_folder(Arena *arena, Str root, Str command, Str *folder);
 
 // The project's allow rules, kept in `file` (a JSON object of folder to list of rules), added
 // to `r`. A missing file is no rules. False when the file cannot be read as such.

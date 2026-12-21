@@ -1157,6 +1157,69 @@ TEST(command_rules_edges) {
     arena_free(arena);
 }
 
+// The folder a command, "" when its words do not tell one.
+static Str folder_of(Arena *arena, const char *command) {
+    Str folder;
+    bool ok = cmdrules_folder(arena, S("/p/wye"), str_from_cstr(command), &folder);
+    CHECK_EQ(ok, folder.len > 0);
+    return folder;
+}
+
+// Where an agent's command goes: the last folder cd, pushd or git -C names, from the project's
+// folder and from each other; nothing when no folder is named or a shell would have to say.
+TEST(command_rules_folder_a_command_goes_to) {
+    Arena *arena = arena_new(0);
+    static const char *const cases[][2] = {
+        {"cd .claude/worktrees/rec && make test", "/p/wye/.claude/worktrees/rec"},
+        {"cd /tmp/x", "/tmp/x"},
+        {"cd a; cd b", "/p/wye/a/b"},
+        {"cd a/../b/./c//", "/p/wye/b/c"},
+        {"cd ../..", "/"},
+        {"cd ../../../..", "/"},
+        {"cd -P -- 'my dir'", "/p/wye/my dir"},
+        {"cd \"x y\"/z", "/p/wye/x y/z"},
+        {"pushd sub > /dev/null", "/p/wye/sub"},
+        {"cd sub 2>/dev/null || exit 1", "/p/wye/sub"},
+        {"(cd sub && make) && git status", "/p/wye/sub"},
+        {"if cd sub; then make; fi", "/p/wye/sub"},
+        {"FOO=1 cd sub", "/p/wye/sub"},
+        {"git -C ../other log", "/p/other"},
+        {"git -c a.b=c -C wt -C sub diff", "/p/wye/wt/sub"},
+        {"cd wt && git -C sub status", "/p/wye/wt/sub"},
+        {"git -C wt status && cd b", "/p/wye/b"},
+        {"cd $W && cd /abs", "/abs"},
+        {"echo cd x", ""},
+        {"make test", ""},
+        {"", ""},
+        {"git status -C x", ""},
+        {"cd", ""},
+        {"cd && ls", ""},
+        {"cd -", ""},
+        {"cd ~/x", ""},
+        {"cd $W", ""},
+        {"cd \"$W\"", ""},
+        {"cd a && cd $W", ""},
+        {"cd $W && cd b", ""},
+        {"cd `pwd`", ""},
+        {"cd $(git rev-parse --show-toplevel)", ""},
+        {"cd 'open", ""},
+        {"cd x*", ""},
+        {"cd a && popd", ""},
+        {"git -C $W log", ""},
+        {"cd ''", ""},
+    };
+    for (usize i = 0; i < ARRAY_LEN(cases); i++) {
+        CHECK_STR(folder_of(arena, cases[i][0]), str_from_cstr(cases[i][1]));
+    }
+    // A root that is not absolute names nothing; one with a slash at its end is the same.
+    Str folder;
+    CHECK(!cmdrules_folder(arena, S("p/wye"), S("cd a"), &folder));
+    CHECK(!cmdrules_folder(arena, S(""), S("cd /a"), &folder));
+    CHECK(cmdrules_folder(arena, S("/p/wye/"), S("cd a"), &folder));
+    CHECK_STR(folder, S("/p/wye/a"));
+    arena_free(arena);
+}
+
 #include "ai/tools.h"
 
 // Whether a call waits for the person: run_command in ask mode unless a rule allows it, always

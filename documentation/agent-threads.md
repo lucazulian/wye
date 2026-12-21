@@ -160,11 +160,16 @@ on it, after the thread's whole title: `Fix the parser · On wye/parser-3f2a, in
 
 **A worktree the agent made by itself.** An agent can make a worktree of the repository with
 its own commands and work there: Claude Code does, in `.claude/worktrees/NAME`. Wye did not make
-it, but sees it from the files the agent reads and writes. When the agent is at a file inside
-another worktree of the project's repository than the thread's own folder, the thread is said to
-work there, on the branch checked out there; when it is back at a file of the thread's own
-folder, it no longer is. What is checked out there is read again at each file, and when the
-project is opened again. Wye reads git's own files for this (the worktree's `.git` file, its
+it, but sees it from the files the agent reads and writes, and from the commands it runs itself
+(Claude Code's Bash). When the agent is at a file inside another worktree of the project's
+repository than the thread's own folder, the thread is said to work there, on the branch checked
+out there; when it is back at a file of the thread's own folder, it no longer is. A command is
+at the last folder its words name with `cd DIR`, `pushd DIR` or `git -C DIR`, a relative one
+taken from the project's folder: `git worktree add .claude/worktrees/x -b x && cd
+.claude/worktrees/x && make test` is in that worktree, and `cd ../.. && git status` from there
+is back in the project's folder. A command that names no folder changes nothing. What is
+checked out there is read again at each file and command, and when the project is opened
+again. Wye reads git's own files for this (the worktree's `.git` file, its
 `commondir` and `HEAD`) and runs no git. A detached worktree shows the first seven digits of its
 commit. Open Worktree in New Window opens that worktree; Review Thread's Branch and Take Thread's
 Work… stay for the worktrees Wye made.
@@ -419,12 +424,19 @@ with Plan and Open Plan.
   runs in a terminal and is not followed: the page opens whether or not it succeeded.
 - Removing a worktree is refused while one of its files is open with unsaved changes, which
   includes the agent's proposals that nobody accepted or rejected.
-- A worktree an agent made by itself is seen only from the files the agent reads and writes
-  through tool calls that name them: a command it runs (`cd`, `git checkout`) says nothing until
-  it is next at a file. Only a worktree inside the project's folder is seen, since a file outside
-  it is not one Wye leads anybody to. The last file decides: an agent that reads a file of the
-  project's own folder while it works in its worktree is said to be back. Such a worktree is
-  never removed by Wye, and its branch is not reviewed or merged from the thread.
+- A worktree an agent made by itself is seen from the files the agent reads and writes through tool
+  calls that name them, and from the words of the commands it runs itself, which Wye reads without
+  running a shell. A folder only a shell could tell (`cd $DIR`, `cd ~/x`, `cd -`, `cd` alone,
+  `popd`, a substitution or a pattern) changes nothing: the thread keeps the place it had until the
+  next file or command that names one. So does a command that goes to a worktree by other means
+  (`git checkout` in the project's folder changes the project's branch, which the control shows
+  anyway). The command read is the one a tool call of kind `execute` gives in its `rawInput`: the
+  folder an agent asks of Wye's terminals (`terminal/create`) is not, nor are Wye Agent's
+  `run_command` calls, which run in the thread's own folder. A worktree outside the project's folder
+  is seen from a command, not from a file, since a file outside it is not one Wye leads anybody to.
+  The last file or command decides: an agent that reads a file of the project's own folder, or runs
+  `cd` to it, while it works in its worktree is said to be back. Such a worktree is never removed by
+  Wye, and its branch is not reviewed or merged from the thread.
 - Commands run without a terminal: they cannot be typed into, and one waiting for input waits
   until its time runs out. They end with their turn; nothing they start outlives it.
 - On Linux the sandbox needs a kernel with Landlock; without it, commands are asked each time and

@@ -1,0 +1,32 @@
+# An agent that makes a worktree by itself and goes there with a command of its own (cd in
+# Claude Code's Bash), without reading or writing a file there: the thread says it works on that
+# worktree's branch, and on the project's again once a command goes back to the project's folder.
+project lines
+settings {"agents": {"Scripted": {"command": ["@BIN@/fake_acp"]}}}
+git
+---
+disk-mkdir .git/worktrees
+disk-mkdir .git/worktrees/rec
+disk-write .git/worktrees/rec/commondir ../..
+disk-write .git/worktrees/rec/HEAD ref: refs/heads/rec\n
+disk-mkdir .claude
+disk-mkdir .claude/worktrees
+disk-mkdir .claude/worktrees/rec
+disk-write .claude/worktrees/rec/.git gitdir: ../../../.git/worktrees/rec\n
+action agent-panel
+action agent-choose-model
+text Scripted
+key enter
+expect agent.where-label main
+text cd into worktree
+key enter
+expect agent.last ran it
+expect agent.where-label rec
+expect agent.where On rec, in a worktree its agent made: .claude/worktrees/rec
+expect-match agent.folder /\.claude/worktrees/rec$
+text cd out
+key enter
+expect agent.last ran it
+expect agent.where-label main
+expect agent.branch
+quit
