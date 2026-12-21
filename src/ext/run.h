@@ -157,11 +157,15 @@ const ExtTelling *ext_run_tellings(ExtRun *run, u32 *count);
 ExtRange ext_map_range(const Replacement *edits, u32 count, ExtRange range);
 // Edits that touch made one, so that what is left are separate places.
 Replacement *ext_join_edits(Arena *arena, const Replacement *edits, u32 count, u32 *out_count);
-// Carries edits and ranges from the text a run read to the text as it is now, as a concurrent
-// replica's would be: each end is an anchor on `read`, resolved on `now`. A range whose text
-// was deleted meanwhile becomes the place that is left. The edits stay sorted and apart.
-void ext_rebase(const BufferSnapshot *read, const BufferSnapshot *now, Replacement *edits,
-                u32 edit_count, ExtRange *ranges, u32 range_count);
+// Carries a run's edits from the text it read to the text as it is now, as a concurrent
+// replica's would be: each end is an anchor on `read`, resolved on `now`. What was typed
+// meanwhile inside a replaced range is not replaced with it, so an edit may come back as
+// several; a range whose text was deleted meanwhile becomes the place that is left. The
+// result is sorted and not overlapping, as ExtDocEffects.edits are.
+Replacement *ext_rebase(Arena *arena, const BufferSnapshot *read, const BufferSnapshot *now,
+                        const Replacement *edits, u32 count, u32 *out_count);
+// The same for a range: its start holds on to the text before it, its end to the text after.
+ExtRange ext_rebase_range(const BufferSnapshot *read, const BufferSnapshot *now, ExtRange range);
 
 // Whether the module can be instantiated with the imports its extension's API version has:
 // what extension_load checks, so that a missing import shows before a command is run.

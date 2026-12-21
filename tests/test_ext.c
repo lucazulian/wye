@@ -4,6 +4,7 @@
 #include "base/arena.h"
 #include "base/array.h"
 #include "ext/extension.h"
+#include "ext/run.h"
 #include "ext/wasm.h"
 #include "platform/os.h"
 #include "wasm_build.h"
@@ -1754,4 +1755,805 @@ static ByteBuf module_of_globals(u32 count) {
 TEST(wasm_counts_have_a_ceiling) {
     CHECK(!rejected(module_of_globals(1000)));
     CHECK(rejected(module_of_globals(70000)));
+}
+
+// --- runs: the API of version 2 -----------------------------------------------------
+
+// One call of an import of module "wye" with constant arguments. With `checks`
+// the command stops when the answer is not `want`, after logging which call.
+typedef struct Call {
+    const char *name;
+    u32 nargs;
+    i32 args[6];
+    bool checks;
+    i32 want;
+} Call;
+
+#define ASK(name, want, ...)                                                                       \
+    {name, sizeof((i32[]){__VA_ARGS__}) / sizeof(i32), {__VA_ARGS__}, true, want}
+#define SAY(name, ...) {name, sizeof((i32[]){__VA_ARGS__}) / sizeof(i32), {__VA_ARGS__}, false, 0}
+
+enum { DATA_AT = 16, LABELS_AT = 32768, LABEL_LEN = 8 };
+
+static bool call_returns(const char *name) {
+    return strcmp(name, "output") && strcmp(name, "message") && strcmp(name, "log");
+}
+
+// A module of API version 2 whose command "cmd" makes these calls in turn.
+// `data` sits at address DATA_AT of its one page of memory.
+static Extension *script_extension(const Call *calls, u32 count, Str data, const char *manifest) {
+    WasmBuild b = {0};
+    u32 none = wb_type(&b, "", "");
+    u32 imports[64], import_count = 0;
+    const char *names[64];
+    u32 log = wb_import(&b, "wye", "log", wb_type(&b, "ii", ""));
+    names[import_count] = "log";
+    imports[import_count++] = log;
+    u32 index_of[200];
+    ASSERT(count <= ARRAY_LEN(index_of));
+    for (u32 i = 0; i < count; i++) {
+        u32 k = 0;
+        while (k < import_count && strcmp(names[k], calls[i].name)) k++;
+        if (k == import_count) {
+            ASSERT(import_count < ARRAY_LEN(imports));
+            char params[8] = "";
+            memset(params, 'i', calls[i].nargs);
+            bool returns = call_returns(calls[i].name);
+            names[import_count] = calls[i].name;
+            imports[import_count++] =
+                wb_import(&b, "wye", calls[i].name, wb_type(&b, params, returns ? "i" : ""));
+        }
+        index_of[i] = imports[k];
+    }
+    wb_memory(&b, 1, 1);
+    wb_data(&b, DATA_AT, data.ptr, (u32)data.len);
+    ByteBuf labels = {0}, code = {0};
+    for (u32 i = 0; i < count; i++) {
+        char label[LABEL_LEN + 1];
+        snprintf(label, sizeof label, "call %-3u", i);
+        wb_bytes(&labels, label, LABEL_LEN);
+        for (u32 k = 0; k < calls[i].nargs; k++) {
+            wb_byte(&code, 0x41);
+            wb_s64(&code, calls[i].args[k]);
+        }
+        wb_byte(&code, 0x10);
+        wb_u32(&code, index_of[i]);
+        if (!call_returns(calls[i].name)) continue;
+        if (!calls[i].checks) {
+            wb_byte(&code, 0x1A); // drop
+            continue;
+        }
+        // if (answer != want) { log(label); unreachable; }
+        wb_byte(&code, 0x41);
+        wb_s64(&code, calls[i].want);
+        wb_bytes(&code, (const u8[]){0x47, 0x04, 0x40, 0x41}, 4);
+        wb_s64(&code, (i32)(LABELS_AT + i * LABEL_LEN));
+        wb_bytes(&code, (const u8[]){0x41, LABEL_LEN, 0x10}, 3);
+        wb_u32(&code, log);
+        wb_bytes(&code, (const u8[]){0x00, 0x0B}, 2);
+    }
+    wb_byte(&code, 0x0B);
+    if (labels.len) wb_data(&b, LABELS_AT, labels.items, (u32)labels.len);
+    wb_export(&b, "cmd", 0, wb_func(&b, none, "", code.items, code.len));
+    array_free(&code);
+    array_free(&labels);
+    ByteBuf bytes = wb_finish(&b);
+
+    char dir[64], error[300];
+    temp_dir(dir, sizeof dir);
+    if (!manifest)
+        manifest = "{ \"id\": \"script\", \"api\": 2, \"module\": \"m.wasm\","
+                   " \"commands\": [ {\"id\": \"cmd\", \"title\": \"Cmd\"} ] }";
+    write_at(dir, "extension.json", str_from_cstr(manifest));
+    write_at(dir, "m.wasm", (Str){(const char *)bytes.items, bytes.len});
+    array_free(&bytes);
+    Extension *ext = extension_load(dir, error, sizeof error);
+    if (!ext) test_fail(__FILE__, __LINE__, "not loaded: %s", error);
+    remove_all(dir);
+    return ext;
+}
+
+static ExtDocInput doc_input(u64 id, const char *text, const char *relative,
+                             const ExtRange *selections, u32 selection_count) {
+    Buffer *buf = buf_new(1, str_from_cstr(text));
+    ExtDocInput in = {.id = id, .snap = buf_snapshot(buf), .language = S("markdown")};
+    buf_free(buf);
+    in.relative = str_from_cstr(relative);
+    if (*relative) {
+        static char paths[8][64];
+        snprintf(paths[id % 8], sizeof paths[0], "/project/%s", relative);
+        in.path = str_from_cstr(paths[id % 8]);
+    }
+    in.selections = selections;
+    in.selection_count = selection_count;
+    return in;
+}
+
+// The caller of a run: answers in turn, and keeps what it was asked and told.
+typedef struct Driver {
+    ExtAnswer answers[40];
+    u32 answer_count, asked;
+    ExtAsk kinds[40];
+    char texts[40][120], details[40][120];
+    char message[400], log[2000], output[2000];
+    u32 steps;
+} Driver;
+
+static void driver_told(Driver *d, ExtRun *run) {
+    u32 count;
+    const ExtTelling *told = ext_run_tellings(run, &count);
+    for (u32 i = 0; i < count; i++) {
+        char *to = told[i].kind == EXT_TELL_MESSAGE ? d->message
+                   : told[i].kind == EXT_TELL_LOG   ? d->log
+                                                    : d->output;
+        usize cap = told[i].kind == EXT_TELL_MESSAGE ? sizeof d->message : sizeof d->log;
+        usize have = told[i].kind == EXT_TELL_MESSAGE ? 0 : strlen(to);
+        snprintf(to + have, cap - have, "%.*s", STR_ARG(told[i].text));
+    }
+}
+
+static ExtStep drive(ExtRun *run, Driver *d) {
+    for (;;) {
+        ExtStep step = ext_run_step(run);
+        d->steps++;
+        driver_told(d, run);
+        if (step != EXT_STEP_ASKS) return step;
+        const ExtRequest *r = ext_run_request(run);
+        u32 at = d->asked++;
+        if (at >= d->answer_count) {
+            ext_run_answer(run, &(ExtAnswer){.cancelled = true});
+            if (at < ARRAY_LEN(d->kinds)) d->kinds[at] = r->kind;
+            continue;
+        }
+        d->kinds[at] = r->kind;
+        snprintf(d->texts[at], sizeof d->texts[at], "%.*s", STR_ARG(r->text));
+        snprintf(d->details[at], sizeof d->details[at], "%.*s", STR_ARG(r->detail));
+        ext_run_answer(run, &d->answers[at]);
+    }
+}
+
+// Runs the calls against the documents; the run is the caller's to free.
+static ExtRun *script_run(Extension *ext, const ExtRunInput *input, Driver *d, ExtStep want) {
+    char error[300];
+    WasmLimits limits = wasm_default_limits();
+    limits.fuel = 2000000;
+    ExtRun *run = ext_run_new(ext, S("cmd"), S("Cmd"), input, &limits, error, sizeof error);
+    if (!run) test_fail(__FILE__, __LINE__, "no run: %s", error);
+    if (!run) return NULL;
+    ExtStep step = drive(run, d);
+    if (step != want)
+        test_fail(__FILE__, __LINE__, "the run ended as %d: %s; log: %s", (int)step,
+                  ext_run_error(run), d->log);
+    return run;
+}
+
+TEST(ext_run_reads_its_documents) {
+    // "héllo", 6 bytes; the second document is the active one.
+    ExtRange sel[] = {{1, 3}, {6, 6}};
+    ExtDocInput docs[] = {doc_input(7, "first", "a.md", NULL, 0),
+                          doc_input(8, "h\xC3\xA9llo", "notes/b.md", sel, 2),
+                          doc_input(9, "untitled", "", NULL, 0)};
+    docs[1].dirty = true;
+    ExtRunInput input = {.docs = docs, .doc_count = 3, .active = 2};
+    Call calls[] = {
+        ASK("doc_active", 2),
+        ASK("doc_event", 0),
+        ASK("doc_count", 3),
+        ASK("doc_at", 1, 0),
+        ASK("doc_at", 3, 2),
+        ASK("doc_at", 0, 3),
+        ASK("doc_len", 6, 2),
+        ASK("doc_len", 5, 1),
+        ASK("doc_dirty", 1, 2),
+        ASK("doc_dirty", 0, 1),
+        ASK("doc_selection_count", 2, 2),
+        ASK("doc_selection_start", 1, 2, 0),
+        ASK("doc_selection_end", 3, 2, 0),
+        ASK("doc_selection_end", 6, 2, 1),
+        ASK("doc_selection_end", 0, 2, 2),
+        ASK("doc_selection_count", 0, 1),
+        // Read into 1000: all of it, then from an offset, then past the end.
+        ASK("doc_read", 6, 2, 0, 1000, 100),
+        SAY("output", 1000, 6),
+        ASK("doc_read", 2, 2, 4, 1000, 100),
+        ASK("doc_read", 0, 2, 6, 1000, 100),
+        ASK("doc_read", 3, 2, 0, 1000, 3),
+        // The path inside the project; what fits is copied, the whole length answered.
+        ASK("doc_path", 10, 2, 2000, 100),
+        SAY("output", 2000, 10),
+        ASK("doc_path", 10, 2, 2100, 5),
+        SAY("output", 2100, 5),
+        ASK("doc_language", 8, 2, 2200, 100),
+        // An untitled document has no path.
+        ASK("doc_path", 0, 3, 2000, 100),
+        // No such handle: nothing, never a trap.
+        ASK("doc_len", 0, 0),
+        ASK("doc_len", 0, 4),
+        ASK("doc_len", 0, -1),
+        ASK("doc_read", 0, 4, 0, 1000, 10),
+        ASK("doc_path", 0, 9, 2000, 100),
+        ASK("doc_language", 0, 0, 2000, 100),
+        ASK("doc_dirty", 0, 4),
+        ASK("doc_selection_count", 0, 4),
+        ASK("doc_selection_start", 0, 4, 0),
+        ASK("doc_replace", 0, 4, 0, 0, DATA_AT, 1),
+        ASK("doc_select", 0, 4, DATA_AT, 1),
+        ASK("doc_show", 0, 4),
+        ASK("doc_save", 0, 4),
+    };
+    Extension *ext = script_extension(calls, ARRAY_LEN(calls), S("x"), NULL);
+    Driver d = {0};
+    ExtRun *run = script_run(ext, &input, &d, EXT_STEP_DONE);
+    CHECK_STR(str_from_cstr(d.output), S("h\xC3\xA9llonotes/b.mdnotes"));
+    CHECK_EQ(ext_run_effects(run)->doc_count, 0);
+    CHECK_EQ(d.asked, 0);
+    ext_run_free(run);
+    extension_free(ext);
+}
+
+TEST(ext_run_edits_selects_shows_and_saves) {
+    // "héllo wörld": é is bytes 1-2, ö bytes 8-9. Ranges for doc_select sit in the data.
+    ExtDocInput docs[] = {doc_input(7, "one two", "a.md", NULL, 0),
+                          doc_input(8, "h\xC3\xA9llo w\xC3\xB6rld", "b.md", NULL, 0),
+                          doc_input(9, "", "", NULL, 0)};
+    ExtRunInput input = {.docs = docs, .doc_count = 3, .active = 1};
+    const u8 data[] = {'A', 'B', 0xFF, 0,               // 16: text; byte 18 is not UTF-8
+                       0,   0,   0,    0, 3,  0, 0, 0,  // 20: the range 0-3
+                       7,   0,   0,    0, 7,  0, 0, 0,  // 28: a cursor at 7
+                       2,   0,   0,    0, 3,  0, 0, 0,  // 36: through é
+                       5,   0,   0,    0, 4,  0, 0, 0,  // 44: backwards
+                       0,   0,   0,    0, 99, 0, 0, 0}; // 52: past the end
+    Call calls[] = {
+        ASK("doc_replace", 1, 2, 7, 13, DATA_AT, 2), // "wörld" -> "AB"
+        ASK("doc_replace", 1, 1, 0, 3, DATA_AT, 1),  // in the other: "one" -> "A"
+        ASK("doc_replace", 1, 1, 4, 4, DATA_AT + 1, 1),
+        // Refused: through a character, backwards, past the end, not UTF-8.
+        ASK("doc_replace", 0, 2, 2, 3, DATA_AT, 1),
+        ASK("doc_replace", 0, 2, 5, 4, DATA_AT, 1),
+        ASK("doc_replace", 0, 2, 0, 14, DATA_AT, 1),
+        ASK("doc_replace", 0, 2, 0, 1, DATA_AT + 1, 2),
+        // Selections: two ranges of the first document, as it was read.
+        ASK("doc_select", 1, 1, 20, 2),
+        ASK("doc_select", 0, 2, 36, 1),
+        ASK("doc_select", 0, 2, 44, 1),
+        ASK("doc_select", 0, 2, 52, 1),
+        ASK("doc_select", 0, 1, 20, 0),
+        ASK("doc_select", 0, 1, 20, 1001),
+        // Shown in the order asked; the last call for a document is its turn.
+        ASK("doc_show", 1, 2),
+        ASK("doc_show", 1, 1),
+        ASK("doc_show", 1, 2),
+        ASK("doc_save", 1, 1),
+        // An untitled document has nowhere to be saved.
+        ASK("doc_save", 0, 3),
+    };
+    Extension *ext =
+        script_extension(calls, ARRAY_LEN(calls), (Str){(const char *)data, sizeof data}, NULL);
+    Driver d = {0};
+    ExtRun *run = script_run(ext, &input, &d, EXT_STEP_DONE);
+    const ExtEffects *e = ext_run_effects(run);
+    CHECK_EQ(e->doc_count, 2);
+    if (e->doc_count == 2) {
+        const ExtDocEffects *a = &e->docs[0], *b = &e->docs[1];
+        CHECK_EQ(a->id, 7);
+        CHECK_EQ(a->edit_count, 2);
+        CHECK_EQ(a->edits[0].start, 0);
+        CHECK_EQ(a->edits[0].end, 3);
+        CHECK_STR(a->edits[0].text, S("A"));
+        CHECK_STR(a->edits[1].text, S("B"));
+        CHECK_EQ(a->selection_count, 2);
+        CHECK_EQ(a->selections[0].end, 3);
+        CHECK_EQ(a->selections[1].start, 7);
+        CHECK(a->save);
+        CHECK_EQ(a->show, 2);
+        CHECK(a->snap != NULL);
+        CHECK_EQ(b->id, 8);
+        CHECK_EQ(b->edit_count, 1);
+        CHECK_EQ(b->edits[0].start, 7);
+        CHECK_STR(b->edits[0].text, S("AB"));
+        CHECK_EQ(b->selection_count, 0);
+        CHECK(!b->save);
+        CHECK_EQ(b->show, 3);
+    }
+    ext_run_free(run);
+    extension_free(ext);
+}
+
+TEST(ext_run_opens_and_creates_documents) {
+    ExtDocInput docs[] = {doc_input(7, "open", "a.md", NULL, 0)};
+    ExtRunInput input = {.docs = docs, .doc_count = 1, .active = 1};
+    // 16 "a.md" 20 "src/b.c" 27 "../x" 31 "/etc/p" 37 "new.md" 43 0xFF 44 "gone.c" 50 "N"
+    Str data = S("a.mdsrc/b.c../x/etc/pnew.md\xFFgone.cN");
+    Call calls[] = {
+        ASK("doc_open", 1, 16, 4), // open already: no question
+        ASK("doc_open", 2, 20, 7), // asked for
+        ASK("doc_open", 2, 20, 7), // and known from then on
+        ASK("doc_len", 3, 2),
+        ASK("doc_open", 0, 44, 6), // asked for, and not there
+        // Never asked for: outside the project, not UTF-8, empty.
+        ASK("doc_open", 0, 27, 4),
+        ASK("doc_open", 0, 31, 6),
+        ASK("doc_open", 0, 43, 1),
+        ASK("doc_open", 0, 16, 0),
+        ASK("doc_create", 0, 27, 4),
+        ASK("doc_create", 0, 43, 1),
+        // A file that is open, or that exists, is not created.
+        ASK("doc_create", 0, 16, 4),
+        ASK("doc_create", 0, 44, 6),
+        ASK("doc_create", 3, 37, 6),
+        ASK("doc_create", 0, 37, 6), // once
+        ASK("doc_open", 3, 37, 6),   // it is a document of the run now
+        ASK("doc_len", 0, 3),
+        ASK("doc_replace", 1, 3, 0, 0, 50, 1),
+        ASK("doc_path", 6, 3, 2000, 100),
+        ASK("doc_save", 1, 3),
+        ASK("doc_count", 1), // the open ones, not those of the run
+    };
+    Extension *ext = script_extension(calls, ARRAY_LEN(calls), data, NULL);
+    ExtDocInput opened = doc_input(11, "b!!", "src/b.c", NULL, 0);
+    Driver d = {.answers = {{.doc = &opened}, {.cancelled = true}, {.value = 0}, {.value = 1}},
+                .answer_count = 4};
+    ExtRun *run = script_run(ext, &input, &d, EXT_STEP_DONE);
+    CHECK_EQ(d.asked, 4);
+    CHECK_EQ(d.kinds[0], EXT_ASK_OPEN);
+    CHECK_STR(str_from_cstr(d.texts[0]), S("src/b.c"));
+    CHECK_STR(str_from_cstr(d.texts[1]), S("gone.c"));
+    CHECK_EQ(d.kinds[2], EXT_ASK_CREATE);
+    CHECK_STR(str_from_cstr(d.texts[3]), S("new.md"));
+    const ExtEffects *e = ext_run_effects(run);
+    CHECK_EQ(e->doc_count, 1);
+    if (e->doc_count == 1) {
+        CHECK_EQ(e->docs[0].id, 0);
+        CHECK_STR(e->docs[0].path, S("new.md"));
+        CHECK(e->docs[0].snap == NULL);
+        CHECK_EQ(e->docs[0].edit_count, 1);
+        CHECK(e->docs[0].save);
+    }
+    ext_run_free(run);
+    extension_free(ext);
+
+    // A created document is an effect even when nothing was written in it.
+    Call bare[] = {ASK("doc_create", 2, 37, 6)};
+    ext = script_extension(bare, 1, data, NULL);
+    ExtDocInput again[] = {doc_input(7, "open", "a.md", NULL, 0)};
+    input.docs = again;
+    Driver d2 = {.answers = {{.value = 1}}, .answer_count = 1};
+    run = script_run(ext, &input, &d2, EXT_STEP_DONE);
+    CHECK_EQ(ext_run_effects(run)->doc_count, 1);
+    ext_run_free(run);
+    extension_free(ext);
+}
+
+TEST(ext_run_opens_a_bounded_number_of_documents) {
+    Call calls[EXT_MAX_OPENED + 2];
+    char data[(EXT_MAX_OPENED + 2) * 2];
+    for (u32 i = 0; i < ARRAY_LEN(calls); i++) {
+        data[2 * i] = 'a' + (char)(i / 26), data[2 * i + 1] = 'a' + (char)(i % 26);
+        bool fits = i < EXT_MAX_OPENED;
+        calls[i] = (Call)ASK(i % 2 ? "doc_open" : "doc_create", fits ? (i32)i + 1 : 0,
+                             DATA_AT + 2 * (i32)i, 2);
+    }
+    Extension *ext = script_extension(calls, ARRAY_LEN(calls), (Str){data, sizeof data}, NULL);
+    // Every question is answered with yes, or with a document: once the answers end the
+    // driver cancels, which nothing should reach.
+    ExtRun *run = ext_run_new(ext, S("cmd"), S("Cmd"), NULL, NULL, NULL, 0);
+    u32 asked = 0;
+    ExtStep step;
+    while ((step = ext_run_step(run)) == EXT_STEP_ASKS) {
+        ExtDocInput doc = doc_input(100 + asked, "x", ext_run_request(run)->text.ptr, NULL, 0);
+        bool open = ext_run_request(run)->kind == EXT_ASK_OPEN;
+        ext_run_answer(run, &(ExtAnswer){.value = 1, .doc = open ? &doc : NULL});
+        if (!open) snapshot_free(&doc.snap);
+        asked++;
+    }
+    CHECK_EQ(step, EXT_STEP_DONE);
+    CHECK_EQ(asked, EXT_MAX_OPENED);
+    ext_run_free(run);
+    extension_free(ext);
+}
+
+TEST(ext_run_asks_the_person) {
+    // 16 "Title" 21 "init" 25 "one\ntwo\nthree" 38 "two\nlines" 47 0xFF
+    Str data = S("Titleinitone\ntwo\nthreetwo\nlines\xFF");
+    Call calls[] = {
+        ASK("prompt", 6, 16, 5, 21, 4, 1000, 100),
+        SAY("output", 1000, 6),
+        // Too small a place: what fits, and the whole length.
+        ASK("prompt", 6, 16, 5, 21, 0, 1100, 3),
+        SAY("output", 1100, 3),
+        ASK("prompt", -1, 16, 5, 21, 4, 1000, 100), // closed
+        ASK("prompt", 0, 16, 5, 21, 4, 1000, 100),  // answered with nothing
+        ASK("pick", 2, 16, 5, 25, 13),
+        ASK("pick", -1, 16, 5, 25, 13),
+        ASK("confirm", 1, 16, 5),
+        ASK("confirm", 0, 16, 5),
+        ASK("confirm", -1, 16, 5),
+        // Never shown: no title, a title of two lines, not UTF-8, no items.
+        ASK("prompt", -1, 16, 0, 21, 4, 1000, 100),
+        ASK("prompt", -1, 38, 9, 21, 4, 1000, 100),
+        ASK("prompt", -1, 16, 5, 38, 9, 1000, 100),
+        ASK("prompt", -1, 47, 1, 21, 4, 1000, 100),
+        ASK("pick", -1, 16, 5, 25, 0),
+        ASK("pick", -1, 16, 5, 47, 1),
+        ASK("confirm", -1, 38, 9),
+    };
+    Extension *ext = script_extension(calls, ARRAY_LEN(calls), data, NULL);
+    Driver d = {.answers = {{.text = S("answer")},
+                            {.text = S("answer")},
+                            {.cancelled = true, .text = S("ignored")},
+                            {.text = S("")},
+                            {.value = 2},
+                            {.cancelled = true, .value = 1},
+                            {.value = 1},
+                            {.value = 0},
+                            {.cancelled = true}},
+                .answer_count = 9};
+    ExtRun *run = script_run(ext, NULL, &d, EXT_STEP_DONE);
+    CHECK_EQ(d.asked, 9);
+    CHECK_EQ(d.kinds[0], EXT_ASK_PROMPT);
+    CHECK_STR(str_from_cstr(d.texts[0]), S("Title"));
+    CHECK_STR(str_from_cstr(d.details[0]), S("init"));
+    CHECK_STR(str_from_cstr(d.details[1]), S(""));
+    CHECK_EQ(d.kinds[4], EXT_ASK_PICK);
+    CHECK_STR(str_from_cstr(d.details[4]), S("one\ntwo\nthree"));
+    CHECK_EQ(d.kinds[6], EXT_ASK_CONFIRM);
+    CHECK_STR(str_from_cstr(d.output), S("answerans"));
+    ext_run_free(run);
+    extension_free(ext);
+
+    // A run asks a bounded number of times; past it, the answer is "cancelled".
+    Call many[EXT_MAX_ASKS + 3];
+    for (u32 i = 0; i < ARRAY_LEN(many); i++)
+        many[i] = (Call)ASK("confirm", i < EXT_MAX_ASKS ? 1 : -1, 16, 5);
+    ext = script_extension(many, ARRAY_LEN(many), data, NULL);
+    Driver d2 = {.answer_count = ARRAY_LEN(d2.answers)};
+    for (u32 i = 0; i < ARRAY_LEN(d2.answers); i++) d2.answers[i].value = 1;
+    run = script_run(ext, NULL, &d2, EXT_STEP_DONE);
+    CHECK_EQ(d2.asked, EXT_MAX_ASKS);
+    ext_run_free(run);
+    extension_free(ext);
+}
+
+TEST(ext_run_lists_files) {
+    // 16 "**/*.c" 22 two lines 31 0xFF
+    Str data = S("**/*.ctwo\nlines\xFF");
+    Call calls[] = {
+        ASK("files", 11, 16, 6, 1000, 100),
+        SAY("output", 1000, 11),
+        ASK("files", 11, 16, 6, 1000, 3),
+        ASK("files", 0, 16, 6, 1000, 100), // the host cannot list
+        // Never asked: no glob, two lines, not UTF-8.
+        ASK("files", 0, 16, 0, 1000, 100),
+        ASK("files", 0, 22, 9, 1000, 100),
+        ASK("files", 0, 31, 1, 1000, 100),
+        // A place outside the memory for the answer: the length alone.
+        ASK("files", 11, 16, 6, 65530, 100),
+    };
+    Extension *ext = script_extension(calls, ARRAY_LEN(calls), data, NULL);
+    Driver d = {.answers = {{.text = S("a.c\nsrc/b.c")},
+                            {.text = S("a.c\nsrc/b.c")},
+                            {.cancelled = true, .text = S("a.c")},
+                            {.text = S("a.c\nsrc/b.c")}},
+                .answer_count = 4};
+    ExtRun *run = script_run(ext, NULL, &d, EXT_STEP_DONE);
+    CHECK_EQ(d.asked, 4);
+    CHECK_EQ(d.kinds[0], EXT_ASK_FILES);
+    CHECK_STR(str_from_cstr(d.texts[0]), S("**/*.c"));
+    CHECK_STR(str_from_cstr(d.output), S("a.c\nsrc/b.c"));
+    ext_run_free(run);
+    extension_free(ext);
+}
+
+TEST(ext_run_keeps_state_and_reads_settings) {
+    const char *manifest =
+        "{ \"id\": \"script\", \"api\": 2, \"module\": \"m.wasm\","
+        " \"commands\": [ {\"id\": \"cmd\", \"title\": \"Cmd\"} ],"
+        " \"settings\": { \"folder\": {\"type\": \"string\", \"default\": \"notes\"},"
+        "   \"width\": {\"type\": \"number\", \"default\": 80},"
+        "   \"on\": {\"type\": \"boolean\", \"default\": true} } }";
+    // 16 "count" 21 "seen" 25 "12" 27 "folder" 33 "width" 38 "on" 40 "other" 45 0xFF
+    Str data = S("countseen12folderwidthonother\xFF");
+    Call calls[] = {
+        ASK("state_get", 1, 16, 5, 1000, 100), // what the project kept: "7"
+        SAY("output", 1000, 1),
+        ASK("state_get", 0, 21, 4, 1000, 100), // never set
+        ASK("state_set", 1, 16, 5, 25, 2),
+        ASK("state_get", 2, 16, 5, 1000, 100), // a run reads what it wrote
+        SAY("output", 1000, 2),
+        ASK("state_set", 1, 21, 4, 25, 1),
+        ASK("state_set", 1, 21, 4, 25, 0), // emptied: an effect all the same
+        // Refused: no key, a key that is not UTF-8, a value that is not.
+        ASK("state_set", 0, 16, 0, 25, 2),
+        ASK("state_set", 0, 45, 1, 25, 2),
+        ASK("state_set", 0, 16, 5, 45, 1),
+        ASK("state_get", 0, 45, 1, 1000, 100),
+        // Settings: the person's value, the manifest's default, numbers and booleans as text.
+        ASK("setting", 5, 27, 6, 2000, 100),
+        SAY("output", 2000, 5),
+        ASK("setting", 2, 33, 5, 2000, 100),
+        SAY("output", 2000, 2),
+        ASK("setting", 4, 38, 2, 2000, 100),
+        SAY("output", 2000, 4),
+        ASK("setting", 0, 40, 5, 2000, 100), // not declared
+    };
+    Extension *ext = script_extension(calls, ARRAY_LEN(calls), data, manifest);
+    CHECK_EQ(ext->setting_count, 3);
+    Arena *arena = arena_new(0);
+    // A value of another type than declared is not the person's value: the default holds.
+    const JsonValue *settings =
+        json_parse(arena, S("{\"folder\": \"mine!\", \"width\": \"wide\", \"other\": 1}"), NULL);
+    ExtStateEntry state[] = {{S("count"), S("7")}};
+    ExtRunInput input = {.state = state, .state_count = 1, .settings = settings};
+    Driver d = {0};
+    ExtRun *run = script_run(ext, &input, &d, EXT_STEP_DONE);
+    CHECK_STR(str_from_cstr(d.output), S("712mine!80true"));
+    const ExtEffects *e = ext_run_effects(run);
+    CHECK_EQ(e->state_count, 2);
+    if (e->state_count == 2) {
+        CHECK_STR(e->state[0].key, S("count"));
+        CHECK_STR(e->state[0].value, S("12"));
+        CHECK_STR(e->state[1].key, S("seen"));
+        CHECK_STR(e->state[1].value, S(""));
+    }
+    ext_run_free(run);
+    extension_free(ext);
+    arena_free(arena);
+}
+
+TEST(ext_run_that_fails_changes_nothing) {
+    ExtDocInput docs[] = {doc_input(7, "text", "a.md", NULL, 0)};
+    ExtRunInput input = {.docs = docs, .doc_count = 1, .active = 1};
+    Str data = S("Akey");
+    // An edit, a state, a message; then the answer to a question is not the one expected.
+    Call calls[] = {ASK("doc_replace", 1, 1, 0, 0, 16, 1), ASK("state_set", 1, 17, 3, 16, 1),
+                    SAY("message", 16, 1), ASK("confirm", 1, 16, 1)};
+    Extension *ext = script_extension(calls, ARRAY_LEN(calls), data, NULL);
+    Driver d = {.answers = {{.value = 0}}, .answer_count = 1};
+    ExtRun *run = script_run(ext, &input, &d, EXT_STEP_FAILED);
+    CHECK(strstr(ext_run_error(run), "Cmd stopped: unreachable") != NULL);
+    CHECK_EQ(ext_run_effects(run)->doc_count, 0);
+    CHECK_EQ(ext_run_effects(run)->state_count, 0);
+    // What it said before it failed was heard: that is how its author finds out.
+    CHECK_STR(str_from_cstr(d.message), S("A"));
+    CHECK_STR(str_from_cstr(d.log), S("call 3  "));
+    CHECK_EQ(ext_run_step(run), EXT_STEP_FAILED); // and it stays failed
+    ext_run_free(run);
+
+    // Freed while it waits for an answer: nothing leaks, nothing is applied.
+    ExtDocInput more[] = {doc_input(7, "text", "a.md", NULL, 0)};
+    input.docs = more;
+    run = ext_run_new(ext, S("cmd"), S("Cmd"), &input, NULL, NULL, 0);
+    CHECK_EQ(ext_run_step(run), EXT_STEP_ASKS);
+    CHECK_EQ(ext_run_step(run), EXT_STEP_ASKS); // not answered yet: it still waits
+    CHECK(ext_run_request(run) != NULL);
+    ext_run_free(run);
+
+    // No such function: no run, and the documents it was given are let go.
+    ExtDocInput last[] = {doc_input(7, "text", "a.md", NULL, 0)};
+    input.docs = last;
+    char error[200];
+    CHECK(ext_run_new(ext, S("missing"), S("Missing"), &input, NULL, error, sizeof error) == NULL);
+    CHECK(strstr(error, "Missing") != NULL);
+    extension_free(ext);
+}
+
+// Each stretch between two questions has the whole fuel: a run that waits for the person
+// is not charged for it, and one that asks often is not cut short.
+TEST(ext_run_fuel_is_per_stretch) {
+    Call calls[12];
+    for (u32 i = 0; i < ARRAY_LEN(calls); i++) calls[i] = (Call)ASK("confirm", 1, 16, 1);
+    Extension *ext = script_extension(calls, ARRAY_LEN(calls), S("Q"), NULL);
+    WasmLimits limits = wasm_default_limits();
+    limits.fuel = 20; // a call and its check are 7 instructions
+    ExtRun *run = ext_run_new(ext, S("cmd"), S("Cmd"), NULL, &limits, NULL, 0);
+    ExtStep step;
+    u32 asked = 0;
+    while ((step = ext_run_step(run)) == EXT_STEP_ASKS) {
+        ext_run_answer(run, &(ExtAnswer){.value = 1});
+        asked++;
+    }
+    CHECK_EQ(step, EXT_STEP_DONE);
+    CHECK_EQ(asked, 12);
+    ext_run_free(run);
+    extension_free(ext);
+}
+
+TEST(ext_run_tells_a_bounded_amount) {
+    // 16: a line with a tab and a newline, then 0xFF.
+    Str data = S("a\tb\nc\xFF");
+    Call calls[] = {SAY("output", 16, 5), SAY("log", 16, 5), SAY("message", 16, 5),
+                    SAY("output", 16, 6), // the broken end is dropped
+                    SAY("output", 16, 0)};
+    Extension *ext = script_extension(calls, ARRAY_LEN(calls), data, NULL);
+    Driver d = {0};
+    ExtRun *run = script_run(ext, NULL, &d, EXT_STEP_DONE);
+    CHECK_STR(str_from_cstr(d.output), S("a\tb\nca\tb\nc"));
+    CHECK_STR(str_from_cstr(d.log), S("a\tb\nc"));
+    CHECK_STR(str_from_cstr(d.message), S("a b c"));
+    ext_run_free(run);
+    extension_free(ext);
+}
+
+TEST(ext_map_range_follows_the_edits) {
+    // "0123456789": "23" -> "abcd", an insertion "XY" at 6, "89" -> "".
+    Replacement edits[] = {{2, 4, S("abcd")}, {6, 6, S("XY")}, {8, 10, S("")}};
+    struct {
+        ExtRange in, out;
+    } cases[] = {
+        {{0, 0}, {0, 0}},   {{1, 2}, {1, 2}}, // before everything
+        {{2, 4}, {2, 6}},                     // the replaced range: its replacement
+        {{2, 2}, {2, 2}},                     // a cursor at its start stays before
+        {{4, 4}, {6, 6}},                     // one at its end goes after
+        {{3, 3}, {6, 6}},                     // one inside goes after
+        {{3, 5}, {2, 7}},                     // a range from inside it starts before it
+        {{0, 3}, {0, 6}},                     // one that ends inside it ends after it
+        {{6, 6}, {10, 10}},                   // a cursor where text is inserted: after it
+        {{5, 6}, {7, 10}},                    // a range that ends there takes it in
+        {{6, 7}, {8, 11}},                    // and one that starts there too
+        {{7, 8}, {11, 12}}, {{8, 10}, {12, 12}}, {{10, 10}, {12, 12}}, {{9, 9}, {12, 12}},
+    };
+    for (u32 i = 0; i < ARRAY_LEN(cases); i++) {
+        ExtRange got = ext_map_range(edits, 3, cases[i].in);
+        if (got.start != cases[i].out.start || got.end != cases[i].out.end)
+            test_fail(__FILE__, __LINE__, "%u-%u became %u-%u", cases[i].in.start, cases[i].in.end,
+                      got.start, got.end);
+    }
+    // Two edits that touch: the place between them stays between their texts.
+    Replacement touching[] = {{0, 2, S("A")}, {2, 4, S("BCD")}};
+    ExtRange first = ext_map_range(touching, 2, (ExtRange){0, 2});
+    ExtRange second = ext_map_range(touching, 2, (ExtRange){2, 4});
+    CHECK_EQ(first.start, 0);
+    CHECK_EQ(first.end, 1);
+    CHECK_EQ(second.start, 1);
+    CHECK_EQ(second.end, 4);
+    ExtRange none = ext_map_range(NULL, 0, (ExtRange){3, 5});
+    CHECK_EQ(none.start, 3);
+    CHECK_EQ(none.end, 5);
+
+    Arena *arena = arena_new(0);
+    Replacement apart[] = {{0, 2, S("A")}, {2, 4, S("BCD")}, {4, 4, S("E")}, {6, 7, S("F")}};
+    u32 count;
+    Replacement *joined = ext_join_edits(arena, apart, 4, &count);
+    CHECK_EQ(count, 2);
+    CHECK_EQ(joined[0].start, 0);
+    CHECK_EQ(joined[0].end, 4);
+    CHECK_STR(joined[0].text, S("ABCDE"));
+    CHECK_EQ(joined[1].start, 6);
+    CHECK_STR(joined[1].text, S("F"));
+    CHECK_EQ(apart[0].end, 2); // the list it was given is left alone
+    ext_join_edits(arena, NULL, 0, &count);
+    CHECK_EQ(count, 0);
+    arena_free(arena);
+}
+
+// A run read "one two three" and replaced "two"; meanwhile the person typed.
+static Str rebased(Arena *arena, void (*typing)(Buffer *), Replacement edit, ExtRange *range) {
+    Buffer *buf = buf_new(1, S("one two three"));
+    BufferSnapshot read = buf_snapshot(buf);
+    typing(buf);
+    BufferSnapshot now = buf_snapshot(buf);
+    u32 count;
+    Replacement *edits = ext_rebase(arena, &read, &now, &edit, 1, &count);
+    if (range) *range = ext_map_range(edits, count, ext_rebase_range(&read, &now, *range));
+    for (u32 i = count; i-- > 0;) buf_edit(buf, edits[i].start, edits[i].end, edits[i].text);
+    Str text = rope_to_str(buf_text(buf), arena);
+    snapshot_free(&read);
+    snapshot_free(&now);
+    buf_free(buf);
+    return text;
+}
+
+static void typing_none(Buffer *buf) {
+    UNUSED(buf);
+}
+static void typing_before(Buffer *buf) {
+    buf_edit(buf, 0, 0, S(">> "));
+}
+static void typing_at_the_ends(Buffer *buf) {
+    buf_edit(buf, 7, 7, S("]"));
+    buf_edit(buf, 4, 4, S("["));
+}
+static void typing_deletes_it(Buffer *buf) {
+    buf_edit(buf, 2, 9, S(""));
+}
+static void typing_deletes_half(Buffer *buf) {
+    buf_edit(buf, 5, 10, S(""));
+}
+static void typing_inside(Buffer *buf) {
+    buf_edit(buf, 5, 5, S("--"));
+    buf_edit(buf, 8, 8, S("+"));
+}
+static void typing_replaces_the_inside(Buffer *buf) {
+    buf_edit(buf, 5, 6, S("W"));
+}
+
+TEST(ext_rebase_carries_edits_to_the_text_as_it_is) {
+    Arena *arena = arena_new(0);
+    Replacement two = {4, 7, S("2")};
+    ExtRange r = {4, 7};
+    CHECK_STR(rebased(arena, typing_none, two, &r), S("one 2 three"));
+    CHECK_EQ(r.start, 4);
+    CHECK_EQ(r.end, 5);
+    r = (ExtRange){4, 7};
+    CHECK_STR(rebased(arena, typing_before, two, &r), S(">> one 2 three"));
+    CHECK_EQ(r.start, 7);
+    CHECK_EQ(r.end, 8);
+    // What was typed at its ends stays: after the new text, as a later operation's would be.
+    CHECK_STR(rebased(arena, typing_at_the_ends, two, NULL), S("one 2[] three"));
+    // What was typed inside it is not the run's to replace: it stays, after the new text.
+    r = (ExtRange){4, 7};
+    CHECK_STR(rebased(arena, typing_inside, two, &r), S("one 2--+ three"));
+    CHECK_EQ(r.start, 4);
+    CHECK_EQ(r.end, 8);
+    // Typed over a part of it, in as many bytes: still not the text the run read.
+    CHECK_STR(rebased(arena, typing_replaces_the_inside, two, NULL), S("one 2W three"));
+    // The text was deleted meanwhile: the edit is an insertion at the place that is left.
+    CHECK_STR(rebased(arena, typing_deletes_it, two, NULL), S("on2hree"));
+    CHECK_STR(rebased(arena, typing_deletes_half, two, NULL), S("one 2ree"));
+    // An insertion stays after the text it followed.
+    Replacement comma = {3, 3, S(",")};
+    CHECK_STR(rebased(arena, typing_before, comma, NULL), S(">> one, two three"));
+    CHECK_STR(rebased(arena, typing_deletes_it, comma, NULL), S("on,hree"));
+    arena_free(arena);
+}
+
+TEST(extension_manifest_api_and_settings) {
+    char error[300];
+    Extension *ext = extension_parse(S("{\"id\": \"a\"}"), error, sizeof error);
+    CHECK(ext && ext->api == 1 && ext->setting_count == 0);
+    extension_free(ext);
+    ext = extension_parse(S("{\"id\": \"a\", \"api\": 2, \"settings\": {"
+                            "\"notes_folder\": {\"type\": \"string\", \"default\": \"notes\","
+                            " \"description\": \"Where notes go.\"} } }"),
+                          error, sizeof error);
+    CHECK_STR(str_from_cstr(error), S(""));
+    CHECK(ext && ext->api == 2 && ext->setting_count == 1);
+    if (ext) CHECK_STR(ext->settings[0].description, S("Where notes go."));
+    extension_free(ext);
+    const char *refused[] = {
+        "{\"id\": \"a\", \"api\": 3}",
+        "{\"id\": \"a\", \"api\": 0}",
+        "{\"id\": \"a\", \"api\": 1.5}",
+        "{\"id\": \"a\", \"api\": \"2\"}",
+        "{\"id\": \"a\", \"settings\": []}",
+        "{\"id\": \"a\", \"settings\": {\"Bad Key\": {\"type\": \"string\", \"default\": \"\"}}}",
+        "{\"id\": \"a\", \"settings\": {\"9k\": {\"type\": \"string\", \"default\": \"\"}}}",
+        "{\"id\": \"a\", \"settings\": {\"k\": {\"type\": \"list\", \"default\": \"\"}}}",
+        "{\"id\": \"a\", \"settings\": {\"k\": {\"type\": \"number\", \"default\": \"1\"}}}",
+        "{\"id\": \"a\", \"settings\": {\"k\": {\"type\": \"string\"}}}",
+        "{\"id\": \"a\", \"settings\": {\"k\": {\"default\": \"x\"}}}",
+        "{\"id\": \"a\", \"settings\": {\"k\": {\"type\": \"string\", \"default\": \"a\\nb\"}}}",
+        ("{\"id\": \"a\", \"settings\": {\"k\": {\"type\": \"string\", \"default\": \"\"},"
+         " \"k\": {\"type\": \"string\", \"default\": \"\"}}}"),
+    };
+    for (u32 i = 0; i < ARRAY_LEN(refused); i++) {
+        ext = extension_parse(str_from_cstr(refused[i]), error, sizeof error);
+        if (ext || !error[0]) test_fail(__FILE__, __LINE__, "accepted: %s", refused[i]);
+        extension_free(ext);
+    }
+}
+
+// A module may only import what its manifest's API version has.
+TEST(extension_api_version_gates_the_imports) {
+    Call calls[] = {ASK("doc_active", 0)};
+    const char *v1 = "{ \"id\": \"script\", \"module\": \"m.wasm\","
+                     " \"commands\": [ {\"id\": \"cmd\", \"title\": \"Cmd\"} ] }";
+    WasmBuild b = {0};
+    u32 none = wb_type(&b, "", "");
+    u32 active = wb_import(&b, "wye", "doc_active", wb_type(&b, "", "i"));
+    u8 code[] = {0x10, (u8)active, 0x1A, 0x0B};
+    wb_export(&b, "cmd", 0, wb_func(&b, none, "", code, sizeof code));
+    ByteBuf bytes = wb_finish(&b);
+    char dir[64], error[300];
+    temp_dir(dir, sizeof dir);
+    write_at(dir, "extension.json", str_from_cstr(v1));
+    write_at(dir, "m.wasm", (Str){(const char *)bytes.items, bytes.len});
+    array_free(&bytes);
+    CHECK(extension_load(dir, error, sizeof error) == NULL);
+    CHECK(strstr(error, "wye.doc_active") != NULL);
+    remove_all(dir);
+    // The same call with "api": 2 loads.
+    Extension *ext = script_extension(calls, 1, S(""), NULL);
+    CHECK(ext != NULL);
+    extension_free(ext);
 }

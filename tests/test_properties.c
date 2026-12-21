@@ -44,6 +44,7 @@
 #include "collab/remote.h"
 #include "workspace/windows.h"
 #include "workspace/hot_exit.h"
+#include "ext/run.h"
 #include "ext/wasm.h"
 #include "wasm_build.h"
 #include "workspace/macro.h"
@@ -11909,4 +11910,135 @@ PROP(wasm_prop_suspended_runs_give_the_same_result, 200) {
     u32 expected = 0;
     for (u32 call = 0; call < 2 * n; call++) expected += mask >> (call % 32) & 1;
     PROP_CHECK_EQ(parked, expected);
+}
+
+// Edits as a run may ask for them: sorted, apart, some of them touching.
+static u32 prop_run_edits(Prop *p, u32 len, Replacement *edits, u32 cap) {
+    u32 count = 0, more = 0, at = 0;
+    while (count < cap && prop_more(p, &more, 3, cap)) {
+        u32 start = prop_range_u32(p, at, MIN(len, at + 4));
+        u32 end = prop_range_u32(p, start, MIN(len, start + 4));
+        Str text = prop_from(p, S("XYZ"), 3);
+        if (start == end && !text.len) continue;
+        edits[count++] = (Replacement){start, end, text};
+        at = end;
+    }
+    return count;
+}
+
+// Where every offset of a text goes once the edits are made, found by walking the text a
+// byte at a time: `starts` for the start of a range, `ends` for its end or for a cursor.
+static void ext_model_positions(const Replacement *edits, u32 count, u32 len, u32 *starts,
+                                u32 *ends) {
+    u32 out = 0, next = 0;
+    for (u32 o = 0; o <= len;) {
+        starts[o] = out; // before whatever is inserted here
+        while (next < count && edits[next].start == o && edits[next].end == o)
+            out += (u32)edits[next++].text.len;
+        ends[o] = out; // after it, and before what replaces the text from here on
+        if (next < count && edits[next].start == o) {
+            u32 before = out, stop = edits[next].end;
+            out += (u32)edits[next++].text.len;
+            // Inside a replaced range: a start goes before the new text, an end after it.
+            for (u32 k = o + 1; k < stop; k++) starts[k] = before, ends[k] = out;
+            o = stop;
+        } else {
+            out++, o++; // a byte that stays
+        }
+    }
+}
+
+PROP(ext_prop_mapped_ranges_agree_with_a_walk_of_the_text, 400) {
+    Str text = prop_from(p, S("abcdefgh"), 24);
+    u32 len = (u32)text.len;
+    Replacement edits[8];
+    u32 count = prop_run_edits(p, len, edits, ARRAY_LEN(edits));
+    ExtRange range = {prop_u32(p, len), 0};
+    range.end = prop_range_u32(p, range.start, len);
+    prop_note(p, "\"%.*s\", range %u-%u", STR_ARG(text), range.start, range.end);
+    for (u32 i = 0; i < count; i++)
+        prop_note(p, "edit %u-%u \"%.*s\"", edits[i].start, edits[i].end, STR_ARG(edits[i].text));
+    u32 starts[26], ends[26];
+    ext_model_positions(edits, count, len, starts, ends);
+    bool cursor = range.start == range.end;
+    prop_label(p, cursor ? "a cursor" : "a range");
+    ExtRange got = ext_map_range(edits, count, range);
+    PROP_CHECK_EQ(got.start, cursor ? ends[range.end] : starts[range.start]);
+    PROP_CHECK_EQ(got.end, ends[range.end]);
+    // The mapped range is a range of the text the edits make.
+    Buffer *buf = buf_new(1, text);
+    for (u32 i = count; i-- > 0;) buf_edit(buf, edits[i].start, edits[i].end, edits[i].text);
+    PROP_CHECK(got.start <= got.end && got.end <= buf_len(buf));
+    buf_free(buf);
+}
+
+// Edits that touch are one edit: joined or not, the text they make is the same.
+PROP(ext_prop_joined_edits_make_the_same_text, 300) {
+    Str text = prop_from(p, S("abcdefgh"), 24);
+    Replacement edits[8];
+    u32 count = prop_run_edits(p, (u32)text.len, edits, ARRAY_LEN(edits)), joined_count;
+    Replacement *joined = ext_join_edits(prop_arena(p), edits, count, &joined_count);
+    Buffer *a = buf_new(1, text), *b = buf_new(1, text);
+    for (u32 i = count; i-- > 0;) buf_edit(a, edits[i].start, edits[i].end, edits[i].text);
+    for (u32 i = joined_count; i-- > 0;)
+        buf_edit(b, joined[i].start, joined[i].end, joined[i].text);
+    for (u32 i = 1; i < joined_count; i++) PROP_CHECK(joined[i].start > joined[i - 1].end);
+    PROP_CHECK_STR(rope_to_str(buf_text(a), prop_arena(p)),
+                   rope_to_str(buf_text(b), prop_arena(p)));
+    buf_free(a);
+    buf_free(b);
+}
+
+// A run read the text, the person went on typing, and the run's edits are carried to the
+// text as it is now (ext_rebase). The result is the text two replicas agree on when the
+// second one made the same edits to what the run read, at the same time as the typing.
+PROP(ext_prop_rebased_edits_converge_with_a_second_replica, 400) {
+    Str text = prop_from(p, S("abcdefgh"), 24);
+    u32 len = (u32)text.len;
+    Replacement edits[6];
+    u32 count = prop_run_edits(p, len, edits, ARRAY_LEN(edits));
+    prop_note(p, "\"%.*s\"", STR_ARG(text));
+    for (u32 i = 0; i < count; i++)
+        prop_note(p, "edit %u-%u \"%.*s\"", edits[i].start, edits[i].end, STR_ARG(edits[i].text));
+
+    Buffer *person = buf_new(1, text), *second = buf_new(2, text);
+    BufferSnapshot read = buf_snapshot(person);
+    // The second replica edits what the run read, as an editor does: edits that touch are
+    // one replacement.
+    u32 joined_count;
+    Replacement *joined = ext_join_edits(prop_arena(p), edits, count, &joined_count);
+    for (u32 i = joined_count; i-- > 0;)
+        buf_edit(second, joined[i].start, joined[i].end, joined[i].text);
+    // Meanwhile the person types.
+    u32 typed = 0, more = 0;
+    while (prop_more(p, &more, 2, 5)) {
+        u32 now_len = buf_len(person);
+        u32 start = prop_u32(p, now_len), end = prop_range_u32(p, start, MIN(now_len, start + 3));
+        Str t = prop_from(p, S("._"), 2);
+        prop_note(p, "typed %u-%u \"%.*s\"", start, end, STR_ARG(t));
+        const Operation *op = buf_edit(person, start, end, t);
+        if (op) buf_apply(second, op), typed++;
+    }
+    prop_label(p, typed ? "typed meanwhile" : "nothing typed");
+    BufferSnapshot now = buf_snapshot(person);
+    u32 live_count;
+    Replacement *live = ext_rebase(prop_arena(p), &read, &now, edits, count, &live_count);
+    // Where the new text lands beside text typed meanwhile, which of the two comes first
+    // between replicas is a matter of their ids: left out.
+    bool tie = false;
+    for (u32 i = 0; i < live_count; i++) {
+        u32 at = live[i].start, from, to;
+        tie |= live[i].text.len &&
+               snapshot_next_unseen(&now, &read.version, at ? at - 1 : 0, at + 1, &from, &to);
+    }
+    bool decided = prop_assume(p, !tie);
+    for (u32 i = 1; i < live_count; i++) PROP_CHECK(live[i].start >= live[i - 1].end);
+    for (u32 i = live_count; i-- > 0;) buf_edit(person, live[i].start, live[i].end, live[i].text);
+    Str carried = rope_to_str(buf_text(person), prop_arena(p));
+    Str agreed = rope_to_str(buf_text(second), prop_arena(p));
+    if (decided) PROP_CHECK_STR(carried, agreed);
+    snapshot_free(&read);
+    snapshot_free(&now);
+    buf_free(person);
+    buf_free(second);
 }

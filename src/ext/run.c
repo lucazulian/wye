@@ -844,27 +844,56 @@ static u32 carried(const BufferSnapshot *read, const BufferSnapshot *now, u32 of
     return at;
 }
 
-void ext_rebase(const BufferSnapshot *read, const BufferSnapshot *now, Replacement *edits,
-                u32 edit_count, ExtRange *ranges, u32 range_count) {
+Replacement *ext_rebase(Arena *arena, const BufferSnapshot *read, const BufferSnapshot *now,
+                        const Replacement *edits, u32 count, u32 *out_count) {
+    Array(Replacement) out = {0};
     u32 floor = 0;
-    for (u32 i = 0; i < edit_count; i++) {
-        Replacement *e = &edits[i];
-        // The ends hold on to the text that is replaced, so that what was typed meanwhile
-        // just outside it stays outside. An insertion holds on to what comes before it.
-        bool insertion = e->start == e->end;
-        u32 start = carried(read, now, e->start, insertion ? BIAS_LEFT : BIAS_RIGHT);
-        u32 end = insertion ? start : carried(read, now, e->end, BIAS_LEFT);
+    for (u32 first = 0, next; first < count; first = next) {
+        // Edits that touch are one replacement of the text from the first to the last.
+        for (next = first + 1; next < count && edits[next].start == edits[next - 1].end;) next++;
+        u32 from = edits[first].start, to = edits[next - 1].end;
+        // Both ends hold on to the text before them. What was typed meanwhile where the
+        // replacement starts comes after the new text, as it does between two replicas when
+        // the edit is the later operation; what was typed where it ends is outside it.
         // Text deleted meanwhile can leave the ends the other way round, or behind the
         // edit before: what is left is a place, after it.
-        e->start = MAX(start, floor);
-        e->end = MAX(end, e->start);
-        floor = e->end;
+        u32 start = MAX(carried(read, now, from, BIAS_LEFT), floor);
+        u32 end = from == to ? start : MAX(carried(read, now, to, BIAS_LEFT), start);
+        u32 hole, hole_end;
+        if (!snapshot_next_unseen(now, &read->version, start, end, &hole, &hole_end)) {
+            // Nothing was typed inside: each edit keeps its own place.
+            for (u32 i = first; i < next; i++) {
+                u32 stop = i + 1 == next ? end : carried(read, now, edits[i].end, BIAS_LEFT);
+                stop = MIN(MAX(stop, start), end);
+                Replacement piece = {start, stop, edits[i].text};
+                array_push(&out, piece);
+                start = stop;
+            }
+        } else {
+            // The new text goes where the replacement starts; the rest of the range goes
+            // away around what the run never read.
+            Str text = edits[first].text;
+            for (u32 i = first + 1; i < next; i++) text = str_concat(arena, text, edits[i].text);
+            Replacement head = {start, hole, text};
+            array_push(&out, head);
+            for (u32 at = hole_end; at < end; at = hole_end) {
+                bool more = snapshot_next_unseen(now, &read->version, at, end, &hole, &hole_end);
+                Replacement piece = {at, more ? hole : end, S("")};
+                if (piece.end > piece.start) array_push(&out, piece);
+                if (!more) break;
+            }
+        }
+        floor = end;
     }
-    for (u32 i = 0; i < range_count; i++) {
-        ExtRange *r = &ranges[i];
-        bool cursor = r->start == r->end;
-        u32 end = carried(read, now, r->end, BIAS_RIGHT);
-        r->start = cursor ? end : MIN(carried(read, now, r->start, BIAS_LEFT), end);
-        r->end = end;
-    }
+    Replacement *result = arena_alloc_n(arena, Replacement, out.len + 1);
+    if (out.len) memcpy(result, out.items, out.len * sizeof *result);
+    *out_count = (u32)out.len;
+    array_free(&out);
+    return result;
+}
+
+ExtRange ext_rebase_range(const BufferSnapshot *read, const BufferSnapshot *now, ExtRange range) {
+    u32 end = carried(read, now, range.end, BIAS_RIGHT);
+    if (range.start == range.end) return (ExtRange){end, end};
+    return (ExtRange){MIN(carried(read, now, range.start, BIAS_LEFT), end), end};
 }
