@@ -671,9 +671,16 @@ add_library(wye_ai STATIC
 target_link_libraries(wye_ai PUBLIC wye_net wye_language wye_workspace wye_office)
 
 # The WebAssembly interpreter and the extension loader.
+# extensions/wye.h goes into the tool, which writes it into a new extension's folder.
+embed_text(${CMAKE_BINARY_DIR}/embedded_ext_sdk.c
+  k_ext_sdk_header ${CMAKE_SOURCE_DIR}/extensions/wye.h)
 add_library(wye_ext STATIC
-  src/ext/wasm.c src/ext/extension.c src/ext/run.c src/ext/registry.c)
+  src/ext/wasm.c src/ext/extension.c src/ext/run.c src/ext/registry.c src/ext/tool.c
+  ${CMAKE_BINARY_DIR}/embedded_ext_sdk.c)
 target_link_libraries(wye_ext PUBLIC wye_language wye_workspace)
+# The tool of an extension's author, and of a registry's checks. Headless.
+add_executable(wye-ext src/ext/ext_main.c)
+target_link_libraries(wye-ext PRIVATE wye_ext)
 
 # Edit predictions from a local model.
 add_library(wye_predict STATIC

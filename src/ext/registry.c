@@ -318,6 +318,29 @@ static bool digest_ok(const char *path, Str expected) {
     return n == 0 && str_eq(str_from_cstr(hex), expected);
 }
 
+bool ext_registry_pack(const char *dir, const char *archive, char *error, usize error_cap) {
+    // What the folder holds at its top, named one by one: hidden files and what a build
+    // leaves behind stay out, and the archive has no "." of its own.
+    Array(char *) argv = {0};
+    char *head[] = {"tar", "-czf", (char *)archive, "-C", (char *)dir};
+    for (u32 i = 0; i < ARRAY_LEN(head); i++) array_push(&argv, head[i]);
+    usize fixed = argv.len;
+    DIR *d = opendir(dir);
+    for (struct dirent *e; d && (e = readdir(d)) != NULL;) {
+        usize n = strlen(e->d_name);
+        if (e->d_name[0] == '.' || (n > 2 && !strcmp(e->d_name + n - 2, ".o"))) continue;
+        array_push(&argv, strdup(e->d_name));
+    }
+    if (d) closedir(d);
+    bool some = argv.len > fixed;
+    array_push(&argv, NULL);
+    bool ok = some && run(argv.items, 300, NULL, NULL);
+    for (usize i = fixed; i + 1 < argv.len; i++) free(argv.items[i]);
+    array_free(&argv);
+    if (!ok) snprintf(error, error_cap, "tar could not write %s", archive);
+    return ok;
+}
+
 void ext_registry_remove_tree(const char *path) {
     struct stat st;
     if (lstat(path, &st) != 0) return;

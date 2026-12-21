@@ -4,7 +4,9 @@
 #include "base/arena.h"
 #include "base/array.h"
 #include "ext/extension.h"
+#include "ext/registry.h"
 #include "ext/run.h"
+#include "ext/tool.h"
 #include "ext/wasm.h"
 #include "platform/os.h"
 #include "wasm_build.h"
@@ -3155,3 +3157,196 @@ TEST(ext_run_checks_permissions) {
     extension_free(ext);
 }
 #undef PERMITS
+
+// --- wye-ext ----------------------------------------------------------------------------
+
+typedef struct ToolResult {
+    int status;
+    char out[8192], err[2048];
+} ToolResult;
+
+static ToolResult tool(const char *const *args) {
+    ToolResult r = {0};
+    char *argv[24] = {"wye-ext"};
+    int argc = 1;
+    for (; args[argc - 1] && argc < 23; argc++) argv[argc] = (char *)args[argc - 1];
+    ByteBuf out = {0}, err = {0};
+    r.status = ext_tool(argc, argv, &out, &err);
+    snprintf(r.out, sizeof r.out, "%.*s", (int)out.len, (const char *)out.items);
+    snprintf(r.err, sizeof r.err, "%.*s", (int)err.len, (const char *)err.items);
+    array_free(&out);
+    array_free(&err);
+    return r;
+}
+
+#define TOOL(...) tool((const char *const[]){__VA_ARGS__, NULL})
+#define TIDY WYE_SOURCE_DIR "/extensions/tidy"
+
+// Tidy's own tests, as extensions/tidy/test.sh runs them: what a run prints is the file kept
+// beside its input.
+TEST(ext_tool_runs_tidy) {
+    Arena *arena = arena_new(0);
+    struct {
+        const char *expected;
+        ToolResult got;
+    } cases[] = {
+        {"trailing.expected",
+         TOOL("run", TIDY, "strip_trailing", "--event", "will-save", "--project", TIDY "/tests",
+              "--file", TIDY "/tests/trailing.txt")},
+        {"note.expected", TOOL("run", TIDY, "new-note", "--project", TIDY "/tests", "--answers",
+                               TIDY "/tests/note.answers")},
+        {"todo.expected", TOOL("run", TIDY, "go-to-todo", "--project", TIDY "/tests", "--answers",
+                               TIDY "/tests/todo.answers")},
+    };
+    for (u32 i = 0; i < ARRAY_LEN(cases); i++) {
+        Str want = {0};
+        CHECK(os_read_file(
+            arena, str_cstr(arena, str_fmt(arena, TIDY "/tests/%s", cases[i].expected)), &want));
+        CHECK_EQ(cases[i].got.status, 0);
+        CHECK_STR(str_from_cstr(cases[i].got.err), S(""));
+        CHECK_STR(str_from_cstr(cases[i].got.out), want);
+    }
+    arena_free(arena);
+}
+
+TEST(ext_tool_run_answers_and_options) {
+    // A prompt closed: the command gives up, and nothing is to be changed.
+    ToolResult r = TOOL("run", TIDY, "new-note", "--project", TIDY "/tests");
+    CHECK_EQ(r.status, 0);
+    CHECK_STR(str_from_cstr(r.out), S("prompt: Note title -> (closed)\n"));
+    // A setting given on the command line is what wye_setting reads.
+    r = TOOL("run", TIDY, "new-note", "--project", TIDY "/tests", "--answers",
+             TIDY "/tests/note.answers", "--setting", "notes_folder=journal");
+    CHECK(strstr(r.out, "file journal/Plans for June.md (new) (saved) (shown):") != NULL);
+    // A picker answered by an item's text; an answer that is no item closes it.
+    char answers[256], project[256];
+    snprintf(project, sizeof project, "/tmp/wye-test-tool-%d", (int)getpid());
+    remove_all(project);
+    os_make_dir(project);
+    snprintf(answers, sizeof answers, "%s/answers", project);
+    os_write_file(answers, S("src/x.c: int a; // TODO first\n"));
+    r = TOOL("run", TIDY, "go-to-todo", "--project", TIDY "/tests", "--answers", answers);
+    CHECK(strstr(r.out, "selection src/x.c: 10-14") != NULL);
+    os_write_file(answers, S("nothing like it\n"));
+    r = TOOL("run", TIDY, "go-to-todo", "--project", TIDY "/tests", "--answers", answers);
+    CHECK_EQ(r.status, 0);
+    CHECK(strstr(r.err, "is not an item of the picker") != NULL);
+    CHECK(strstr(r.out, "selection") == NULL);
+    // A project with no C file has nothing to list.
+    r = TOOL("run", TIDY, "go-to-todo", "--project", project);
+    CHECK_STR(str_from_cstr(r.out), S("message: No TODO\n"));
+    // What cannot be run says why, and fails.
+    r = TOOL("run", TIDY, "no_such_function");
+    CHECK_EQ(r.status, 1);
+    CHECK(strstr(r.err, "no such function") != NULL);
+    r = TOOL("run", TIDY, "strip_trailing", "--event", "saved");
+    CHECK_EQ(r.status, 2);
+    r = TOOL("run", TIDY, "strip_trailing", "--file", "/no/such/file");
+    CHECK_EQ(r.status, 1);
+    CHECK(strstr(r.err, "cannot read /no/such/file") != NULL);
+    r = TOOL("run", "/no/such/extension", "x");
+    CHECK_EQ(r.status, 1);
+    // A program is not run from here: the call is denied, and the run goes on.
+    r = TOOL("run", WYE_SOURCE_DIR "/tests/data/reach-extension", "list");
+    CHECK_EQ(r.status, 0);
+    CHECK(strstr(r.out, "message: ls denied") != NULL);
+    r = TOOL("run", WYE_SOURCE_DIR "/tests/data/reach-extension", "select-everything");
+    CHECK(strstr(r.out, "action: select-all") != NULL);
+    // The handler of an event is refused what its event does not allow.
+    r = TOOL("run", WYE_SOURCE_DIR "/tests/data/watch-extension", "on_will_save", "--event",
+             "will-save", "--project", WYE_SOURCE_DIR "/tests/app/fixtures/scripting", "--file",
+             WYE_SOURCE_DIR "/tests/app/fixtures/scripting/stamp.txt");
+    CHECK_STR(str_from_cstr(r.out),
+              S("output: will-save stamp.txt\nfile stamp.txt:\nfirst\nstamped\n"));
+    remove_all(project);
+}
+
+TEST(ext_tool_new_check_and_pack) {
+    char home[256], dir[300], path[400];
+    snprintf(home, sizeof home, "/tmp/wye-test-new-%d", (int)getpid());
+    snprintf(dir, sizeof dir, "%s/My Notes", home);
+    remove_all(home);
+    os_make_dir(home);
+    ToolResult r = TOOL("new", dir);
+    CHECK_EQ(r.status, 0);
+    CHECK(strstr(r.out, "my-notes.c") != NULL);
+    // What it wrote is a manifest that parses, with the id the folder's name gives, and the
+    // SDK header as the repository has it.
+    Arena *arena = arena_new(0);
+    Str manifest = {0}, header = {0}, sdk = {0};
+    snprintf(path, sizeof path, "%s/extension.json", dir);
+    CHECK(os_read_file(arena, path, &manifest));
+    char error[300];
+    Extension *ext = extension_parse(manifest, error, sizeof error);
+    CHECK_STR(str_from_cstr(error), S(""));
+    if (ext) {
+        CHECK_STR(ext->id, S("my-notes"));
+        CHECK_STR(ext->module_path, S("my-notes.wasm"));
+        CHECK_EQ(ext->api, EXT_API_VERSION);
+        CHECK_EQ(ext->command_count, 1);
+    }
+    extension_free(ext);
+    snprintf(path, sizeof path, "%s/wye.h", dir);
+    CHECK(os_read_file(arena, path, &header));
+    CHECK(os_read_file(arena, WYE_SOURCE_DIR "/extensions/wye.h", &sdk));
+    CHECK_STR(header, sdk);
+    snprintf(path, sizeof path, "%s/build.sh", dir);
+    CHECK(os_file_info(path).exists);
+    snprintf(path, sizeof path, "%s/my-notes.c", dir);
+    CHECK(os_file_info(path).exists);
+    // Not built yet: check says what is missing. Made twice: refused.
+    r = TOOL("check", dir);
+    CHECK_EQ(r.status, 1);
+    CHECK(strstr(r.err, "there is no my-notes.wasm") != NULL);
+    r = TOOL("new", dir);
+    CHECK_EQ(r.status, 1);
+    CHECK(strstr(r.err, "exists already") != NULL);
+    snprintf(path, sizeof path, "%s/---", home);
+    r = TOOL("new", path);
+    CHECK_EQ(r.status, 1);
+
+    r = TOOL("check", TIDY);
+    CHECK_EQ(r.status, 0);
+    CHECK_STR(str_from_cstr(r.out), S("ok: tidy 1.0.0, api 2, 2 commands, 1 event, 1 setting\n"));
+    r = TOOL("check", WYE_SOURCE_DIR "/tests/data/reach-extension");
+    CHECK(strstr(r.out, "permissions: run tr, touch; reach registry.example.invalid; run the "
+                        "actions select-all, open-project:*\n") != NULL);
+
+    // The archive unpacks to the extension, and the entry printed is one a registry takes.
+    r = TOOL("pack", WYE_SOURCE_DIR "/tests/data/reach-extension", "--out", home);
+    CHECK_EQ(r.status, 0);
+    Str json_error = {0};
+    const JsonValue *entry = json_parse(arena, str_dup(arena, str_from_cstr(r.out)), &json_error);
+    CHECK(entry && entry->type == JSON_OBJECT);
+    Str sha = json_str(json_get(entry, "sha256"), S(""));
+    CHECK_STR(json_str(json_get(entry, "id"), S("")), S("reach"));
+    CHECK_STR(json_str(json_get(entry, "archive"), S("")), S("reach-1.0.0.tar.gz"));
+    CHECK_EQ((u32)json_num(json_get(entry, "api"), 0), 2);
+    const JsonValue *exec = json_get(json_get(entry, "permissions"), "exec");
+    CHECK(exec && exec->type == JSON_ARRAY && exec->item_count == 2);
+    snprintf(path, sizeof path, "%s/reach-1.0.0.tar.gz", home);
+    char unpacked[512], folder[512];
+    CHECK(ext_registry_unpack(path, sha, S("reach"), S("1.0.0"), home, unpacked, sizeof unpacked,
+                              folder, sizeof folder, error, sizeof error));
+    ext = extension_load(folder, error, sizeof error);
+    CHECK(ext != NULL);
+    extension_free(ext);
+
+    // Arguments it does not understand: the usage, and 2.
+    const ToolResult bad[] = {TOOL("frobnicate"),
+                              TOOL("new"),
+                              TOOL("check", "a", "b"),
+                              TOOL("run", TIDY),
+                              TOOL("run", TIDY, "x", "--file"),
+                              TOOL("run", TIDY, "x", "--unknown", "y"),
+                              TOOL("run", TIDY, "x", "--setting", "novalue"),
+                              TOOL("pack", TIDY, "--to", home)};
+    for (u32 i = 0; i < ARRAY_LEN(bad); i++) {
+        CHECK_EQ(bad[i].status, 2);
+        CHECK(strstr(bad[i].err, "usage: wye-ext new DIR") != NULL);
+    }
+    arena_free(arena);
+    remove_all(home);
+}
+#undef TOOL
+#undef TIDY

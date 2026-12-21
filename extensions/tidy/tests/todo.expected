@@ -1,0 +1,6 @@
+pick: Go to TODO -> 2
+file src/x.c (shown):
+int a; // TODO first
+int b;
+/* TODO second */
+selection src/x.c: 31-35

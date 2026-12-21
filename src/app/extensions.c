@@ -12,6 +12,7 @@
 #include "platform/os.h"
 
 #include <dirent.h>
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,10 +22,18 @@ typedef struct Installed {
     Extension *ext;  // NULL when it could not be loaded
     char error[240]; // then why; or what part of a loaded one does not work
     bool disabled;   // turned off: listed, its languages, themes and commands not loaded
+    bool dev;        // installed for development: loaded from the author's own folder
     char update[64]; // the registry's newer version; empty for none
     Array(const Language *) languages;
     RectF rect; // in the panel, last frame
 } Installed;
+
+// A folder installed for development: loaded where it is, and again when its files change.
+typedef struct DevFolder {
+    char path[4096];
+    u64 stamp;         // what its files looked like when it was last loaded
+    Extension *agreed; // the manifest the person agreed to; a later one may not ask for more
+} DevFolder;
 
 // A command, flattened out of its extension.
 typedef struct Command {
@@ -40,6 +49,10 @@ struct Extensions {
     RectF list;
     u64 asked_ns;       // when the folder dialog was opened; 0 when it is not awaited
     char pending[4096]; // a folder with a grammar, while the person is asked
+    bool pending_dev;   // that folder is to be installed for development
+    bool asked_dev;     // the folder dialog is for a development install
+    Array(DevFolder) dev;
+    u64 dev_checked_ns;
     char removing[64];
     // The registry: its entries as last read, and what is on its way.
     Arena *registry_arena;
@@ -101,6 +114,59 @@ static void register_languages(App *app, Installed *it) {
     scratch_end(scratch);
 }
 
+static void forget_dev(struct Extensions *x, usize index) {
+    extension_free(x->dev.items[index].agreed);
+    array_remove(&x->dev, index);
+}
+
+static void dev_tick(App *app);
+
+// What a folder's files look like: it changes when one of them is written, added or removed.
+static u64 folder_stamp(const char *path) {
+    u64 stamp = 1469598103934665603ull;
+    DIR *d = opendir(path);
+    for (struct dirent *e; d && (e = readdir(d)) != NULL;) {
+        if (e->d_name[0] == '.') continue;
+        char file[4400];
+        snprintf(file, sizeof file, "%s/%s", path, e->d_name);
+        FileInfo info = os_file_info(file);
+        if (!info.exists) continue;
+        u64 parts[] = {str_hash(str_from_cstr(e->d_name)), info.size, (u64)info.mtime_ns};
+        for (u32 i = 0; i < ARRAY_LEN(parts); i++) stamp = (stamp ^ parts[i]) * 1099511628211ull;
+    }
+    if (d) closedir(d);
+    return stamp;
+}
+
+// The folders installed for development, each in place of an installed copy of the same id.
+static void load_dev(App *app) {
+    struct Extensions *x = app->ext;
+    for (usize i = 0; i < x->dev.len; i++) {
+        DevFolder *dev = &x->dev.items[i];
+        Installed it = {.dev = true};
+        dev->stamp = folder_stamp(dev->path);
+        it.ext = extension_load(dev->path, it.error, sizeof it.error);
+        Str id = it.ext ? it.ext->id : dev->agreed->id;
+        snprintf(it.id, sizeof it.id, "%.*s", STR_ARG(id));
+        // What was agreed to is what it may do: a manifest that came to ask for more (after
+        // a pull, say) waits for the person to install the folder again.
+        if (it.ext &&
+            ((it.ext->native && !dev->agreed->native) || ext_lists_more(it.ext, dev->agreed))) {
+            snprintf(it.error, sizeof it.error,
+                     "its manifest asks for more than was agreed to: install the folder again");
+            extension_free(it.ext);
+            it.ext = NULL;
+        }
+        for (usize k = 0; k < x->items.len; k++) {
+            if (strcmp(x->items.items[k].id, it.id)) continue;
+            extension_free(x->items.items[k].ext);
+            array_remove(&x->items, k);
+            break;
+        }
+        array_push(&x->items, it);
+    }
+}
+
 static void load_all(App *app) {
     struct Extensions *x = app->ext;
     ArenaMark scratch = scratch_begin(NULL);
@@ -123,6 +189,7 @@ static void load_all(App *app) {
         array_push(&x->items, it);
     }
     if (d) closedir(d);
+    load_dev(app);
     Str state, *off = NULL;
     u32 offs = os_read_file(scratch.arena, state_file(scratch.arena), &state)
                    ? ext_disabled_parse(state, scratch.arena, &off)
@@ -208,6 +275,8 @@ void ext_shutdown(App *app) {
     }
     array_free(&x->items);
     array_free(&x->commands);
+    while (x->dev.len) forget_dev(x, x->dev.len - 1);
+    array_free(&x->dev);
     if (x->unpacked[0]) ext_registry_remove_tree(x->unpacked);
     if (x->registry_arena) arena_free(x->registry_arena);
     free(x);
@@ -223,6 +292,7 @@ void ext_tick(App *app) {
     // A folder dialog that was closed without a choice says nothing: stop
     // waiting, or a folder dropped later would be taken for an extension.
     if (x->asked_ns && app->now_ns - x->asked_ns > 120ull * 1000000000ull) x->asked_ns = 0;
+    dev_tick(app);
     ext_runs_tick(app);
 }
 
@@ -343,6 +413,7 @@ bool ext_run_action(App *app, const char *name) {
 // --- installing and removing ------------------------------------------------------
 
 static void install_from(App *app, const char *folder, bool agreed);
+static void install_dev(App *app, const char *folder, bool agreed);
 
 // The archive unpacked for an installation from the registry, once it is not needed.
 static void forget_download(struct Extensions *x) {
@@ -353,10 +424,12 @@ static void forget_download(struct Extensions *x) {
 
 static void native_answer(App *app, const PickItem *item, Str text) {
     UNUSED(text);
-    if (item->ref == 0)
-        install_from(app, app->ext->pending, true);
-    else
+    if (item->ref != 0)
         forget_download(app->ext);
+    else if (app->ext->pending_dev)
+        install_dev(app, app->ext->pending, true);
+    else
+        install_from(app, app->ext->pending, true);
 }
 
 static void mark_updates(App *app);
@@ -383,8 +456,75 @@ static void ask_to_install(App *app, const char *folder, const char *id) {
     app_ask(app, title, choices, 2, native_answer);
 }
 
+// Loads a folder where it is, for its author: built again, it is loaded again.
+static void install_dev(App *app, const char *folder, bool agreed) {
+    struct Extensions *x = app->ext;
+    char resolved[PATH_MAX], error[300];
+    Extension *ext =
+        realpath(folder, resolved) ? extension_load(resolved, error, sizeof error) : NULL;
+    if (!ext) {
+        app_set_status(app, "not installed: %s",
+                       realpath(folder, resolved) ? error : "no such folder");
+        return;
+    }
+    if (ext_asks_more(ext, NULL) && !agreed) {
+        char id[64];
+        snprintf(id, sizeof id, "%.*s", STR_ARG(ext->id));
+        extension_free(ext);
+        x->pending_dev = true;
+        ask_to_install(app, resolved, id);
+        return;
+    }
+    for (usize i = x->dev.len; i-- > 0;)
+        if (!strcmp(x->dev.items[i].path, resolved) || str_eq(x->dev.items[i].agreed->id, ext->id))
+            forget_dev(x, i);
+    DevFolder dev = {.agreed = ext};
+    snprintf(dev.path, sizeof dev.path, "%s", resolved);
+    array_push(&x->dev, dev);
+    char id[64];
+    snprintf(id, sizeof id, "%.*s", STR_ARG(ext->id));
+    reload(app);
+    for (usize i = 0; i < x->items.len; i++)
+        if (!strcmp(x->items.items[i].id, id)) x->selected = (u32)i;
+    app_set_status(app, "installed %s for development: it is loaded again when its files change",
+                   id);
+    if (!app_side_shown(app, SIDE_EXTENSIONS))
+        app_toggle_side(app, SIDE_EXTENSIONS, FOCUS_EXTENSIONS);
+}
+
+void ext_install_dev_folder(App *app, const char *path) {
+    ArenaMark scratch = scratch_begin(NULL);
+    // A relative folder is one of the project's.
+    if (path[0] != '/' && app->root)
+        path = str_cstr(scratch.arena, str_fmt(scratch.arena, "%s/%s", app->root, path));
+    install_dev(app, path, false);
+    scratch_end(scratch);
+}
+
+// A folder installed for development whose files changed is loaded again.
+static void dev_tick(App *app) {
+    struct Extensions *x = app->ext;
+    if (!x->dev.len || app->now_ns - x->dev_checked_ns < 500ull * 1000000ull) return;
+    x->dev_checked_ns = app->now_ns;
+    for (usize i = 0; i < x->dev.len; i++) {
+        if (folder_stamp(x->dev.items[i].path) == x->dev.items[i].stamp) continue;
+        char id[64];
+        snprintf(id, sizeof id, "%.*s", STR_ARG(x->dev.items[i].agreed->id));
+        reload(app);
+        const char *why = "";
+        for (usize k = 0; k < x->items.len; k++)
+            if (!strcmp(x->items.items[k].id, id)) why = x->items.items[k].error;
+        if (why[0])
+            app_set_status(app, "%s was not loaded again: %s", id, why);
+        else
+            app_set_status(app, "loaded %s again", id);
+        return;
+    }
+}
+
 static void install_from(App *app, const char *folder, bool agreed) {
     struct Extensions *x = app->ext;
+    x->pending_dev = false;
     ArenaMark scratch = scratch_begin(NULL);
     const char *dir = extensions_dir(scratch.arena);
     char id[64], error[300];
@@ -443,7 +583,10 @@ bool ext_take_folder(App *app, const char *path) {
     struct Extensions *x = app->ext;
     if (!x || !x->asked_ns) return false;
     x->asked_ns = 0;
-    install_from(app, path, false);
+    if (x->asked_dev)
+        install_dev(app, path, false);
+    else
+        install_from(app, path, false);
     return true;
 }
 
@@ -512,12 +655,15 @@ void act_ext(App *app, int what, int b) {
     case EXT_PANEL:
         app_toggle_side(app, SIDE_EXTENSIONS, FOCUS_EXTENSIONS);
         break;
-    case EXT_INSTALL: {
+    case EXT_INSTALL:
+    case EXT_INSTALL_DEV: {
         if (app->opt.hidden) {
-            app_set_status(app, "no dialogs without a window: use install-extension:<folder>");
+            app_set_status(app, "no dialogs without a window: use %s:<folder>",
+                           what == EXT_INSTALL ? "install-extension" : "install-extension-dev");
             break;
         }
         const char *home = getenv("HOME");
+        x->asked_dev = what == EXT_INSTALL_DEV;
         x->asked_ns = MAX(app->now_ns, 1);
         window_open_dialog(app->win->window, true, home && *home ? home : app->root);
         break;
@@ -536,6 +682,17 @@ void act_ext(App *app, int what, int b) {
         if (!extension_id_ok(str_from_cstr(it->id))) {
             app_set_status(app, "\"%s\" is not the name of an extension: remove the folder by hand",
                            it->id);
+            break;
+        }
+        if (it->dev) {
+            // The folder is its author's: it is let go, not moved anywhere.
+            char id[64];
+            snprintf(id, sizeof id, "%s", it->id);
+            for (usize i = x->dev.len; i-- > 0;)
+                if (str_eq(x->dev.items[i].agreed->id, str_from_cstr(id))) forget_dev(x, i);
+            ext_runs_forget(app, id);
+            reload(app);
+            app_set_status(app, "%s is no longer loaded; its folder was left as it is", id);
             break;
         }
         static const char *const choices[] = {"Move to Trash", "Cancel"};
@@ -870,9 +1027,10 @@ Str ext_summary(App *app, Arena *arena) {
     for (usize i = 0; x && i < x->items.len; i++) {
         const Installed *it = &x->items.items[i];
         Str version = it->ext ? it->ext->version : S("?");
-        out = str_fmt(arena, "%.*s%s%s %.*s%s%s%s%s", STR_ARG(out), i ? ", " : "", it->id,
-                      STR_ARG(version), it->disabled ? " (off)" : "",
-                      it->update[0] ? " (update " : "", it->update, it->update[0] ? ")" : "");
+        out =
+            str_fmt(arena, "%.*s%s%s %.*s%s%s%s%s%s", STR_ARG(out), i ? ", " : "", it->id,
+                    STR_ARG(version), it->dev ? " (development)" : "", it->disabled ? " (off)" : "",
+                    it->update[0] ? " (update " : "", it->update, it->update[0] ? ")" : "");
     }
     return out;
 }
@@ -1074,6 +1232,7 @@ void ext_panel_context(App *app, const Event *ev) {
         {"Check for Updates", "check-extension-updates"},
         {"Reload Extensions", "reload-extensions"},
         {"Install Extension from Folder…", "install-extension"},
+        {"Install Extension for Development…", "install-extension-dev"},
     };
     select_at(app, ev->x, ev->y);
     app->win->focus = FOCUS_EXTENSIONS;

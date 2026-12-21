@@ -140,6 +140,8 @@ bool ext_may_act(const Extension *ext, Str action);
 // An action no manifest may list: installing or changing extensions, trust, permissions, and
 // the commands of extensions, which would lend one extension the permissions of another.
 bool ext_action_forbidden(Str action);
+// Whether `ext` lists a program, a host or an action that `other` does not allow.
+bool ext_lists_more(const Extension *ext, const Extension *other);
 // Whether `ext` declares a permission, or native code, that `installed` does not: what an
 // update has to ask the person about again. `installed` may be NULL.
 bool ext_asks_more(const Extension *ext, const Extension *installed);

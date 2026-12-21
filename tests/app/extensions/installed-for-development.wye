@@ -1,0 +1,27 @@
+# An extension installed for development is loaded from its author's folder, and again when
+# a file in it changes. Removing it leaves the folder where it is.
+project scripting
+open words.txt
+---
+action install-extension-dev:ext/probe
+expect extensions probe 1.0.0 (development)
+expect-match status ^installed probe for development
+action ext:probe.report
+expect extensions.output Output · Probe:\nfirst line\nsecond line\n
+# Its manifest written again, as a build would: the new version is the one loaded.
+disk-write ext/probe/extension.json {"id": "probe", "name": "Probe", "version": "1.1.0", "api": 2, "module": "probe.wasm", "commands": [{"id": "report", "title": "Report"}]}
+advance 600
+expect extensions probe 1.1.0 (development)
+expect status loaded probe again
+action ext:probe.report
+expect-match extensions.output second line\nfirst line\nsecond line\n$
+# A manifest that is broken says why, and one that asks for more than was agreed to waits.
+disk-write ext/probe/extension.json {"id": "probe", "api": 2, "module": "probe.wasm", "permissions": {"exec": ["sh"]}}
+advance 600
+expect-match status ^probe was not loaded again: its manifest asks for more than was agreed to
+expect extensions probe ? (development)
+action remove-extension
+expect extensions
+expect-match status ^probe is no longer loaded
+expect-match file ext/probe/extension.json permissions
+quit

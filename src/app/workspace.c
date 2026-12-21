@@ -5234,6 +5234,7 @@ static const Action k_actions[] = {
     {"outline-erase", act_outline, OUTLINE_ERASE, 0},
     {"outline-escape", act_outline, OUTLINE_ESCAPE, 0},
     {"install-extension", act_ext, EXT_INSTALL, 0},
+    {"install-extension-dev", act_ext, EXT_INSTALL_DEV, 0},
     {"reload-extensions", act_ext, EXT_RELOAD, 0},
     {"remove-extension", act_ext, EXT_REMOVE, 0},
     {"extension-next", act_ext, EXT_MOVE, 1},
@@ -5468,11 +5469,11 @@ bool app_action_exists(const char *name) {
            !strncmp(name, "open-project-in-new-window:", 27) ||
            !strncmp(name, "focus-window:", 13) || !strncmp(name, "add-folder-to-project:", 22) ||
            !strncmp(name, "ext:", 4) || !strncmp(name, "install-extension:", 18) ||
-           !strncmp(name, "grid-export:", 12) || !strncmp(name, "grid-import:", 12) ||
-           !strncmp(name, "review-open:", 12) || !strncmp(name, "container-select:", 17) ||
-           !strncmp(name, "open-remote-project:", 20) || !strncmp(name, "compare-files:", 14) ||
-           !strncmp(name, "macro-run:", 10) || !strncmp(name, "kube-select:", 12) ||
-           !strncmp(name, "kube-context:", 13);
+           !strncmp(name, "install-extension-dev:", 22) || !strncmp(name, "grid-export:", 12) ||
+           !strncmp(name, "grid-import:", 12) || !strncmp(name, "review-open:", 12) ||
+           !strncmp(name, "container-select:", 17) || !strncmp(name, "open-remote-project:", 20) ||
+           !strncmp(name, "compare-files:", 14) || !strncmp(name, "macro-run:", 10) ||
+           !strncmp(name, "kube-select:", 12) || !strncmp(name, "kube-context:", 13);
 }
 
 u32 app_action_count(void) {
@@ -5596,6 +5597,11 @@ bool app_run_action(App *app, const char *name) {
     if (!strncmp(name, "kube-context:", 13)) {
         app->dirty = true;
         return kube_use_context(app, name + 13);
+    }
+    if (!strncmp(name, "install-extension-dev:", 22)) {
+        ext_install_dev_folder(app, name + 22);
+        app->dirty = true;
+        return true;
     }
     if (!strncmp(name, "install-extension:", 18)) {
         ext_install_folder(app, name + 18);

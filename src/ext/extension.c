@@ -401,8 +401,7 @@ bool ext_may_act(const Extension *ext, Str action) {
     return false;
 }
 
-// Whether `ext` lists a program, a host or an action that `other` does not allow.
-static bool lists_more(const Extension *ext, const Extension *other) {
+bool ext_lists_more(const Extension *ext, const Extension *other) {
     const ExtPermissions *p = &ext->permissions, *q = &other->permissions;
     for (u32 i = 0; i < p->exec_count; i++)
         if (!listed(q->exec, q->exec_count, p->exec[i])) return true;
@@ -419,7 +418,7 @@ bool ext_asks_more(const Extension *ext, const Extension *installed) {
     const ExtPermissions *p = &ext->permissions;
     if (ext->native) return true; // unconfined code is asked about every time
     if (!installed) return p->exec_count || p->net_count || p->action_count;
-    return lists_more(ext, installed);
+    return ext_lists_more(ext, installed);
 }
 
 static Str joined(Arena *arena, Str out, const char *what, const Str *list, u32 count) {
@@ -987,7 +986,7 @@ bool extension_install(const char *from, const char *extensions_dir, bool agreed
             if (!copy)
                 bad(&c, "the folder changed while it was copied: %s", why);
             else if (!str_eq(copy->id, ext->id) || (copy->native && !ext->native) ||
-                     lists_more(copy, ext))
+                     ext_lists_more(copy, ext))
                 bad(&c, "the folder changed while it was copied");
             extension_free(copy);
             if (!c.failed && rename(staging, target) != 0)

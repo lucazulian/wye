@@ -4049,6 +4049,7 @@ bool ext_enabled(App *app, const char *action);
 enum {
     EXT_PANEL,
     EXT_INSTALL,
+    EXT_INSTALL_DEV, // a folder loaded in place, and again when its files change
     EXT_RELOAD,
     EXT_REMOVE,
     EXT_MOVE,          // the panel's selection, by b
@@ -4128,6 +4129,8 @@ Str ext_summary(App *app, Arena *arena);
 Str ext_permissions_summary(App *app, Arena *arena);
 // "install-extension:<folder>": the same without a dialog.
 void ext_install_folder(App *app, const char *path);
+// "install-extension-dev:<folder>": the folder loaded where it is, for its author.
+void ext_install_dev_folder(App *app, const char *path);
 // workspace.c: reads settings, keymap and theme again now (extensions add to them).
 void app_reload_config(App *app);
 // defaults.c: the default settings, as Open Default Settings shows them.
