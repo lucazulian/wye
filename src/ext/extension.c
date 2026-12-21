@@ -385,9 +385,8 @@ bool ext_may_reach(const Extension *ext, Str url) {
     return listed(ext->permissions.net, ext->permissions.net_count, (Str){lower, host.len});
 }
 
-bool ext_may_act(const Extension *ext, Str action) {
+static bool may_act(const ExtPermissions *p, Str action) {
     if (ext_action_forbidden(action)) return false;
-    const ExtPermissions *p = &ext->permissions;
     if (listed(p->actions, p->action_count, action)) return true;
     usize colon = str_find_char(action, ':');
     if (colon == STR_NPOS) return false;
@@ -401,15 +400,17 @@ bool ext_may_act(const Extension *ext, Str action) {
     return false;
 }
 
-bool ext_lists_more(const Extension *ext, const Extension *other) {
-    const ExtPermissions *p = &ext->permissions, *q = &other->permissions;
+bool ext_may_act(const Extension *ext, Str action) {
+    return may_act(&ext->permissions, action);
+}
+
+bool ext_lists_more(const ExtPermissions *p, const ExtPermissions *q) {
     for (u32 i = 0; i < p->exec_count; i++)
         if (!listed(q->exec, q->exec_count, p->exec[i])) return true;
     for (u32 i = 0; i < p->net_count; i++)
         if (!listed(q->net, q->net_count, p->net[i])) return true;
     for (u32 i = 0; i < p->action_count; i++)
-        if (!ext_may_act(other, p->actions[i]) &&
-            !listed(q->actions, q->action_count, p->actions[i]))
+        if (!may_act(q, p->actions[i]) && !listed(q->actions, q->action_count, p->actions[i]))
             return true;
     return false;
 }
@@ -418,7 +419,7 @@ bool ext_asks_more(const Extension *ext, const Extension *installed) {
     const ExtPermissions *p = &ext->permissions;
     if (ext->native) return true; // unconfined code is asked about every time
     if (!installed) return p->exec_count || p->net_count || p->action_count;
-    return ext_lists_more(ext, installed);
+    return ext_lists_more(p, &installed->permissions);
 }
 
 static Str joined(Arena *arena, Str out, const char *what, const Str *list, u32 count) {
@@ -429,8 +430,7 @@ static Str joined(Arena *arena, Str out, const char *what, const Str *list, u32 
     return out;
 }
 
-Str ext_permissions_text(Arena *arena, const Extension *ext) {
-    const ExtPermissions *p = &ext->permissions;
+Str ext_permissions_text(Arena *arena, const ExtPermissions *p) {
     Str out = joined(arena, S(""), "run", p->exec, p->exec_count);
     out = joined(arena, out, "reach", p->net, p->net_count);
     return joined(arena, out, p->action_count == 1 ? "run the action" : "run the actions",
@@ -469,7 +469,8 @@ static Str *permission_list(Check *c, Arena *arena, const JsonValue *obj, const 
     return out;
 }
 
-static void parse_permissions(Check *c, Extension *ext, const JsonValue *v) {
+// Fills `p` from the "permissions" of a manifest, or of a registry's entry.
+static void parse_permissions(Check *c, Arena *arena, ExtPermissions *p, const JsonValue *v) {
     if (!v || c->failed) return;
     if (v->type != JSON_OBJECT) {
         bad(c, "\"permissions\" must be an object");
@@ -483,12 +484,17 @@ static void parse_permissions(Check *c, Extension *ext, const JsonValue *v) {
             return;
         }
     }
-    ExtPermissions *p = &ext->permissions;
-    p->exec = permission_list(c, ext->arena, v, "exec", PERMISSION_EXEC, &p->exec_count);
-    p->net = permission_list(c, ext->arena, v, "net", PERMISSION_NET, &p->net_count);
-    p->actions = permission_list(c, ext->arena, v, "actions", PERMISSION_ACTION, &p->action_count);
-    if (!c->failed && (p->exec_count || p->net_count || p->action_count) && ext->api < 2)
-        bad(c, "permissions need \"api\": 2");
+    p->exec = permission_list(c, arena, v, "exec", PERMISSION_EXEC, &p->exec_count);
+    p->net = permission_list(c, arena, v, "net", PERMISSION_NET, &p->net_count);
+    p->actions = permission_list(c, arena, v, "actions", PERMISSION_ACTION, &p->action_count);
+}
+
+bool ext_permissions_parse(const JsonValue *v, Arena *arena, ExtPermissions *out) {
+    Check c = {0};
+    *out = (ExtPermissions){0};
+    parse_permissions(&c, arena, out, v);
+    if (c.failed) *out = (ExtPermissions){0};
+    return !c.failed;
 }
 
 static void parse_settings(Check *c, Extension *ext, const JsonValue *v) {
@@ -622,7 +628,10 @@ Extension *extension_parse(Str manifest, char *error, usize error_cap) {
         parse_event(&c, ext, events->items[i], &ext->events[i]);
         ext->event_count = i + 1;
     }
-    parse_permissions(&c, ext, json_get(root, "permissions"));
+    parse_permissions(&c, ext->arena, &ext->permissions, json_get(root, "permissions"));
+    const ExtPermissions *may = &ext->permissions;
+    if (!c.failed && (may->exec_count || may->net_count || may->action_count) && ext->api < 2)
+        bad(&c, "permissions need \"api\": 2");
     if (!c.failed && ext->event_count && ext->api < 2) bad(&c, "events need \"api\": 2");
     if (!c.failed && (ext->command_count || ext->event_count) && !ext->module_path.len)
         bad(&c, "commands and events need a \"module\", the WebAssembly file that implements "
@@ -986,7 +995,7 @@ bool extension_install(const char *from, const char *extensions_dir, bool agreed
             if (!copy)
                 bad(&c, "the folder changed while it was copied: %s", why);
             else if (!str_eq(copy->id, ext->id) || (copy->native && !ext->native) ||
-                     ext_lists_more(copy, ext))
+                     ext_lists_more(&copy->permissions, &ext->permissions))
                 bad(&c, "the folder changed while it was copied");
             extension_free(copy);
             if (!c.failed && rename(staging, target) != 0)

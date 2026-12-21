@@ -9,6 +9,7 @@
 
 #include "ext/extension.h"
 #include "ext/registry.h"
+#include "version.h"
 #include "platform/os.h"
 
 #include <dirent.h>
@@ -16,6 +17,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 
 typedef struct Installed {
     char id[64];     // the folder's name
@@ -24,6 +26,7 @@ typedef struct Installed {
     bool disabled;   // turned off: listed, its languages, themes and commands not loaded
     bool dev;        // installed for development: loaded from the author's own folder
     char update[64]; // the registry's newer version; empty for none
+    char revoked[304]; // why the registry took this version back; empty when it did not
     Array(const Language *) languages;
     RectF rect; // in the panel, last frame
 } Installed;
@@ -56,13 +59,17 @@ struct Extensions {
     char removing[64];
     // The registry: its entries as last read, and what is on its way.
     Arena *registry_arena;
-    RegistryEntry *registry;
-    u32 registry_count;
+    Registry registry;
     bool fetching;
+    bool asked_alone;      // updates were looked for by themselves in this run
+    bool installing_alone; // updates are being installed one after the other, asking nothing
+    char alone_after[64];  // the id of the last one tried so
+    u32 browsing;          // the entry the person is asked about, in Browse Registry
     char unpacked[4096]; // an archive unpacked for installing, removed once it is done
 };
 
 #define MAX_INDEX_BYTES MB(4)
+#define MAX_SIGNATURE_BYTES KB(1)
 #define MAX_ARCHIVE_BYTES MB(64)
 
 static char *extensions_dir(Arena *arena) {
@@ -150,8 +157,8 @@ static void load_dev(App *app) {
         snprintf(it.id, sizeof it.id, "%.*s", STR_ARG(id));
         // What was agreed to is what it may do: a manifest that came to ask for more (after
         // a pull, say) waits for the person to install the folder again.
-        if (it.ext &&
-            ((it.ext->native && !dev->agreed->native) || ext_lists_more(it.ext, dev->agreed))) {
+        if (it.ext && ((it.ext->native && !dev->agreed->native) ||
+                       ext_lists_more(&it.ext->permissions, &dev->agreed->permissions))) {
             snprintf(it.error, sizeof it.error,
                      "its manifest asks for more than was agreed to: install the folder again");
             extension_free(it.ext);
@@ -287,12 +294,15 @@ void ext_configure(App *app, const JsonValue *settings) {
     ext_runs_configure(app, settings);
 }
 
+static void updates_tick(App *app);
+
 void ext_tick(App *app) {
     struct Extensions *x = app->ext;
     // A folder dialog that was closed without a choice says nothing: stop
     // waiting, or a folder dropped later would be taken for an extension.
     if (x->asked_ns && app->now_ns - x->asked_ns > 120ull * 1000000000ull) x->asked_ns = 0;
     dev_tick(app);
+    updates_tick(app);
     ext_runs_tick(app);
 }
 
@@ -441,7 +451,7 @@ static void ask_to_install(App *app, const char *folder, const char *id) {
     ArenaMark scratch = scratch_begin(NULL);
     char unused[8];
     Extension *ext = extension_load(folder, unused, sizeof unused);
-    Str may = ext ? ext_permissions_text(scratch.arena, ext) : S("");
+    Str may = ext ? ext_permissions_text(scratch.arena, &ext->permissions) : S("");
     // A grammar is a shared library and a language server a program: both run as Wye
     // does, with no sandbox.
     const char *native = ext && ext->native
@@ -624,7 +634,9 @@ static const Installed *selected(App *app) {
     return x->selected < x->items.len ? &x->items.items[x->selected] : NULL;
 }
 
-enum { FETCH_BROWSE, FETCH_CHECK, FETCH_UPDATE };
+// Why the index is read: to list it, to look for updates when asked or by itself (FETCH_ALONE,
+// which says nothing unless it finds something), to update one extension.
+enum { FETCH_BROWSE, FETCH_CHECK, FETCH_ALONE, FETCH_UPDATE };
 static void fetch_index(App *app, int purpose, const char *id);
 static void toggle(App *app);
 
@@ -731,8 +743,33 @@ void act_ext(App *app, int what, int b) {
 
 // --- turning off ------------------------------------------------------------------
 
-static void toggle(App *app) {
+// Writes <config>/extensions.json with `id` turned off or on (NULL: as they are) and what
+// is remembered of the registries as the file has it, `seen` changed when given.
+static bool write_state(App *app, const char *id, bool off, const RegistrySeen *changed) {
     struct Extensions *x = app->ext;
+    ArenaMark scratch = scratch_begin(NULL);
+    Str *ids = arena_alloc_n(scratch.arena, Str, x->items.len + 1);
+    u32 n = 0;
+    for (usize i = 0; i < x->items.len; i++) {
+        const Installed *it = &x->items.items[i];
+        bool is = id && !strcmp(it->id, id) ? off : it->disabled;
+        if (is && extension_id_ok(str_from_cstr(it->id)))
+            ids[n++] = str_dup(scratch.arena, str_from_cstr(it->id));
+    }
+    Str state;
+    RegistrySeen *seen = NULL;
+    u32 seen_count = os_read_file(scratch.arena, state_file(scratch.arena), &state)
+                         ? ext_seen_parse(state, scratch.arena, &seen)
+                         : 0;
+    if (changed) *ext_seen_of(scratch.arena, &seen, &seen_count, changed->index) = *changed;
+    bool ok = os_write_file(state_file(scratch.arena),
+                            ext_state_write(scratch.arena, ids, n, seen, seen_count));
+    if (!ok) app_set_status(app, "cannot write %s", state_file(scratch.arena));
+    scratch_end(scratch);
+    return ok;
+}
+
+static void toggle(App *app) {
     const Installed *sel = selected(app);
     if (!sel || !app_side_shown(app, SIDE_EXTENSIONS)) {
         app_set_status(app, "choose an extension in the Extensions panel first");
@@ -741,21 +778,7 @@ static void toggle(App *app) {
     char id[64];
     snprintf(id, sizeof id, "%s", sel->id);
     bool off = !sel->disabled;
-    ArenaMark scratch = scratch_begin(NULL);
-    Str *ids = arena_alloc_n(scratch.arena, Str, x->items.len + 1);
-    u32 n = 0;
-    for (usize i = 0; i < x->items.len; i++) {
-        const Installed *it = &x->items.items[i];
-        bool is = !strcmp(it->id, id) ? off : it->disabled;
-        if (is && extension_id_ok(str_from_cstr(it->id)))
-            ids[n++] = str_dup(scratch.arena, str_from_cstr(it->id));
-    }
-    if (!os_write_file(state_file(scratch.arena), ext_disabled_write(scratch.arena, ids, n))) {
-        app_set_status(app, "cannot write %s", state_file(scratch.arena));
-        scratch_end(scratch);
-        return;
-    }
-    scratch_end(scratch);
+    if (!write_state(app, id, off, NULL)) return;
     reload(app);
     mark_updates(app);
     app_set_status(app, off ? "turned %s off" : "turned %s on", id);
@@ -773,21 +796,48 @@ static Str registry_url(App *app, Arena *arena) {
 }
 
 static const RegistryEntry *entry_of(struct Extensions *x, const char *id) {
-    for (u32 i = 0; i < x->registry_count; i++)
-        if (str_eq(x->registry[i].id, str_from_cstr(id))) return &x->registry[i];
+    for (u32 i = 0; i < x->registry.count; i++)
+        if (str_eq(x->registry.entries[i].id, str_from_cstr(id))) return &x->registry.entries[i];
     return NULL;
 }
 
-// What the registry has that is newer than what is installed.
+// What the registry says of what is installed: a newer version, a version taken back.
 static void mark_updates(App *app) {
     struct Extensions *x = app->ext;
     for (usize i = 0; i < x->items.len; i++) {
         Installed *it = &x->items.items[i];
-        it->update[0] = 0;
+        it->update[0] = it->revoked[0] = 0;
         const RegistryEntry *e = entry_of(x, it->id);
         if (e && it->ext && ext_version_compare(e->version, it->ext->version) > 0)
             snprintf(it->update, sizeof it->update, "%.*s", STR_ARG(e->version));
+        // A folder under development is its author's own, whatever its id and version.
+        Str why = it->ext && !it->dev
+                      ? ext_registry_revoked(&x->registry, it->ext->id, it->ext->version)
+                      : S("");
+        snprintf(it->revoked, sizeof it->revoked, "%.*s", STR_ARG(why));
     }
+}
+
+// Turns off what is installed of the versions the registry took back. Returns how many.
+static u32 turn_revoked_off(App *app) {
+    struct Extensions *x = app->ext;
+    char said[400] = "";
+    u32 n = 0;
+    for (usize i = 0; i < x->items.len; i++) {
+        const Installed *it = &x->items.items[i];
+        if (!it->revoked[0] || it->disabled) continue;
+        char id[64];
+        snprintf(id, sizeof id, "%s", it->id);
+        snprintf(said, sizeof said, "turned %s %.*s off: the registry revoked it: %s", id,
+                 STR_ARG(it->ext->version), it->revoked);
+        if (!write_state(app, id, true, NULL)) return n;
+        // The list is made again: this one is off in it, and the loop goes on from here.
+        reload(app);
+        mark_updates(app);
+        n++;
+    }
+    if (n) app_set_status(app, "%s", said);
+    return n;
 }
 
 typedef struct FetchJob {
@@ -795,19 +845,51 @@ typedef struct FetchJob {
     int purpose;
     char id[64]; // FETCH_UPDATE: which one
     char url[1200];
+    char key[65]; // the key the index must be signed with; empty for none
+    RegistryHost host;
     Arena *arena;
-    RegistryEntry *entries;
-    u32 count;
+    Registry registry;
     bool ok;
-    char error[300];
+    char error[400];
 } FetchJob;
 
-static void install_entry(App *app, const RegistryEntry *e);
+static void install_entry(App *app, const RegistryEntry *e, bool alone);
 
+// What an entry may do and where it comes from, as the person reads it before installing.
+static Str entry_facts(Arena *arena, const RegistryEntry *e) {
+    Str may = ext_permissions_text(arena, &e->permissions);
+    Str out = e->native ? S("native code, not sandboxed") : S("");
+    if (may.len)
+        out = str_fmt(arena, "%.*s%smay %.*s", STR_ARG(out), out.len ? "; " : "", STR_ARG(may));
+    if (!out.len) out = S("asks for no permissions");
+    out = str_fmt(arena, "%.*s. License: %.*s.", STR_ARG(out),
+                  STR_ARG(e->license.len ? e->license : S("not said")));
+    if (e->repository.len)
+        out = str_fmt(arena, "%.*s Repository: %.*s.", STR_ARG(out), STR_ARG(e->repository));
+    return out;
+}
+
+static void browse_confirmed(App *app, const PickItem *item, Str text) {
+    UNUSED(text);
+    struct Extensions *x = app->ext;
+    if (item->ref == 0 && x->browsing < x->registry.count)
+        install_entry(app, &x->registry.entries[x->browsing], false);
+}
+
+// The entry chosen: what it may do, its license and its repository, before anything is fetched.
 static void browse_answer(App *app, const PickItem *item, Str text) {
     UNUSED(text);
     struct Extensions *x = app->ext;
-    if (item->ref < x->registry_count) install_entry(app, &x->registry[item->ref]);
+    if (item->ref >= x->registry.count) return;
+    static const char *const choices[] = {"Install", "Cancel"};
+    const RegistryEntry *e = &x->registry.entries[item->ref];
+    ArenaMark scratch = scratch_begin(NULL);
+    char title[900];
+    snprintf(title, sizeof title, "Install %.*s %.*s? It %.*s", (int)MIN(e->name.len, 100),
+             e->name.ptr, STR_ARG(e->version), STR_ARG(entry_facts(scratch.arena, e)));
+    scratch_end(scratch);
+    x->browsing = item->ref;
+    app_ask(app, title, choices, 2, browse_confirmed);
 }
 
 static void browse(App *app) {
@@ -815,8 +897,9 @@ static void browse(App *app) {
     picker_open_list(app, "Install an extension from the registry\xe2\x80\xa6", browse_answer);
     array_clear(&app->win->picker.all); // what an earlier list left
     app->win->picker.two_lines = true;
-    for (u32 i = 0; i < x->registry_count; i++) {
-        const RegistryEntry *e = &x->registry[i];
+    app->win->picker.search_sub = true; // found by its description as by its name
+    for (u32 i = 0; i < x->registry.count; i++) {
+        const RegistryEntry *e = &x->registry.entries[i];
         PickItem item = {.ref = i};
         snprintf(item.label, sizeof item.label, "%.*s", (int)MIN(e->name.len, 200), e->name.ptr);
         snprintf(item.detail, sizeof item.detail, "%.*s", (int)MIN(e->version.len, 60),
@@ -832,16 +915,75 @@ static void browse(App *app) {
                                : "installed \xe2\x80\xa2 ",
                      STR_ARG(it->ext->version));
         }
-        snprintf(item.sub, sizeof item.sub, "%s%s%.*s", state,
-                 e->native ? "native code \xe2\x80\xa2 " : "", (int)MIN(e->description.len, 150),
-                 e->description.ptr);
+        bool asks =
+            e->permissions.exec_count || e->permissions.net_count || e->permissions.action_count;
+        snprintf(item.sub, sizeof item.sub, "%s%s%s%.*s", state,
+                 e->native ? "native code \xe2\x80\xa2 " : "",
+                 asks ? "asks for permissions \xe2\x80\xa2 " : "",
+                 (int)MIN(e->description.len, 120), e->description.ptr);
         array_push(&app->win->picker.all, item);
     }
     app->win->picker.seen_edits = (usize)-1;
-    if (!x->registry_count) {
+    if (!x->registry.count) {
         picker_close(app);
         app_set_status(app, "the registry lists no extensions");
     }
+}
+
+// Installs the next update that asks nothing of the person: no native code, no permission
+// the installed version does not have. One at a time, in the order of the panel.
+static void install_next_alone(App *app) {
+    struct Extensions *x = app->ext;
+    if (!x->installing_alone || x->fetching) return;
+    for (usize i = 0; i < x->items.len; i++) {
+        const Installed *it = &x->items.items[i];
+        if (strcmp(it->id, x->alone_after) <= 0) continue;
+        const RegistryEntry *e = entry_of(x, it->id);
+        if (!it->update[0] || !e || !it->ext || it->dev || it->disabled) continue;
+        if (e->native || ext_lists_more(&e->permissions, &it->ext->permissions)) continue;
+        snprintf(x->alone_after, sizeof x->alone_after, "%s", it->id);
+        install_entry(app, e, true);
+        return;
+    }
+    x->installing_alone = false;
+}
+
+// The updates there are, as the status bar lists them. Returns how many.
+static u32 list_updates(const struct Extensions *x, char *list, usize cap) {
+    u32 n = 0;
+    usize len = 0;
+    list[0] = 0;
+    for (usize i = 0; i < x->items.len; i++) {
+        const Installed *it = &x->items.items[i];
+        if (!it->update[0]) continue;
+        n++;
+        int k = snprintf(list + len, cap - len, "%s%s %s", len ? ", " : "", it->id, it->update);
+        if (k > 0) len = MIN(len + (usize)k, cap - 1);
+    }
+    return n;
+}
+
+// Takes note of an index read: its serial, which may not be lower than one accepted before,
+// and, for a look made by itself, the time.
+static bool accept_index(App *app, FetchJob *j) {
+    ArenaMark scratch = scratch_begin(NULL);
+    Str state, index = str_from_cstr(j->url);
+    RegistrySeen *seen = NULL;
+    u32 count = os_read_file(scratch.arena, state_file(scratch.arena), &state)
+                    ? ext_seen_parse(state, scratch.arena, &seen)
+                    : 0;
+    RegistrySeen now = *ext_seen_of(scratch.arena, &seen, &count, index);
+    u64 before = now.serial;
+    bool ok = ext_seen_accept(&now, j->registry.serial);
+    if (!ok)
+        snprintf(j->error, sizeof j->error,
+                 "its index is older than the one read before (serial %llu, after %llu)",
+                 (unsigned long long)j->registry.serial, (unsigned long long)before);
+    if (j->purpose == FETCH_ALONE) now.checked = (u64)time(NULL);
+    if (ok && (now.serial != before || j->purpose == FETCH_ALONE))
+        ok = write_state(app, NULL, false, &now);
+    scratch_end(scratch);
+    return ok;
 }
 
 static void fetch_done(void *arg) {
@@ -854,45 +996,62 @@ static void fetch_done(void *arg) {
         return;
     }
     x->fetching = false;
+    if (j->ok) j->ok = accept_index(app, j);
     if (!j->ok) {
-        app_set_status(app, "registry: %s", j->error);
+        // A look nobody asked for says nothing when it finds no registry to read.
+        if (j->purpose != FETCH_ALONE || j->error[0] == 'i')
+            app_set_status(app, "registry: %s", j->error);
         arena_free(j->arena);
         free(j);
         return;
     }
     if (x->registry_arena) arena_free(x->registry_arena);
     x->registry_arena = j->arena;
-    x->registry = j->entries;
-    x->registry_count = j->count;
+    x->registry = j->registry;
     mark_updates(app);
     app_set_status(app, "");
+    bool revoked = turn_revoked_off(app) > 0;
     if (j->purpose == FETCH_BROWSE) {
         browse(app);
-    } else if (j->purpose == FETCH_CHECK) {
-        char list[300] = "";
-        u32 n = 0;
-        usize len = 0;
-        for (usize i = 0; i < x->items.len; i++) {
-            const Installed *it = &x->items.items[i];
-            if (!it->update[0]) continue;
-            n++;
-            int k = snprintf(list + len, sizeof list - len, "%s%s %s", len ? ", " : "", it->id,
-                             it->update);
-            if (k > 0) len = MIN(len + (usize)k, sizeof list - 1);
-        }
-        if (n)
+    } else if (j->purpose == FETCH_CHECK || j->purpose == FETCH_ALONE) {
+        char list[300];
+        u32 n = list_updates(x, list, sizeof list);
+        // What was just turned off is said rather than what is newer, which the panel shows.
+        if (n && !revoked)
             app_set_status(app, "%u update%s: %s", n, n == 1 ? "" : "s", list);
-        else
+        else if (!n && !revoked && j->purpose == FETCH_CHECK)
             app_set_status(app, "every extension is up to date");
+        if (n && app->settings.extension_updates == EXTENSION_UPDATES_INSTALL) {
+            x->installing_alone = true;
+            x->alone_after[0] = 0;
+            install_next_alone(app);
+        }
     } else {
         const RegistryEntry *e = entry_of(x, j->id);
         if (e)
-            install_entry(app, e);
+            install_entry(app, e, false);
         else
             app_set_status(app, "the registry does not list %s", j->id);
     }
     app->dirty = true;
     free(j);
+}
+
+// Reads the index and, when the registry has a key, the signature beside it.
+static bool fetch_signed(FetchJob *j, const char *tmp, Str *text) {
+    if (!ext_registry_fetch(j->url, tmp, MAX_INDEX_BYTES, j->error, sizeof j->error) ||
+        !os_read_file(j->arena, tmp, text))
+        return false;
+    if (!j->key[0]) return true;
+    char from[sizeof j->url + 8], why[200] = "";
+    Str signature = S("");
+    snprintf(from, sizeof from, "%s.sig", j->url);
+    if (!ext_registry_fetch(from, tmp, MAX_SIGNATURE_BYTES, why, sizeof why) ||
+        !os_read_file(j->arena, tmp, &signature)) {
+        snprintf(j->error, sizeof j->error, "its index is not signed: no index.json.sig (%s)", why);
+        return false;
+    }
+    return ext_registry_verify(*text, signature, str_from_cstr(j->key), j->error, sizeof j->error);
 }
 
 static void fetch_work(void *arg) {
@@ -904,9 +1063,8 @@ static void fetch_work(void *arg) {
     } else {
         Str text;
         j->ok =
-            ext_registry_fetch(j->url, tmp, MAX_INDEX_BYTES, j->error, sizeof j->error) &&
-            os_read_file(j->arena, tmp, &text) &&
-            ext_registry_parse(text, j->arena, &j->entries, &j->count, j->error, sizeof j->error);
+            fetch_signed(j, tmp, &text) &&
+            ext_registry_parse(text, &j->host, j->arena, &j->registry, j->error, sizeof j->error);
         os_remove_file(tmp);
     }
     pool_post_main(j->app->pool, fetch_done, j);
@@ -919,30 +1077,69 @@ static void fetch_index(App *app, int purpose, const char *id) {
         return;
     }
     if (x->fetching) {
-        app_set_status(app, "the registry is still being read");
+        if (purpose != FETCH_ALONE) app_set_status(app, "the registry is still being read");
         return;
     }
     FetchJob *j = calloc(1, sizeof *j);
     ASSERT(j);
     j->app = app;
     j->purpose = purpose;
+    j->host = (RegistryHost){EXT_API_VERSION, S(WYE_VERSION), os_platform()};
     snprintf(j->id, sizeof j->id, "%s", id ? id : "");
     ArenaMark scratch = scratch_begin(NULL);
     Str url = registry_url(app, scratch.arena);
+    Str key = ext_registry_key_for(url, str_from_cstr(app->settings.extension_registry_key));
     snprintf(j->url, sizeof j->url, "%.*s", (int)MIN(url.len, sizeof j->url - 1), url.ptr);
+    snprintf(j->key, sizeof j->key, "%.*s", (int)MIN(key.len, sizeof j->key - 1), key.ptr);
     scratch_end(scratch);
     x->fetching = true;
-    app_set_status(app, "reading the registry\xe2\x80\xa6");
+    if (purpose != FETCH_ALONE) app_set_status(app, "reading the registry\xe2\x80\xa6");
     pool_submit_named(app->pool, "Extension registry", fetch_work, j);
+}
+
+// Looks for updates by itself: once a day for a registry, as its record in the state file
+// says, and never in a run made for a script, a test or a measurement.
+static void updates_tick(App *app) {
+    struct Extensions *x = app->ext;
+    const Options *o = &app->opt;
+    if (x->asked_alone || x->fetching || !app->settings.extension_registry[0]) return;
+    if (app->settings.extension_updates == EXTENSION_UPDATES_OFF) return;
+    if (o->hidden || o->script || o->screenshot || o->bench_seconds > 0) return;
+    x->asked_alone = true;
+    ArenaMark scratch = scratch_begin(NULL);
+    Str state;
+    RegistrySeen *seen = NULL;
+    u32 count = os_read_file(scratch.arena, state_file(scratch.arena), &state)
+                    ? ext_seen_parse(state, scratch.arena, &seen)
+                    : 0;
+    u64 checked =
+        ext_seen_of(scratch.arena, &seen, &count, registry_url(app, scratch.arena))->checked;
+    scratch_end(scratch);
+    if (ext_update_due(checked, (u64)time(NULL))) fetch_index(app, FETCH_ALONE, NULL);
 }
 
 typedef struct InstallJob {
     App *app;
     char id[64], version[64], sha256[65], url[2100];
     char unpacked[4096], folder[4096];
+    bool alone; // an update installed by itself: it may ask nothing
     bool ok;
     char error[300];
 } InstallJob;
+
+// Whether the extension unpacked in `folder` asks for more than the installed `id` has: what
+// an update installed by itself must leave to the person, whatever the index said of it.
+static bool unpacked_asks_more(App *app, const char *folder, const char *id) {
+    struct Extensions *x = app->ext;
+    char unused[8];
+    Extension *ext = extension_load(folder, unused, sizeof unused);
+    const Extension *installed = NULL;
+    for (usize i = 0; i < x->items.len; i++)
+        if (!strcmp(x->items.items[i].id, id)) installed = x->items.items[i].ext;
+    bool more = !ext || !installed || ext_asks_more(ext, installed);
+    extension_free(ext);
+    return more;
+}
 
 static void download_done(void *arg) {
     InstallJob *j = arg;
@@ -957,12 +1154,19 @@ static void download_done(void *arg) {
     if (!j->ok) {
         if (j->unpacked[0]) ext_registry_remove_tree(j->unpacked);
         app_set_status(app, "not installed: %s", j->error);
+    } else if (j->alone && unpacked_asks_more(app, j->folder, j->id)) {
+        ext_registry_remove_tree(j->unpacked);
+        app_set_status(app, "%s %s asks for more than the registry said: update it yourself", j->id,
+                       j->version);
     } else {
         forget_download(x);
         snprintf(x->unpacked, sizeof x->unpacked, "%s", j->unpacked);
-        install_from(app, j->folder, false); // asks about native code, as from a folder
+        // By itself it was just checked to ask nothing; otherwise the person is asked about
+        // native code and new permissions, as from a folder.
+        install_from(app, j->folder, j->alone);
     }
     free(j);
+    install_next_alone(app);
 }
 
 static void download_work(void *arg) {
@@ -981,7 +1185,7 @@ static void download_work(void *arg) {
     pool_post_main(j->app->pool, download_done, j);
 }
 
-static void install_entry(App *app, const RegistryEntry *e) {
+static void install_entry(App *app, const RegistryEntry *e, bool alone) {
     struct Extensions *x = app->ext;
     if (x->fetching) {
         app_set_status(app, "the registry is still being read");
@@ -998,6 +1202,7 @@ static void install_entry(App *app, const RegistryEntry *e) {
     InstallJob *j = calloc(1, sizeof *j);
     ASSERT(j);
     j->app = app;
+    j->alone = alone;
     snprintf(j->id, sizeof j->id, "%.*s", STR_ARG(e->id));
     snprintf(j->version, sizeof j->version, "%.*s", STR_ARG(e->version));
     snprintf(j->sha256, sizeof j->sha256, "%.*s", STR_ARG(e->sha256));
@@ -1013,7 +1218,7 @@ Str ext_permissions_summary(App *app, Arena *arena) {
     Str out = S("");
     for (usize i = 0; x && i < x->items.len; i++) {
         const Installed *it = &x->items.items[i];
-        Str may = it->ext ? ext_permissions_text(arena, it->ext) : S("");
+        Str may = it->ext ? ext_permissions_text(arena, &it->ext->permissions) : S("");
         if (may.len)
             out = str_fmt(arena, "%.*s%s%s may %.*s", STR_ARG(out), out.len ? "\n" : "", it->id,
                           STR_ARG(may));
@@ -1031,6 +1236,7 @@ Str ext_summary(App *app, Arena *arena) {
             str_fmt(arena, "%.*s%s%s %.*s%s%s%s%s%s", STR_ARG(out), i ? ", " : "", it->id,
                     STR_ARG(version), it->dev ? " (development)" : "", it->disabled ? " (off)" : "",
                     it->update[0] ? " (update " : "", it->update, it->update[0] ? ")" : "");
+        if (it->revoked[0]) out = str_fmt(arena, "%.*s (revoked: %s)", STR_ARG(out), it->revoked);
     }
     return out;
 }
@@ -1139,7 +1345,11 @@ static f32 item_block(App *app, const Installed *it, RectF at, bool draw) {
     if (it->error[0])
         y += (f32)draw_wrapped(app, str_from_cstr(it->error), x, y, w, 5, g_theme.bad, draw) *
              m.line_height;
-    Str may = ext ? ext_permissions_text(scratch.arena, ext) : S("");
+    if (it->revoked[0]) {
+        Str line = str_fmt(scratch.arena, "Revoked by the registry: %s", it->revoked);
+        y += (f32)draw_wrapped(app, line, x, y, w, 4, g_theme.bad, draw) * m.line_height;
+    }
+    Str may = ext ? ext_permissions_text(scratch.arena, &ext->permissions) : S("");
     if (may.len) {
         Str line = str_fmt(scratch.arena, "May %.*s", STR_ARG(may));
         y += (f32)draw_wrapped(app, line, x, y, w, 4, g_theme.dim, draw) * m.line_height;

@@ -949,7 +949,7 @@ endif()
 
 foreach(target utf8 rope ops converge editor regex json diff term sixel syntax lsp snippets preview multi
         dap net http wasm pg sql sqlite mysql tds git telemetry docker kube voice icons thread history control http_file testresults bookmarks spell merge3 hosting proposal plan pcb uf2 gdbmi svd code_stats
-        editorconfig emmet html_tags inline_assist html_text rule python_env pip_list python_code notebook zmtp jupyter_msg python_data instance jsonc_edit update encoding hot_exit macro agent_plan zip office import oauth mcp_remote receipt ed25519)
+        editorconfig emmet html_tags inline_assist html_text rule python_env pip_list python_code notebook zmtp jupyter_msg python_data instance jsonc_edit update encoding hot_exit macro agent_plan zip office import oauth mcp_remote receipt ed25519 extension registry)
   add_executable(fuzz_${target} fuzz/fuzz_${target}.c)
   target_include_directories(fuzz_${target} PRIVATE fuzz)
   target_link_libraries(fuzz_${target} PRIVATE wye_editor wye_term wye_later)

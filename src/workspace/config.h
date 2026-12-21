@@ -402,6 +402,15 @@ typedef enum AutosaveMode {
 
 enum { EXTENSION_SAVE_TIMEOUT_MIN_MS = 100, EXTENSION_SAVE_TIMEOUT_MAX_MS = 10000 };
 
+// What is done about newer versions of installed extensions in the registry: said in the
+// panel and the status bar (looked for once a day), also installed when that asks nothing of
+// the person, or never looked for.
+typedef enum ExtensionUpdates {
+    EXTENSION_UPDATES_NOTIFY,
+    EXTENSION_UPDATES_INSTALL,
+    EXTENSION_UPDATES_OFF,
+} ExtensionUpdates;
+
 typedef struct Settings {
     f32 font_size;  // points
     char font[512]; // the primary font: a family name or a path; empty for the built-in choice
@@ -520,6 +529,10 @@ typedef struct Settings {
     // The index of a registry of extensions: https://, file:// or a path (from the project's
     // folder when relative). Empty: none.
     char extension_registry[1024];
+    // The Ed25519 public key the index of a registry you host is signed with: 64 hexadecimal
+    // digits. Empty: the index is read unsigned.
+    char extension_registry_key[65];
+    u8 extension_updates; // ExtensionUpdates
     // How long a save waits for the extensions that handle "will-save", before the file is
     // written as it is: EXTENSION_SAVE_TIMEOUT_MIN_MS..EXTENSION_SAVE_TIMEOUT_MAX_MS.
     u32 extension_save_timeout_ms;

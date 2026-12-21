@@ -3523,7 +3523,7 @@ PROP(registry_prop_disabled_round_trip, 200) {
         ids[n - 1] = id;
     }
     Str *back;
-    u32 m = ext_disabled_parse(ext_disabled_write(a, ids, n), a, &back);
+    u32 m = ext_disabled_parse(ext_state_write(a, ids, n, NULL, 0), a, &back);
     PROP_CHECK_EQ(m, n);
     for (u32 i = 0; i < MIN(m, n); i++) PROP_CHECK_STR(back[i], ids[i]);
 }

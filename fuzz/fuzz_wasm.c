@@ -1,4 +1,5 @@
-// WebAssembly modules, extension manifests and registry indexes on arbitrary bytes.
+// WebAssembly modules on arbitrary bytes (manifests are fuzz_extension's, indexes
+// fuzz_registry's).
 //
 // Random bytes almost never get past the header of a module, so the input is
 // used three ways: as a module as it is; as choices that assemble a module
@@ -9,7 +10,6 @@
 #include "base/arena.h"
 #include "base/utf8.h"
 #include "ext/extension.h"
-#include "ext/registry.h"
 #include "ext/wasm.h"
 #include "wasm_build.h"
 
@@ -568,179 +568,6 @@ static void run_as_command(WasmModule *m) {
     extension_free(ext);
 }
 
-// A registry's index, and versions: entries valid and sorted; versions ordered consistently.
-static void check_index(Str text) {
-    Arena *a = arena_new(0);
-    RegistryEntry *e;
-    u32 n;
-    char error[200];
-    if (ext_registry_parse(text, a, &e, &n, error, sizeof error)) {
-        for (u32 i = 0; i < n; i++) {
-            ASSERT(extension_id_ok(e[i].id) && ext_version_valid(e[i].version));
-            ASSERT(e[i].sha256.len == 64 && e[i].archive.len);
-            if (i) ASSERT(!str_eq(e[i - 1].id, e[i].id));
-            Str url = ext_registry_resolve(a, S("/r/index.json"), e[i].archive);
-            ASSERT(!url.len || str_find(url, S("/../")) == STR_NPOS);
-        }
-    }
-    Str *ids;
-    u32 m = ext_disabled_parse(text, a, &ids);
-    for (u32 i = 0; i < m; i++) ASSERT(extension_id_ok(ids[i]));
-    // Versions from the text, against each other.
-    usize cut1 = text.len / 3, cut2 = 2 * text.len / 3;
-    Str v[3] = {str_sub(text, 0, cut1), str_sub(text, cut1, cut2), str_sub(text, cut2, text.len)};
-    for (int i = 0; i < 3; i++) {
-        ASSERT(ext_version_compare(v[i], v[i]) == 0);
-        for (int k = 0; k < 3; k++)
-            ASSERT(ext_version_compare(v[i], v[k]) == -ext_version_compare(v[k], v[i]));
-    }
-    arena_free(a);
-}
-
-static void check_manifest(Str text) {
-    char error[200];
-    Extension *ext = extension_parse(text, error, sizeof error);
-    if (!ext) {
-        ASSERT(error[0]);
-        return;
-    }
-    // What was accepted is safe to make names and paths of.
-    ASSERT(extension_id_ok(ext->id));
-    if (ext->module_path.len) ASSERT(extension_path_ok(ext->module_path));
-    for (u32 i = 0; i < ext->language_count; i++) {
-        const ExtLanguage *lang = &ext->languages[i];
-        ASSERT(lang->name.len && lang->name.len < 32);
-        if (lang->grammar.len) ASSERT(extension_path_ok(lang->grammar) && ext->native);
-        if (lang->lsp) ASSERT(ext->native);
-        if (lang->queries.len) ASSERT(extension_path_ok(lang->queries));
-    }
-    for (u32 i = 0; i < ext->theme_count; i++) ASSERT(extension_path_ok(ext->themes[i].path));
-    for (u32 i = 0; i < ext->command_count; i++)
-        ASSERT(4 + ext->id.len + 1 + ext->commands[i].id.len <= 47 && ext->commands[i].title.len);
-    ASSERT(ext->api >= 1 && ext->api <= EXT_API_VERSION);
-    for (u32 i = 0; i < ext->setting_count; i++)
-        ASSERT(ext->settings[i].key.len && ext->settings[i].fallback);
-    // Events are functions of a version 2 module, and their filters are usable as they are.
-    if (ext->event_count) ASSERT(ext->api >= 2 && ext->module_path.len);
-    for (u32 i = 0; i < ext->event_count; i++) {
-        const ExtEvent *event = &ext->events[i];
-        ASSERT(event->on < EXT_EVENT_KINDS && event->function.len && event->function.len <= 64);
-        ASSERT(ext_event_name(event->on)[0]);
-        if (event->on == EXT_ON_PROJECT_OPEN) ASSERT(!event->language_count && !event->path_count);
-        for (u32 k = 0; k < event->path_count; k++)
-            ASSERT(event->paths[k].len && str_find_char(event->paths[k], ',') == STR_NPOS);
-        ext_event_matches(event, S("c"), S("src/a.c"));
-        ext_event_matches(event, S(""), S(""));
-    }
-    // What was accepted as a permission is what the checks at run time take, and nothing a
-    // manifest may not list got through.
-    const ExtPermissions *may = &ext->permissions;
-    if (may->exec_count || may->net_count || may->action_count) ASSERT(ext->api >= 2);
-    for (u32 i = 0; i < may->exec_count; i++) {
-        ASSERT(ext_may_exec(ext, may->exec[i]));
-        ASSERT(str_find_char(may->exec[i], '/') == STR_NPOS && may->exec[i].len);
-    }
-    Arena *arena = arena_new(0);
-    for (u32 i = 0; i < may->net_count; i++)
-        ASSERT(ext_may_reach(ext, str_fmt(arena, "https://%.*s/x", STR_ARG(may->net[i]))));
-    for (u32 i = 0; i < may->action_count; i++) {
-        ASSERT(!ext_action_forbidden(may->actions[i]));
-        ASSERT(ext_may_act(ext, may->actions[i]));
-    }
-    ASSERT(!ext_may_act(ext, S("install-extension:/tmp/x")) && !ext_may_act(ext, S("ext:a.b")));
-    ASSERT(!ext_asks_more(ext, ext) || ext->native);
-    ext_permissions_text(arena, ext);
-    arena_free(arena);
-    extension_free(ext);
-}
-
-// Manifests out of pieces: random bytes are rarely even JSON.
-static void manifest_from_tokens(const u8 *data, usize size, ByteBuf *out) {
-    static const char *const tokens[] = {
-        "{",
-        "}",
-        "[",
-        "]",
-        ",",
-        ":",
-        "\"id\"",
-        "\"a\"",
-        "\"name\"",
-        "\"module\"",
-        "\"m.wasm\"",
-        "\"languages\"",
-        "\"themes\"",
-        "\"commands\"",
-        "\"path\"",
-        "\"title\"",
-        "\"grammar\"",
-        "\"queries\"",
-        "\"extensions\"",
-        "\"filenames\"",
-        "\"lsp\"",
-        "\"command\"",
-        "\"keys\"",
-        "\"menu\"",
-        "\"function\"",
-        "\"symbol\"",
-        "\"../x\"",
-        "\"/abs\"",
-        "\"a/b\"",
-        "\"q\"",
-        "\"Edit\"",
-        "\"ctrl-alt-u\"",
-        "\"x y\"",
-        "\"\"",
-        "true",
-        "7",
-        "null",
-        "\"tab_width\"",
-        "\"use_tabs\"",
-        "{\"id\":\"ok\",",
-        "\"commands\":[{\"id\":\"c\",\"title\":\"C\"}]",
-        "\"languages\":[{\"name\":\"q\",",
-        "\"themes\":[{\"name\":\"t\",\"path\":\"t.json\"}]",
-        // Version 2: settings and events.
-        "\"api\"",
-        "2",
-        "\"api\":2,\"module\":\"m.wasm\",",
-        "\"settings\"",
-        "\"type\"",
-        "\"default\"",
-        "\"description\"",
-        "\"string\"",
-        "\"number\"",
-        "\"boolean\"",
-        "\"settings\":{\"k\":{\"type\":\"string\",\"default\":\"v\"}}",
-        "\"events\"",
-        "\"on\"",
-        "\"paths\"",
-        "\"will-save\"",
-        "\"project-open\"",
-        "\"change\"",
-        "\"**/*.c\"",
-        "\"a,b\"",
-        "\"!x\"",
-        "\"events\":[{\"on\":\"save\",\"function\":\"f\"",
-        // Permissions.
-        "\"permissions\"",
-        "\"exec\"",
-        "\"net\"",
-        "\"actions\"",
-        "\"tr\"",
-        "\"a.org\"",
-        "\"save\"",
-        "\"theme:*\"",
-        "\"install-extension:x\"",
-        "\"trust-folder\"",
-        "\"permissions\":{\"exec\":[\"tr\"],\"net\":[\"a.org\"],\"actions\":[\"save\"]}",
-    };
-    for (usize i = 0; i < size; i++) {
-        const char *token = tokens[data[i] % ARRAY_LEN(tokens)];
-        array_append(out, (const u8 *)token, strlen(token));
-    }
-}
-
 int LLVMFuzzerTestOneInput(const u8 *data, usize size);
 int LLVMFuzzerTestOneInput(const u8 *data, usize size) {
     Outcome first, second;
@@ -792,12 +619,5 @@ int LLVMFuzzerTestOneInput(const u8 *data, usize size) {
     }
     array_free(&bytes);
 
-    check_manifest((Str){(const char *)data, size});
-    ByteBuf text = {0};
-    manifest_from_tokens(data, size, &text);
-    check_manifest((Str){(const char *)text.items, text.len});
-    check_index((Str){(const char *)data, size});
-    check_index((Str){(const char *)text.items, text.len});
-    array_free(&text);
     return 0;
 }

@@ -918,6 +918,7 @@ typedef struct Picker {
     // when nothing matches ("Create branch"), and a rect to hang under rather than float in
     // the middle of the window.
     bool two_lines;
+    bool search_sub; // a list whose items are also found by their second line
     const char *tabs[4];
     u32 tab_count, tab;
     void (*on_tab)(App *app, u32 tab); // called when another tab is chosen

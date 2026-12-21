@@ -2323,6 +2323,7 @@ void picker_open(App *app, PickerKind kind, const char *title, PickAccept accept
     p->free_text = false;
     p->preselect = 0;
     p->two_lines = false;
+    p->search_sub = false;
     p->tab_count = p->tab = 0;
     p->on_tab = NULL;
     p->header[0] = p->create_hint[0] = 0;
@@ -2374,8 +2375,14 @@ static void picker_refresh(App *app) {
     if (p->kind == PICK_LIST) {
         for (usize i = 0; i < p->all.len; i++) {
             PickItem item = p->all.items[i];
+            // What is found by its second line alone comes after what is found by its name.
+            i32 by_sub = 0;
             if (fuzzy_find(query, str_from_cstr(item.label), &item.score))
                 array_push(&p->items, item);
+            else if (p->search_sub && fuzzy_find(query, str_from_cstr(item.sub), &by_sub)) {
+                item.score = by_sub - 100000;
+                array_push(&p->items, item);
+            }
         }
     } else if (p->kind == PICK_SYMBOLS) {
         Tab *tab = app_active_tab(app);

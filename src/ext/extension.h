@@ -140,15 +140,18 @@ bool ext_may_act(const Extension *ext, Str action);
 // An action no manifest may list: installing or changing extensions, trust, permissions, and
 // the commands of extensions, which would lend one extension the permissions of another.
 bool ext_action_forbidden(Str action);
-// Whether `ext` lists a program, a host or an action that `other` does not allow.
-bool ext_lists_more(const Extension *ext, const Extension *other);
+// Whether `p` lists a program, a host or an action that `q` does not allow.
+bool ext_lists_more(const ExtPermissions *p, const ExtPermissions *q);
+// The "permissions" of a manifest, or of a registry's entry, checked as a manifest's are.
+// NULL is no permissions. False, and none, when it is not well formed.
+bool ext_permissions_parse(const JsonValue *v, Arena *arena, ExtPermissions *out);
 // Whether `ext` declares a permission, or native code, that `installed` does not: what an
 // update has to ask the person about again. `installed` may be NULL.
 bool ext_asks_more(const Extension *ext, const Extension *installed);
 // The permissions in words, for the question at installation and the panel:
 // "run clang-format; reach api.example.com; run the actions save, open-project:*". Empty for
 // none.
-Str ext_permissions_text(Arena *arena, const Extension *ext);
+Str ext_permissions_text(Arena *arena, const ExtPermissions *permissions);
 
 // "a-z", digits and "-", starting with a letter or a digit, at most 24 long.
 bool extension_id_ok(Str id);

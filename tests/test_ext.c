@@ -2932,17 +2932,17 @@ TEST(extension_manifest_permissions) {
         CHECK(!ext_may_act(ext, S("toggle-comment:x")));
         CHECK(!ext_may_act(ext, S("open-projects:x")));
         CHECK(!ext_may_act(ext, S("save")));
-        CHECK_STR(ext_permissions_text(arena, ext),
+        CHECK_STR(ext_permissions_text(arena, &ext->permissions),
                   S("run clang-format, python3.12; reach api.example.com; run the actions "
                     "toggle-comment, open-project:*, theme:wye-dark"));
     }
     extension_free(ext);
     ext = extension_parse(S(PERMITS("{\"actions\": [\"save\"]}")), error, sizeof error);
     CHECK(ext != NULL);
-    if (ext) CHECK_STR(ext_permissions_text(arena, ext), S("run the action save"));
+    if (ext) CHECK_STR(ext_permissions_text(arena, &ext->permissions), S("run the action save"));
     extension_free(ext);
     ext = extension_parse(S("{\"id\": \"a\"}"), error, sizeof error);
-    if (ext) CHECK_STR(ext_permissions_text(arena, ext), S(""));
+    if (ext) CHECK_STR(ext_permissions_text(arena, &ext->permissions), S(""));
     if (ext) CHECK(!ext_may_act(ext, S("save")) && !ext_may_reach(ext, S("https://a.org/")));
     extension_free(ext);
 
@@ -3348,5 +3348,82 @@ TEST(ext_tool_new_check_and_pack) {
     arena_free(arena);
     remove_all(home);
 }
+
+// The registry's side of the tool: the public key of a seed, an index signed, the signature
+// checked. The seed is RFC 8032's TEST 1, which is published.
+TEST(ext_tool_signs_an_index) {
+    Arena *arena = arena_new(0);
+    char home[] = "/tmp/wye-ext-sign-XXXXXX", index[300], sig[300], other[300];
+    CHECK(mkdtemp(home) != NULL);
+    snprintf(index, sizeof index, "%s/index.json", home);
+    snprintf(sig, sizeof sig, "%s/index.json.sig", home);
+    snprintf(other, sizeof other, "%s/notes.txt", home);
+    Str text = S("{\"version\": 2, \"serial\": 41, \"extensions\": []}\n");
+    CHECK(os_write_file(index, text));
+    CHECK(os_write_file(other, S("not an index\n")));
+    const char *key = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
+
+    // Without the seed nothing is signed, and the seed is never an argument.
+    unsetenv(EXT_TOOL_KEY_ENV);
+    ToolResult r = TOOL("sign", index);
+    CHECK_EQ(r.status, 1);
+    CHECK(strstr(r.err, "$WYE_EXT_KEY must hold the secret seed") != NULL);
+    CHECK(!os_file_info(sig).exists);
+    CHECK_EQ(TOOL("key").status, 1);
+    setenv(EXT_TOOL_KEY_ENV, "9d61", 1);
+    CHECK_EQ(TOOL("sign", index).status, 1);
+    CHECK(!os_file_info(sig).exists);
+    // Nothing is signed yet: verify says so.
+    r = TOOL("verify", index, key);
+    CHECK_EQ(r.status, 1);
+    CHECK(strstr(r.err, "is not signed") != NULL);
+
+    setenv(EXT_TOOL_KEY_ENV, "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60", 1);
+    r = TOOL("key");
+    CHECK_EQ(r.status, 0);
+    CHECK_STR(str_trim(str_from_cstr(r.out)), str_from_cstr(key));
+    // Only an index is signed.
+    r = TOOL("sign", other);
+    CHECK_EQ(r.status, 1);
+    CHECK(strstr(r.err, "not an index of extensions") != NULL);
+    r = TOOL("sign", "/nonexistent/index.json");
+    CHECK_EQ(r.status, 1);
+    CHECK(strstr(r.err, "cannot read") != NULL);
+
+    r = TOOL("sign", index);
+    CHECK_EQ(r.status, 0);
+    CHECK_STR(str_trim(str_from_cstr(r.out)), str_from_cstr(key));
+    CHECK(strstr(r.err, "serial 41") != NULL);
+    // The seed has done its work: what follows needs the public key alone.
+    unsetenv(EXT_TOOL_KEY_ENV);
+    Str signature;
+    CHECK(os_read_file(arena, sig, &signature));
+    CHECK_EQ(signature.len, ED25519_SIGNATURE);
+    char error[200];
+    CHECK(ext_registry_verify(text, signature, str_from_cstr(key), error, sizeof error));
+    r = TOOL("verify", index, key);
+    CHECK_EQ(r.status, 0);
+    CHECK(strstr(r.out, "is what the key signed") != NULL);
+
+    // Another key, a key that is none, an index changed after it was signed.
+    r = TOOL("verify", index, "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c");
+    CHECK_EQ(r.status, 1);
+    CHECK(strstr(r.err, "not what the registry's key signed") != NULL);
+    r = TOOL("verify", index, "d75a");
+    CHECK_EQ(r.status, 1);
+    CHECK(strstr(r.err, "64 hexadecimal digits") != NULL);
+    CHECK(os_write_file(index, S("{\"version\": 2, \"serial\": 42, \"extensions\": []}\n")));
+    CHECK_EQ(TOOL("verify", index, key).status, 1);
+    r = TOOL("verify", "/nonexistent/index.json", key);
+    CHECK_EQ(r.status, 1);
+    CHECK(strstr(r.err, "cannot read") != NULL);
+
+    const ToolResult bad[] = {TOOL("key", "x"), TOOL("sign"), TOOL("sign", index, "x"),
+                              TOOL("verify", index)};
+    for (u32 i = 0; i < ARRAY_LEN(bad); i++) CHECK_EQ(bad[i].status, 2);
+    arena_free(arena);
+    remove_all(home);
+}
+
 #undef TOOL
 #undef TIDY

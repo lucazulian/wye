@@ -1,0 +1,8 @@
+# An index signed with another key than the one the settings name is refused.
+project registry
+settings {"extension_registry": "signed.json", "extension_registry_key": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"}
+---
+action browse-extensions
+expect status registry: the index is not what the registry's key signed
+expect picker closed
+quit

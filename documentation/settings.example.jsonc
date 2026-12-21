@@ -217,8 +217,17 @@
                                         // default: true
     // The index of a registry of extensions, for Wye > Extensions > Browse Registry… and
     // Check for Updates: https://, file:// or a path (from the project when relative).
-    // Default: "" (none).
+    // Default: "" (none: no public registry is published yet).
     "extension_registry": "",
+    // The Ed25519 public key the index of a registry you host is signed with: 64 hexadecimal
+    // digits. With a key, an index without a valid index.json.sig beside it is refused.
+    // Default: "" (the index is read unsigned).
+    "extension_registry_key": "",
+    // What is done about newer versions of installed extensions in the registry: "notify"
+    // (looked for once a day; the Extensions panel and the status bar say what is newer),
+    // "install" (also installed, except what asks for more permissions or brings native
+    // code) or "off" (never looked for by itself). Default: "notify".
+    "extension_updates": "notify",
     // How long a save waits for the extensions' will-save handlers, in milliseconds, 100 to
     // 10000; past it the file is written as it is. Default: 1500.
     "extension_save_timeout_ms": 1500,

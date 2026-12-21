@@ -91,4 +91,8 @@ typedef struct OsChildUsage {
 // The children of this process and the processes named above, up to cap. Returns how many.
 u32 os_children_usage(OsChildUsage *out, u32 cap);
 
+// The system and processor this program was built for, as what is published per platform is
+// named: "macos-arm64", "macos-x86_64", "linux-x86_64", "linux-arm64"; "other" for the rest.
+const char *os_platform(void);
+
 #endif

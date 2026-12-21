@@ -1,0 +1,14 @@
+# With "extension_updates": "install", the updates a check finds are installed without a
+# question when they ask nothing new.
+project registry
+settings {"extension_registry": "index.json", "extension_updates": "install"}
+---
+action install-extension:old/example
+expect extensions example 1.0.0
+action check-extension-updates
+expect-match status ^updated example from 1.0.0 to 1.1.0
+expect extensions example 1.1.0
+expect picker closed
+action check-extension-updates
+expect status every extension is up to date
+quit

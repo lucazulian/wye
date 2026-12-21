@@ -357,6 +357,17 @@ static void read_telemetry(const JsonValue *v, TelemetrySettings *t) {
 
 static u8 pick(const JsonValue *v, const char *const *names, u8 count, u8 fallback);
 
+// An Ed25519 public key as it is written: 64 hexadecimal digits.
+static bool hex_key_ok(Str s) {
+    if (s.len != 64) return false;
+    for (usize i = 0; i < s.len; i++) {
+        char c = s.ptr[i];
+        if (!(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f') && !(c >= 'A' && c <= 'F'))
+            return false;
+    }
+    return true;
+}
+
 // "kubernetes": { "kubectl": "", "context": "", "system_namespaces": false }
 static void read_kubernetes(const JsonValue *v, KubernetesSettings *k) {
     if (!v || v->type != JSON_OBJECT) return;
@@ -875,6 +886,14 @@ bool settings_load(Settings *s, Str json, Arena *arena, Str *error) {
     if (registry && registry->type == JSON_STRING &&
         registry->string.len < sizeof s->extension_registry)
         copy_str(s->extension_registry, sizeof s->extension_registry, registry->string);
+    // A key is 64 hexadecimal digits or nothing: anything else keeps what there was, so a slip
+    // of the hand never turns the check of signatures off.
+    const JsonValue *key = json_get(root, "extension_registry_key");
+    if (key && key->type == JSON_STRING && (!key->string.len || hex_key_ok(key->string)))
+        copy_str(s->extension_registry_key, sizeof s->extension_registry_key, key->string);
+    static const char *const updates[] = {"notify", "install", "off"};
+    s->extension_updates =
+        pick(json_get(root, "extension_updates"), updates, 3, s->extension_updates);
     s->extension_save_timeout_ms = (u32)setting_read(SETTING_extension_save_timeout,
                                                      json_get(root, "extension_save_timeout_ms"),
                                                      s->extension_save_timeout_ms);
@@ -1202,6 +1221,11 @@ void settings_write(JsonWriter *w, const Settings *s) {
     key_bool(w, "code_lens", s->code_lens);
     key_bool(w, "format_on_type", s->format_on_type);
     key_str(w, "extension_registry", s->extension_registry);
+    key_str(w, "extension_registry_key", s->extension_registry_key);
+    static const char *const updates[] = {"notify", "install", "off"};
+    key_str(
+        w, "extension_updates",
+        updates[MIN(s->extension_updates, 2)]); // mutate: ignore (settings_load keeps it below 3)
     key_u32(w, "extension_save_timeout_ms", s->extension_save_timeout_ms);
     json_key(w, "spell_check");
     json_begin_object(w);

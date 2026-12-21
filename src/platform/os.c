@@ -598,3 +598,17 @@ u32 os_children_usage(OsChildUsage *out, u32 cap) {
     pthread_mutex_unlock(&g_child_lock);
     return count;
 }
+
+const char *os_platform(void) {
+#if defined(__APPLE__) && (defined(__aarch64__) || defined(__arm64__))
+    return "macos-arm64";
+#elif defined(__APPLE__) && defined(__x86_64__)
+    return "macos-x86_64";
+#elif defined(__linux__) && defined(__x86_64__)
+    return "linux-x86_64";
+#elif defined(__linux__) && defined(__aarch64__)
+    return "linux-arm64";
+#else
+    return "other";
+#endif
+}
