@@ -766,6 +766,94 @@ TEST(wasm_imports) {
     array_free(&bytes);
 }
 
+// A host function that suspends each time it is called, and counts the calls.
+static WasmTrap host_ask(WasmInstance *inst, void *user, const u64 *args, u64 *result) {
+    UNUSED(inst);
+    u32 *asked = user;
+    *asked += 1;
+    *result = args[0]; // not what the module gets: wasm_resume's value is
+    return WASM_SUSPENDED;
+}
+
+// ask(i32) -> i32 imported; f(a) = inner(a) + ask(100), inner(a) = ask(a) * 2;
+// bare() = ask(7), exported as the import itself too.
+static WasmModule *asking_module(ByteBuf *bytes, bool with_start) {
+    WasmBuild b = {0};
+    u32 unary = wb_type(&b, "i", "i"), none = wb_type(&b, "", "");
+    u32 ask = wb_import(&b, "env", "ask", unary);
+    u8 inner_code[] = {0x20, 0x00, 0x10, (u8)ask, 0x41, 0x02, 0x6C, 0x0B};
+    u32 inner = wb_func(&b, unary, "", inner_code, sizeof inner_code);
+    u8 f_code[] = {0x20, 0x00, 0x10, (u8)inner, 0x41, 0xE4, 0x00, 0x10, (u8)ask, 0x6A, 0x0B};
+    wb_export(&b, "f", 0, wb_func(&b, unary, "", f_code, sizeof f_code));
+    u8 start_code[] = {0x41, 0x01, 0x10, (u8)ask, 0x1A, 0x0B};
+    u32 start = wb_func(&b, none, "", start_code, sizeof start_code);
+    b.start = start;
+    b.has_start = with_start;
+    wb_export(&b, "ask", 0, ask);
+    *bytes = wb_finish(&b);
+    char error[200];
+    WasmModule *m = wasm_parse(bytes->items, bytes->len, error, sizeof error);
+    CHECK_STR(str_from_cstr(error), S(""));
+    return m;
+}
+
+TEST(wasm_suspend_and_resume) {
+    ByteBuf bytes;
+    WasmModule *m = asking_module(&bytes, false);
+    u32 asked = 0;
+    WasmImport imports[] = {{"env", "ask", "i:i", host_ask}};
+    char error[200];
+    WasmInstance *in = wasm_instantiate(m, imports, 1, &asked, NULL, error, sizeof error);
+    CHECK_STR(str_from_cstr(error), S(""));
+    u64 a = 5, r = 0;
+    CHECK(!wasm_suspended(in));
+    CHECK_EQ(wasm_resume(in, 1, &r), WASM_TRAP_CALL); // nothing to resume
+
+    // Parked two calls deep, then again in the outer function.
+    CHECK_EQ(wasm_call(in, S("f"), &a, 1, &r, 1), WASM_SUSPENDED);
+    CHECK(wasm_suspended(in));
+    CHECK_EQ(asked, 1);
+    CHECK_EQ(wasm_call(in, S("f"), &a, 1, &r, 1), WASM_TRAP_CALL); // it is busy
+    CHECK_EQ(wasm_resume(in, 20, &r), WASM_SUSPENDED);
+    CHECK_EQ(asked, 2);
+    CHECK_EQ(wasm_resume(in, 3, &r), WASM_OK);
+    CHECK_EQ(r, 43); // 20 * 2 + 3
+    CHECK(!wasm_suspended(in));
+    CHECK_EQ(wasm_resume(in, 1, &r), WASM_TRAP_CALL);
+
+    // The value resumed with is narrowed to the type the import returns.
+    CHECK_EQ(wasm_call(in, S("f"), &a, 1, &r, 1), WASM_SUSPENDED);
+    CHECK_EQ(wasm_resume(in, 0xFFFFFFFF00000001ull, &r), WASM_SUSPENDED);
+    CHECK_EQ(wasm_resume(in, 0, &r), WASM_OK);
+    CHECK_EQ(r, 2);
+
+    // An import called from outside suspends and resumes too.
+    a = 7;
+    CHECK_EQ(wasm_call(in, S("ask"), &a, 1, &r, 1), WASM_SUSPENDED);
+    CHECK_EQ(wasm_resume(in, 9, &r), WASM_OK);
+    CHECK_EQ(r, 9);
+
+    // Fuel belongs to the stretch: none left, and the resumed run stops.
+    a = 5;
+    CHECK_EQ(wasm_call(in, S("f"), &a, 1, &r, 1), WASM_SUSPENDED);
+    wasm_set_fuel(in, 0);
+    CHECK_EQ(wasm_resume(in, 1, &r), WASM_TRAP_FUEL);
+    CHECK(!wasm_suspended(in));
+    wasm_set_fuel(in, 1000);
+    CHECK_EQ(wasm_call(in, S("f"), &a, 1, &r, 1), WASM_SUSPENDED);
+
+    wasm_instance_free(in); // parked: freed as it is
+    wasm_module_free(m);
+    array_free(&bytes);
+
+    // A start function cannot wait: there is no instance to resume yet.
+    m = asking_module(&bytes, true);
+    CHECK(wasm_instantiate(m, imports, 1, &asked, NULL, error, sizeof error) == NULL);
+    CHECK(strstr(error, "suspended") != NULL);
+    wasm_module_free(m);
+    array_free(&bytes);
+}
+
 // True when the module is refused, with a reason.
 static bool rejected(ByteBuf bytes) {
     char error[200] = "";

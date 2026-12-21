@@ -433,20 +433,33 @@ static ByteBuf generate(const u8 *data, usize size, u32 *func_count) {
 
 // --- running ----------------------------------------------------------------------
 
+// A host that parks the run on some of its calls: `pattern` says which, a bit
+// per call. The answer is kept for wasm_resume.
+typedef struct Parking {
+    u32 pattern, calls;
+    u64 answer;
+} Parking;
+
+static WasmTrap answer(void *user, u64 value, u64 *result) {
+    Parking *park = user;
+    if (park && park->pattern >> (park->calls++ % 32) & 1) {
+        park->answer = value;
+        return WASM_SUSPENDED;
+    }
+    *result = value;
+    return WASM_OK;
+}
+
 static WasmTrap stub(WasmInstance *inst, void *user, const u64 *args, u64 *result) {
-    UNUSED(user);
     // Looks at the memory the way a real host function would.
     const u8 *bytes = wasm_memory(inst, (u32)args[0], 4);
-    *result = bytes ? bytes[0] : 7;
-    return WASM_OK;
+    return answer(user, bytes ? bytes[0] : 7, result);
 }
 
 static WasmTrap stub_none(WasmInstance *inst, void *user, const u64 *args, u64 *result) {
     UNUSED(inst);
-    UNUSED(user);
     UNUSED(args);
-    *result = 0xFFFFFFFF12345678ull;
-    return WASM_OK;
+    return answer(user, 0xFFFFFFFF12345678ull, result);
 }
 
 static const WasmImport k_stubs[] = {
@@ -470,10 +483,14 @@ typedef struct Outcome {
 } Outcome;
 
 // Calls every exported function "f0".."f5" that takes at most two arguments.
-static bool run_all(const WasmModule *m, const u8 *data, usize size, Outcome *out) {
+// With a `pattern`, the host parks the run on the calls it names and the run
+// is resumed with the answer, on the fuel it had: the outcome must not change.
+static bool run_all(const WasmModule *m, const u8 *data, usize size, u32 pattern, Outcome *out) {
     WasmLimits limits = small_limits();
-    WasmInstance *in = wasm_instantiate(m, k_stubs, ARRAY_LEN(k_stubs), NULL, &limits, NULL, 0);
+    Parking park = {0};
+    WasmInstance *in = wasm_instantiate(m, k_stubs, ARRAY_LEN(k_stubs), &park, &limits, NULL, 0);
     if (!in) return false;
+    park.pattern = pattern; // a start function cannot be parked
     for (u32 i = 0; i < 6; i++) {
         char name[8] = {'f', (char)('0' + i), 0};
         u32 params, results;
@@ -486,6 +503,13 @@ static bool run_all(const WasmModule *m, const u8 *data, usize size, Outcome *ou
             args[k] = (size ? data[(i + k) % size] : 0) * 0x0101010101010101ull;
         wasm_set_fuel(in, limits.fuel);
         out->trap[i] = wasm_call(in, str_from_cstr(name), args, params, &out->value[i], results);
+        while (out->trap[i] == WASM_SUSPENDED) {
+            ASSERT(wasm_suspended(in));
+            ASSERT(wasm_call(in, str_from_cstr(name), args, params, &out->value[i], results) ==
+                   WASM_TRAP_CALL);
+            out->trap[i] = wasm_resume(in, park.answer, &out->value[i]);
+        }
+        ASSERT(!wasm_suspended(in));
         ASSERT(wasm_fuel(in) <= limits.fuel);
         ASSERT(wasm_memory_pages(in) <= limits.max_pages);
     }
@@ -654,7 +678,8 @@ int LLVMFuzzerTestOneInput(const u8 *data, usize size) {
     Outcome first, second;
     // As it is.
     WasmModule *raw = wasm_parse(data, size, NULL, 0);
-    if (raw) run_all(raw, data, size, &first);
+    if (raw) run_all(raw, data, size, 0, &first);
+    if (raw) run_all(raw, data, size, 0x5A5A5A5Au, &first);
     wasm_module_free(raw);
 
     // A module that is valid by construction.
@@ -667,11 +692,17 @@ int LLVMFuzzerTestOneInput(const u8 *data, usize size) {
         fprintf(stderr, "generated module refused: %s\n", error);
         ASSERT(m);
     }
-    ASSERT(run_all(m, data, size, &first));
-    ASSERT(run_all(m, data, size, &second));
+    u32 pattern = 0;
+    for (usize i = 0; i < size && i < 4; i++) pattern |= (u32)data[size - 1 - i] << (8 * i);
+    Outcome parked;
+    ASSERT(run_all(m, data, size, 0, &first));
+    ASSERT(run_all(m, data, size, 0, &second));
+    ASSERT(run_all(m, data, size, pattern | 1, &parked));
     for (u32 i = 0; i < 6; i++) {
         ASSERT(first.trap[i] == second.trap[i]);
         ASSERT(first.trap[i] != WASM_OK || first.value[i] == second.value[i]);
+        ASSERT(first.trap[i] == parked.trap[i]);
+        ASSERT(first.trap[i] != WASM_OK || first.value[i] == parked.value[i]);
         ASSERT((i < funcs) == (first.trap[i] != WASM_TRAP_CALL));
     }
     run_as_command(m); // takes the module
@@ -687,7 +718,7 @@ int LLVMFuzzerTestOneInput(const u8 *data, usize size) {
             copy.items[at] ^= (u8)(1u << (data[(round + 2 * h + 2) % size] & 7));
         }
         WasmModule *damaged = wasm_parse(copy.items, copy.len, NULL, 0);
-        if (damaged) run_all(damaged, data, size, &second);
+        if (damaged) run_all(damaged, data, size, round & 1 ? 0xFFFFFFFFu : 0, &second);
         wasm_module_free(damaged);
         array_free(&copy);
     }

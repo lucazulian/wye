@@ -44,6 +44,8 @@
 #include "collab/remote.h"
 #include "workspace/windows.h"
 #include "workspace/hot_exit.h"
+#include "ext/wasm.h"
+#include "wasm_build.h"
 #include "workspace/macro.h"
 #include "editor/modal.h"
 #include "workspace/python_env.h"
@@ -11840,4 +11842,71 @@ PROP(modal_prop_vim_commands_keep_the_text_undoable, 300) {
 
 PROP(modal_prop_helix_commands_keep_the_text_undoable, 300) {
     modal_prop_run(p, MODAL_FLAVOR_HELIX);
+}
+
+typedef struct WasmAsker {
+    u32 calls, suspend_mask;
+    u64 answer; // what the call that is parked returns
+} WasmAsker;
+
+// Answers from its argument and how many times it was asked; parks the run on
+// the calls the mask names.
+static WasmTrap wasm_asker(WasmInstance *inst, void *user, const u64 *args, u64 *result) {
+    UNUSED(inst);
+    WasmAsker *a = user;
+    u64 answer = (u32)args[0] * 2654435761u + a->calls;
+    bool park = a->suspend_mask >> (a->calls++ % 32) & 1;
+    if (!park) {
+        *result = answer;
+        return WASM_OK;
+    }
+    a->answer = answer;
+    return WASM_SUSPENDED;
+}
+
+// rec(n, acc) = n == 0 ? acc : rec(n - 1, acc * 31 + ask(acc)) + ask(n): it asks at every
+// depth, on the way down and on the way back.
+static u32 wasm_run_asking(u32 n, u32 acc, u32 suspend_mask, u32 *parked) {
+    WasmBuild b = {0};
+    u32 unary = wb_type(&b, "i", "i"), binary = wb_type(&b, "ii", "i");
+    u32 ask = wb_import(&b, "env", "ask", unary), rec = ask + 1;
+    u8 code[] = {0x20, 0x00, 0x45,    0x04, 0x7F, 0x20, 0x01,    0x05, 0x20, 0x00, 0x41,
+                 0x01, 0x6B, 0x20,    0x01, 0x41, 0x1F, 0x6C,    0x20, 0x01, 0x10, (u8)ask,
+                 0x6A, 0x10, (u8)rec, 0x20, 0x00, 0x10, (u8)ask, 0x6A, 0x0B, 0x0B};
+    wb_export(&b, "rec", 0, wb_func(&b, binary, "", code, sizeof code));
+    ByteBuf bytes = wb_finish(&b);
+    WasmModule *m = wasm_parse(bytes.items, bytes.len, NULL, 0);
+    ASSERT(m);
+    WasmAsker asker = {.suspend_mask = suspend_mask};
+    WasmImport imports[] = {{"env", "ask", "i:i", wasm_asker}};
+    WasmInstance *in = wasm_instantiate(m, imports, 1, &asker, NULL, NULL, 0);
+    ASSERT(in);
+    u64 args[2] = {n, acc}, result = 0;
+    WasmTrap trap = wasm_call(in, S("rec"), args, 2, &result, 1);
+    *parked = 0;
+    while (trap == WASM_SUSPENDED) {
+        *parked += 1;
+        trap = wasm_resume(in, asker.answer, &result);
+    }
+    ASSERT(trap == WASM_OK);
+    wasm_instance_free(in);
+    wasm_module_free(m);
+    array_free(&bytes);
+    return (u32)result;
+}
+
+// A run parked at any of its calls to the host and resumed with the answer ends as the run
+// that was never parked.
+PROP(wasm_prop_suspended_runs_give_the_same_result, 200) {
+    u32 n = prop_u32(p, 12), acc = prop_u32(p, UINT32_MAX);
+    u32 mask = prop_u32(p, UINT32_MAX);
+    prop_note(p, "rec(%u, %u), parked on calls %#x", n, acc, mask);
+    u32 parked;
+    u32 straight = wasm_run_asking(n, acc, 0, &parked);
+    PROP_CHECK_EQ(parked, 0);
+    u32 resumed = wasm_run_asking(n, acc, mask, &parked);
+    PROP_CHECK_EQ(resumed, straight);
+    u32 expected = 0;
+    for (u32 call = 0; call < 2 * n; call++) expected += mask >> (call % 32) & 1;
+    PROP_CHECK_EQ(parked, expected);
 }
