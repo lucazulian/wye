@@ -34,7 +34,8 @@
 #   make smoke-predict  edit predictions from a scripted local model: ghost text, a box, Tab and undo
 #   make smoke-voice    voice input from a scripted whisper-server: dictation and spoken commands
 #   make smoke-record   screen recording: the window with sound, a pause, a tab; the videos checked
-#   make smoke-ext  an extension brings a language and a command
+#   make smoke-ext  an extension brings a language and a command; another comes from a signed
+#                   registry, asks for a title and handles a save
 #   make smoke-db   the Database panel, a table, a SQL console and query plans against a scripted server
 #   make smoke-containers  the Containers tab against a scripted Docker: graph, stop, logs, remove
 #   make smoke-kube        the Kubernetes tab against a scripted kubectl: graph, watch, detail, logs
@@ -698,9 +699,18 @@ predict: debug
 # What it shows: a language Wye does not know, added without recompiling.
 smoke-ext: debug
 	$(eval EXT_RUN := $(CURDIR)/build/smoke-ext/$(shell date +%s))
-	@mkdir -p $(EXT_RUN)/project $(EXT_RUN)/config $(EXT_RUN)/trash
+	@mkdir -p $(EXT_RUN)/project $(EXT_RUN)/config $(EXT_RUN)/trash $(EXT_RUN)/registry
 	@printf '{"b": [1, true, "text"],   \n"a": null}\n' > $(EXT_RUN)/project/notes.quill
-	@printf '{ "theme": "quill-night", "format_on_save": true }\n' > $(EXT_RUN)/config/settings.json
+	@# A registry of one extension, signed with a key made for this run and then forgotten.
+	@build/debug/wye-ext pack extensions/tidy --out $(EXT_RUN)/registry \
+		> $(EXT_RUN)/registry/entry.json 2> /dev/null
+	@{ printf '{ "version": 2, "serial": 1, "extensions": [\n'; cat $(EXT_RUN)/registry/entry.json; \
+		printf '] }\n'; } > $(EXT_RUN)/registry/index.json
+	@seed=$$(od -An -N32 -tx1 /dev/urandom | tr -d '[:space:]'); \
+	key=$$(WYE_EXT_KEY=$$seed build/debug/wye-ext sign $(EXT_RUN)/registry/index.json 2> /dev/null); \
+	test -n "$$key" && build/debug/wye-ext verify $(EXT_RUN)/registry/index.json $$key > /dev/null \
+		&& printf '{ "theme": "quill-night", "format_on_save": true,\n  "extension_registry": "%s",\n  "extension_registry_key": "%s" }\n' \
+			$(EXT_RUN)/registry/index.json $$key > $(EXT_RUN)/config/settings.json
 	@sed "s|@DIR@|$(EXT_RUN)|; s|@EXT@|$(CURDIR)/build/debug/test-extension/quill|" \
 		tests/app/ext.script > $(EXT_RUN)/script
 	WYE_TRASH_DIR=$(EXT_RUN)/trash WYE_CONFIG_DIR=$(EXT_RUN)/config build/debug/wye --hidden \
@@ -710,7 +720,10 @@ smoke-ext: debug
 	@printf 'language quill\nspans 6\nbackground #101a2c\n' | cmp - $(EXT_RUN)/installed.txt
 	@printf '"a": null}\n{"b": [1, true, "text"],\n' | cmp - $(EXT_RUN)/project/notes.quill
 	@cmp $(EXT_RUN)/before.txt $(EXT_RUN)/removed.txt
-	@test ! -e $(EXT_RUN)/config/extensions/quill && test -f $(EXT_RUN)/trash/quill/extension.json \
+	@test ! -e $(EXT_RUN)/config/extensions/quill && test -f $(EXT_RUN)/trash/quill/extension.json
+	@test -f $(EXT_RUN)/config/extensions/tidy/tidy.wasm
+	@grep -q '"serial": *1' $(EXT_RUN)/config/extensions.json
+	@printf '# Smoke\n\nkept\nalso kept' | cmp - $(EXT_RUN)/project/notes/Smoke.md \
 		&& echo "smoke-ext: ok"
 
 # Data sources: the Database panel, a table, a SQL console and its safety questions, against

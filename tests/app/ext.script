@@ -1,4 +1,5 @@
-# Extensions: an extension brings a language Wye does not know.
+# Extensions: an extension brings a language Wye does not know; another is installed from a
+# registry whose index is signed, asks the person something, and handles a save.
 # Run with `make smoke-ext`, which checks the files this writes.
 wait 400
 key cmd-p
@@ -50,4 +51,28 @@ wait 200
 key enter
 wait 300
 dump-syntax @DIR@/removed.txt
+# Tidy, from the registry the settings name: its index is read only because index.json.sig
+# beside it is the signature of the key the settings give
+expect extensions
+action browse-extensions
+wait 1500
+expect picker.items 1
+expect picker.item 1 Tidy
+key enter
+wait 200
+expect picker Install Tidy 1.0.0? It asks for no permissions. License: not said.
+key enter
+wait 2500
+expect extensions tidy 1.0.0
+# a command that asks: New Note waits for a title, makes the file, saves it and shows it
+menu File > New Note…
+wait 600
+text Smoke
+key enter
+wait-for # Smoke
+# a save goes through the extension's will-save handler, which takes the trailing spaces away
+text kept   \nalso kept
+key cmd-s
+wait 1500
+expect dirty false
 quit
