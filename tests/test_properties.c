@@ -8,6 +8,7 @@
 
 #include "base/array.h"
 #include "base/fuzzy.h"
+#include "base/ed25519.h"
 #include "base/base64.h"
 #include "base/pool.h"
 #include "base/json.h"
@@ -12077,4 +12078,36 @@ PROP(ext_prop_state_file_agrees_with_a_list, 300) {
         PROP_CHECK(found);
     }
     PROP_CHECK_EQ(count, expected);
+}
+
+// What a key signed, it verifies; and nothing else: not the message with a byte changed, not
+// the signature with one changed, not under the key of another seed.
+PROP(ed25519_prop_a_signature_holds_for_its_message_alone, 12) {
+    Str seed_bytes = prop_bytes(p, 32);
+    Str message = prop_bytes(p, 300);
+    u8 seed[32] = {0}, key[32], signature[64];
+    memcpy(seed, seed_bytes.ptr, MIN(seed_bytes.len, (usize)32));
+    ed25519_public(seed, key);
+    ed25519_sign(seed, message, signature);
+    PROP_CHECK(ed25519_verify(key, message, signature));
+
+    u32 at = prop_u32(p, 63), bit = prop_u32(p, 7);
+    prop_note(p, "signature byte %u bit %u", at, bit);
+    signature[at] ^= (u8)(1u << bit);
+    PROP_CHECK(!ed25519_verify(key, message, signature));
+    signature[at] ^= (u8)(1u << bit);
+
+    if (message.len) {
+        u32 where = prop_u32(p, (u32)message.len - 1);
+        char *changed = arena_alloc_n(prop_arena(p), char, message.len);
+        memcpy(changed, message.ptr, message.len);
+        changed[where] ^= (char)(1 << bit);
+        PROP_CHECK(!ed25519_verify(key, (Str){changed, message.len}, signature));
+    }
+
+    u8 other_seed[32], other_key[32];
+    memcpy(other_seed, seed, 32);
+    other_seed[at % 32] ^= (u8)(1u << bit);
+    ed25519_public(other_seed, other_key);
+    PROP_CHECK(!ed25519_verify(other_key, message, signature));
 }

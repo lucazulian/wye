@@ -63,7 +63,7 @@ find_package(OpenSSL 3 REQUIRED)
 add_library(wye_base STATIC
   src/base/arena.c src/base/array.c src/base/str.c src/base/map.c
   src/base/utf8.c src/base/grapheme.c src/base/pool.c
-  src/base/regex.c src/base/fuzzy.c src/base/json.c src/base/jsonc_edit.c src/base/sha256.c src/base/sha1.c src/base/secret.c
+  src/base/regex.c src/base/fuzzy.c src/base/json.c src/base/jsonc_edit.c src/base/sha256.c src/base/sha512.c src/base/ed25519.c src/base/sha1.c src/base/secret.c
   src/base/keys.c src/base/csv.c
   src/base/md5.c src/base/base64.c
   src/base/inflate.c src/base/zip.c src/base/png.c src/base/svg.c src/base/xml.c src/base/css_color.c)
@@ -852,7 +852,7 @@ add_executable(servers_check tests/servers_check.c)
 target_link_libraries(servers_check PRIVATE wye_language)
 
 add_executable(wye_tests
-  tests/test_main.c tests/test_base.c tests/test_utf8.c tests/test_pool.c
+  tests/test_main.c tests/test_base.c tests/test_ed25519.c tests/test_utf8.c tests/test_pool.c
   tests/test_tree.c tests/test_rope.c tests/test_buffer.c tests/test_document.c
   tests/test_local_history.c
   tests/test_hot_exit.c
@@ -949,7 +949,7 @@ endif()
 
 foreach(target utf8 rope ops converge editor regex json diff term sixel syntax lsp snippets preview multi
         dap net http wasm pg sql sqlite mysql tds git telemetry docker kube voice icons thread history control http_file testresults bookmarks spell merge3 hosting proposal plan pcb uf2 gdbmi svd code_stats
-        editorconfig emmet html_tags inline_assist html_text rule python_env pip_list python_code notebook zmtp jupyter_msg python_data instance jsonc_edit update encoding hot_exit macro agent_plan zip office import oauth mcp_remote receipt)
+        editorconfig emmet html_tags inline_assist html_text rule python_env pip_list python_code notebook zmtp jupyter_msg python_data instance jsonc_edit update encoding hot_exit macro agent_plan zip office import oauth mcp_remote receipt ed25519)
   add_executable(fuzz_${target} fuzz/fuzz_${target}.c)
   target_include_directories(fuzz_${target} PRIVATE fuzz)
   target_link_libraries(fuzz_${target} PRIVATE wye_editor wye_term wye_later)
