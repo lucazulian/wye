@@ -35,6 +35,8 @@ typedef enum WasmTrap {
     WASM_TRAP_FUEL,        // ran for too long
     WASM_TRAP_HOST,        // a host function refused what it was asked
     WASM_TRAP_CALL,        // wasm_call: no such function, wrong argument count, or already running
+    // Not a failure: a host function parked the run, and wasm_resume continues it.
+    WASM_SUSPENDED,
 } WasmTrap;
 
 const char *wasm_trap_name(WasmTrap trap);
@@ -60,7 +62,8 @@ void wasm_module_free(WasmModule *module);
 // A function of the host. Values are passed as 64-bit slots: an i32 in the
 // low half (the high half is zero), floats as their bits. It may read and
 // write the instance's memory through wasm_memory, and must not call
-// wasm_call. Returning anything but WASM_OK stops the module with that trap.
+// wasm_call. Returning WASM_SUSPENDED parks the run with its stacks intact
+// (see wasm_resume); anything else but WASM_OK stops the module with that trap.
 typedef WasmTrap (*WasmHostFn)(WasmInstance *inst, void *user, const u64 *args, u64 *result);
 
 typedef struct WasmImport {
@@ -84,6 +87,14 @@ bool wasm_exports(const WasmModule *module, Str name, u32 *params, u32 *results)
 // Calls an exported function. `results` gets as many slots as it returns.
 WasmTrap wasm_call(WasmInstance *inst, Str name, const u64 *args, u32 arg_count, u64 *results,
                    u32 result_count);
+// Continues a run that a host function suspended: to the module, that
+// function returns `result` (ignored when it returns nothing). The answer is
+// wasm_call's: WASM_OK with the results the call asked for, a trap, or
+// WASM_SUSPENDED again. Fuel is not refilled: a caller that counts it per
+// stretch sets it first. WASM_TRAP_CALL when no run is suspended.
+// A suspended instance takes no other call, and may be freed as it is.
+WasmTrap wasm_resume(WasmInstance *inst, u64 result, u64 *results);
+bool wasm_suspended(const WasmInstance *inst);
 // A pointer to `len` bytes of the memory at `addr`, or NULL when they are not
 // all inside it. Valid until the instance runs again.
 u8 *wasm_memory(WasmInstance *inst, u32 addr, u32 len);

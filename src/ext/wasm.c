@@ -1078,6 +1078,11 @@ struct WasmInstance {
     u32 depth;
     u64 fuel;
     bool running;
+    // A host function answered WASM_SUSPENDED: where its caller goes on.
+    bool suspended;
+    Frame parked;
+    u32 parked_sp, parked_callee;
+    u32 result_count; // what the call that is under way returns
 };
 
 const char *wasm_trap_name(WasmTrap trap) {
@@ -1092,7 +1097,8 @@ const char *wasm_trap_name(WasmTrap trap) {
                                         "stack exhausted",
                                         "it ran for too long",
                                         "a request to the editor was refused",
-                                        "no such function"};
+                                        "no such function",
+                                        "suspended"};
     return (usize)trap < ARRAY_LEN(names) ? names[trap] : "unknown";
 }
 
@@ -1120,7 +1126,7 @@ static bool signature_matches(const FuncType *t, const char *sig) {
     return at && !s[1] && t->nresults == 1 && t->results[0] == types[at - letters];
 }
 
-static WasmTrap execute(WasmInstance *in, u32 func, u32 sp);
+static WasmTrap execute(WasmInstance *in, u32 func, u32 sp, const u64 *resumed);
 
 WasmInstance *wasm_instantiate(const WasmModule *m, const WasmImport *imports, u32 count,
                                void *user, const WasmLimits *limits, char *error, usize error_cap) {
@@ -1210,8 +1216,9 @@ WasmInstance *wasm_instantiate(const WasmModule *m, const WasmImport *imports, u
 
     if (m->has_start) {
         in->running = true;
-        WasmTrap trap = execute(in, m->start, 0);
+        WasmTrap trap = execute(in, m->start, 0, NULL);
         in->running = false;
+        // Nobody could resume a start function: the instance does not exist yet.
         if (trap) {
             snprintf(error, error_cap, "its start function failed: %s", wasm_trap_name(trap));
             goto failed;
@@ -1250,10 +1257,23 @@ bool wasm_exports(const WasmModule *m, Str name, u32 *params, u32 *results) {
     return true;
 }
 
+// Runs until the function returns, traps, or a host function suspends it.
+static WasmTrap run_until_parked(WasmInstance *in, u32 callee, u32 sp, const u64 *resumed,
+                                 u64 *results) {
+    in->running = true;
+    in->suspended = false;
+    WasmTrap trap = execute(in, callee, sp, resumed);
+    in->running = false;
+    in->suspended = trap == WASM_SUSPENDED;
+    if (trap) return trap;
+    for (u32 i = 0; i < in->result_count; i++) results[i] = in->stack[i];
+    return WASM_OK;
+}
+
 WasmTrap wasm_call(WasmInstance *in, Str name, const u64 *args, u32 arg_count, u64 *results,
                    u32 result_count) {
     const Export *e = find_export(in->module, name);
-    if (!e || in->running) return WASM_TRAP_CALL;
+    if (!e || in->running || in->suspended) return WASM_TRAP_CALL;
     const FuncType *t = &in->module->types[in->module->func_types[e->index]];
     if (t->nparams != arg_count || t->nresults != result_count) return WASM_TRAP_CALL;
     for (u32 i = 0; i < arg_count; i++) {
@@ -1261,12 +1281,17 @@ WasmTrap wasm_call(WasmInstance *in, Str name, const u64 *args, u32 arg_count, u
         bool narrow = t->params[i] == T_I32 || t->params[i] == T_F32;
         in->stack[i] = narrow ? (u32)args[i] : args[i];
     }
-    in->running = true;
-    WasmTrap trap = execute(in, e->index, arg_count);
-    in->running = false;
-    if (trap) return trap;
-    for (u32 i = 0; i < result_count; i++) results[i] = in->stack[i];
-    return WASM_OK;
+    in->result_count = result_count;
+    return run_until_parked(in, e->index, arg_count, NULL, results);
+}
+
+WasmTrap wasm_resume(WasmInstance *in, u64 result, u64 *results) {
+    if (!in->suspended || in->running) return WASM_TRAP_CALL;
+    return run_until_parked(in, 0, 0, &result, results);
+}
+
+bool wasm_suspended(const WasmInstance *in) {
+    return in->suspended;
 }
 
 u8 *wasm_memory(WasmInstance *in, u32 addr, u32 len) {
@@ -1363,7 +1388,9 @@ static WasmTrap to_integer(f64 d, u32 kind, bool saturate, u64 *out) {
 
 // Runs function `func` with its arguments in stack[0, sp). Its results end
 // up at the bottom of the stack.
-static WasmTrap execute(WasmInstance *in, u32 callee, u32 sp) {
+// `resumed` is NULL for a call from outside; otherwise the run goes on from
+// the host function that suspended it, which returns *resumed.
+static WasmTrap execute(WasmInstance *in, u32 callee, u32 sp, const u64 *resumed) {
     const WasmModule *m = in->module;
     u64 *const stack = in->stack;
     u8 *mem = in->memory;
@@ -1373,7 +1400,20 @@ static WasmTrap execute(WasmInstance *in, u32 callee, u32 sp) {
     const Instr *code = NULL;
     u32 pc = 0, fp = 0;
     WasmTrap trap = WASM_OK;
-    in->depth = 0;
+    const FuncType *host_type = NULL;
+    u64 result = 0;
+    if (resumed) {
+        f = in->parked.func;
+        code = f ? f->code : NULL;
+        pc = in->parked.pc;
+        fp = in->parked.fp;
+        sp = in->parked_sp;
+        callee = in->parked_callee;
+        host_type = &m->types[m->func_types[callee]];
+        result = *resumed;
+    } else {
+        in->depth = 0;
+    }
 
 #define TRAP(t)                                                                                    \
     do {                                                                                           \
@@ -1454,17 +1494,26 @@ static WasmTrap execute(WasmInstance *in, u32 callee, u32 sp) {
         break;                                                                                     \
     }
 
+    if (resumed) goto host_returned;
 call:
     if (callee < m->import_count) {
-        const FuncType *t = &m->types[m->func_types[callee]];
-        u64 result = 0;
+        host_type = &m->types[m->func_types[callee]];
+        result = 0;
         in->fuel = fuel;
-        trap = in->host[callee](in, in->user, &stack[sp - t->nparams], &result);
+        trap = in->host[callee](in, in->user, &stack[sp - host_type->nparams], &result);
         fuel = in->fuel;
+        if (trap == WASM_SUSPENDED) {
+            in->parked = (Frame){f, pc, fp};
+            in->parked_sp = sp;
+            in->parked_callee = callee;
+        }
         if (trap) goto done;
-        sp -= t->nparams;
-        if (t->nresults)
-            stack[sp++] = t->results[0] == T_I32 || t->results[0] == T_F32 ? (u32)result : result;
+    host_returned:
+        sp -= host_type->nparams;
+        if (host_type->nresults)
+            stack[sp++] = host_type->results[0] == T_I32 || host_type->results[0] == T_F32
+                              ? (u32)result
+                              : result;
         if (in->depth == 0) goto done; // an import called from outside
     } else {
         const Func *next = &m->funcs[callee - m->import_count];
