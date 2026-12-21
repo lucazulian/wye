@@ -586,7 +586,8 @@ The rules:
   Wye's own trimming of trailing whitespace and before the language server's formatting. The
   save waits `extension_save_timeout_ms` at most (default 1500): past it the file is written as
   it is, the status bar says "saved; NAME was skipped: its will-save handler took too long",
-  and what the late handler then asks to change is dropped.
+  and what the late handler then asks to change is dropped. What you type while the save waits
+  is saved with it: the handlers run again on it first, within the same time.
 - **A handler's edits fire no `change`**, for any extension: a handler cannot run itself or
   another in a loop.
 - **A handler runs no actions.** An action is whatever the person could do by hand, a save or

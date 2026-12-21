@@ -50,6 +50,17 @@ WYE_EVENT(on_slow_save) {
     for (;;) n++;
 }
 
+// Takes a moment, long enough for a test to type meanwhile, then makes every '-' a '+'.
+WYE_EVENT(on_busy_save) {
+    for (volatile uint32_t n = 0; n < 2000000; n++) {
+    }
+    wye_doc doc = wye_doc_event();
+    uint32_t len;
+    char *text = wye_doc_text(doc, &len);
+    for (uint32_t i = 0; text && i < len; i++)
+        if (text[i] == '-') wye_doc_replace(doc, i, i + 1, "+", 1);
+}
+
 // Adds a line the file is then written with; it cannot ask, and cannot save.
 WYE_EVENT(on_will_save) {
     saw("will-save");
