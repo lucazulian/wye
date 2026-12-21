@@ -1,0 +1,18 @@
+# A file that is drawn as a picture under a message (here a PDF's first page) has no card;
+# the files beside it that have no picture do.
+project attachments
+model
+---
+action agent-panel
+action agent-add-file
+text guide.pdf
+key enter
+action agent-add-file
+text report.docx
+key enter
+text check these
+key enter
+expect agent.state idle
+expect agent.images guide.pdf
+expect agent.cards report.docx: DOCX · 959 bytes
+quit

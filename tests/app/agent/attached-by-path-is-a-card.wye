@@ -1,0 +1,16 @@
+# A document too long to go in the message goes by its path; it is still a card under the
+# message, named as the file is, not as the attachment.
+project attachments
+model
+---
+action agent-panel
+action agent-add-file
+text long.docx
+key enter
+expect agent.attached long.docx (by path)
+text summarise it
+key enter
+expect agent.state idle
+expect-match agent.transcript summarise it\n\[long\.docx \(by path\)\]
+expect agent.cards long.docx: DOCX · 5 KB
+quit

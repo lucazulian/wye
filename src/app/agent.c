@@ -51,6 +51,7 @@
 #define BOXES_SHOWN 32          // the person's messages on screen, remembered for the pointer
 #define CODE_BLOCKS_SHOWN 32    // code blocks on screen, remembered for the pointer
 #define PICTURES_SHOWN 16       // pictures on screen, remembered for the pointer
+#define CARDS_SHOWN 16          // cards of attached files on screen, remembered for the pointer
 #define COPIED_NS 1500000000ull // a Copy button says Copied this long after a click
 #define REVIEW_TITLE "Agent Changes"
 #define THREAD_SAVE_NS 2000000000ull // a thread at work is written at most this often
@@ -99,6 +100,9 @@ typedef struct Row {
     const char *image;
     u32 image_row;
     f32 image_w, image_h;
+    // A row of the card of a file that went with a message, and which of its rows.
+    const struct FileCard *card;
+    u32 card_row;
     // A mark of time (ROW_DAY, ROW_TURN): what it tells of, in milliseconds since 1970.
     i64 when, since;
 } Row;
@@ -113,6 +117,15 @@ typedef struct Laid {
 } Laid;
 
 #define IMAGE_ROWS 14 // rows a picture takes at most
+#define CARD_ROWS 3   // rows the card of an attached file takes
+
+// A file that went with a message and has no picture, as its card shows it. `path` is the
+// whole path; `first` and `last` the lines attached, from 1, or 0 for the whole file.
+typedef struct FileCard {
+    const char *path;
+    Str name, detail;
+    u32 first, last;
+} FileCard;
 
 #define NO_NOTE UINT32_MAX
 
@@ -344,6 +357,12 @@ struct Agent {
         const char *path;
     } pictures[PICTURES_SHOWN];
     u32 pictures_shown;
+    // The cards of attached files on screen in the last frame, whole, as the pictures.
+    struct {
+        RectF rect;
+        const FileCard *card;
+    } cards[CARDS_SHOWN];
+    u32 cards_shown;
     char menu_picture[1024]; // the picture the context menu was opened on; "" for none
     u64 code_copied_ns;      // when a block was copied with its button: it says Copied a moment
     const char *code_copied; // the text of that block
@@ -4986,11 +5005,92 @@ static void rich_rows(App *app, Str text, u32 cols, Row *template, u32 *offset_i
     markdown_cells_free(&c);
 }
 
-// The pictures a message of the person's carried, under it. send() ends what the
-// transcript shows of a message with the names of what was attached, as
-// "[a.png, notes.txt]"; each of them that is an image on disk is drawn, the
-// others stay names only, their text having gone with the message.
-static void attached_image_rows(App *app, Str text, u32 cols, Row *template, u32 *offset) {
+// The file an attachment's name is of, as a whole path, when it is one on disk; NULL for
+// a name that is no file ("now", a thread, an address).
+static const char *attached_file(App *app, Arena *arena, Str name) {
+    if (!name.len || str_find(name, S("://")) != STR_NPOS || (name.ptr[0] != '/' && !app->root))
+        return NULL;
+    const char *path = name.ptr[0] == '/'
+                           ? str_cstr(arena, name)
+                           : str_cstr(arena, str_fmt(arena, "%s/%.*s", app->root, STR_ARG(name)));
+    FileInfo info = os_file_info(path);
+    return info.exists && !info.is_dir ? path : NULL;
+}
+
+// "a.c:12-30", the name of lines attached: the file's name and the lines. False for any other.
+static bool lines_name(Str name, Str *file, u32 *first, u32 *last) {
+    usize colon = name.len;
+    while (colon > 0 && name.ptr[colon - 1] != ':') colon--;
+    if (colon < 2) return false;
+    u32 n[2] = {0, 0}, k = 0;
+    bool digits = false;
+    for (usize i = colon; i < name.len; i++) {
+        char c = name.ptr[i];
+        if (c >= '0' && c <= '9' && n[k] < 100000000) {
+            n[k] = n[k] * 10 + (u32)(c - '0');
+            digits = true;
+        } else if (c == '-' && k == 0 && digits) {
+            k = 1;
+            digits = false;
+        } else {
+            return false;
+        }
+    }
+    if (k != 1 || !digits || !n[0] || n[1] < n[0]) return false;
+    *file = str_sub(name, 0, colon - 1);
+    *first = n[0];
+    *last = n[1];
+    return true;
+}
+
+// The card of a file that went with a message without a picture: its rows, CARD_ROWS of
+// them; false when the name is of no file on disk.
+static bool card_rows(App *app, Str name, Row row, u32 *offset) {
+    Agent *a = app->agent;
+    Arena *arena = a->rows_arena;
+    Str file = name;
+    if (str_ends_with(file, S(" (by path)"))) file = str_sub(file, 0, file.len - 10);
+    FileCard *card = arena_alloc_n(arena, FileCard, 1);
+    *card = (FileCard){.path = attached_file(app, arena, file)};
+    if (!card->path && lines_name(file, &file, &card->first, &card->last))
+        card->path = attached_file(app, arena, file);
+    if (!card->path) return false;
+    const char *slash = strrchr(card->path, '/');
+    card->name = str_from_cstr(slash ? slash + 1 : card->path);
+    if (card->first) {
+        card->detail = card->first == card->last
+                           ? str_fmt(arena, "line %u", card->first)
+                           : str_fmt(arena, "lines %u to %u", card->first, card->last);
+    } else {
+        u64 bytes = os_file_info(card->path).size;
+        Str size = bytes < KB(1)   ? str_fmt(arena, "%llu bytes", (unsigned long long)bytes)
+                   : bytes < MB(1) ? str_fmt(arena, "%llu KB", (unsigned long long)(bytes / 1024))
+                                   : str_fmt(arena, "%.1f MB", (double)bytes / (double)MB(1));
+        const char *dot = strrchr(card->name.ptr, '.');
+        Str kind = dot && dot != card->name.ptr ? str_from_cstr(dot + 1) : S("");
+        char *upper = str_cstr(arena, kind);
+        for (char *c = upper; *c; c++)
+            if (*c >= 'a' && *c <= 'z') *c = (char)(*c - 'a' + 'A');
+        card->detail = kind.len ? str_fmt(arena, "%s \xc2\xb7 %.*s", upper, STR_ARG(size)) : size;
+    }
+    row.text = S("");
+    row.runs = NULL;
+    row.run_count = 0;
+    row.card = card;
+    for (u32 k = 0; k < CARD_ROWS; k++) {
+        row.card_row = k;
+        row.offset = (*offset)++;
+        array_push(&a->rows, row);
+        row.first = false;
+    }
+    return true;
+}
+
+// What a message of the person's carried, under it. send() ends what the transcript shows
+// of a message with the names of what was attached, as "[a.png, notes.txt]": each of them
+// that is an image on disk is drawn, each other file on disk is a card with its icon, name
+// and size; the rest stay names only, their text having gone with the message.
+static void attached_rows(App *app, Str text, u32 cols, Row *template, u32 *offset) {
     usize start = text.len;
     while (start > 0 && text.ptr[start - 1] != '\n') start--;
     Str line = str_sub(text, start, text.len);
@@ -5000,7 +5100,9 @@ static void attached_image_rows(App *app, Str text, u32 cols, Row *template, u32
         usize comma = str_find(line, S(", "));
         Str name = comma == STR_NPOS ? line : str_sub(line, 0, comma);
         line = comma == STR_NPOS ? S("") : str_sub(line, comma + 2, line.len);
-        if (image_rows(app, name, *template, cols, offset)) template->first = false;
+        if (image_rows(app, name, *template, cols, offset) ||
+            card_rows(app, name, *template, offset))
+            template->first = false;
     }
 }
 
@@ -5193,7 +5295,7 @@ static void layout_rows(App *app, u32 cols) {
             text = review_agent_markdown(app, a->meta.id, (u32)i, text,
                                          is_busy && i + 1 == t->notes.len, a->rows_arena);
         rich_rows(app, text, width, &row, &offset);
-        if (user) attached_image_rows(app, text, width, &row, &offset);
+        if (user) attached_rows(app, text, width, &row, &offset);
         if (tool && n->detail.len)
             rich_rows(app, (Str){(const char *)n->detail.items, n->detail.len}, width, &row,
                       &offset);
@@ -5814,6 +5916,85 @@ static void rich_image(App *app, const Row *row, f32 x, f32 ry) {
     }
 }
 
+// One row of the card of an attached file: the part of it that falls on the row. The card
+// is a tile with the file's icon, then its name and, under it, its type and size or its lines.
+static void rich_card(App *app, const Row *row, f32 x, f32 ry, f32 right) {
+    Agent *a = app->agent;
+    Renderer *r = app->win->renderer;
+    const FileCard *card = row->card;
+    RectF band = {a->list.x, MAX(ry, a->list.y), a->list.w, 0};
+    band.h = MIN(ry + a->row_h, a->list.y + a->list.h) - band.y;
+    if (band.h <= 0) return;
+    f32 top = ry - (f32)row->card_row * a->row_h, gap = px(app, 4);
+    RectF whole = {x, top + gap, MIN(px(app, 260), right - x - px(app, 12)),
+                   CARD_ROWS * a->row_h - 2 * gap};
+    if (whole.w < whole.h * 2) return;
+    gfx_clip(r, &band);
+    bool hot = rect_contains(whole, app->assist.mouse_x, app->assist.mouse_y);
+    ui_card(app, whole, color_alpha(g_theme.text, hot ? 0.07f : 0.04f),
+            hot ? color_alpha(g_theme.accent, 0.6f) : g_theme.panel_border);
+    f32 inset = px(app, 6), tile_size = whole.h - 2 * inset;
+    RectF tile = {whole.x + inset, whole.y + inset, tile_size, tile_size};
+    gfx_rect_styled(r, tile, color_alpha(g_theme.text, 0.06f), px(app, UI_RADIUS), 0, (Color){0});
+    f32 icon = roundf(tile_size * 0.6f);
+    file_icon_draw_px(app, card->name, tile.x + roundf((tile.w - icon) * 0.5f),
+                      tile.y + roundf((tile.h - icon) * 0.5f), icon, g_theme.text);
+    FontMetrics um = fontset_metrics(app->win->ui_fonts);
+    f32 tx = tile.x + tile.w + px(app, 10), tr = whole.x + whole.w - px(app, 10);
+    f32 lines_h = 2 * um.line_height + px(app, 2);
+    f32 ty = whole.y + roundf((whole.h - lines_h) * 0.5f);
+    ArenaMark scratch = scratch_begin(NULL);
+    Str name = text_fit(scratch.arena, app->win->ui_fonts, card->name, tr - tx);
+    Str detail = text_fit(scratch.arena, app->win->ui_fonts, card->detail, tr - tx);
+    draw_text(r, app->win->ui_fonts, name, tx, ty + um.baseline, g_theme.text, tx, tr);
+    draw_text(r, app->win->ui_fonts, detail, tx, ty + um.line_height + px(app, 2) + um.baseline,
+              g_theme.dim, tx, tr);
+    scratch_end(scratch);
+    // Each of its rows draws a part of it: one entry for the card.
+    u32 k = a->cards_shown;
+    if (k && a->cards[k - 1].card == card) return;
+    if (k < CARDS_SHOWN) {
+        a->cards[k].rect = whole;
+        a->cards[k].card = card;
+        a->cards_shown++;
+    }
+}
+
+// The card of an attached file under a point, or -1.
+static int card_at(const Agent *a, f32 x, f32 y) {
+    if (!rect_contains(a->list, x, y)) return -1;
+    for (u32 i = 0; i < a->cards_shown; i++)
+        if (rect_contains(a->cards[i].rect, x, y)) return (int)i;
+    return -1;
+}
+
+// Opens the file of a card, its lines selected when it is of lines.
+static void open_card(App *app, int which) {
+    Agent *a = app->agent;
+    if (which < 0 || (u32)which >= a->cards_shown) return;
+    // The card is the rows', which opening a tab may lay out again.
+    const FileCard *card = a->cards[which].card;
+    char *path = strdup(card->path);
+    ASSERT(path);
+    u32 first = card->first, last = card->last;
+    Tab *t = app_open_path(app, path);
+    if (!t) {
+        app_set_status(app, "cannot open %s", path);
+    } else {
+        app->win->focus = FOCUS_EDITOR;
+        if (first && t->kind == TAB_TEXT) {
+            // The lines as they are numbered now: the file may have changed since.
+            const Rope *text = buf_text(editor_buffer(t->ed));
+            u32 rows = rope_offset_to_point(text, rope_len(text)).row + 1;
+            first = MIN(first, rows);
+            last = CLAMP(last, first, rows);
+            editor_select(t->ed, rope_line_end(text, last - 1), rope_line_start(text, first - 1));
+        }
+        app->dirty = true;
+    }
+    free(path);
+}
+
 // The picture of the conversation under a point, or -1.
 static int picture_at(const Agent *a, f32 x, f32 y) {
     if (!rect_contains(a->list, x, y)) return -1;
@@ -6372,6 +6553,7 @@ void agent_panel_draw(App *app, RectF area) {
     a->stamps_shown = 0;
     a->code_blocks_shown = 0;
     a->pictures_shown = 0;
+    a->cards_shown = 0;
     a->edit_button = (RectF){0};
     a->undo_button = (RectF){0};
     f32 mx = app->assist.mouse_x, my = app->assist.mouse_y;
@@ -6561,6 +6743,11 @@ void agent_panel_draw(App *app, RectF area) {
         f32 row_right = area.x + area.w - px(app, 4);
         if (row->image) {
             rich_image(app, row, x, ry);
+            gfx_clip(r, &a->list);
+            continue;
+        }
+        if (row->card) {
+            rich_card(app, row, x, ry, row_right);
             gfx_clip(r, &a->list);
             continue;
         }
@@ -6813,6 +7000,7 @@ bool agent_panel_hover(App *app, f32 x, f32 y) {
               : rect_contains(a->code_copy, x, y)     ? 108
               : code_block_at(a, x, y) >= 0           ? 2000 + code_block_at(a, x, y)
               : picture_at(a, x, y) >= 0              ? 3000 + picture_at(a, x, y)
+              : card_at(a, x, y) >= 0                 ? 5000 + card_at(a, x, y)
               : stamp >= 0                            ? 4000 + stamp
               : box >= 0                              ? 1000 + box
               : timed >= 0                            ? 10000 + timed
@@ -6851,6 +7039,8 @@ void agent_panel_click(App *app, const Event *ev) {
         act_agent(app, AGENT_COPY_CODE, a->code_copy_block + 1);
     } else if (ev->button == 1 && picture_at(a, x, y) >= 0) {
         act_agent(app, AGENT_OPEN_IMAGE, picture_at(a, x, y) + 1);
+    } else if (ev->button == 1 && card_at(a, x, y) >= 0) {
+        open_card(app, card_at(a, x, y));
     } else if (rect_contains(a->stop_button, x, y)) {
         act_agent(app, AGENT_STOP, 0);
     } else if (rect_contains(a->send_button, x, y)) {
@@ -7022,6 +7212,17 @@ bool agent_target(App *app, Str name, RectF *out) {
             n = n * 10 + (u32)(name.ptr[i] - '0');
         *out = n >= 1 && n <= a->pictures_shown ? a->pictures[n - 1].rect : (RectF){0};
         // Its part in the list, so a click lands on what is seen.
+        f32 top = MAX(out->y, a->list.y), bottom = MIN(out->y + out->h, a->list.y + a->list.h);
+        out->y = top;
+        out->h = MAX(bottom - top, 0);
+        return out->w > 0 && out->h > 0;
+    }
+    // "card-N": the N-th card of an attached file on screen.
+    if (str_starts_with(name, S("card-"))) {
+        u32 n = 0;
+        for (usize i = 5; i < name.len && name.ptr[i] >= '0' && name.ptr[i] <= '9'; i++)
+            n = n * 10 + (u32)(name.ptr[i] - '0');
+        *out = n >= 1 && n <= a->cards_shown ? a->cards[n - 1].rect : (RectF){0};
         f32 top = MAX(out->y, a->list.y), bottom = MIN(out->y + out->h, a->list.y + a->list.h);
         out->y = top;
         out->h = MAX(bottom - top, 0);
@@ -7689,6 +7890,16 @@ bool agent_query(App *app, Str name, Str arg, Arena *arena, Str *out, Str *error
                 path.ptr[root_len] == '/')
                 path = str_sub(path, root_len + 1, path.len);
             list = str_fmt(arena, "%.*s%s%.*s", STR_ARG(list), list.len ? "," : "", STR_ARG(path));
+        }
+        *out = list;
+    } else if (IS("agent.cards")) {
+        // The cards of attached files in the conversation shown: "name: detail" for each.
+        Str list = S("");
+        for (usize i = 0; i < a->rows.len; i++) {
+            const Row *row = &a->rows.items[i];
+            if (!row->card || row->card_row) continue;
+            list = str_fmt(arena, "%.*s%s%.*s: %.*s", STR_ARG(list), list.len ? "," : "",
+                           STR_ARG(row->card->name), STR_ARG(row->card->detail));
         }
         *out = list;
     } else if (IS("agent.attached-text")) {

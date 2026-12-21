@@ -1,0 +1,12 @@
+# A last line in brackets whose names are no files on disk has no card: a file that is not
+# there, or a name that is not a path, stays text.
+project attachments
+model
+---
+action agent-panel
+text [missing.xlsx, thread 1, report.docx:0-2, https://example.com/a.pdf]
+key enter
+expect agent.state idle
+expect agent.cards
+expect agent.images
+quit
