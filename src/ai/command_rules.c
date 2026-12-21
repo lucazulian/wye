@@ -213,8 +213,7 @@ typedef enum ShellToken {
 typedef struct ShellReader {
     Str command;
     usize at;
-    char *words; // the words' bytes, one after the other; never more than the command's
-    usize used;
+    char *word; // the word being read, its quotes taken off: never longer than the command
 } ShellReader;
 
 static bool shell_ends_word(char c) {
@@ -243,7 +242,7 @@ static ShellToken shell_next(ShellReader *r, Str *word, bool *known) {
         r->at++;
         return SHELL_BREAK;
     }
-    char *out = r->words + r->used;
+    char *out = r->word;
     usize len = 0;
     bool digits = true;
     *known = ch != '~';
@@ -277,37 +276,32 @@ static ShellToken shell_next(ShellReader *r, Str *word, bool *known) {
     // 2>/dev/null: the 2 says which output goes there.
     if (digits && r->at < c.len && (c.ptr[r->at] == '<' || c.ptr[r->at] == '>'))
         return shell_redirect(r);
-    r->used += len;
     *word = (Str){out, len};
     return SHELL_WORD;
 }
 
-// `rel` from the folder `base` (absolute, clean), in `out` (which may be `base`): absolute,
-// with no `.`, `..` or empty parts. False when it is too long.
-static bool folder_join(const char *base, Str rel, char *out) {
-    usize len = 0;
-    if (!rel.len || rel.ptr[0] != '/') {
-        len = strlen(base);
-        memmove(out, base, len);
-    }
-    while (len && out[len - 1] == '/') len--;
+// `folder` (absolute, clean; not read when `rel` is absolute) taken to `rel`: absolute, with no
+// `.`, `..` or empty parts. False when it is too long.
+static bool folder_join(char *folder, Str rel) {
+    usize len = rel.len && rel.ptr[0] == '/' ? 0 : strlen(folder);
+    while (len && folder[len - 1] == '/') len--;
     while (rel.len) {
         usize slash = MIN(str_find_char(rel, '/'), rel.len);
         Str part = str_sub(rel, 0, slash);
         rel = str_sub(rel, MIN(slash + 1, rel.len), rel.len);
         if (!part.len || str_eq(part, S("."))) continue;
         if (str_eq(part, S(".."))) {
-            while (len && out[len - 1] != '/') len--;
+            while (len && folder[len - 1] != '/') len--;
             if (len) len--;
             continue;
         }
         if (len + 1 + part.len >= PATH_MAX) return false;
-        out[len++] = '/';
-        memcpy(out + len, part.ptr, part.len);
+        folder[len++] = '/';
+        memcpy(folder + len, part.ptr, part.len);
         len += part.len;
     }
-    if (!len) out[len++] = '/';
-    out[len] = 0;
+    if (!len) folder[len++] = '/';
+    folder[len] = 0;
     return true;
 }
 
@@ -322,12 +316,13 @@ static bool is_shell_keyword(Str w) {
 bool cmdrules_folder(Arena *arena, Str root, Str command, Str *folder) {
     *folder = S("");
     char cur[PATH_MAX], last[PATH_MAX], git[PATH_MAX];
-    if (!root.len || root.ptr[0] != '/' || !folder_join("/", root, cur)) return false;
+    if (!root.len || root.ptr[0] != '/' || !folder_join(cur, root)) return false;
     enum { AT_PROGRAM, IN_CD, IN_GIT, AT_GIT_C, AT_GIT_VALUE, IN_ARGUMENTS } at = AT_PROGRAM;
-    bool cur_known = true, named = false, last_known = false, git_known = false;
+    bool cur_known = true, last_known = false;
+    bool git_known = false; // mutate: ignore: set whenever git is met, before it is read
     bool file_next = false;
     ArenaMark scratch = scratch_begin(arena);
-    ShellReader r = {command, 0, arena_push(scratch.arena, command.len + 1, 1), 0};
+    ShellReader r = {command, 0, arena_alloc_n(scratch.arena, char, command.len)};
     for (;;) {
         Str w;
         bool known;
@@ -343,10 +338,7 @@ bool cmdrules_folder(Arena *arena, Str root, Str command, Str *folder) {
         file_next = false;
         if (t != SHELL_WORD) {
             // `cd` alone goes home, which the command does not say.
-            if (at == IN_CD) {
-                cur_known = last_known = false;
-                named = true;
-            }
+            if (at == IN_CD) cur_known = last_known = false;
             if (t == SHELL_END) break;
             at = AT_PROGRAM;
             continue;
@@ -361,21 +353,19 @@ bool cmdrules_folder(Arena *arena, Str root, Str command, Str *folder) {
                 at = IN_GIT;
             } else if (str_eq(w, S("popd"))) {
                 cur_known = last_known = false;
-                named = true;
                 at = IN_ARGUMENTS;
             } else if (!is_shell_keyword(w) && str_find_char(w, '=') == STR_NPOS) {
                 at = IN_ARGUMENTS; // NAME=value before a program leaves it to come
             }
             break;
         case IN_CD:
-            if (known && w.len > 1 && w.ptr[0] == '-') break; // -P, -L, --
-            cur_known = known && w.len && !str_eq(w, S("-")) && (cur_known || w.ptr[0] == '/') &&
-                        folder_join(cur, w, cur);
+            // -P, -L, --; and `cd -`, the folder before, which is then not said, as with cd alone.
+            if (known && w.len && w.ptr[0] == '-') break;
+            cur_known = known && w.len && (cur_known || w.ptr[0] == '/') && folder_join(cur, w);
             memcpy(last, cur, sizeof last);
             last_known = cur_known;
-            named = true;
             at = IN_ARGUMENTS;
-            break;
+            break; // mutate: ignore: IN_GIT next leaves IN_ARGUMENTS for a word not an option
         case IN_GIT:
             if (str_eq(w, S("-C")))
                 at = AT_GIT_C;
@@ -386,22 +376,20 @@ bool cmdrules_folder(Arena *arena, Str root, Str command, Str *folder) {
             break;
         case AT_GIT_C:
             // Each -C is taken from the one before it, as git does.
-            git_known =
-                known && w.len && (git_known || w.ptr[0] == '/') && folder_join(git, w, git);
+            git_known = known && w.len && (git_known || w.ptr[0] == '/') && folder_join(git, w);
             memcpy(last, git, sizeof last);
             last_known = git_known;
-            named = true;
             at = IN_GIT;
-            break;
+            break; // mutate: ignore: AT_GIT_VALUE next sets IN_GIT as well
         case AT_GIT_VALUE:
             at = IN_GIT;
-            break;
+            break; // mutate: ignore: IN_ARGUMENTS next does nothing
         case IN_ARGUMENTS:
-            break;
+            break; // mutate: ignore: the last case
         }
     }
-    scratch_end(scratch);
-    if (!named || !last_known) return false;
+    scratch_end(scratch); // mutate: ignore: only the scratch arena would grow
+    if (!last_known) return false;
     *folder = str_dup(arena, str_from_cstr(last));
     return true;
 }
