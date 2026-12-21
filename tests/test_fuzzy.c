@@ -160,3 +160,114 @@ TEST(fuzzy_long_candidates) {
     free(all);
     free(buf);
 }
+
+static bool finds(const char *query, const char *candidate) {
+    return fuzzy_find(str_from_cstr(query), str_from_cstr(candidate), NULL);
+}
+
+static i32 found_score(const char *query, const char *candidate) {
+    i32 score = 0;
+    CHECK(fuzzy_find(str_from_cstr(query), str_from_cstr(candidate), &score));
+    return score;
+}
+
+TEST(fuzzy_find_words_in_any_order) {
+    CHECK(finds("agent context", "src/app/agent_context.c"));
+    CHECK(finds("context agent", "src/app/agent_context.c"));
+    CHECK(finds("ctx agent", "src/app/agent_context.c"));
+    CHECK(finds("  agent   context ", "src/app/agent_context.c"));
+    CHECK(!finds("agent zebra", "src/app/agent_context.c"));
+    // A space in a command's title is no longer needed in the query, nor in its place.
+    CHECK(finds("right split", "Split Right"));
+    CHECK_EQ(found_score("agent context", "src/app/agent_context.c"),
+             found_score("context agent", "src/app/agent_context.c"));
+    // No words: everything, with score 0, as the empty query.
+    CHECK_EQ(found_score("", "anything"), 0);
+    CHECK_EQ(found_score("   ", "anything"), 0);
+    // One word is fuzzy_match, score and all.
+    i32 alone;
+    CHECK(fuzzy_match(S("buf"), S("src/text/buffer.c"), &alone, NULL));
+    CHECK_EQ(found_score("buf", "src/text/buffer.c"), alone);
+}
+
+TEST(fuzzy_find_forgives_a_typo) {
+    // A letter swapped, mistyped, doubled; a missing one is found already.
+    CHECK(finds("agnet", "src/app/agent.c"));
+    CHECK(finds("agemt", "src/app/agent.c"));
+    CHECK(finds("aggent", "src/app/agent.c"));
+    CHECK(finds("agnt", "src/app/agent.c"));
+    CHECK(finds("contetx", "src/context.c"));
+    CHECK(finds("Plit Right", "Split Right"));
+    // fuzzy_match itself stays strict: completions filter what is typed.
+    CHECK(!fuzzy_match(S("agnet"), S("src/app/agent.c"), NULL, NULL));
+    // Below FUZZY_TYPO_MIN bytes nothing is forgiven.
+    CHECK(!finds("aqt", "agent.c"));
+    CHECK(finds("agwn", "agent.c"));
+    // A typo is a slip in one place: letters scattered over a long path are not the word.
+    CHECK(!finds("agnet", "packages/module1/src/tree_sitter.c"));
+    CHECK(finds("agent", "packages/module1/src/tree_sitter.c") ==
+          fuzzy_match(S("agent"), S("packages/module1/src/tree_sitter.c"), NULL, NULL));
+    // One mistake under FUZZY_TYPO_TWO bytes, two from there.
+    CHECK(!finds("xgemt", "src/app/agent.c"));
+    CHECK(finds("agnet_cotnext", "src/app/agent_context.c"));
+    CHECK(!finds("agnet_cotnexx", "src/app/agent_context.c"));
+    // Three mistakes, though a count the table held for an earlier byte would say two.
+    CHECK(!finds("abbbabbb", "bbb//aaabbba"));
+    CHECK(!finds("zzzzqq", "a.txt"));
+    // Each word of a query is forgiven on its own.
+    CHECK(finds("agnet cotnext", "src/app/agent_context.c"));
+}
+
+TEST(fuzzy_find_ranks_typos_below_exact_matches) {
+    // "notes" is in notes.md as typed, and in nodes.md only with a letter wrong.
+    CHECK(found_score("notes", "notes.md") > found_score("notes", "nodes.md"));
+    // However good the rest of the match: a long path found as typed comes first.
+    CHECK(found_score("agent", "a/very/long/path/to/some/place/a_g_e_n_t.c") >
+          found_score("agent", "agnet.c"));
+    // One mistake ranks above two.
+    CHECK(found_score("agent_context", "agent_contex_.c") >
+          found_score("agent_context", "agent_cont_x_.c"));
+}
+
+TEST(fuzzy_find_long_words) {
+    // Up to 64 bytes a word is forgiven a mistake; past that, only found as typed.
+    char name[80], word[80];
+    memset(name, 'a', 70);
+    memcpy(name + 70, "_x.c", 5);
+    memset(word, 'a', 64);
+    word[30] = 'b';
+    CHECK(fuzzy_find((Str){word, 64}, str_from_cstr(name), NULL));
+    word[64] = 'a';
+    CHECK(!fuzzy_find((Str){word, 65}, str_from_cstr(name), NULL));
+}
+
+TEST(fuzzy_find_reads_nothing_past_the_strings) {
+    // The query and the name are slices of longer text: what follows them is not theirs.
+    const char *text = "agent and more";
+    i32 score = 0;
+    // "agen" holds "agent" only with its last letter left out.
+    CHECK(fuzzy_find(S("agent"), (Str){text, 4}, &score));
+    CHECK(score < -(1 << 19));
+    CHECK(fuzzy_find((Str){"ab  zz", 2}, S("ab.c"), &score));
+    CHECK(!fuzzy_find((Str){"ab  zz", 6}, S("ab.c"), NULL));
+    // A slash after the name does not move the typo out of the file name.
+    CHECK(fuzzy_find(S("agent"), (Str){"lib/agnet/x", 9}, &score));
+    CHECK_EQ(score, found_score("agent", "lib/agnet"));
+}
+
+TEST(fuzzy_find_orders_typos_by_where_they_are) {
+    // As long, but the mistyped word in the file name rather than a folder comes first.
+    CHECK(found_score("agent", "lib/agnet.c") > found_score("agent", "agnet/lib.c"));
+    // A longer path costs less than the file name gains, within reason.
+    CHECK(found_score("agent", "library/stuff/agnet.c") > found_score("agent", "agnet/lib.c"));
+    // A shorter path first, the rest alike.
+    CHECK(found_score("agent", "lib/agnet.c") > found_score("agent", "lib/agnet_tools.c"));
+    // A stretch that ends on the slash before the file name is in the folder.
+    CHECK_EQ(found_score("agnet/", "x/agent/y.c"), found_score("agnet/", "agent/x/y.c"));
+    // One that ends on the file name's first byte is in the file name.
+    CHECK(found_score("agnet/x", "agent/x.c.") > found_score("agnet/x", "agent/x/y.c"));
+    // Of two stretches with as many mistakes, the one in the file name counts.
+    CHECK(found_score("abcd", "bacd/abd.c") > found_score("abcd", "bacd/xyz.c"));
+    // A slash right after the stretch, as the last byte, puts it in a folder.
+    CHECK_EQ(found_score("agent", "agnet/"), found_score("agent", "agnet/x"));
+}

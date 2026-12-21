@@ -1,0 +1,10 @@
+# The command palette takes words in any order and forgives a letter mistyped.
+project basic
+open a.txt
+---
+key cmd-shift-p
+text right splti
+expect-match picker.item 1 [Ss]plit [Rr]ight
+key enter
+expect panes 2
+quit

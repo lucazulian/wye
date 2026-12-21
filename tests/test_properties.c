@@ -7,6 +7,7 @@
 #include "record/record.h"
 
 #include "base/array.h"
+#include "base/fuzzy.h"
 #include "base/base64.h"
 #include "base/pool.h"
 #include "base/json.h"
@@ -11436,4 +11437,157 @@ PROP(hex_prop_offsets_read_back, 300) {
     u64 back;
     PROP_CHECK(hex_parse_offset(str_from_cstr(text), &back));
     PROP_CHECK_EQ(back, v);
+}
+
+// The alphabet of names in the fuzzy finder's properties: letters, a few cases, the
+// separators of paths and words.
+#define FUZZY_ALPHABET S("abcdeAB_/.")
+
+// A query of one word without a mistake is found as fuzzy_match finds it, with its score;
+// and a word fuzzy_match does not find is either not found, or found below any exact match.
+PROP(fuzzy_prop_one_word_agrees_with_fuzzy_match, 400) {
+    Str word = prop_from(p, FUZZY_ALPHABET, 10);
+    Str cand = prop_from(p, FUZZY_ALPHABET, 40);
+    i32 exact = 0, found = 0;
+    bool strict = fuzzy_match(word, cand, &exact, NULL);
+    bool loose = fuzzy_find(word, cand, &found);
+    if (strict) {
+        PROP_CHECK(loose);
+        PROP_CHECK_EQ(found, exact);
+    } else if (loose) {
+        PROP_CHECK(found < -(1 << 19));
+    }
+}
+
+// The words of a query match in any order, with the same score.
+PROP(fuzzy_prop_word_order_does_not_matter, 300) {
+    Arena *arena = prop_arena(p);
+    Str a = prop_from(p, FUZZY_ALPHABET, 6), b = prop_from(p, FUZZY_ALPHABET, 6);
+    Str cand = prop_from(p, FUZZY_ALPHABET, 40);
+    Str ab = str_fmt(arena, "%.*s %.*s", STR_ARG(a), STR_ARG(b));
+    Str ba = str_fmt(arena, "%.*s %.*s", STR_ARG(b), STR_ARG(a));
+    i32 s1 = 0, s2 = 0;
+    bool f1 = fuzzy_find(ab, cand, &s1), f2 = fuzzy_find(ba, cand, &s2);
+    PROP_CHECK_EQ(f1, f2);
+    if (f1) PROP_CHECK_EQ(s1, s2);
+}
+
+// A stretch of a name mistyped once (a letter changed, added, left out, or swapped with the
+// next) still finds the name; from FUZZY_TYPO_TWO bytes, mistyped twice in two places.
+PROP(fuzzy_prop_a_mistyped_word_still_finds_the_name, 400) {
+    Arena *arena = prop_arena(p);
+    static const char letters[] = "abcdefgh_/.";
+    char *name = arena_push(arena, 48, 1);
+    u32 name_len = FUZZY_TYPO_TWO + 4 + prop_u32(p, 30);
+    for (u32 i = 0; i < name_len; i++) name[i] = letters[prop_pick(p, sizeof letters - 1)];
+    Str cand = {name, name_len};
+    u32 len = FUZZY_TYPO_MIN + prop_u32(p, 6);
+    u32 from = prop_u32(p, (u32)(cand.len - len));
+    char word[32];
+    memcpy(word, cand.ptr + from, len);
+    u32 mistakes = len + 1 >= FUZZY_TYPO_TWO && prop_bool(p) ? 2 : 1;
+    // Two mistakes apart from each other: the second in the half the first left alone.
+    u32 half = len / 2;
+    for (u32 k = 0; k < mistakes; k++) {
+        u32 at = mistakes == 1 ? prop_u32(p, len - 1)
+                 : k == 0      ? half + 2 + prop_u32(p, len - half - 3)
+                               : prop_u32(p, half - 2);
+        char c = (char)('a' + prop_u32(p, 25));
+        switch (prop_pick(p, 4)) {
+        case 0: // changed
+            word[at] = c;
+            break;
+        case 1: // added
+            memmove(word + at + 1, word + at, len - at);
+            word[at] = c;
+            len++;
+            break;
+        case 2: // left out
+            memmove(word + at, word + at + 1, len - at - 1);
+            len--;
+            break;
+        default: { // swapped with the next
+            at = MIN(at, len - 2);
+            char t = word[at];
+            word[at] = word[at + 1];
+            word[at + 1] = t;
+        }
+        }
+    }
+    Str typed = str_dup(arena, (Str){word, len});
+    prop_note(p, "\"%.*s\" in \"%.*s\", %u mistakes", STR_ARG(typed), STR_ARG(cand), mistakes);
+    // A word that went under the length that forgives is not a case of this property.
+    if (!prop_assume(p, typed.len >= (mistakes == 2 ? FUZZY_TYPO_TWO : FUZZY_TYPO_MIN))) return;
+    PROP_CHECK(fuzzy_find(typed, cand, NULL));
+}
+
+// Whatever the names, one found with every byte of the query scores above one found only
+// with a byte left out: here the word as it is, and the word with a letter replaced by one
+// that no name holds.
+PROP(fuzzy_prop_typos_rank_below_exact_matches, 300) {
+    Arena *arena = prop_arena(p);
+    Str word = prop_from(p, FUZZY_ALPHABET, 9);
+    if (!prop_assume(p, word.len >= FUZZY_TYPO_MIN)) return;
+    char *wrong = arena_push(arena, word.len, 1);
+    memcpy(wrong, word.ptr, word.len);
+    wrong[prop_u32(p, (u32)word.len - 1)] = 'z';
+    Str a0 = prop_from(p, FUZZY_ALPHABET, 30), a1 = prop_from(p, FUZZY_ALPHABET, 30);
+    Str b0 = prop_from(p, FUZZY_ALPHABET, 30), b1 = prop_from(p, FUZZY_ALPHABET, 30);
+    Str a = str_fmt(arena, "%.*s%.*s%.*s", STR_ARG(a0), STR_ARG(word), STR_ARG(a1));
+    Str b = str_fmt(arena, "%.*s%.*s%.*s", STR_ARG(b0), (int)word.len, wrong, STR_ARG(b1));
+    prop_note(p, "\"%.*s\" in \"%.*s\" and \"%.*s\"", STR_ARG(word), STR_ARG(a), STR_ARG(b));
+    if (!prop_assume(p, !fuzzy_match(word, b, NULL, NULL))) return;
+    i32 sa = 0, sb = 0;
+    PROP_CHECK(fuzzy_find(word, a, &sa));
+    PROP_CHECK(fuzzy_find(word, b, &sb));
+    PROP_CHECK(sa > sb);
+}
+
+// Mistakes (changed, added, left out, two next to each other swapped) between a and b, the
+// slow way, with the case rule of the finder: a lowercase byte of a matches either case.
+static u32 fuzzy_model_distance(Str a, Str b) {
+    u32 d[16][32];
+    for (usize i = 0; i <= a.len; i++)
+        for (usize j = 0; j <= b.len; j++) {
+            if (!i || !j) {
+                d[i][j] = (u32)(i + j);
+                continue;
+            }
+            u8 x = (u8)a.ptr[i - 1], y = (u8)b.ptr[j - 1];
+            bool same = x == y || (x >= 'a' && x <= 'z' && y == x - 32);
+            u32 v = MIN(d[i - 1][j - 1] + !same, MIN(d[i - 1][j], d[i][j - 1]) + 1);
+            if (i > 1 && j > 1) {
+                u8 x0 = (u8)a.ptr[i - 2], y0 = (u8)b.ptr[j - 2];
+                bool cross = (x == y0 || (x >= 'a' && x <= 'z' && y0 == x - 32)) &&
+                             (x0 == y || (x0 >= 'a' && x0 <= 'z' && y == x0 - 32));
+                if (cross) v = MIN(v, d[i - 2][j - 2] + 1);
+            }
+            d[i][j] = v;
+        }
+    return d[a.len][b.len];
+}
+
+// A word fuzzy_match does not find is found exactly when some stretch of the name is within
+// the mistakes its length allows, as measured on every stretch the slow way.
+PROP(fuzzy_prop_typos_agree_with_a_slow_model, 400) {
+    Str cand = prop_from(p, S("abcAB_/"), 24);
+    Str word = prop_from(p, S("abcAB_"), 12);
+    // Half the time a stretch of the name with a byte changed: near the edge of being found.
+    if (cand.len >= FUZZY_TYPO_MIN + 1 && prop_bool(p)) {
+        usize len = FUZZY_TYPO_MIN + prop_u32(p, (u32)MIN(cand.len - FUZZY_TYPO_MIN, 8));
+        usize from = prop_u32(p, (u32)(cand.len - len));
+        char *copy = arena_push(prop_arena(p), len, 1);
+        memcpy(copy, cand.ptr + from, len);
+        copy[prop_u32(p, (u32)len - 1)] = "abcAB_z"[prop_pick(p, 7)];
+        word = (Str){copy, len};
+    }
+    if (!prop_assume(p, !fuzzy_match(word, cand, NULL, NULL))) return;
+    u32 most = word.len < FUZZY_TYPO_MIN ? 0 : word.len >= FUZZY_TYPO_TWO ? 2 : 1;
+    bool within = false;
+    for (usize from = 0; from <= cand.len && most; from++)
+        for (usize to = from; to <= cand.len; to++)
+            within |= fuzzy_model_distance(word, str_sub(cand, from, to)) <= most;
+    prop_note(p, "\"%.*s\" in \"%.*s\"", STR_ARG(word), STR_ARG(cand));
+    prop_label(p, within ? "found with a typo" : "not found");
+    PROP_CHECK_EQ(fuzzy_find(word, cand, NULL), within);
 }

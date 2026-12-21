@@ -1,0 +1,18 @@
+# The file finder takes the words of the query, split at spaces, in any order: a space stands
+# for an underscore, a slash or nothing at all.
+project basic
+open a.txt
+---
+disk-mkdir src
+disk-write src/agent_context.c int x;\n
+disk-write src/agent_tools.c int y;\n
+key cmd-p
+text context agent
+expect picker.items 1
+expect picker.item 1 src/agent_context.c
+key cmd-a
+text agent context
+expect picker.item 1 src/agent_context.c
+key enter
+expect tab agent_context.c
+quit

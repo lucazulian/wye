@@ -46,14 +46,38 @@ these:
 - **One click in the file tree** opens a file as a preview tab, which the next file opened
   that way replaces; clicking it again, or Enter, opens a tab to keep
   ([display.md](display.md#panes-and-tabs)).
-- **The file finder** (Cmd+P) matches what you type against every file path of the project,
-  letters in order but not necessarily together, and lists the best 500. Up and Down (or
+- **The file finder** (Cmd+P) matches what you type against every file path of the project
+  and lists the best 500 (see [How names are matched](#how-names-are-matched)). Up and Down (or
   Ctrl+P and Ctrl+N) choose, Enter opens, Escape closes. Text pasted into its field loses the
   blanks before and after it, so a path copied from a terminal with spaces around it is
   found; blanks inside it stay. The same holds for the field of every list (the command
   palette, the questions that ask for a name), not for the find bar or project search, where
   a blank may be what you look for.
 - Paths in Save As and similar questions are relative to the project folder, or absolute.
+
+### How names are matched
+
+The file finder, the command palette, Go to Symbol in Editor and the search of the Settings
+tab match what you type the same way:
+
+- **Letters in order, not necessarily together**: `agctx` finds `src/app/agent_context.c`.
+  Underscores, slashes and dots can be left out. A lowercase letter matches either case; an
+  uppercase one only itself.
+- **Words in any order**: spaces split what you type into words, and each word is matched on
+  its own anywhere in the name. `context agent` and `agent context` both find
+  `agent_context.c`, and `right split` finds Split Right.
+- **Typing mistakes**: a word of 4 letters or more that is not found that way is still found
+  when one mistake turns it into a part of the name: a letter mistyped (`agemt`), one too
+  many (`aggent`) or two next to each other swapped (`agnet`). From 8 letters, two mistakes
+  (`agnet_cotnext`). The mistake must be in one place: the word is compared with a stretch of
+  the name, not with letters scattered over the path.
+- **Order of the list**: names found as typed come first, best first: a match at the start
+  of a word or of the file name, letters together, a short path. Names found only with a
+  mistake come after all of them, one mistake before two.
+
+Completion while you type code is not matched this way: it keeps to letters in order, with
+no mistakes forgiven. Neither are the filters of the Outline panel and of the database
+panel, which keep their rows in order rather than ranking them.
 
 ### The file tree
 
@@ -460,6 +484,12 @@ Environment variables:
 | `WYE_TRASH_DIR` | Move trashed files into this folder instead of the system's Trash |
 
 ## Limits
+
+- Names are matched byte by byte: a mistake in a letter that is not ASCII counts as one
+  mistake per byte of its UTF-8 form. Words longer than 64 bytes are not forgiven mistakes.
+  On a project of about 100,000 files, a query with a mistake in it takes about twice as long
+  to match as one without: around 70 ms against 35 ms in an optimised build, measured on the
+  matching alone, on the machine Wye is developed on.
 
 - The dots of problems in the file tree show what the running language servers have reported
   so far: a file no server has read has none, and nothing is counted beside the dot.

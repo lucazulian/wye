@@ -387,12 +387,14 @@ static bool row_matches(SettingsView *sv, const SettingRow *row, Str query, Aren
         query = str_trim(str_sub(query, 9, query.len));
     }
     if (!query.len) return true;
-    i32 s;
-    if (fuzzy_match(query, str_from_cstr(row->key), &s, NULL)) *score = MAX(*score, s + 1000);
-    if (fuzzy_match(query, row_title(arena, row), &s, NULL)) *score = MAX(*score, s + 1000);
-    if (!*score && fuzzy_match(query, str_from_cstr(row->description), &s, NULL) && s > 0)
-        *score = s;
-    return *score > 0;
+    // A key or title found, typos and all, comes before a description that matches well.
+    i32 s, best = INT32_MIN;
+    if (fuzzy_find(query, str_from_cstr(row->key), &s)) best = MAX(best, s + 1000);
+    if (fuzzy_find(query, row_title(arena, row), &s)) best = MAX(best, s + 1000);
+    if (best == INT32_MIN && fuzzy_find(query, str_from_cstr(row->description), &s) && s > 0)
+        best = s;
+    *score = best;
+    return best != INT32_MIN;
 }
 
 typedef struct Shown {

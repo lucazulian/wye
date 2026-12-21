@@ -1,0 +1,11 @@
+# The search of the Settings tab takes the words of the query in any order and forgives a
+# letter mistyped in a word of four or more.
+project basic
+---
+action open-settings-editor
+text wrap soft
+expect-match settings-editor soft_wrap
+key cmd-a
+text sfot_wrap
+expect-match settings-editor soft_wrap
+quit
