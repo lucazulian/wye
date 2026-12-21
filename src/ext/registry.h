@@ -59,6 +59,9 @@ bool ext_registry_fetch(const char *url, const char *to, u64 max_bytes, char *er
 bool ext_registry_unpack(const char *archive, Str sha256, Str id, Str version, const char *tmp_dir,
                          char *unpacked, usize unpacked_cap, char *folder, usize folder_cap,
                          char *error, usize error_cap);
+// Makes the archive of an extension's folder, as a registry serves it: a .tar.gz with the
+// folder's files at its top.
+bool ext_registry_pack(const char *dir, const char *archive, char *error, usize error_cap);
 // Removes a folder this module made, and all it holds.
 void ext_registry_remove_tree(const char *path);
 
