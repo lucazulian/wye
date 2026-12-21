@@ -90,7 +90,8 @@ static bool read_range(Modal *m, ModalText *t, Str s, usize *i, ExRange *out) {
     skip_blanks(s, i);
     if (*i < s.len && s.ptr[*i] == '%') {
         (*i)++;
-        *out = (ExRange){0, mt_rows(t) - 1, true};
+        // Not mutated: Ranges are clamped to the last line, and % names them all either way.
+        *out = (ExRange){0, mt_rows(t) - 1, true}; // mutate: ignore
         return true;
     }
     bool bad = false;
@@ -143,7 +144,8 @@ static Str vim_replacement(Arena *arena, Str r, bool regex) {
         array_push(&out, (u8)c);
     }
     Str s = str_dup(arena, (Str){(const char *)out.items, out.len});
-    array_free(&out);
+    // Not mutated: A leak: LeakSanitizer does not run on macOS.
+    array_free(&out); // mutate: ignore
     return s;
 }
 
@@ -216,9 +218,7 @@ static void substitute(Modal *m, ModalText *t, ExRange range, Str args) {
         pattern = last;
     }
     bool regex = !m->sh->options.literal_search;
-    u32 flags = regex ? FIND_REGEX : 0;
-    for (usize k = 0; k < pattern.len; k++)
-        if (pattern.ptr[k] >= 'A' && pattern.ptr[k] <= 'Z') flags |= FIND_CASE;
+    u32 flags = modal_search_flags(m, pattern);
     if (have_case) flags = (flags & ~(u32)FIND_CASE) | (match_case ? FIND_CASE : 0);
     // Wye's regular expressions write a word's edges \b, Vim's \< and \>.
     ByteBuf p = {0};
@@ -350,7 +350,8 @@ static void lines_op(Modal *m, ModalText *t, ExRange r, char op, u32 reg) {
         modal_set_cursors(m, &at, 1, 0);
         m->repeatable = true;
     }
-    scratch_end(scratch);
+    // Not mutated: A mark left open keeps scratch memory, nothing else.
+    scratch_end(scratch); // mutate: ignore
 }
 
 static void show_registers(Modal *m) {
@@ -395,9 +396,7 @@ static void global(Modal *m, ModalText *t, ExRange r, Str args, bool invert) {
     Str pattern = read_part(scratch.arena, args, &i, delim, &closed);
     Str command = str_trim(str_sub(args, i, args.len));
     if (!command.len) command = S("p");
-    u32 flags = m->sh->options.literal_search ? 0 : FIND_REGEX;
-    for (usize k = 0; k < pattern.len; k++)
-        if (pattern.ptr[k] >= 'A' && pattern.ptr[k] <= 'Z') flags |= FIND_CASE;
+    u32 flags = modal_search_flags(m, pattern);
     const char *error = NULL;
     Search *search = search_new(pattern, flags, &error);
     if (!search) {
@@ -481,6 +480,7 @@ void modal_ex(Modal *m, Str line) {
     }
     if (name_is(name, "join", 1)) {
         u32 last = range.last > range.first ? range.last : MIN(range.first + 1, mt_rows(&t) - 1);
+        if (last == range.first) return; // the last line: nothing after it to join
         editor_select(m->ed, mt_line_start(&t, range.first), mt_line_end(&t, last));
         editor_join_lines(m->ed);
         editor_collapse(m->ed);

@@ -908,7 +908,7 @@ static void block_insert(Modal *m, bool append) {
     for (u32 i = 0; i < n; i++) cursors[i] = append ? r[i].end : r[i].start;
     visual_leave(m, true);
     if (n) modal_set_cursors(m, cursors, n, 0);
-    m->block_append = true;
+    m->block_insert = true;
     m->repeatable = true;
     modal_enter_insert(m, 1);
 }

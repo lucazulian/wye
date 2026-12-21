@@ -147,7 +147,7 @@ struct Modal {
     bool insert_group;   // an undo group is open for the Insert mode
     bool insert_one;     // Ctrl+O: one command, then back to Insert mode
     u32 insert_pending;  // Ctrl+R waits for a register
-    bool block_append;   // Vim's I or A on a block: every row gets the text
+    bool block_insert;   // Vim's I or A on a block: a cursor per row until Insert mode ends
     bool insert_lines;   // o and O: a count repeats the text on lines of its own
     bool repeatable;     // set by a command that changes the text
     bool keep_column;    // set by j k and the like, so the goals stay
@@ -181,6 +181,9 @@ u32 modal_sels(Modal *m, SelRange *out, u32 cap, u32 *primary);
 void modal_set_cursors(Modal *m, const u32 *offsets, u32 count, u32 primary);
 // Normal mode: no cursor after the last character of a line that has one.
 void modal_clamp_cursors(Modal *m);
+// A regular expression unless the options ask for literal search; case counts when the pattern
+// has a capital letter.
+u32 modal_search_flags(const Modal *m, Str pattern);
 // Whether `"` followed by this key names a register.
 bool modal_register_name(u32 name);
 // Writes a register as a yank or a delete does: the unnamed register, the numbered ones, and the

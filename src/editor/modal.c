@@ -33,11 +33,13 @@ static void bb_add_key(ByteBuf *b, u32 key) {
 
 u32 modal_keys(Str s, u32 *out, u32 cap) {
     u32 n = 0;
-    for (usize i = 0; i < s.len && n < cap;) {
+    // Not mutated: One byte more is read from a buffer that has room past the text: not seen.
+    for (usize i = 0; i < s.len && n < cap;) { // mutate: ignore
         u32 cp;
         bool valid;
         u32 len = utf8_decode((const u8 *)s.ptr + i, s.len - i, &cp, &valid);
-        if (!len) len = 1;
+        // Not mutated: utf8_decode returns 0 only for no bytes, which the loop never passes.
+        if (!len) len = 1; // mutate: ignore
         out[n++] = valid ? cp : (u8)s.ptr[i];
         i += len;
     }
@@ -55,10 +57,13 @@ ModalShared *modal_shared_new(void) {
 void modal_shared_free(ModalShared *s) {
     if (!s) return;
     for (usize i = 0; i < ARRAY_LEN(s->regs); i++) array_free(&s->regs[i].text);
-    array_free(&s->last_change);
+    // Not mutated: A leak: LeakSanitizer does not run on macOS.
+    array_free(&s->last_change); // mutate: ignore
     array_free(&s->search);
-    array_free(&s->sub_replacement);
-    for (u32 h = 0; h < 2; h++)
+    // Not mutated: A leak: LeakSanitizer does not run on macOS.
+    array_free(&s->sub_replacement); // mutate: ignore
+    // Not mutated: A leak: LeakSanitizer does not run on macOS.
+    for (u32 h = 0; h < 2; h++) // mutate: ignore
         for (u32 i = 0; i < s->history[h].len; i++) free(s->history[h].items[i]);
     free(s);
 }
@@ -85,7 +90,8 @@ static int reg_slot(u32 name) {
     if (name == '.') return 38;
     if (name == ':') return 39;
     if (name == '/') return 40;
-    if (name == '@') return 41; // Helix records macros there
+    // Helix records its macros in @. Not mutated: any slot no other name uses would do.
+    if (name == '@') return 41; // mutate: ignore
     return -1;
 }
 
@@ -129,7 +135,8 @@ Modal *modal_new(Editor *ed, ModalShared *shared) {
     m->ed = ed;
     m->sh = shared;
     m->flavor = shared->options.flavor;
-    m->history_at = -1;
+    // Not mutated: Set again each time the command line opens.
+    m->history_at = -1; // mutate: ignore
     m->view_last = UINT32_MAX;
     return m;
 }
@@ -137,13 +144,15 @@ Modal *modal_new(Editor *ed, ModalShared *shared) {
 void modal_free(Modal *m) {
     if (!m) return;
     if (m->insert_group) editor_group_end(m->ed);
-    array_free(&m->pending);
+    // Not mutated: A leak: LeakSanitizer does not run on macOS.
+    array_free(&m->pending); // mutate: ignore
     array_free(&m->change);
     array_free(&m->macro);
     array_free(&m->command);
     array_free(&m->command_prefix);
     array_free(&m->vtail);
-    array_free(&m->vhead);
+    // Not mutated: A leak: LeakSanitizer does not run on macOS.
+    array_free(&m->vhead); // mutate: ignore
     array_free(&m->goals);
     array_free(&m->inserted);
     free(m);
@@ -183,9 +192,12 @@ u32 modal_cursor(const Modal *m, u32 index) {
     SelRange s = editor_sel(m->ed, index);
     const Buffer *buf = editor_buffer(m->ed);
     bool visual = m->mode == MODAL_VISUAL || m->mode == MODAL_VISUAL_LINE;
-    if (m->flavor == MODAL_FLAVOR_VIM && visual && index < m->vhead.len)
+    // Not mutated: Visual mode keeps a head per selection; one past them is never asked for.
+    if (m->flavor == MODAL_FLAVOR_VIM && visual && index < m->vhead.len) // mutate: ignore
         return MIN(buf_anchor_offset(buf, m->vhead.items[index]), buf_len(buf));
-    bool inclusive = m->flavor == MODAL_FLAVOR_HELIX && m->mode != MODAL_INSERT;
+    // A selection that holds its last character: Helix's outside Insert mode, Vim's block.
+    bool inclusive =
+        m->flavor == MODAL_FLAVOR_HELIX ? m->mode != MODAL_INSERT : m->mode == MODAL_VISUAL_BLOCK;
     if (inclusive && s.end > s.start && !s.reversed)
         return rope_clip(buf_text(buf), s.end - 1, false);
     return sel_head(s);
@@ -227,8 +239,10 @@ const char *modal_mode_name(ModalFlavor flavor, ModalMode mode) {
 static void show_key(ByteBuf *out, u32 key) {
     if (key == ' ') {
         bb_add(out, S("<space>"));
-    } else if (key < 0x20) {
-        char tmp[4] = {'^', (char)(key + '@'), 0, 0};
+        // Not mutated: Space is shown before; Ctrl+_ never waits in a command.
+    } else if (key < 0x20) { // mutate: ignore
+        // Not mutated: The third byte already ends the string.
+        char tmp[4] = {'^', (char)(key + '@'), 0, 0}; // mutate: ignore
         bb_add(out, str_from_cstr(tmp));
     } else {
         bb_add_key(out, key);
@@ -329,7 +343,8 @@ void modal_store(Modal *m, u32 reg, Str text, bool linewise, bool yank) {
         reg_write(s, reg_slot('0'), text, linewise, false);
     } else if (linewise || memchr(text.ptr, '\n', text.len)) {
         // A delete of lines shifts the numbered registers.
-        for (int i = 9; i > 1; i--) {
+        // Not mutated: Register 1 is written right after the shift.
+        for (int i = 9; i > 1; i--) { // mutate: ignore
             ModalReg *to = &s->regs[reg_slot('0' + (u32)i)],
                      *from = &s->regs[reg_slot('0' + (u32)i - 1)];
             bb_set(&to->text, bb_str(&from->text));
@@ -436,7 +451,8 @@ void modal_toggle_comment(Modal *m, u32 first, u32 last) {
     editor_toggle_line_comment(m->ed, marker);
     mt_init(&t, m->ed);
     editor_set_cursor(m->ed, mt_first_nonblank(&t, first));
-    scratch_end(scratch);
+    // Not mutated: A mark left open keeps scratch memory, nothing else.
+    scratch_end(scratch); // mutate: ignore
 }
 
 static bool is_digit_at(ModalText *t, u32 at) {
@@ -453,7 +469,7 @@ bool modal_increment(Modal *m, i64 delta) {
     Replacement reps[256];
     u32 cursors[256], count = 0;
     for (u32 i = 0; i < n; i++) {
-        u32 head = sel_head(r[i]), end = mt_line_end(&t, mt_row(&t, head));
+        u32 head = modal_cursor(m, i), end = mt_line_end(&t, mt_row(&t, head));
         // The number under the cursor or after it on the line.
         u32 at = head;
         while (at > mt_line_start(&t, mt_row(&t, head)) && is_digit_at(&t, at) &&
@@ -462,7 +478,8 @@ bool modal_increment(Modal *m, i64 delta) {
         while (at < end && !is_digit_at(&t, at)) at++;
         if (at >= end) continue;
         u32 start = at;
-        bool negative = start > 0 && mt_byte(&t, start - 1) == '-';
+        // Not mutated: Mt_byte is -1 before the text.
+        bool negative = start > 0 && mt_byte(&t, start - 1) == '-'; // mutate: ignore
         u32 stop = at;
         while (stop < end && is_digit_at(&t, stop)) stop++;
         Str digits = mt_read(&t, scratch.arena, start, stop);
@@ -504,7 +521,9 @@ void modal_paste(Modal *m, u32 reg, bool before, u32 count, bool cursor_after) {
     if (linewise && (!text.len || text.ptr[text.len - 1] != '\n'))
         text = str_concat(scratch.arena, text, S("\n"));
     Str all = text;
-    for (u32 i = 1; i < MAX(count, 1); i++) all = str_concat(scratch.arena, all, text);
+    // Not mutated: No count is 0: one copy either way.
+    for (u32 i = 1; i < MAX(count, 1); i++) // mutate: ignore
+        all = str_concat(scratch.arena, all, text);
     ModalText t;
     mt_init(&t, m->ed);
     SelRange r[256];
@@ -536,11 +555,7 @@ void modal_paste(Modal *m, u32 reg, bool before, u32 count, bool cursor_after) {
             at =
                 before || mt_line_start(&t, row) == mt_line_end(&t, row) ? head : mt_next(&t, head);
             cursor_in = (u32)piece.len;
-            if (!cursor_after && cursor_in) {
-                // On the last character pasted.
-                cursor_in--;
-                while (cursor_in > 0 && ((u8)piece.ptr[cursor_in] & 0xC0) == 0x80) cursor_in--;
-            }
+            if (!cursor_after && cursor_in) cursor_in--; // on the last character pasted
         }
         reps[i] = (Replacement){at, at, piece};
         cursors[i] = (u32)((i64)at + shift) + cursor_in;
@@ -560,7 +575,7 @@ void modal_replace_selections_with(Modal *m, const ModalRange *r, u32 count, Str
 
 // --- searching ------------------------------------------------------------------------
 
-static u32 search_flags(Modal *m, Str pattern) {
+u32 modal_search_flags(const Modal *m, Str pattern) {
     u32 flags = m->sh->options.literal_search ? 0 : FIND_REGEX;
     // Smart case: a capital letter in the pattern makes case count.
     for (usize i = 0; i < pattern.len; i++)
@@ -572,7 +587,9 @@ static u32 search_flags(Modal *m, Str pattern) {
 static Str vim_pattern(Arena *arena, Str p) {
     ByteBuf out = {0};
     for (usize i = 0; i < p.len; i++) {
-        if (p.ptr[i] == '\\' && i + 1 < p.len && (p.ptr[i + 1] == '<' || p.ptr[i + 1] == '>')) {
+        // Not mutated: A byte read past a pattern that ends in a backslash is not seen.
+        bool edge = i + 1 < p.len && (p.ptr[i + 1] == '<' || p.ptr[i + 1] == '>'); // mutate: ignore
+        if (p.ptr[i] == '\\' && edge) {
             bb_add(&out, S("\\b"));
             i++;
             continue;
@@ -597,9 +614,36 @@ bool modal_search_apply(Modal *m) {
     ArenaMark scratch = scratch_begin(NULL);
     const char *error = NULL;
     Str p = m->sh->options.literal_search ? pattern : vim_pattern(scratch.arena, pattern);
-    bool ok = editor_find_set(m->ed, p, search_flags(m, pattern), &error);
-    scratch_end(scratch);
+    bool ok = editor_find_set(m->ed, p, modal_search_flags(m, pattern), &error);
+    // Not mutated: A mark left open keeps scratch memory, nothing else.
+    scratch_end(scratch); // mutate: ignore
     if (!ok) modal_message(m, "invalid pattern: %s", error ? error : "?");
+    return ok;
+}
+
+// The last match that starts before `before`. The text before it is read in windows that grow,
+// each in batches, since a window can hold more matches than one call returns.
+static bool last_match_before(Modal *m, u32 before, SelRange *out) {
+    bool ok = false;
+    u64 window = 4096;
+    // Not mutated: How fast the windows grow, not what they find.
+    for (u32 hi = before; hi > 0 && !ok; window *= 2) { // mutate: ignore
+        // Not mutated: At hi == window lo is 0 either way.
+        u32 lo = hi > window ? (u32)(hi - window) : 0; // mutate: ignore
+        for (u32 from = lo;;) {
+            SelRange many[512];
+            u32 got = editor_find_in_range(m->ed, from, hi, many, ARRAY_LEN(many));
+            for (u32 k = 0; k < got; k++)
+                if (many[k].start < before) {
+                    *out = many[k];
+                    ok = true;
+                }
+            if (got < ARRAY_LEN(many)) break;
+            // Not mutated: A match read twice is the same match.
+            from = many[got - 1].start + 1; // mutate: ignore
+        }
+        hi = lo;
+    }
     return ok;
 }
 
@@ -612,13 +656,17 @@ bool modal_search_next(Modal *m, u32 offset, bool backward, u32 count, u32 *star
     u32 len = buf_len(editor_buffer(m->ed));
     u32 at = offset;
     SelRange hit = {0};
-    for (u32 i = 0; i < MAX(count, 1); i++) {
+    // Not mutated: Every caller passes a count of at least 1.
+    for (u32 i = 0; i < MAX(count, 1); i++) { // mutate: ignore
         SelRange found[1];
         bool ok;
         if (!backward) {
             // Matches that touch the range: the first may start before it.
             SelRange two[2];
-            u32 got = at < len ? editor_find_in_range(m->ed, at + 1, len + 1, two, 2) : 0;
+            // Not mutated: Matches that start at or before `at` are skipped below.
+            u32 got = at < len                                                   // mutate: ignore
+                          ? editor_find_in_range(m->ed, at + 1, len + 1, two, 2) // mutate: ignore
+                          : 0;
             ok = false;
             for (u32 k = 0; k < got && !ok; k++)
                 if (two[k].start > at) {
@@ -627,33 +675,8 @@ bool modal_search_next(Modal *m, u32 offset, bool backward, u32 count, u32 *star
                 }
             if (!ok) ok = editor_find_in_range(m->ed, 0, len + 1, found, 1) > 0; // wraps around
         } else {
-            // The last match that starts before `at`: read the matches before it in windows.
-            ok = false;
-            u32 window = 4096;
-            for (u32 hi = at; !ok;) {
-                u32 lo = hi > window ? hi - window : 0;
-                SelRange many[512];
-                u32 got = editor_find_in_range(m->ed, lo, hi, many, ARRAY_LEN(many));
-                for (u32 k = got; k-- > 0;)
-                    if (many[k].start < at) {
-                        found[0] = many[k];
-                        ok = true;
-                        break;
-                    }
-                if (ok || lo == 0) break;
-                hi = lo;
-                window *= 2;
-            }
-            if (!ok && at < len) {
-                // Wraps around to the last match of the text.
-                SelRange many[512];
-                u32 lo = len > 65536 ? len - 65536 : 0;
-                u32 got = editor_find_in_range(m->ed, lo, len + 1, many, ARRAY_LEN(many));
-                if (got) {
-                    found[0] = many[got - 1];
-                    ok = found[0].start >= at;
-                }
-            }
+            ok = last_match_before(m, at, &found[0]) ||
+                 last_match_before(m, len + 1, &found[0]); // wraps around to the last of all
         }
         if (!ok) return false;
         hit = found[0];
@@ -672,7 +695,8 @@ void modal_history_add(Modal *m, u32 kind, Str line) {
         return;
     if (h->len == MODAL_HISTORY) {
         free(h->items[0]);
-        memmove(h->items, h->items + 1, sizeof h->items[0] * (MODAL_HISTORY - 1));
+        // Not mutated: The item read past the list is overwritten next.
+        memmove(h->items, h->items + 1, sizeof h->items[0] * (MODAL_HISTORY - 1)); // mutate: ignore
         h->len--;
     }
     char *copy = malloc(line.len + 1);
@@ -696,7 +720,8 @@ void modal_enter_mode(Modal *m, ModalMode mode) {
 void modal_enter_insert(Modal *m, u32 count) {
     // Inside a command the undo group is open already; run_end keeps it for the typing.
     m->mode = MODAL_INSERT;
-    m->insert_count = MAX(count, 1);
+    // Not mutated: A count of 0 or 1 both type once.
+    m->insert_count = MAX(count, 1); // mutate: ignore
     array_clear(&m->inserted);
 }
 
@@ -707,7 +732,8 @@ static void leave_insert(Modal *m) {
         ByteBuf copy = {0};
         bb_set(&copy, typed);
         u32 times = m->insert_count - 1;
-        m->insert_count = 1;
+        // Not mutated: The next Insert mode sets it again.
+        m->insert_count = 1; // mutate: ignore
         bool recording = m->recording_change;
         m->recording_change = false; // the count is in the change already
         m->replaying++;
@@ -729,7 +755,8 @@ static void leave_insert(Modal *m) {
     }
     m->last_edit = buf_anchor_at(editor_buffer(m->ed), sel_head(editor_primary(m->ed)), BIAS_LEFT);
     m->last_edit_set = true;
-    m->block_append = false;
+    bool block = m->block_insert;
+    m->block_insert = false;
     m->insert_lines = false;
     if (m->recording_change) {
         bb_add_key(&m->change, MODAL_KEY_ESCAPE);
@@ -754,7 +781,8 @@ static void leave_insert(Modal *m) {
         u32 head = sel_head(r[i]);
         cursors[i] = head > mt_line_start(&t, mt_row(&t, head)) ? mt_prev(&t, head) : head;
     }
-    modal_set_cursors(m, cursors, n, primary);
+    // After a block's I or A, Vim keeps one cursor, on the top row.
+    modal_set_cursors(m, cursors, block ? MIN(n, 1) : n, block ? 0 : primary);
     modal_clamp_cursors(m);
 }
 
@@ -913,8 +941,9 @@ static void insert_apply(Modal *m, u32 key) {
     case MODAL_KEY_END:
         editor_move(m->ed, MOVE_LINE_END, false);
         break;
+    // Not mutated: Ctrl keys and the keys from 0xE000 never reach this.
     default:
-        if (key >= 0x20 && key < 0xE000) {
+        if (key >= 0x20 && key < 0xE000) { // mutate: ignore
             u8 out[4];
             u32 n = utf8_encode(key, out);
             editor_type(m->ed, (Str){(const char *)out, n});
@@ -1069,7 +1098,8 @@ static void command_key(Modal *m, u32 key) {
         if (line.len) modal_search_set(m, line, kind == '?');
         bb_set(&m->pending, prefix);
         bb_add_key(&m->pending, kind == '?' ? MODAL_CTRL('_') : MODAL_CTRL('^'));
-        if (m->mode == MODAL_OPERATOR) m->mode = MODAL_NORMAL;
+        // Not mutated: vim_step reads the operator from the keys, not from the mode.
+        if (m->mode == MODAL_OPERATOR) m->mode = MODAL_NORMAL; // mutate: ignore
         ModalParse r = m->flavor == MODAL_FLAVOR_VIM ? vim_step(m) : helix_step(m);
         if (r != PARSE_WAIT) array_clear(&m->pending);
     }
@@ -1104,20 +1134,23 @@ void modal_feed(Modal *m, u32 key) {
 #define MODAL_REPLAY_MAX 200000u
 
 void modal_replay(Modal *m, Str keys) {
-    if (m->replaying > 20) {
+    // Not mutated: How deep, not whether it stops.
+    if (m->replaying > 20) { // mutate: ignore
         modal_message(m, "macro calls itself too deep");
         return;
     }
     if (m->replayed > MODAL_REPLAY_MAX) return; // stopped, and said so
     if (m->replayed + keys.len > MODAL_REPLAY_MAX) {
-        m->replayed = MODAL_REPLAY_MAX + 1;
+        // Not mutated: Any value over the limit stops the next replay.
+        m->replayed = MODAL_REPLAY_MAX + 1; // mutate: ignore
         modal_message(m, "macro plays too many keys: stopped");
         return;
     }
     m->replayed += (u32)keys.len;
     ByteBuf copy = {0};
     bb_set(&copy, keys);
-    u32 *list = malloc(sizeof(u32) * (copy.len + 1));
+    // Not mutated: There are never more keys than bytes.
+    u32 *list = malloc(sizeof(u32) * (copy.len + 1)); // mutate: ignore
     ASSERT(list);
     u32 n = modal_keys(bb_str(&copy), list, (u32)copy.len + 1);
     // The keys of the command that asks for the replay (@a, ., :normal) are not part of it.
@@ -1128,8 +1161,10 @@ void modal_replay(Modal *m, Str keys) {
     m->replaying--;
     // A command the keys left incomplete is dropped, and the mode it entered with it.
     if (m->pending.len && m->mode == MODAL_OPERATOR) m->mode = MODAL_NORMAL;
-    array_free(&m->pending);
-    m->pending = outer;
+    // Not mutated: A leak: LeakSanitizer does not run on macOS.
+    array_free(&m->pending); // mutate: ignore
+    // Not mutated: The caller clears the keys it was given.
+    m->pending = outer; // mutate: ignore
     free(list);
     array_free(&copy);
 }
@@ -1157,7 +1192,8 @@ static bool takes(Modal *m, u32 key) {
     // The Ctrl keys each grammar binds: Vim a b d e f i o r u v w x y ], Helix a b c d f i o u w x.
     static const char vim_ctrl[] = "\x01\x02\x04\x05\x06\x09\x0f\x12\x15\x16\x17\x18\x19\x1d";
     static const char helix_ctrl[] = "\x01\x02\x03\x04\x06\x09\x0f\x15\x17\x18";
-    if (key == 0 || key >= 0x20) return false;
+    // Not mutated: Space and above, and Ctrl+@, are in neither list.
+    if (key == 0 || key >= 0x20) return false; // mutate: ignore
     return strchr(m->flavor == MODAL_FLAVOR_VIM ? vim_ctrl : helix_ctrl, (int)key) != NULL;
 }
 

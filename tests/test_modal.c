@@ -1550,3 +1550,542 @@ TEST(modal_ex_addresses_empty_matches_and_case) {
     CHECK(text_is(&r, "foo\nfoo\n"));
     rig_close(&r);
 }
+
+// Backward search finds the nearest match even when the text before the cursor holds more
+// matches than one read returns, and wraps to a last match far from the end.
+TEST(modal_vim_search_backward_dense_and_wrapping_far) {
+    Rig r;
+    char *text = malloc(70010);
+    memset(text, 'a', 5000);
+    memcpy(text + 5000, "\n", 2);
+    vim(&r, text);
+    keys(&r, "$?a<CR>");
+    CHECK(cursor_is(&r, 4998));
+    keys(&r, "2N"); // forward twice, wrapping to the first
+    CHECK(cursor_is(&r, 0));
+    rig_close(&r);
+    memcpy(text, "x foo", 5);
+    memset(text + 5, 'b', 70000);
+    memcpy(text + 70005, "\n", 2);
+    vim(&r, text);
+    keys(&r, "?foo<CR>");
+    CHECK(cursor_is(&r, 2));
+    rig_close(&r);
+    free(text);
+}
+
+TEST(modal_search_smart_case_and_word_edges) {
+    Rig r;
+    vim(&r, "x foo Foo\n");
+    keys(&r, "/Foo<CR>");
+    CHECK(cursor_is(&r, 6)); // a capital letter: case counts
+    keys(&r, "0/foo<CR>");
+    CHECK(cursor_is(&r, 2));
+    keys(&r, "n");
+    CHECK(cursor_is(&r, 6)); // all lowercase: either case
+    CHECK(reg_is(&r, '/', "foo", false));
+    rig_close(&r);
+    vim(&r, "xab ab a.b\n");
+    keys(&r, "/\\<ab\\><CR>");
+    CHECK(cursor_is(&r, 4));
+    keys(&r, "0/a\\.b<CR>");
+    CHECK(cursor_is(&r, 7));
+    keys(&r, "0d/a(<CR>");
+    CHECK(text_is(&r, "xab ab a.b\n"));
+    CHECK(strstr(r.message, "invalid pattern") != NULL);
+    rig_close(&r);
+    vim(&r, "a\nA\nz\nZ\n");
+    keys(&r, ":g/A/d<CR>:g/Z/d<CR>");
+    CHECK(text_is(&r, "a\nz\n"));
+    rig_close(&r);
+}
+
+TEST(modal_vim_put_leaves_the_cursor_on_what_was_put) {
+    Rig r;
+    vim(&r, "\xC3\xA9"
+            "a\n");
+    keys(&r, "ylp");
+    CHECK(text_is(&r, "\xC3\xA9\xC3\xA9"
+                      "a\n"));
+    CHECK(cursor_is(&r, 2)); // on the é, not inside it
+    rig_close(&r);
+    vim(&r, "  x\ny\n");
+    keys(&r, "yyjp");
+    CHECK(text_is(&r, "  x\ny\n  x\n"));
+    CHECK(cursor_is(&r, 8)); // on the first character that is not a blank
+    rig_close(&r);
+    vim(&r, "ab\n");
+    keys(&r, "yl3p");
+    CHECK(text_is(&r, "aaaab\n"));
+    CHECK(cursor_is(&r, 3));
+    rig_close(&r);
+}
+
+TEST(modal_command_history_keeps_each_kind_and_the_last_fifty) {
+    Rig r;
+    vim(&r, "a a a a\n");
+    keys(&r, ":s/a/b/<CR>/a<CR>:<Up><CR>");
+    CHECK(text_is(&r, "b b a a\n"));
+    rig_close(&r);
+    char text[200] = {0};
+    for (int i = 0; i < 60; i++) strcat(text, "l\n");
+    vim(&r, text);
+    for (int i = 1; i <= 51; i++) {
+        char line[16];
+        snprintf(line, sizeof line, ":%d<CR>", i);
+        keys(&r, line);
+    }
+    keys(&r, ":");
+    for (int i = 0; i < 50; i++) keys(&r, "<Up>");
+    keys(&r, "<CR>");
+    CHECK(cursor_is(&r, 2)); // :2, the oldest kept
+    rig_close(&r);
+}
+
+TEST(modal_vim_jumps_back_and_forth) {
+    Rig r;
+    vim(&r, "a\nb\nc\n");
+    keys(&r, "G``");
+    CHECK(cursor_is(&r, 0));
+    keys(&r, "``");
+    CHECK(cursor_is(&r, 4));
+    rig_close(&r);
+}
+
+TEST(modal_vim_macro_replays_moves_and_drops_ctrl_keys) {
+    Rig r;
+    vim(&r, "ab\nab\nab\n");
+    keys(&r, "qaia<Right>b<C-_><Esc>q");
+    CHECK(text_is(&r, "aabb\nab\nab\n"));
+    keys(&r, "j0@a");
+    CHECK(text_is(&r, "aabb\naabb\nab\n")); // Ctrl+_ is not typed
+    char macro[16];
+    u8 up[4];
+    u32 up_len = utf8_encode(MODAL_KEY_UP, up);
+    snprintf(macro, sizeof macro, "iQ%.*sZ\x1b", (int)up_len, (const char *)up);
+    modal_set_register(r.sh, 'b', str_from_cstr(macro), false);
+    keys(&r, "3G0@b"); // the arrow is played back too
+    CHECK(text_is(&r, "aabb\naZabb\nQab\n"));
+    rig_close(&r);
+}
+
+TEST(modal_vim_replace_mode_takes_a_space_and_any_character) {
+    Rig r;
+    vim(&r, "abc\n");
+    keys(&r, "R \xEF\x80\x80<Esc>");
+    CHECK(text_is(&r, " \xEF\x80\x80"
+                      "c\n"));
+    rig_close(&r);
+}
+
+TEST(modal_vim_change_to_a_search) {
+    Rig r;
+    vim(&r, "abc\n");
+    keys(&r, "c/c<CR>X<Esc>");
+    CHECK(text_is(&r, "Xc\n"));
+    rig_close(&r);
+}
+
+TEST(modal_pending_ctrl_key_and_alt_keys_in_vim) {
+    Rig r;
+    vim(&r, "a\n");
+    keys(&r, "<C-w>");
+    ArenaMark scratch = scratch_begin(NULL);
+    CHECK_STR(modal_pending(r.m, scratch.arena), S("^W"));
+    scratch_end(scratch);
+    keys(&r, "<Esc>");
+    CHECK(!modal_key(r.m, MODAL_KEY_PAGE_DOWN)); // a key no grammar binds is the application's
+    rig_close(&r);
+}
+
+TEST(modal_cursor_after_visual_and_in_insert) {
+    Rig r;
+    vim(&r, "abc\n");
+    keys(&r, "vl<Esc>0");
+    CHECK_EQ(modal_cursor(r.m, 0), 0);
+    keys(&r, "i");
+    editor_move(r.ed, MOVE_RIGHT, true); // Shift+Right in Insert mode
+    CHECK_EQ(modal_cursor(r.m, 0), 1);
+    keys(&r, "<Esc>");
+    rig_close(&r);
+    helix(&r, "abc d\n");
+    keys(&r, "e<A-;>");
+    CHECK_EQ(modal_cursor(r.m, 0), 0); // flipped: the cursor is at the start
+    editor_set_cursor(r.ed, 2);
+    CHECK_EQ(modal_cursor(r.m, 0), 2);
+    rig_close(&r);
+}
+
+TEST(modal_set_mode_and_sync_keep_what_holds) {
+    Rig r;
+    vim(&r, "abc\n");
+    keys(&r, "l");
+    modal_set_mode(r.m, MODAL_NORMAL);
+    CHECK(cursor_is(&r, 1));
+    keys(&r, "vl");
+    modal_sync(r.m);
+    CHECK_EQ(modal_mode(r.m), MODAL_VISUAL);
+    keys(&r, "<Esc>i");
+    modal_sync(r.m);
+    CHECK_EQ(modal_mode(r.m), MODAL_INSERT);
+    keys(&r, "<Esc>");
+    modal_set_register(r.sh, 'a', S("vi"), false);
+    keys(&r, "0@a"); // a macro left waiting for its text object stays in Visual mode
+    CHECK_EQ(modal_mode(r.m), MODAL_VISUAL);
+    rig_close(&r);
+}
+
+TEST(modal_registers_stay_apart) {
+    Rig r;
+    helix(&r, "a b\n");
+    keys(&r, "/b<CR>QxQ");
+    CHECK(reg_is(&r, '/', "b", false));
+    CHECK(reg_is(&r, '@', "x", false));
+    rig_close(&r);
+    char text[64] = {0};
+    for (int i = 0; i < 11; i++) {
+        char line[8];
+        snprintf(line, sizeof line, "%d\n", i);
+        strcat(text, line);
+    }
+    vim(&r, text);
+    keys(&r, ":2<CR>");
+    for (int i = 0; i < 10; i++) keys(&r, "dd");
+    CHECK(reg_is(&r, ':', "2", false)); // the numbered registers end at 9
+    CHECK(reg_is(&r, '9', "2\n", true));
+    CHECK(reg_is(&r, '1', "10\n", true));
+    rig_close(&r);
+}
+
+TEST(modal_vim_clipboard_of_one_character_or_none) {
+    Rig r;
+    vim(&r, "a\n");
+    keys(&r, "\"+p");
+    CHECK(strstr(r.message, "empty") != NULL);
+    snprintf(r.clipboard, sizeof r.clipboard, "x");
+    keys(&r, "\"+p");
+    CHECK(text_is(&r, "ax\n"));
+    rig_close(&r);
+}
+
+TEST(modal_view_rows_for_h_and_l) {
+    Rig r;
+    vim(&r, "0\n1\n2\n3\n4\n5\n6\n");
+    modal_set_view(r.m, 2, 4);
+    keys(&r, "H");
+    CHECK(cursor_is(&r, 4));
+    keys(&r, "L");
+    CHECK(cursor_is(&r, 8));
+    rig_close(&r);
+}
+
+TEST(modal_helix_prompt_ends_its_step) {
+    Rig r;
+    helix(&r, "abc abc\n");
+    keys(&r, "%sabc<CR>cx<Esc>");
+    CHECK(text_is(&r, "x x\n"));
+    keys(&r, "u");
+    CHECK(text_is(&r, "abc abc\n"));
+    rig_close(&r);
+}
+
+// In Visual block mode the cursor is on the block's last column, not after it.
+TEST(modal_vim_block_cursor_is_inside_the_block) {
+    Rig r;
+    vim(&r, "abc\nabc\n");
+    keys(&r, "<C-v>jl");
+    CHECK_EQ(modal_cursor(r.m, editor_primary_index(r.ed)), 5);
+    keys(&r, "h");
+    CHECK_EQ(modal_cursor(r.m, editor_primary_index(r.ed)), 4);
+    keys(&r, "<Esc>$<C-v>h");
+    CHECK_EQ(modal_cursor(r.m, editor_primary_index(r.ed)), 5); // moved left: at the start
+    rig_close(&r);
+}
+
+TEST(modal_insert_ctrl_keys_and_mode_changes_from_outside) {
+    Rig r;
+    vim(&r, "abc def\n");
+    keys(&r, "A");
+    CHECK(modal_key(r.m, MODAL_CTRL('w'))); // Vim's, not the application's as well
+    CHECK(!modal_key(r.m, MODAL_CTRL('k')));
+    keys(&r, "<Esc>");
+    CHECK(text_is(&r, "abc \n"));
+    rig_close(&r);
+    vim(&r, "abc\n");
+    modal_set_mode(r.m, MODAL_NORMAL); // already Normal: no Insert mode left open behind it
+    keys(&r, "xxu");
+    CHECK(text_is(&r, "bc\n"));
+    keys(&r, "R<C-_><Esc>");
+    CHECK(text_is(&r, "bc\n")); // a Ctrl key replaces nothing
+    rig_close(&r);
+}
+
+TEST(modal_vim_put_lines_that_start_empty) {
+    Rig r;
+    vim(&r, "a\n\nb\n");
+    keys(&r, "jyjggp");
+    CHECK(text_is(&r, "a\n\nb\n\nb\n"));
+    CHECK(cursor_is(&r, 2));
+    rig_close(&r);
+}
+
+TEST(modal_ex_delete_into_a_register_with_a_count_and_short_names) {
+    Rig r;
+    vim(&r, "1\n2\n3\n");
+    keys(&r, ":1d a 2<CR>");
+    CHECK(text_is(&r, "3\n"));
+    CHECK(reg_is(&r, 'a', "1\n2\n", true));
+    rig_close(&r);
+    vim(&r, "b\na\n");
+    keys(&r, ":sor<CR>");
+    CHECK(text_is(&r, "a\nb\n"));
+    rig_close(&r);
+}
+
+TEST(modal_increment_at_several_cursors) {
+    Rig r;
+    helix(&r, "9 9\n");
+    keys(&r, "%s9<CR><C-a>"); // each selection's own number, not the next one's
+    CHECK(text_is(&r, "10 10\n"));
+    CHECK_EQ(editor_sel_count(r.ed), 2);
+    CHECK_EQ(sel_head(editor_sel(r.ed, 0)), 1); // on the last digit of each
+    CHECK_EQ(sel_head(editor_sel(r.ed, 1)), 4);
+    rig_close(&r);
+}
+
+TEST(modal_vim_counted_insert_and_escape_at_every_cursor) {
+    Rig r;
+    vim(&r, "\n");
+    keys(&r, "3iab<Esc>");
+    CHECK(text_is(&r, "ababab\n"));
+    rig_close(&r);
+    vim(&r, "ab\nab\n");
+    SelRange two[2] = {{0, 0, false}, {3, 3, false}};
+    editor_set_selections(r.ed, two, 2, 0);
+    keys(&r, "ix<Esc>");
+    CHECK(text_is(&r, "xab\nxab\n"));
+    CHECK_EQ(editor_sel_count(r.ed), 2);
+    CHECK_EQ(sel_head(editor_sel(r.ed, 0)), 0); // each cursor back on the x it typed
+    CHECK_EQ(sel_head(editor_sel(r.ed, 1)), 4);
+    rig_close(&r);
+}
+
+TEST(modal_ex_indent_join_and_sort) {
+    Rig r;
+    vim(&r, "a\nb\nc\n");
+    keys(&r, ":>><CR>");
+    CHECK(text_is(&r, "        a\nb\nc\n")); // >> is two steps
+    keys(&r, ":<<CR>j:2,3><CR>");
+    CHECK(text_is(&r, "    a\n    b\n    c\n"));
+    rig_close(&r);
+    vim(&r, "a\nb\nc\nd\n");
+    keys(&r, ":j<CR>");
+    CHECK(text_is(&r, "a b\nc\nd\n"));
+    keys(&r, ":1,3j<CR>");
+    CHECK(text_is(&r, "a b c d\n"));
+    keys(&r, ":j<CR>"); // the last line has nothing to join
+    CHECK(text_is(&r, "a b c d\n"));
+    rig_close(&r);
+    vim(&r, "z\nb\nB\na\nb\n");
+    keys(&r, ":2,5sort u<CR>");
+    CHECK(text_is(&r, "z\nB\na\nb\n"));
+    CHECK(cursor_is(&r, 2));
+    keys(&r, ":sort! i<CR>");
+    CHECK(text_is(&r, "z\nb\nB\na\n"));
+    rig_close(&r);
+    vim(&r, "1\n2\n3\n4\n");
+    keys(&r, "j:d 2<CR>");
+    CHECK(text_is(&r, "1\n4\n"));
+    keys(&r, ":y 2<CR>");
+    CHECK(reg_is(&r, '"', "4\n", true)); // only as many lines as there are
+    rig_close(&r);
+}
+
+TEST(modal_command_line_editing) {
+    Rig r;
+    vim(&r, "e\n");
+    keys(&r, ":\xC3\xA9<BS>s/e/x/<CR>"); // Backspace takes the whole é
+    CHECK(text_is(&r, "x\n"));
+    keys(&r, ":abc<C-u>s/x/y/<Del><CR>");
+    CHECK(text_is(&r, "y\n"));
+    keys(&r, "/y<CR>:<Up><Down><CR>"); // past the newest line: an empty one
+    CHECK(text_is(&r, "y\n"));
+    keys(&r, "/<Up><CR>");
+    CHECK(reg_is(&r, '/', "y", false)); // the searches' own history
+    rig_close(&r);
+    vim(&r, "\xEF\x80\x80\n");
+    keys(&r, ":s/\xEF\x80\x80/q/<CR>");
+    CHECK(text_is(&r, "q\n"));
+    rig_close(&r);
+}
+
+TEST(modal_vim_insert_keys_played_back) {
+    Rig r;
+    vim(&r, "abc def\nxy\n");
+    keys(&r, "A<C-u>x<Esc>");
+    CHECK(text_is(&r, "x\nxy\n"));
+    keys(&r, "j.");
+    CHECK(text_is(&r, "x\nx\n"));
+    rig_close(&r);
+    vim(&r, "ab\ncd\n");
+    char macro[64];
+    u8 k[3][4];
+    u32 n0 = utf8_encode(MODAL_KEY_HOME, k[0]), n1 = utf8_encode(MODAL_KEY_END, k[1]),
+        n2 = utf8_encode(MODAL_KEY_DOWN, k[2]);
+    snprintf(macro, sizeof macro, "A\bx%.*sy%.*sz%.*sw\x1b", (int)n0, (const char *)k[0], (int)n1,
+             (const char *)k[1], (int)n2, (const char *)k[2]);
+    modal_set_register(r.sh, 'a', str_from_cstr(macro), false);
+    keys(&r, "@a");
+    CHECK(text_is(&r, "yaxz\ncdw\n"));
+    rig_close(&r);
+    vim(&r, "a\nb\n");
+    keys(&r, "yiwA <C-r>\"<Esc>");
+    CHECK(text_is(&r, "a a\nb\n"));
+    keys(&r, "j.");
+    CHECK(text_is(&r, "a a\nb a\n"));
+    rig_close(&r);
+}
+
+TEST(modal_vim_insert_keys_that_stay_vim_s) {
+    Rig r;
+    vim(&r, "a\n");
+    keys(&r, "i");
+    CHECK(modal_key(r.m, MODAL_CTRL('u')));
+    CHECK(modal_key(r.m, MODAL_CTRL('r')));
+    CHECK(modal_key(r.m, MODAL_KEY_ESCAPE)); // drops the Ctrl+R
+    CHECK_EQ(modal_mode(r.m), MODAL_INSERT);
+    CHECK(modal_key(r.m, MODAL_CTRL('o')));
+    keys(&r, "0");
+    CHECK(modal_key(r.m, MODAL_CTRL('c')));
+    CHECK_EQ(modal_mode(r.m), MODAL_NORMAL);
+    keys(&r, "3ia<Esc>o");
+    CHECK(!modal_key(r.m, MODAL_KEY_ENTER)); // the application's, once a count was played
+    keys(&r, "<Esc>");
+    rig_close(&r);
+    vim(&r, "\n");
+    keys(&r, "Aa<C-_>b<CR>c<Esc>");
+    CHECK(reg_is(&r, '.', "ab\rc", false));
+    rig_close(&r);
+}
+
+TEST(modal_vim_replace_at_every_cursor_and_repeated) {
+    Rig r;
+    vim(&r, "ab\nab\nab\n");
+    SelRange two[2] = {{0, 0, false}, {3, 3, false}};
+    editor_set_selections(r.ed, two, 2, 0);
+    keys(&r, "Rxyz<Esc>");
+    CHECK(text_is(&r, "xyz\nxyz\nab\n"));
+    keys(&r, "G0.");
+    CHECK(text_is(&r, "xyz\nxyz\nxyz\n"));
+    rig_close(&r);
+    vim(&r, "abc\n");
+    CHECK(modal_key(r.m, 'R'));
+    CHECK(modal_key(r.m, MODAL_KEY_ESCAPE));
+    CHECK_EQ(modal_mode(r.m), MODAL_NORMAL);
+    rig_close(&r);
+}
+
+TEST(modal_vim_leaving_insert_ends_its_change) {
+    Rig r;
+    vim(&r, "\n");
+    keys(&r, "ia<Esc>ib<Esc>u");
+    CHECK(text_is(&r, "a\n"));
+    rig_close(&r);
+    vim(&r, "abc\nd\n");
+    keys(&r, "A1<Esc>0gi2<Esc>");
+    CHECK(text_is(&r, "abc12\nd\n"));
+    keys(&r, "j0`.");
+    CHECK(cursor_is(&r, 4));
+    rig_close(&r);
+    vim(&r, "ab\nab\n");
+    keys(&r, "<C-v>j$Ax<Esc>");
+    CHECK_EQ(editor_sel_count(r.ed), 1); // one cursor again, on the top row
+    CHECK(cursor_is(&r, 2));
+    keys(&r, "Ay<Esc>");
+    CHECK(text_is(&r, "abxy\nabx\n"));
+    rig_close(&r);
+    vim(&r, "a\n");
+    keys(&r, "2ox<Esc>3iy<Esc>");
+    CHECK(text_is(&r, "a\nx\nyyyx\n"));
+    rig_close(&r);
+    vim(&r, "abc\n");
+    keys(&r, "Ax<Esc>0.");
+    CHECK(text_is(&r, "abcxx\n"));
+    rig_close(&r);
+    vim(&r, "a\nb\n");
+    keys(&r, "ji<Esc>");
+    CHECK(cursor_is(&r, 2)); // at the start of a line there is nothing to step back onto
+    rig_close(&r);
+}
+
+TEST(modal_set_mode_from_outside_in_each_flavour) {
+    Rig r;
+    vim(&r, "abc\n");
+    keys(&r, "d");
+    modal_set_mode(r.m, MODAL_NORMAL);
+    ArenaMark scratch = scratch_begin(NULL);
+    CHECK_EQ(modal_pending(r.m, scratch.arena).len, 0);
+    scratch_end(scratch);
+    keys(&r, "x");
+    CHECK(text_is(&r, "bc\n"));
+    keys(&r, "vl");
+    modal_set_mode(r.m, MODAL_INSERT);
+    CHECK_EQ(modal_mode(r.m), MODAL_INSERT);
+    CHECK(sel_is(&r, 0, 2, 2)); // at the selection's end
+    modal_set_mode(r.m, MODAL_NORMAL);
+    keys(&r, "0i<C-r>");
+    modal_set_mode(r.m, MODAL_NORMAL);
+    keys(&r, "ix<Esc>"); // no register left waiting
+    CHECK(text_is(&r, "xbc\n"));
+    SelRange two[2] = {{0, 1, false}, {2, 3, false}};
+    editor_set_selections(r.ed, two, 2, 1);
+    modal_set_mode(r.m, MODAL_NORMAL);
+    CHECK_EQ(editor_sel_count(r.ed), 1);
+    CHECK_EQ(editor_sel(r.ed, 0).start, editor_sel(r.ed, 0).end);
+    rig_close(&r);
+    helix(&r, "abc d\n");
+    keys(&r, "e");
+    modal_set_mode(r.m, MODAL_INSERT);
+    CHECK(sel_is(&r, 0, 0, 3)); // Helix keeps the selection
+    modal_set_mode(r.m, MODAL_NORMAL);
+    CHECK(sel_is(&r, 0, 0, 3));
+    rig_close(&r);
+}
+
+TEST(modal_vim_clipboard_lines_and_star) {
+    Rig r;
+    vim(&r, "a\nb\n");
+    keys(&r, "\"*p");
+    CHECK(strstr(r.message, "empty") != NULL);
+    snprintf(r.clipboard, sizeof r.clipboard, "x\n");
+    keys(&r, "\"*p");
+    CHECK(text_is(&r, "a\nx\nb\n")); // a line break at the end: lines
+    rig_close(&r);
+}
+
+TEST(modal_increment_finds_the_number_and_keeps_the_primary) {
+    Rig r;
+    vim(&r, "a123 x\n");
+    keys(&r, "ll<C-a>");
+    CHECK(text_is(&r, "a124 x\n"));
+    keys(&r, "$<C-a>");
+    CHECK(text_is(&r, "a124 x\n")); // no number at or after the cursor
+    keys(&r, "0<C-x>");
+    CHECK(text_is(&r, "a123 x\n"));
+    rig_close(&r);
+    helix(&r, "9 99 x\n");
+    keys(&r, "%s\\d+<CR>");
+    u32 primary = editor_primary_index(r.ed);
+    keys(&r, "<C-a>");
+    CHECK(text_is(&r, "10 100 x\n"));
+    CHECK_EQ(sel_head(editor_sel(r.ed, 1)), 5);
+    CHECK_EQ(editor_primary_index(r.ed), primary);
+    rig_close(&r);
+    helix(&r, "9 x\n");
+    SelRange two[2] = {{0, 1, false}, {2, 3, false}};
+    editor_set_selections(r.ed, two, 2, 1);
+    keys(&r, "<C-a>"); // one number for two selections
+    CHECK(text_is(&r, "10 x\n"));
+    CHECK_EQ(editor_sel_count(r.ed), 1);
+    rig_close(&r);
+}
