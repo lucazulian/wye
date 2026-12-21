@@ -1,0 +1,28 @@
+# A setting an extension's manifest declares has a row in the Settings tab, under Extensions,
+# with the manifest's default; a value typed there is written under "extensions" of
+# settings.json and is what the extension then reads. Removed, the extension takes its row
+# with it.
+project scripting
+open words.txt
+---
+action install-extension:ext/tidy
+action open-settings-editor
+text notes_folder
+expect-match settings-editor extensions.tidy.notes_folder = notes\n
+click setting extensions.tidy.notes_folder
+text journal
+key enter
+expect-match settings-editor extensions.tidy.notes_folder = journal \(modified\)
+expect settings-unlisted none
+action ext:tidy.new-note
+text Monday
+key enter
+expect tab Monday.md
+expect-match tree.row 2 journal
+action extensions
+action remove-extension
+key enter
+expect extensions 
+action open-settings-editor
+expect-no-match settings-editor extensions.tidy.notes_folder
+quit
