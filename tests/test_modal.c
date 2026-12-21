@@ -1154,13 +1154,12 @@ TEST(modal_vim_escape_after_a_failed_repeat) {
 TEST(modal_vim_macro_that_plays_itself_twice_stops) {
     Rig r;
     vim(&r, "a b c d e f g h\n");
-    u64 t0 = os_now_ns();
     keys(&r, "qaxq");
     modal_set_register(r.sh, 'a', S("x@a@a"), false);
     keys(&r, "@a");
-    CHECK(os_now_ns() - t0 < 2000000000ull);
     CHECK(text_is(&r, "\n"));
-    CHECK(str_find(str_from_cstr(r.message), S("too")) != STR_NPOS);
+    // Stopped by the limit of keys, not by the depth alone, which would take minutes.
+    CHECK(str_find(str_from_cstr(r.message), S("too many keys")) != STR_NPOS);
     CHECK_EQ(modal_mode(r.m), MODAL_NORMAL);
     rig_close(&r);
 }
