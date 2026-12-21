@@ -11,6 +11,7 @@
         { "on": "change", "function": "on_change", "paths": ["**/*.txt"] },
         { "on": "change", "function": "on_trap", "paths": ["**/trap.txt"] },
         { "on": "will-save", "function": "on_slow_save", "paths": ["**/slow.txt"] },
+        { "on": "will-save", "function": "on_busy_save", "paths": ["**/act.txt"] },
         { "on": "will-save", "function": "on_will_save", "paths": ["**/*.txt"] },
         { "on": "save", "function": "on_save", "paths": ["**/*.txt"] },
         { "on": "close", "function": "on_close", "paths": ["**/*.txt"] }

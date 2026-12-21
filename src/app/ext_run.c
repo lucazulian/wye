@@ -46,6 +46,8 @@ typedef struct Turn {
     Document *doc;
     u32 next_ext, next_event; // where the search for the next handler goes on
     u64 deadline_ns;          // will-save: when the save stops waiting
+    u32 edits;                // will-save: the person's edits the handlers have seen
+    bool again;               // will-save: text was typed that a handler did not see
     struct AppRun *run;       // the handler that is running
 } Turn;
 
@@ -655,7 +657,10 @@ static void run_stepped(void *arg) {
     // changes now would only leave the file modified again.
     if (r->turn && r->turn->kind == EXT_ON_WILL_SAVE && !turn_doc(app, r->turn)) r->dropped = true;
     if (r->step == EXT_STEP_FAILED) failed(app, r);
+    OpenDoc *saving = r->turn && r->turn->kind == EXT_ON_WILL_SAVE ? turn_doc(app, r->turn) : NULL;
+    if (saving && own_edits(saving) != r->turn->edits) r->turn->again = true;
     if (r->step == EXT_STEP_DONE && !r->dropped) apply(r);
+    if (saving) r->turn->edits = own_edits(saving); // the handler's own are not the person's
     if (r->step != EXT_STEP_ASKS) {
         run_free(r);
         return;
@@ -795,6 +800,14 @@ static void turn_next(App *app, Turn *turn) {
         return;
     }
     bool held = turn->kind == EXT_ON_WILL_SAVE && od;
+    // What was typed while the handlers ran is saved too, so they see it first. Someone who
+    // keeps typing is stopped by the deadline.
+    if (held && turn->again) {
+        turn->again = false;
+        turn->next_ext = turn->next_event = 0;
+        turn_next(app, turn);
+        return;
+    }
     turn_forget(app, turn);
     if (!held) return;
     od->will_save = 0;
@@ -850,6 +863,7 @@ bool ext_runs_will_save(App *app, OpenDoc *od) {
     Turn *turn = turn_start(app, EXT_ON_WILL_SAVE, od);
     if (!turn) return false;
     turn->deadline_ns = app->now_ns + (u64)app->settings.extension_save_timeout_ms * 1000000ull;
+    turn->edits = own_edits(od);
     od->will_save = turn->token;
     turn_next(app, turn);
     return true;
