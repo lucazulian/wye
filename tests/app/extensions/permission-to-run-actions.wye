@@ -1,0 +1,22 @@
+# A command runs the actions its manifest lists, after its own changes; another action, a
+# host that is not listed and an action asked for by the handler of an event are refused.
+project scripting
+open words.txt
+---
+action install-extension:ext/reach
+key enter
+click text 1:1
+action ext:reach.select-everything
+expect status will select
+expect selection one two three\nsecond line\n
+action ext:reach.save-it
+expect status not allowed
+action ext:reach.fetch-elsewhere
+expect status fetch denied
+action focus-file-tree
+click tree "act.txt"
+click text 1:1
+text x
+advance 400
+expect extensions.output Output · Reach:\nno action from a handler\n
+quit

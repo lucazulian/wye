@@ -1,0 +1,11 @@
+# In a folder that is not trusted no program runs, listed or not, and nothing changes.
+project scripting
+open words.txt
+---
+action install-extension:ext/reach
+key enter
+double-click text 1:6
+action ext:reach.shout
+expect status tr denied
+expect text one two three\nsecond line\n
+quit

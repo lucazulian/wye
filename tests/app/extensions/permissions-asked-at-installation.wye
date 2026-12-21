@@ -1,0 +1,25 @@
+# An extension that asks for more than editing is installed only after a question that names
+# the programs, the hosts and the actions its manifest declares. Declined, nothing is installed.
+project scripting
+open words.txt
+---
+action install-extension:ext/reach
+expect picker "reach" asks to run tr, touch; reach registry.example.invalid; run the actions select-all, open-project:*. Install it?
+expect picker.items 2
+key escape
+expect picker closed
+expect extensions
+action install-extension:ext/reach
+key down
+key enter
+expect extensions
+action install-extension:ext/reach
+key enter
+expect picker closed
+expect extensions reach 1.0.0
+expect extensions.permissions reach may run tr, touch; reach registry.example.invalid; run the actions select-all, open-project:*
+# The same copy again asks nothing: it declares no more than what was agreed to.
+action install-extension:ext/reach
+expect picker closed
+expect-match status ^(installed|replaced|updated) reach
+quit
