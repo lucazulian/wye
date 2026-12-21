@@ -254,7 +254,7 @@ static ShellToken shell_next(ShellReader *r, Str *word, bool *known) {
             if (end >= c.len) {
                 *known = false;
                 r->at = c.len;
-                break;
+                break; // mutate: ignore: the loop ends anyway, at the end of the command
             }
             for (usize k = r->at + 1; k < end; k++) {
                 char q = c.ptr[k];

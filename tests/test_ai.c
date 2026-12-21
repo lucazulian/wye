@@ -3868,6 +3868,7 @@ TEST(ai_external_agent_running_a_command_says_which_folder) {
     CHECK_STR(world_visited(w, 0), S(".claude/worktrees/rec"));
     CHECK_EQ(w->visit_how[0], TOOL_VISIT_RUN);
     CHECK_EQ(w->visit_lines[0], 0);
+    CHECK_EQ(w->visit_counts[0], 0);
     CHECK(acp_prompt(a, S("cd out"), S("")));
     acp_run(a, ACP_WORKING, false);
     acp_run(a, ACP_READY, false);

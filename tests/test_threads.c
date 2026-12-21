@@ -1158,11 +1158,17 @@ TEST(command_rules_edges) {
     arena_free(arena);
 }
 
-// The folder a command, "" when its words do not tell one.
+// The folder a command, "" when its words do not tell one. The command is copied to memory of
+// its own length, with no NUL after it, so that a read past its end is a sanitizer's report.
 static Str folder_of(Arena *arena, const char *command) {
+    usize len = strlen(command);
+    char *copy = malloc(len ? len : 1);
+    ASSERT(copy);
+    memcpy(copy, command, len);
     Str folder;
-    bool ok = cmdrules_folder(arena, S("/p/wye"), str_from_cstr(command), &folder);
+    bool ok = cmdrules_folder(arena, S("/p/wye"), (Str){copy, len}, &folder);
     CHECK_EQ(ok, folder.len > 0);
+    free(copy);
     return folder;
 }
 
@@ -1188,7 +1194,24 @@ TEST(command_rules_folder_a_command_goes_to) {
         {"git -c a.b=c -C wt -C sub diff", "/p/wye/wt/sub"},
         {"cd wt && git -C sub status", "/p/wye/wt/sub"},
         {"git -C wt status && cd b", "/p/wye/b"},
+        {"git --no-pager -C wt log", "/p/wye/wt"},
+        {"git -p -C wt log", "/p/wye/wt"},
+        {"git -C $W -C /abs log", "/abs"},
         {"cd $W && cd /abs", "/abs"},
+        {"(cd sub)", "/p/wye/sub"},
+        {"cd sub>/dev/null", "/p/wye/sub"},
+        {"cd sub</dev/null", "/p/wye/sub"},
+        {"cd >/dev/null sub", "/p/wye/sub"},
+        {"cd >&2 sub", "/p/wye/sub"},
+        {"cd 2>/dev/null sub", "/p/wye/sub"},
+        {"cd 0>/dev/null sub", "/p/wye/sub"},
+        {"cd 9>/dev/null sub", "/p/wye/sub"},
+        {"cd a2>/dev/null", "/p/wye/a2"},
+        {"cd '2'>/dev/null", "/p/wye/2"},
+        {"cd 2", "/p/wye/2"},
+        {"time cd sub", "/p/wye/sub"},
+        {"cd sub >", "/p/wye/sub"},
+        {"make >; cd sub", "/p/wye/sub"},
         {"echo cd x", ""},
         {"make test", ""},
         {"", ""},
@@ -1204,6 +1227,17 @@ TEST(command_rules_folder_a_command_goes_to) {
         {"cd `pwd`", ""},
         {"cd $(git rev-parse --show-toplevel)", ""},
         {"cd 'open", ""},
+        {"cd a'open", ""},
+        {"cd \"a`b`\"", ""},
+        {"cd \"a\\b\"", ""},
+        {"cd a\\ b", ""},
+        {"cd a?", ""},
+        {"cd a[b]", ""},
+        {"cd a{b,c}", ""},
+        {"cd a}", ""},
+        {"cd a; cd", ""},
+        {"cd a && cd && cd b", ""},
+        {"popd cd /abs", ""},
         {"cd x*", ""},
         {"cd a && popd", ""},
         {"git -C $W log", ""},
@@ -1228,6 +1262,16 @@ TEST(command_rules_folder_a_command_goes_to) {
     CHECK(base64_decode(arena, found, &bytes));
     if (cmdrules_folder(arena, S("/p/wye"), bytes, &folder))
         CHECK(folder.len == 1 || folder.ptr[folder.len - 1] != '/');
+    // A folder as long as a path may be, and one a byte longer.
+    char longest[PATH_MAX + 8];
+    usize name = PATH_MAX - 8; // "/p/wye/" and the name: PATH_MAX - 1 bytes
+    memcpy(longest, "cd ", 3);
+    memset(longest + 3, 'a', name);
+    longest[3 + name] = 0;
+    CHECK_EQ(folder_of(arena, longest).len, (usize)PATH_MAX - 1);
+    longest[3 + name] = 'a';
+    longest[4 + name] = 0;
+    CHECK_STR(folder_of(arena, longest), S(""));
     // A root that is not absolute names nothing; one with a slash at its end is the same.
     CHECK(!cmdrules_folder(arena, S("p/wye"), S("cd a"), &folder));
     CHECK(!cmdrules_folder(arena, S(""), S("cd /a"), &folder));
