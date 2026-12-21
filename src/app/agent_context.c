@@ -14,7 +14,7 @@
 #include "ai/agent.h"
 #include "ai/checkpoint.h"
 #include "ai/follow.h"
-#include "ai/html_text.h"
+#include "office/html_text.h"
 #include "ai/profile.h"
 #include "ai/rule_library.h"
 #include "ai/tools.h"

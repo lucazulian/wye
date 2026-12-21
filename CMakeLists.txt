@@ -64,7 +64,7 @@ add_library(wye_base STATIC
   src/base/arena.c src/base/array.c src/base/str.c src/base/map.c
   src/base/utf8.c src/base/grapheme.c src/base/pool.c
   src/base/regex.c src/base/fuzzy.c src/base/json.c src/base/jsonc_edit.c src/base/sha256.c src/base/sha1.c src/base/secret.c
-  src/base/keys.c
+  src/base/keys.c src/base/csv.c
   src/base/md5.c src/base/base64.c
   src/base/inflate.c src/base/zip.c src/base/png.c src/base/svg.c src/base/xml.c src/base/css_color.c)
 target_link_libraries(wye_base PUBLIC Threads::Threads m)
@@ -646,14 +646,20 @@ add_library(wye_net STATIC src/net/http.c src/net/http_file.c src/net/spawn.c sr
   src/net/oauth.c)
 target_link_libraries(wye_net PUBLIC wye_os)
 
+# Documents made into text: Office, OpenDocument, EPUB, RTF, ZIP archives and web pages; and
+# spreadsheets and CSV as cells. Over text for the code pages of RTF.
+add_library(wye_office STATIC
+  src/office/office.c src/office/office_ooxml.c src/office/office_odf.c src/office/office_legacy.c
+  src/office/sheet.c src/office/html_text.c)
+target_link_libraries(wye_office PUBLIC wye_text)
+
 # Model providers, tools, MCP, the agent loop and ACP.
 add_library(wye_ai STATIC
   src/ai/provider.c src/ai/gemini.c src/ai/image_gen.c src/ai/tools.c src/ai/mcp.c src/ai/mcp_http.c src/ai/mcp_apps.c src/ai/agent.c src/ai/acp.c
   src/ai/rules.c src/ai/thread_file.c src/ai/proposal.c src/ai/command_rules.c src/ai/inline_assist.c
-  src/ai/follow.c src/ai/checkpoint.c src/ai/rule_library.c src/ai/profile.c src/ai/html_text.c
-  src/ai/office.c src/ai/office_ooxml.c src/ai/office_odf.c src/ai/office_legacy.c
+  src/ai/follow.c src/ai/checkpoint.c src/ai/rule_library.c src/ai/profile.c
   src/ai/agent_plan.c)
-target_link_libraries(wye_ai PUBLIC wye_net wye_language wye_workspace)
+target_link_libraries(wye_ai PUBLIC wye_net wye_language wye_workspace wye_office)
 
 # The WebAssembly interpreter and the extension loader.
 add_library(wye_ext STATIC
@@ -848,7 +854,7 @@ add_executable(wye_tests
   tests/test_net.c
   tests/test_ai.c tests/test_mcp_remote.c tests/test_gemini.c tests/test_threads.c tests/test_proposal.c
   tests/test_checkpoint.c tests/test_rule_library.c tests/test_profile.c tests/test_html_text.c
-  tests/test_zip.c tests/test_office.c
+  tests/test_zip.c tests/test_office.c tests/test_csv.c
   tests/test_agent_plan.c
   tests/test_ext.c tests/test_registry.c
   tests/test_predict.c
@@ -1045,7 +1051,7 @@ if(WYE_BUILD_APP)
                  src/app/panels.c src/app/assist.c src/app/lsp_more.c src/app/spell.c src/app/menus.c src/app/files.c src/app/large_files.c
                  src/app/local_history.c
                  src/app/about.c src/app/defaults.c src/app/preview.c src/app/markdown_view.c src/app/pdf_view.c src/app/pcb_view.c src/app/keycast.c src/app/zen.c src/app/autosave.c src/app/encoding.c src/app/hot_exit.c src/app/macros.c src/app/tab_switcher.c src/app/assistant.c src/app/agent_context.c src/app/tags.c src/app/refactor.c src/app/multi.c
-                 src/app/terminal.c src/app/tests.c src/app/python.c src/app/notebook.c src/app/notebook_kernel.c src/app/data_view.c src/app/git.c src/app/conflicts.c src/app/merge.c src/app/hosting.c src/app/review.c src/app/review_agent.c src/app/compare.c src/app/hints.c src/app/status_bar.c src/app/telemetry.c
+                 src/app/terminal.c src/app/tests.c src/app/python.c src/app/notebook.c src/app/notebook_kernel.c src/app/data_view.c src/app/sheet_view.c src/app/git.c src/app/conflicts.c src/app/merge.c src/app/hosting.c src/app/review.c src/app/review_agent.c src/app/compare.c src/app/hints.c src/app/status_bar.c src/app/telemetry.c
                  src/app/debug.c src/app/device.c
                  src/app/collab.c
                  src/app/agent.c

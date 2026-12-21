@@ -435,7 +435,7 @@ static void run_search(App *app) {
             OpenDoc *od = app->docs.items[i];
             Str root = str_from_cstr(app->root);
             if (!od->path || !str_starts_with(str_from_cstr(od->path), root) ||
-                preview_is_image(od->path))
+                preview_is_binary(od->path))
                 continue;
             open[n++] = (OpenText){str_from_cstr(od->path + root.len + 1), *buf_text(od->doc->buf)};
         }

@@ -30,7 +30,7 @@ static bool can_autosave(const OpenDoc *od) {
 
 // Saves without the status line saying so: the person did not ask.
 static bool autosave_doc(App *app, OpenDoc *od) {
-    if (!can_autosave(od) || preview_is_image(od->path)) return false;
+    if (!can_autosave(od) || preview_is_binary(od->path)) return false;
     char status[sizeof app->win->status];
     memcpy(status, app->win->status, sizeof status);
     u64 until = app->win->status_until_ns;

@@ -1,0 +1,13 @@
+# Preview to the Side shows the table beside the text, and the table follows what is typed.
+project sheets
+open people.csv
+---
+action markdown-preview-to-the-side
+expect panes 2
+expect tab people.csv
+key cmd-down
+text Grace,Arlington,85\n
+action focus-next-pane
+expect tab Preview people.csv
+expect-match sheet \nGrace\tArlington\t85\n$
+quit

@@ -252,9 +252,9 @@ static Buffer *host_open(void *user, Str path, char *error, usize cap) {
     ArenaMark scratch = scratch_begin(NULL);
     char *abs =
         str_cstr(scratch.arena, str_fmt(scratch.arena, "%s/%.*s", app->root, STR_ARG(path)));
-    OpenDoc *od = preview_is_image(abs) ? NULL : app_load_light(app, abs);
+    OpenDoc *od = preview_is_binary(abs) ? NULL : app_load_light(app, abs);
     if (!od) {
-        snprintf(error, cap, "%s", preview_is_image(abs) ? "not a text file" : strerror(errno));
+        snprintf(error, cap, "%s", preview_is_binary(abs) ? "not a text file" : strerror(errno));
     } else if (od == app->share_od || od == app->peer.od) {
         snprintf(error, cap, "the file is shared in another way already");
         od = NULL;

@@ -1,5 +1,5 @@
 // Word, Excel and PowerPoint files in Office Open XML (ECMA-376), read for their text.
-#include "ai/office_parts.h"
+#include "office/office_parts.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -569,9 +569,11 @@ Str office_column_name(Arena *a, u32 col) {
     return (Str){out, n};
 }
 
-void office_sheet(Arena *a, OfficeOut *o, const OfficeCell *cells, usize count, u32 max_row,
-                  bool any, bool too_many) {
-    if (!any) office_block(o, S("(empty)"), false);
+void office_sheet(Arena *a, OfficeOut *o, const OfficeCells *sheet) {
+    const OfficeCell *cells = sheet->items.items;
+    usize count = sheet->items.len;
+    u32 max_row = sheet->max_row;
+    if (!sheet->any) office_block(o, S("(empty)"), false);
     if (!count) return;
     u32 top = UINT32_MAX, left = UINT32_MAX, bottom = 0, right = 0;
     for (usize i = 0; i < count; i++) {
@@ -595,7 +597,7 @@ void office_sheet(Arena *a, OfficeOut *o, const OfficeCell *cells, usize count, 
             str_fmt(a, "The cells start at %.*s%u.", STR_ARG(office_column_name(a, left)), top + 1),
             false);
     office_table(o, grid, rows, cols);
-    if (bottom - top + 1 > rows || too_many)
+    if (bottom - top + 1 > rows || sheet->too_many)
         office_note(o, "[Rows after %u are left out: the sheet goes on to row %u.]", top + rows,
                     max_row + 1);
     if (right - left + 1 > cols)
@@ -666,12 +668,11 @@ static Str excel_value(Excel *e, Str type, u32 xf, Str v, Str inline_text) {
     return v;
 }
 
-static bool excel_sheet(Excel *e, Str part, OfficeOut *o) {
+// The cells of a worksheet's part.
+static bool excel_cells(Excel *e, Str part, OfficeCells *cells) {
     Str xml;
     if (!office_part(e->p, part, &xml)) return false;
-    Array(OfficeCell) cells = {0};
-    u32 row = 0, next_col = 0, max_row = 0, rows_seen = 0;
-    bool any = false, too_many = false;
+    u32 row = 0, next_col = 0, rows_seen = 0;
     Xml x;
     xml_init(&x, xml);
     x.keep_space = true;
@@ -698,68 +699,97 @@ static bool excel_sheet(Excel *e, Str part, OfficeOut *o) {
             else if (office_is(&x, "is"))
                 inline_text = excel_rich(e, &x);
         }
-        Str text = excel_value(e, type, xf, v, inline_text);
-        if (!str_trim(text).len) continue;
-        any = true;
-        max_row = MAX(max_row, at_row);
-        if (cells.len >= (usize)OFFICE_MAX_ROWS * OFFICE_MAX_COLS * 4) {
-            too_many = true;
-            continue;
-        }
-        array_push(&cells, ((OfficeCell){at_row, col, text}));
+        office_add_cell(cells, at_row, col, excel_value(e, type, xf, v, inline_text));
     }
-    bool ok = office_xml_ok(e->p, &x, part);
-    if (ok) office_sheet(e->a, o, cells.items, cells.len, max_row, any, too_many);
-    array_free(&cells);
-    return ok;
+    return office_xml_ok(e->p, &x, part);
+}
+
+typedef struct ExcelSheet {
+    Str name, id;
+    bool hidden;
+} ExcelSheet;
+typedef Array(ExcelSheet) ExcelSheets;
+
+// The workbook: its strings, its formats and the list of its sheets.
+static bool excel_open(Excel *e, Str main_part, OfficeRels *rels, ExcelSheets *sheets) {
+    *rels = office_rels(e->p, main_part);
+    Str xml;
+    if (!office_part(e->p, main_part, &xml)) return false;
+    excel_read_strings(e, rel_target(rels, "sharedStrings"));
+    excel_read_styles(e, rel_target(rels, "styles"));
+    Xml x;
+    xml_init(&x, xml);
+    for (XmlEvent ev; (ev = xml_next(&x)) != XML_END && ev != XML_ERROR;) {
+        if (ev != XML_OPEN) continue;
+        if (office_is(&x, "workbookPr"))
+            e->date1904 = is_true(office_attr(&x, e->a, "date1904"));
+        else if (office_is(&x, "sheet"))
+            array_push(sheets,
+                       ((ExcelSheet){office_attr(&x, e->a, "name"), office_attr(&x, e->a, "r:id"),
+                                     office_attr(&x, e->a, "state").len &&
+                                         !str_eq(office_attr(&x, e->a, "state"), S("visible"))}));
+    }
+    return office_xml_ok(e->p, &x, main_part);
+}
+
+// A sheet's cells, or why it has none in *absent.
+static bool excel_read(Excel *e, const OfficeRels *rels, const ExcelSheet *s, OfficeCells *cells,
+                       Str *absent) {
+    const OfficeRel *rel = office_rel(rels, s->id);
+    Str type = rel ? rel->type : S("");
+    *absent = !rel || rel->external                   ? S("missing")
+              : str_ends_with(type, S("/chartsheet")) ? S("a chart")
+              : !str_ends_with(type, S("/worksheet")) ? S("not a worksheet")
+                                                      : S("");
+    return absent->len || excel_cells(e, rel->target, cells);
+}
+
+static void excel_free(Excel *e) {
+    array_free(&e->strings);
+    array_free(&e->xf_formats);
+    array_free(&e->custom_dates);
+    array_free(&e->custom_other);
 }
 
 bool office_excel(OfficePackage *p, Str main_part, OfficeOut *o) {
     Excel e = {.p = p, .a = p->arena};
-    OfficeRels rels = office_rels(p, main_part);
-    Str xml;
-    if (!office_part(p, main_part, &xml)) return false;
-    excel_read_strings(&e, rel_target(&rels, "sharedStrings"));
-    excel_read_styles(&e, rel_target(&rels, "styles"));
-    Xml x;
-    xml_init(&x, xml);
-    typedef struct {
-        Str name, id;
-        bool hidden;
-    } Sheet;
-    Array(Sheet) sheets = {0};
-    for (XmlEvent ev; (ev = xml_next(&x)) != XML_END && ev != XML_ERROR;) {
-        if (ev != XML_OPEN) continue;
-        if (office_is(&x, "workbookPr"))
-            e.date1904 = is_true(office_attr(&x, e.a, "date1904"));
-        else if (office_is(&x, "sheet"))
-            array_push(&sheets,
-                       ((Sheet){office_attr(&x, e.a, "name"), office_attr(&x, e.a, "r:id"),
-                                office_attr(&x, e.a, "state").len &&
-                                    !str_eq(office_attr(&x, e.a, "state"), S("visible"))}));
-    }
-    bool ok = office_xml_ok(p, &x, main_part);
+    OfficeRels rels;
+    ExcelSheets sheets = {0};
+    bool ok = excel_open(&e, main_part, &rels, &sheets);
     for (usize i = 0; ok && i < sheets.len && !o->cut; i++) {
-        const Sheet *s = &sheets.items[i];
+        const ExcelSheet *s = &sheets.items[i];
         office_block(
             o, str_fmt(e.a, "## Sheet: %.*s%s", STR_ARG(s->name), s->hidden ? " (hidden)" : ""),
             false);
-        const OfficeRel *rel = office_rel(&rels, s->id);
-        Str type = rel ? rel->type : S("");
-        if (!rel || rel->external)
-            office_block(o, S("(missing)"), false);
-        else if (str_ends_with(type, S("/chartsheet")))
-            office_block(o, S("(a chart)"), false);
-        else if (!str_ends_with(type, S("/worksheet")))
-            office_block(o, S("(not a worksheet)"), false);
-        else
-            ok = excel_sheet(&e, rel->target, o);
+        OfficeCells cells = {.max = OFFICE_TEXT_MAX_CELLS};
+        Str absent;
+        ok = excel_read(&e, &rels, s, &cells, &absent);
+        if (ok && absent.len)
+            office_block(o, str_fmt(e.a, "(%.*s)", STR_ARG(absent)), false);
+        else if (ok)
+            office_sheet(e.a, o, &cells);
+        array_free(&cells.items);
     }
     array_free(&sheets);
-    array_free(&e.strings);
-    array_free(&e.xf_formats);
-    array_free(&e.custom_dates);
-    array_free(&e.custom_other);
+    excel_free(&e);
+    return ok;
+}
+
+bool office_excel_book(OfficePackage *p, Str main_part, usize max_cells, OfficeSheets *book) {
+    Excel e = {.p = p, .a = p->arena};
+    OfficeRels rels;
+    ExcelSheets sheets = {0};
+    bool ok = excel_open(&e, main_part, &rels, &sheets);
+    for (usize i = 0; ok && i < sheets.len; i++) {
+        const ExcelSheet *s = &sheets.items[i];
+        OfficeCells cells = {.max = max_cells};
+        Str absent;
+        ok = excel_read(&e, &rels, s, &cells, &absent);
+        if (ok) office_sheets_add(book, s->name, s->hidden, absent, &cells);
+        array_free(&cells.items); // mutate: ignore (a leak, not seen by LeakSanitizer on macOS)
+    }
+    array_free(&sheets); // mutate: ignore (a leak, not seen by LeakSanitizer on macOS)
+    excel_free(&e);      // mutate: ignore (a leak, not seen by LeakSanitizer on macOS)
     return ok;
 }
 

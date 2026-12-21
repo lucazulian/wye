@@ -145,6 +145,11 @@
     "markdown": {
         "mermaid": true,                // default: true
     },
+    // Rows of a spreadsheet or a CSV file shown as a table, 1000..1048576; those after are
+    // left out, and the table's toolbar says so (see documentation/spreadsheets.md).
+    "spreadsheet": {
+        "max_rows": 100000,             // default: 100000
+    },
     // How opaque the whole window is, text included, 0.3..1: below 1 what is behind the
     // window shows through. Default: 1.
     "window": {

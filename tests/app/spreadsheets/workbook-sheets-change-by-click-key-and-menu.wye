@@ -1,0 +1,21 @@
+# Another sheet is shown by a click on its name below the table, by Ctrl-Page Down and
+# Ctrl-Page Up, and from View > Spreadsheet. Empty rows before a cell are rows all the same.
+project sheets
+open budget.xlsx
+---
+click sheet Notes
+expect-match sheet ^sheet Costs\nsheet Notes active\n
+expect-match sheet \nA\nPrices include VAT\n\nUpdated monthly\n$
+key ctrl-pagedown
+expect-match sheet \nsheet Draft \(hidden\) active\n
+expect-match sheet \nA\tB\n\t\n\tnot yet\n$
+# The last sheet has none after it.
+key ctrl-pagedown
+expect-match sheet \nsheet Draft \(hidden\) active\n
+key ctrl-pageup
+expect-match sheet \nsheet Notes active\n
+menu View > Spreadsheet > Previous Sheet
+expect-match sheet ^sheet Costs active\n
+menu View > Spreadsheet > Next Sheet
+expect-match sheet \nsheet Notes active\n
+quit

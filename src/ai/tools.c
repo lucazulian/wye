@@ -1,7 +1,7 @@
 #include "ai/tools.h"
 
 #include "ai/image_gen.h"
-#include "ai/office.h"
+#include "office/office.h"
 
 #include "base/utf8.h"
 #include "platform/command.h"

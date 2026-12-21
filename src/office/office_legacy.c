@@ -5,7 +5,7 @@
 // a workbook's cells are BIFF8 records ([MS-XLS]); a presentation's text is in the text atoms
 // of its slides, found through its persist directory ([MS-PPT]). RTF is read as its groups and
 // control words.
-#include "ai/office_parts.h"
+#include "office/office_parts.h"
 #include "text/encoding.h"
 
 #include "base/utf8.h"
@@ -578,25 +578,7 @@ static Str biff_error(u8 code) {
     }
 }
 
-typedef struct Cells {
-    Array(OfficeCell) items;
-    u32 max_row;
-    bool any, too_many;
-} Cells;
-
-static void add_cell(Cells *c, u32 row, u32 col, Str text) {
-    if (!str_trim(text).len) return;
-    c->any = true;
-    c->max_row = MAX(c->max_row, row);
-    if (c->items.len >= (usize)OFFICE_MAX_ROWS * OFFICE_MAX_COLS * 4) {
-        c->too_many = true;
-        return;
-    }
-    array_push(&c->items, ((OfficeCell){row, col, text}));
-}
-
-// One worksheet's substream, from its BOF to its EOF.
-static void biff_sheet(Book *k, Str stream, usize at, Cells *cells) {
+static void biff_sheet(Book *k, Str stream, usize at, OfficeCells *cells) {
     Records r = {stream, at};
     Biff b = {0};
     u16 type;
@@ -611,61 +593,65 @@ static void biff_sheet(Book *k, Str stream, usize at, Cells *cells) {
         u16 xf = len >= 6 ? le16(p + 4) : 0;
         if (type == BIFF_LABELSST && len >= 10) {
             u32 i = le32(p + 6);
-            if (i < k->strings.len) add_cell(cells, row, col, k->strings.items[i]);
+            if (i < k->strings.len) office_add_cell(cells, row, col, k->strings.items[i]);
         } else if (type == BIFF_LABEL) {
             Str s;
             b.pos = 6;
-            if (biff_string(&b, k->a, true, &s)) add_cell(cells, row, col, s);
+            if (biff_string(&b, k->a, true, &s)) office_add_cell(cells, row, col, s);
         } else if (type == BIFF_NUMBER && len >= 14) {
             f64 v;
             memcpy(&v, p + 6, sizeof v);
-            add_cell(cells, row, col, book_number(k, xf, v));
+            office_add_cell(cells, row, col, book_number(k, xf, v));
         } else if (type == BIFF_RK && len >= 10) {
-            add_cell(cells, row, col, book_number(k, xf, rk_value(le32(p + 6))));
+            office_add_cell(cells, row, col, book_number(k, xf, rk_value(le32(p + 6))));
         } else if (type == BIFF_MULRK) {
             for (usize i = 0; 4 + i * 6 + 6 <= len - 2; i++)
-                add_cell(cells, row, col + (u32)i,
-                         book_number(k, le16(p + 4 + i * 6), rk_value(le32(p + 6 + i * 6))));
+                office_add_cell(cells, row, col + (u32)i,
+                                book_number(k, le16(p + 4 + i * 6), rk_value(le32(p + 6 + i * 6))));
         } else if (type == BIFF_BOOLERR && len >= 8) {
-            add_cell(cells, row, col, p[7] ? biff_error(p[6]) : p[6] ? S("TRUE") : S("FALSE"));
+            office_add_cell(cells, row, col,
+                            p[7]   ? biff_error(p[6])
+                            : p[6] ? S("TRUE")
+                                   : S("FALSE"));
         } else if (type == BIFF_FORMULA && len >= 14) {
             const u8 *v = p + 6;
             if (le16(v + 6) != 0xffff) {
                 f64 d;
                 memcpy(&d, v, sizeof d);
-                add_cell(cells, row, col, book_number(k, xf, d));
+                office_add_cell(cells, row, col, book_number(k, xf, d));
             } else if (v[0] == 0) {
                 string_next = true, string_row = row, string_col = col;
             } else if (v[0] == 1) {
-                add_cell(cells, row, col, v[2] ? S("TRUE") : S("FALSE"));
+                office_add_cell(cells, row, col, v[2] ? S("TRUE") : S("FALSE"));
             } else if (v[0] == 2) {
-                add_cell(cells, row, col, biff_error(v[2]));
+                office_add_cell(cells, row, col, biff_error(v[2]));
             }
         } else if (type == BIFF_STRING && string_next) {
             Str s;
             b.pos = 0;
-            if (biff_string(&b, k->a, true, &s)) add_cell(cells, string_row, string_col, s);
+            if (biff_string(&b, k->a, true, &s)) office_add_cell(cells, string_row, string_col, s);
             string_next = false;
         }
     }
     array_free(&b.starts);
 }
 
-static bool excel97(Arena *a, const Cfb *c, OfficeOut *o, Str *error) {
-    Str stream;
-    if (!cfb_stream(c, a, "Workbook", &stream)) {
+typedef struct Sheet97 {
+    Str name;
+    u32 at;
+    u8 state, kind;
+} Sheet97;
+typedef Array(Sheet97) Sheets97;
+
+// The workbook's globals: its strings, its formats and the list of its sheets.
+static bool excel97_open(Book *k, const Cfb *c, Str *stream, Sheets97 *sheets, Str *error) {
+    Arena *a = k->a;
+    if (!cfb_stream(c, a, "Workbook", stream)) {
         if (cfb_find(c, "Book"))
             return fail(error, "it is an Excel 5 or 95 workbook, which Wye does not read");
         return fail(error, "its Workbook stream is missing");
     }
-    Book k = {.a = a};
-    typedef struct {
-        Str name;
-        u32 at;
-        u8 state, kind;
-    } Sheet;
-    Array(Sheet) sheets = {0};
-    Records r = {stream, 0};
+    Records r = {*stream, 0};
     Biff b = {0};
     u16 type;
     bool ok = true;
@@ -679,55 +665,91 @@ static bool excel97(Arena *a, const Cfb *c, OfficeOut *o, Str *error) {
         } else if (type == BIFF_EOF) {
             break;
         } else if (type == BIFF_DATEMODE && len >= 2) {
-            k.date1904 = le16(p) == 1;
+            k->date1904 = le16(p) == 1;
         } else if (type == BIFF_XF && len >= 4) {
-            array_push(&k.xf_formats, le16(p + 2));
+            array_push(&k->xf_formats, le16(p + 2));
         } else if (type == BIFF_FORMAT && len >= 2) {
             Str code;
             b.pos = 2;
             u16 id = le16(p);
             if (biff_string(&b, a, true, &code))
-                array_push(office_format_is_date(code) ? &k.date_formats : &k.other_formats, id);
+                array_push(office_format_is_date(code) ? &k->date_formats : &k->other_formats, id);
         } else if (type == BIFF_BOUNDSHEET && len >= 8) {
             Str name = S("");
             b.pos = 6;
             biff_string(&b, a, false, &name);
-            array_push(&sheets, ((Sheet){name, le32(p), p[4] & 3, p[5]}));
+            array_push(sheets, ((Sheet97){name, le32(p), p[4] & 3, p[5]}));
         } else if (type == BIFF_SST && len >= 8) {
             u32 unique = le32(p + 4);
             b.pos = 8;
             for (u32 i = 0; i < unique && i < 4000000; i++) {
                 Str s;
                 if (!biff_string(&b, a, true, &s)) break;
-                array_push(&k.strings, s);
+                array_push(&k->strings, s);
             }
         }
     }
+    array_free(&b.starts);
+    return ok;
+}
+
+// A sheet's cells, or why it has none.
+static Str excel97_read(Book *k, Str stream, const Sheet97 *s, OfficeCells *cells) {
+    if (s->kind == 2) return S("a chart");
+    if (s->kind != 0 || s->at >= stream.len) return S("not a worksheet");
+    biff_sheet(k, stream, s->at, cells);
+    return S("");
+}
+
+static void book_free(Book *k) {
+    array_free(&k->strings);
+    array_free(&k->xf_formats);
+    array_free(&k->date_formats);
+    array_free(&k->other_formats);
+}
+
+static bool excel97(Arena *a, const Cfb *c, OfficeOut *o, Str *error) {
+    Book k = {.a = a};
+    Sheets97 sheets = {0};
+    Str stream;
+    bool ok = excel97_open(&k, c, &stream, &sheets, error);
     for (usize i = 0; ok && i < sheets.len && !o->cut; i++) {
-        const Sheet *s = &sheets.items[i];
+        const Sheet97 *s = &sheets.items[i];
         office_block(o,
                      str_fmt(a, "## Sheet: %.*s%s", STR_ARG(s->name), s->state ? " (hidden)" : ""),
                      false);
-        if (s->kind == 2) {
-            office_block(o, S("(a chart)"), false);
-            continue;
-        }
-        if (s->kind != 0 || s->at >= stream.len) {
-            office_block(o, S("(not a worksheet)"), false);
-            continue;
-        }
-        Cells cells = {0};
-        biff_sheet(&k, stream, s->at, &cells);
-        office_sheet(a, o, cells.items.items, cells.items.len, cells.max_row, cells.any,
-                     cells.too_many);
+        OfficeCells cells = {.max = OFFICE_TEXT_MAX_CELLS};
+        Str absent = excel97_read(&k, stream, s, &cells);
+        if (absent.len)
+            office_block(o, str_fmt(a, "(%.*s)", STR_ARG(absent)), false);
+        else
+            office_sheet(a, o, &cells);
         array_free(&cells.items);
     }
-    array_free(&b.starts);
     array_free(&sheets);
-    array_free(&k.strings);
-    array_free(&k.xf_formats);
-    array_free(&k.date_formats);
-    array_free(&k.other_formats);
+    book_free(&k);
+    return ok;
+}
+
+bool office_excel97_book(Arena *arena, Str bytes, usize max_cells, OfficeSheets *book, Str *error) {
+    ArenaMark scratch = scratch_begin(arena);
+    Cfb c;
+    Book k = {.a = scratch.arena};
+    Sheets97 sheets = {0};
+    Str stream;
+    bool ok = cfb_open(&c, scratch.arena, bytes)
+                  ? excel97_open(&k, &c, &stream, &sheets, error)
+                  : fail(error, "it is not a well-formed compound file");
+    for (usize i = 0; ok && i < sheets.len; i++) {
+        const Sheet97 *s = &sheets.items[i];
+        OfficeCells cells = {.max = max_cells};
+        Str absent = excel97_read(&k, stream, s, &cells);
+        office_sheets_add(book, s->name, s->state != 0, absent, &cells);
+        array_free(&cells.items); // mutate: ignore (a leak, not seen by LeakSanitizer on macOS)
+    }
+    array_free(&sheets);  // mutate: ignore (a leak, not seen by LeakSanitizer on macOS)
+    book_free(&k);        // mutate: ignore (a leak, not seen by LeakSanitizer on macOS)
+    scratch_end(scratch); // mutate: ignore (the scratch arena is reused, not leaked)
     return ok;
 }
 

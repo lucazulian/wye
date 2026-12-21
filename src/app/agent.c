@@ -17,7 +17,7 @@
 #include "ai/checkpoint.h"
 #include "ai/command_rules.h"
 #include "ai/follow.h"
-#include "ai/office.h"
+#include "office/office.h"
 #include "ai/rules.h"
 #include "ai/thread_file.h"
 #include "base/base64.h"
@@ -7473,7 +7473,7 @@ bool agent_paste_image(App *app, Str bytes) {
 }
 
 // A document (Word, Excel, PowerPoint, OpenDocument, EPUB, RTF) or a ZIP archive goes as its
-// text (ai/office.h), to every agent alike: the model reads it whoever runs it, and a local
+// text (office/office.h), to every agent alike: the model reads it whoever runs it, and a local
 // model or an external agent that takes no such file still gets it. Too long, it goes by path,
 // as a long text file does: read_file gives a document's text too.
 static bool add_document(App *app, Str shown, const char *path, Str bytes, bool in_project) {

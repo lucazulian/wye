@@ -1,0 +1,19 @@
+# A workbook that is not one, and a CSV file with a quote left open, say what is wrong with
+# them in place of the table.
+project sheets
+open people.csv
+---
+disk-write broken.xlsx just some text
+key cmd-p
+text broken.xlsx
+key enter
+expect tab broken.xlsx
+expect-match sheet \nerror: it is not a spreadsheet Wye reads\n
+action close-tab
+disk-write bad.csv a,"open
+key cmd-p
+text bad.csv
+key enter
+action markdown-preview
+expect-match sheet \nerror: line 1: a quoted field is not closed\n
+quit

@@ -1,0 +1,13 @@
+# The picture of documentation/spreadsheets.md: `make screenshots`. An Excel workbook as a table,
+# its sheets below it.
+project sheets
+git
+tags screenshot
+window 1440 900
+open budget.xlsx
+---
+expect-match sheet ^sheet Costs active\n
+key down
+key right
+shot build/screenshots/spreadsheet.bmp
+quit

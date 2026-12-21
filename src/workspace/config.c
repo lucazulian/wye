@@ -141,6 +141,7 @@ void settings_default(Settings *s) {
     s->color_swatches = true;
     s->preview_tabs = true;
     s->markdown_mermaid = true;
+    s->spreadsheet_max_rows = 100000;
     s->autosave_delay_ms = 1000;
     s->editorconfig = true;
     s->auto_close_brackets = true;
@@ -642,6 +643,10 @@ static void read_areas(const JsonValue *root, Settings *s) {
     s->preview_tabs = json_bool(json_path(root, "preview_tabs.enabled"), s->preview_tabs);
     // "markdown": { "mermaid": true }
     s->markdown_mermaid = json_bool(json_path(root, "markdown.mermaid"), s->markdown_mermaid);
+    // "spreadsheet": { "max_rows": 100000 }
+    s->spreadsheet_max_rows =
+        (u32)setting_read(SETTING_spreadsheet_max_rows, json_path(root, "spreadsheet.max_rows"),
+                          s->spreadsheet_max_rows);
     // "window": { "opacity": 1 }
     s->window_opacity = (f32)setting_read(SETTING_window_opacity, json_path(root, "window.opacity"),
                                           s->window_opacity);
@@ -1091,6 +1096,10 @@ void settings_write(JsonWriter *w, const Settings *s) {
     json_key(w, "markdown");
     json_begin_object(w);
     key_bool(w, "mermaid", s->markdown_mermaid);
+    json_end_object(w);
+    json_key(w, "spreadsheet");
+    json_begin_object(w);
+    key_u32(w, "max_rows", s->spreadsheet_max_rows);
     json_end_object(w);
     json_key(w, "window");
     json_begin_object(w);

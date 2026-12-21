@@ -1,0 +1,11 @@
+# When the workbook changes on disk, the table is read again. What a file is comes from its
+# content, not its name: an OpenDocument spreadsheet named .xlsx is read as one.
+project sheets
+open budget.xlsx
+---
+click sheet Notes
+disk-rename plan.ods budget.xlsx
+disk-touch budget.xlsx
+advance 1100
+expect-match sheet ^sheet Plan active\ngrid result rows=3 complete\n
+quit

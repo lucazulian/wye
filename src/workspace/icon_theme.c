@@ -133,7 +133,7 @@ static const Builtin k_suffixes[] = {
     {"font", "ttf otf ttc woff woff2"},
     {"archive", "zip tar gz tgz bz2 xz zst 7z rar dmg iso"},
     {"database", "sql psql pgsql db sqlite sqlite3"},
-    {"table", "csv tsv xls xlsx parquet"},
+    {"table", "csv tsv xls xlsx xlsm ods parquet"},
     {"lean", "lean"},
     {"docker", "dockerfile"},
     {"code", "roc xml dtd ent scm m mm s asm proto vim el lisp lsp cl asd ss sls sld sps fnl hy "

@@ -1,7 +1,7 @@
 // A web page made into text, on arbitrary bytes: the text and the title are valid UTF-8, the
 // text at most HTML_TEXT_MAX bytes with no white space at either end; the sniffing of HTML
 // never fails.
-#include "ai/html_text.h"
+#include "office/html_text.h"
 #include "base/utf8.h"
 
 int LLVMFuzzerTestOneInput(const u8 *data, usize size);

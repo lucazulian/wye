@@ -106,7 +106,7 @@ static void record(App *app, const char *abs, const Str *content, const char *la
 }
 
 void localhist_record(App *app, OpenDoc *od, const char *label) {
-    if (od && od->path && !od->title && !preview_is_image(od->path))
+    if (od && od->path && !od->title && !preview_is_binary(od->path))
         record(app, od->path, NULL, label);
 }
 
@@ -246,7 +246,7 @@ bool localhist_restore_unsaved(App *app, Document *doc, Str text) {
 void localhist_doc_dropped(App *app, OpenDoc *od) {
     Document *doc = od->doc;
     if (!limits(app)->keep_undo || !doc || !od->path || od->title || od->shared_name ||
-        preview_is_image(od->path))
+        preview_is_binary(od->path))
         return;
     Buffer *b = doc->buf;
     if (!buf_can_undo(b) && !buf_can_redo(b)) return;

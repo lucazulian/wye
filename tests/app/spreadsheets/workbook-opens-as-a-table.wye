@@ -1,0 +1,13 @@
+# An Excel workbook opens as a table of its first sheet: columns named A, B, C, rows numbered
+# from 1, dates written as dates and a formula as the value it last had. Its sheets are below,
+# a hidden one said so. Nothing in it can be edited or saved.
+project sheets
+open budget.xlsx
+---
+expect tab budget.xlsx
+expect sheet sheet Costs active\nsheet Notes\nsheet Draft (hidden)\ngrid result rows=4 complete\nview row=0\nA\tB\tC\nItem\tAmount\tDate\nRent\t1200\t2024-03-15\nFood\t350.5\t2024-03-16\nTotal\t1550.5\t\n
+expect-visible sheet Notes
+action save
+expect status spreadsheets cannot be edited
+expect dirty false
+quit

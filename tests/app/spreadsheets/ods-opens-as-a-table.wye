@@ -1,0 +1,8 @@
+# An OpenDocument spreadsheet opens as a table too; the rows a spreadsheet repeats empty to its
+# end are not rows of the table.
+project sheets
+open plan.ods
+---
+expect tab plan.ods
+expect sheet sheet Plan active\ngrid result rows=3 complete\nview row=0\nA\tB\nTask\tDone\nWrite\tTRUE\nTest\tFALSE\n
+quit

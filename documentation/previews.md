@@ -3,6 +3,8 @@
 Some files are better seen than read as text. Wye shows Markdown as it reads, image files in a
 viewer, SVG files as the picture their text draws, and PDF files as their pages. The files of
 a printed circuit board are drawn as the board: see [Circuit boards](circuit-boards.md).
+Spreadsheets, and CSV files through Preview, are shown as tables: see
+[Spreadsheets](spreadsheets.md).
 
 In the tables, "Cmd" is Command on macOS and Control on Linux. "Alt" is the Option key on a Mac.
 

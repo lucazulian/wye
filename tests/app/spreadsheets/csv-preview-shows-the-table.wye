@@ -1,0 +1,16 @@
+# A CSV file opens as its text; Preview shows it as a table, its first record a row like the
+# others, and back as text, where an edit shows in the table the next time.
+project sheets
+open people.csv
+---
+expect tab people.csv
+menu View > Preview
+expect tab Preview people.csv
+expect sheet grid result rows=3 complete\nview row=0\nA\tB\tC\nname\tcity\tage\nAda\tLondon, UK\t36\nLinus\tHelsinki\t54\n
+action markdown-preview
+expect tab people.csv
+key cmd-down
+text Grace,Arlington,85\n
+action markdown-preview
+expect-match sheet \nLinus\tHelsinki\t54\nGrace\tArlington\t85\n$
+quit

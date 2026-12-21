@@ -285,6 +285,8 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Editor Layout > Move Tab to Next Pane | `move-tab-to-next-pane` |  |
 | Preview | `markdown-preview` | `cmd-shift-v` |
 | Preview to the Side | `markdown-preview-to-the-side` | `alt-cmd-v` |
+| Spreadsheet > Next Sheet | `sheet-next` | `ctrl-pagedown` |
+| Spreadsheet > Previous Sheet | `sheet-previous` | `ctrl-pageup` |
 | Circuit Board > Other Side | `pcb-flip` |  |
 | Circuit Board > Whole Board | `pcb-whole-board` |  |
 | Circuit Board > Copper | `pcb-toggle-copper` |  |
@@ -353,6 +355,8 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | `settings-reset-key` |  | The Settings tab's context menu | Removes the setting under the pointer or being edited from `settings.json` |
 | `settings-scroll-down` | `down` |  | Scrolls the Settings tab down a little |
 | `settings-scroll-up` | `up` |  | Scrolls the Settings tab up a little |
+| `sheet-next` | `ctrl-pagedown` | View > Spreadsheet > Next Sheet | Shows the next sheet of a workbook's table |
+| `sheet-previous` | `ctrl-pageup` | View > Spreadsheet > Previous Sheet | Shows the previous sheet of a workbook's table |
 | `show-incoming-calls` |  |
 | Show Calls | `show-outgoing-calls` |  |
 | Show Supertypes | `show-supertypes` |  |
@@ -699,6 +703,8 @@ commands are about what was clicked.
 | A review | Comment on These Lines, Explain with Agent, Ask Agent About This, Review with Agent, Next Comment, Reply to Comment, Resolve or Reopen Comment, Delete Comment, Accept Proposal, Discuss Proposal, Dismiss Proposal, Show What Is Folded Here, Mark Step Reviewed, Mark Change Reviewed, Mark File Reviewed, Fold File; Open File, Copy Path, File History, Preview File, Stage File, Revert File…; Review Another Branch…, Compare with Another Branch…, Unreviewed Changes, Reviewed Changes, All Changes, Show or Hide Unchanged Lines, Commits, Discussion, Unified Layout, Split Layout, Collapse All Files, Expand All Files, Next Unreviewed File; Copy, Export Comments, Send Comments to Agent, Refresh |
 | A comparison | Next Change, Previous Change; Split or Unified, Ignore Whitespace, Swap Sides, Show All Lines; Copy, Copy as Patch, Open File |
 | A table or query result | Copy, Copy as CSV, Copy as JSON, Copy as INSERT, Select All, Export Data…; View Value, Edit Cell, Set NULL, Revert Changes, Submit Changes…; Refresh, Count Rows, Fetch All Rows, Filter (WHERE), Order By, Stop; Pin Result |
+| A spreadsheet's table | Copy, Copy as CSV, Copy as JSON, Select All, View Value, Export Data…; Next Sheet, Previous Sheet, Refresh; Copy Path, Reveal in Finder or File Manager, Reveal in File Tree |
+| A CSV file's table | Edit CSV; Copy, Copy as CSV, Copy as JSON, Select All, View Value, Export Data…; Copy Path, Reveal in Finder or File Manager, Reveal in File Tree |
 | A container's card, or its detail | Start, Stop, Restart, Recreate, Rebuild; Show Logs, Open Shell, Open Port in Browser, Open Compose File; Copy Name, Copy ID; Remove… |
 | A Compose project's box | Up, Restart, Pull, Down…; Open Compose File, Fit Project, Reset Layout |
 | The Containers canvas | Fit, Zoom In, Zoom Out, Lock Layout, Reset Layout; Choose Projects…, Refresh |
@@ -1152,7 +1158,7 @@ is where the action is in the menu bar, when it is there.
 | `macro-run` |  | Edit > Macros > Run… | Lists the saved macros, to run one |
 | `macro-save` |  | Edit > Macros > Save… | Asks a name and saves the macro last recorded as `macros/NAME.json` in the configuration folder |
 | `macro-toggle-recording` | `ctrl-q` (`alt-cmd-q` outside macOS) | Edit > Macros > Start or Stop Recording, status bar while recording | Starts recording what keys and menus run and what is typed as a macro, or stops |
-| `markdown-preview` | `cmd-shift-v` | View > Preview | Switches between a Markdown, SVG or circuit board file and its preview |
+| `markdown-preview` | `cmd-shift-v` | View > Preview | Switches between a Markdown, SVG, CSV or circuit board file and its preview |
 | `markdown-preview-to-the-side` | `alt-cmd-v` | View > Preview to the Side | Opens the preview in a split beside the file |
 | `mcp-servers` |  | Agent > MCP Servers… | Lists the MCP servers, their state and tools; choosing one that needs a sign-in starts it |
 | `mcp-sign-out` |  | Agent > Sign Out of MCP Server… | Forgets the tokens of an MCP server at an address |

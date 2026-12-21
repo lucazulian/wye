@@ -662,6 +662,7 @@ static void dispatch_event(App *app, const Event *ev) {
             break;
         }
         if (t->kind == TAB_GRID) {
+            if (sheet_view_mouse_down(app, t, ev)) break;
             app->win->drag_tab = t;
             grid_mouse_down(app, t, ev);
             break;
