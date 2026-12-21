@@ -1,0 +1,19 @@
+# The tab bar's zoom button gives the pane the room of every pane and of the file tree; a
+# second click gives it back.
+project basic
+open a.txt
+---
+key cmd-\
+release
+expect panes 2
+expect-visible tree "a.txt"
+click tab-button toggle-zoom
+expect zoomed 2
+expect-hidden pane 1
+expect-hidden tree "a.txt"
+expect-visible tab-button toggle-zoom
+click tab-button toggle-zoom
+expect zoomed no
+expect-visible pane 1
+expect-visible tree "a.txt"
+quit

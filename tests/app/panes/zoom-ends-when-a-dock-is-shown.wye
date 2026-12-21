@@ -1,0 +1,11 @@
+# Zoom (shift-escape) ends when a dock is shown or hidden.
+project basic
+open a.txt
+---
+key shift-escape
+release
+expect zoomed 1
+expect-hidden tree "a.txt"
+action toggle-sidebar
+expect zoomed no
+quit

@@ -288,6 +288,7 @@ static const MenuDef k_bar[] = {
     {1, "Icon Theme…", "choose-icon-theme"},
     {1, "-", NULL},
     {1, "Zen Mode", "toggle-zen-mode"},
+    {1, "Zoom Pane", "toggle-zoom"},
     {1, "Enter Full Screen", "native:fullscreen"},
     {1, "-", NULL},
     {1, "Record Window", "record-window"},
@@ -1046,6 +1047,7 @@ static const RowDef k_tab_menu[] = {
     {"-", NULL},
     {"Split Right", "split-right"},
     {"Split Down", "split-down"},
+    {"Zoom Pane", "toggle-zoom"},
     {"-", NULL},
     {"Record Tab", "record-tab"},
 };

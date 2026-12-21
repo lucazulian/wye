@@ -1,0 +1,13 @@
+# The terminals can be zoomed too: they take the editors' room.
+project basic
+open a.txt
+---
+action toggle-terminal
+expect pane dock
+action toggle-zoom
+expect zoomed dock
+expect-hidden pane 1
+action toggle-zoom
+expect zoomed no
+expect-visible pane 1
+quit

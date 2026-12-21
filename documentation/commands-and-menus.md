@@ -327,6 +327,7 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Theme… | `choose-theme` |  |
 | Icon Theme… | `choose-icon-theme` |  |
 | Zen Mode | `toggle-zen-mode` | `ctrl-cmd-z` |
+| Zoom Pane | `toggle-zoom` | `shift-escape` |
 | Enter Full Screen | (system) | `ctrl-cmd-f` |
 | Record Window | `record-window` |  |
 | Record Tab | `record-tab` |  |
@@ -728,7 +729,7 @@ commands are about what was clicked.
 | An SVG picture | Edit SVG; Zoom In, Zoom Out, Actual Size, Fit to View; Copy Path, Reveal in Finder, Open in Terminal, Reveal in File Tree |
 | A circuit board | Edit Text; Zoom In, Zoom Out, Actual Size, Fit to View; Other Side, Whole Board; Copper, Inner Layers, Solder Mask, Silkscreen, Paste, Outline, Holes, Drawings; Copy Path, Reveal in Finder, Reveal in File Tree |
 | An image | Zoom In, Zoom Out, Actual Size, Fit to View; Copy Path, Reveal in Finder, Open in Terminal, Reveal in File Tree |
-| A tab | Close, Close Others, Close to the Right, Close All; Copy Path, Copy Relative Path; Reveal in Finder, Open in Terminal, Reveal in File Tree, Show Local History…, Open in Hex Editor; Compare with Saved, Compare with Clipboard, Compare with…, Select for Compare, Compare with Selected; Pin or Unpin Tab, Move Tab Left, Move Tab Right, Move Tab to Next Pane, Move Tab to New Window; Split Right, Split Down; Record Tab |
+| A tab | Close, Close Others, Close to the Right, Close All; Copy Path, Copy Relative Path; Reveal in Finder, Open in Terminal, Reveal in File Tree, Show Local History…, Open in Hex Editor; Compare with Saved, Compare with Clipboard, Compare with…, Select for Compare, Compare with Selected; Pin or Unpin Tab, Move Tab Left, Move Tab Right, Move Tab to Next Pane, Move Tab to New Window; Split Right, Split Down, Zoom Pane; Record Tab |
 | The file tree | New File…, New Folder…; Find in Folder…, Folder Statistics, Reveal in Finder, Open in Terminal, Add to Agent Thread, Open in Hex Editor; Copy Path, Copy Relative Path; Restore File, Add to .gitignore, View History, Show Local History…, Restore Deleted File…; Select for Compare, Compare with Selected, Compare Selected Files; Add Folder to Project…, Remove Folder from Project; Cut, Copy, Paste, Duplicate; Rename…, Move to Trash |
 | The Debugger, Collab, Agent, Database or Extensions panel | A menu of that panel; see [Debugger](debugger.md), [Collaboration](collaboration.md), [AI agent](ai-agent.md), [Data sources](data-sources.md), [Extensions](extensions.md) |
 | The Outline panel | No menu |
@@ -1509,6 +1510,7 @@ is where the action is in the menu bar, when it is there.
 | `toggle-terminal` | `` ctrl-` `` | View > Terminal Panel | Shows or hides the terminal panel |
 | `toggle-wrap` | `alt-z` | View > Toggle Soft Wrap | Turns soft wrap on or off |
 | `toggle-zen-mode` | `ctrl-cmd-z` (`alt-shift-cmd-z` outside macOS) | View > Zen Mode, status bar button | Turns zen mode on or off: the text alone, in a column in the middle |
+| `toggle-zoom` | `shift-escape` | View > Zoom Pane, tab context menu, tab bar button | Gives the active pane the room of every pane and dock, or gives it back |
 | `transpose` | `ctrl-t` (macOS) | Edit > Transform > Transpose | Swaps the characters around the cursor, or the texts of the selections |
 | `tree-collapse` | `left` |  | Collapses the selected folder |
 | `tree-copy` | `cmd-c` |  | Copies the selected file |

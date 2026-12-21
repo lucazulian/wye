@@ -220,8 +220,9 @@ static void layout_dock(App *app, RectF *all) {
     layout_pane(app, app->win->dock, r);
 }
 
-// The line between the terminals and the editors, which drags.
+// The line between the terminals and the editors, which drags; none while they are not both shown.
 static RectF dock_edge(const App *app) {
+    if (!app->win->dock_visible || app->win->zoom.pane) return (RectF){0};
     RectF d = app->win->dock->rect;
     f32 gap = border(app);
     switch (app_panel_dock(app, PANEL_TERMINAL)) {
@@ -236,14 +237,37 @@ static RectF dock_edge(const App *app) {
     }
 }
 
+// Whether x, y is on the line between the terminals and the editors, or `slop` from it.
+static bool on_dock_edge(const App *app, f32 x, f32 y, f32 slop) {
+    RectF e = dock_edge(app);
+    return e.w > 0 && e.h > 0 &&
+           rect_contains((RectF){e.x - slop, e.y - slop, e.w + 2 * slop, e.h + 2 * slop}, x, y);
+}
+
+// The zoomed pane, after ending a zoom that no longer holds: another pane took the focus, the
+// pane was split, or a dock was shown or hidden.
+static Pane *zoomed_pane(App *app) {
+    AppWindow *w = app->win;
+    Pane *p = w->zoom.pane;
+    if (!p) return NULL;
+    bool holds = p == w->active_pane && !p->split && w->dock_visible == w->zoom.terminal;
+    for (u32 i = 0; i < SIDE_DOCKS; i++) holds = holds && w->docks[i].visible == w->zoom.docks[i];
+    if (!holds) {
+        w->zoom.pane = NULL;
+        app->dirty = true;
+    }
+    return w->zoom.pane;
+}
+
 f32 status_bar_height(const App *app) {
     return fontset_metrics(app->win->status_fonts).line_height + px(app, 8);
 }
 
 void panels_layout(App *app) {
     UiLayout *l = &app->win->layout;
+    Pane *zoomed = zoomed_pane(app);
     f32 size[SIDE_DOCKS];
-    for (u32 i = 0; i < SIDE_DOCKS; i++) size[i] = dock_size(app, &app->win->docks[i]);
+    for (u32 i = 0; i < SIDE_DOCKS; i++) size[i] = zoomed ? 0 : dock_size(app, &app->win->docks[i]);
     // The docks at the left and the right take the whole height; those above
     // and below go between them.
     f32 buttons = 0;
@@ -280,11 +304,20 @@ void panels_layout(App *app) {
     }
     app->win->title_rect = title_h > 0 ? ui_rect(l, title) : (RectF){0};
     RectF all = app->win->panes_rect;
+    if (zoomed) {
+        // The other panes keep their tabs, with no room.
+        layout_pane(app, app->win->root_pane, (RectF){0});
+        layout_pane(app, app->win->dock, (RectF){0});
+        layout_pane(app, zoomed, all);
+        return;
+    }
     layout_dock(app, &all);
     layout_pane(app, app->win->root_pane, all);
 }
 
 Pane *app_pane_at(App *app, f32 x, f32 y) {
+    Pane *zoomed = app->win->zoom.pane;
+    if (zoomed) return rect_contains(zoomed->rect, x, y) ? zoomed : NULL;
     if (app->win->dock_visible && rect_contains(app->win->dock->rect, x, y)) return app->win->dock;
     return pane_at(app->win->root_pane, x, y);
 }
@@ -297,7 +330,8 @@ Pane *pane_at(Pane *p, f32 x, f32 y) {
 }
 
 static Pane *divider_at(const App *app, Pane *p, f32 x, f32 y) {
-    if (!p->split) return NULL;
+    // A split with no room, under a zoomed pane, has no line to drag.
+    if (!p->split || p->rect.w <= 0) return NULL;
     f32 slop = px(app, 4);
     RectF grab = {p->divider.x - slop, p->divider.y - slop, p->divider.w + 2 * slop,
                   p->divider.h + 2 * slop};
@@ -309,10 +343,26 @@ static Pane *divider_at(const App *app, Pane *p, f32 x, f32 y) {
 // --- tab bar ------------------------------------------------------------------
 
 const char *const k_tab_bar_actions[TAB_BAR_BUTTONS] = {"go-back", "go-forward", "new-file",
-                                                        "split-right"};
+                                                        "split-right", "toggle-zoom"};
+
+// The zoom button's four corners: at the edges of a square to zoom, near its middle to go back.
+static void draw_zoom_corners(App *app, f32 cx, f32 cy, bool zoomed, f32 thick, Color c) {
+    Renderer *r = app->win->renderer;
+    f32 half = roundf(px(app, 6)), arm = roundf(px(app, 4));
+    f32 at = zoomed ? roundf(px(app, 2)) : half;
+    for (int corner = 0; corner < 4; corner++) {
+        f32 sx = corner & 1 ? 1.0f : -1.0f, sy = corner & 2 ? 1.0f : -1.0f;
+        // The vertex, and arms that point along the square's edges, or away from its middle.
+        f32 vx = cx + sx * at, vy = cy + sy * at;
+        f32 ax = zoomed ? sx : -sx, ay = zoomed ? sy : -sy;
+        f32 hx = ax > 0 ? vx : vx - arm, vy0 = ay > 0 ? vy : vy - arm;
+        gfx_rect(r, (RectF){hx, vy - thick * 0.5f, arm, thick}, c);
+        gfx_rect(r, (RectF){vx - thick * 0.5f, vy0, thick, arm}, c);
+    }
+}
 
 // A button of the tab bar, drawn with bars so that it is the same whatever the font: an arrow
-// back or forward, a plus, two panes side by side.
+// back or forward, a plus, two panes side by side, the corners of zoom.
 static void draw_bar_button(App *app, RectF box, int which) {
     Renderer *r = app->win->renderer;
     bool hover = rect_contains(box, app->assist.mouse_x, app->assist.mouse_y) &&
@@ -340,6 +390,8 @@ static void draw_bar_button(App *app, RectF box, int which) {
         f32 len = roundf(px(app, 10));
         gfx_rect(r, (RectF){cx - len * 0.5f, cy - thick * 0.5f, len, thick}, c);
         gfx_rect(r, (RectF){cx - thick * 0.5f, cy - len * 0.5f, thick, len}, c);
+    } else if (which == 4) {
+        draw_zoom_corners(app, cx, cy, app->win->zoom.pane != NULL, thick, c);
     } else {
         f32 w = roundf(px(app, 13)), h = roundf(px(app, 11));
         gfx_rect_styled(r, (RectF){cx - w * 0.5f, cy - h * 0.5f, w, h}, (Color){0},
@@ -387,7 +439,7 @@ static void draw_tabbar(App *app, Pane *p) {
     // An editor pane with tabs: back and forward before them, new file and split after.
     bool editors = p != app->win->dock && p->tabs.len > 0 && p->tabbar.h > 0;
     f32 bw = px(app, 28), nav = editors && set->tab_nav_buttons ? 2 * bw + px(app, 4) : 0;
-    f32 more = editors && set->tab_bar_buttons ? 2 * bw + px(app, 4) : 0;
+    f32 more = editors && set->tab_bar_buttons ? 3 * bw + px(app, 4) : 0;
     // A pane too narrow for them keeps its tabs.
     if (p->tabbar.w < nav + more + button + px(app, 160)) nav = more = 0;
     for (int i = 0; i < TAB_BAR_BUTTONS; i++) {
@@ -508,7 +560,7 @@ static void draw_tabbar(App *app, Pane *p) {
 // editors are split or the terminals are open beside them.
 static void draw_pane_modifiers(App *app, Pane *p) {
     const Settings *s = &app->settings;
-    bool several = app->win->root_pane->split || app->win->dock_visible;
+    bool several = !app->win->zoom.pane && (app->win->root_pane->split || app->win->dock_visible);
     if (!several || p->split) return;
     if (p == app->win->active_pane && s->active_pane_border > 0)
         gfx_rect_styled(app->win->renderer, p->rect, (Color){0}, 0,
@@ -1440,13 +1492,17 @@ void panels_draw(App *app) {
     app->win->bars.seen_count = 0;
     app->win->multi_head_count = 0;
     draw_title_bar(app);
-    draw_pane(app, app->win->root_pane);
-    if (app->win->dock_visible) {
-        gfx_rect(app->win->renderer, dock_edge(app), g_theme.pane_divider);
-        draw_pane(app, app->win->dock);
+    if (app->win->zoom.pane) {
+        draw_pane(app, app->win->zoom.pane);
+    } else {
+        draw_pane(app, app->win->root_pane);
+        if (app->win->dock_visible) {
+            gfx_rect(app->win->renderer, dock_edge(app), g_theme.pane_divider);
+            draw_pane(app, app->win->dock);
+        }
     }
-    // The file tree's rect says whether it is on screen.
-    if (!app_side_shown(app, SIDE_FILES)) app->win->tree.rect = (RectF){0};
+    // The file tree's rect says whether it is on screen; a zoomed pane covers its dock.
+    if (!app_side_shown(app, SIDE_FILES) || app->win->zoom.pane) app->win->tree.rect = (RectF){0};
     for (u32 i = 0; i < SIDE_DOCKS; i++) draw_side_dock(app, &app->win->docks[i]);
     draw_find_bar(app);
     status_bar_draw(app);
@@ -1653,10 +1709,7 @@ MouseCursor panels_cursor_at(App *app, f32 x, f32 y) {
                                                              : MOUSE_RESIZE_ROWS;
     }
     if (app_dock_at(app, x, y)) return MOUSE_ARROW;
-    RectF edge = dock_edge(app);
-    if (app->win->dock_visible &&
-        rect_contains((RectF){edge.x - slop, edge.y - slop, edge.w + 2 * slop, edge.h + 2 * slop},
-                      x, y))
+    if (on_dock_edge(app, x, y, slop))
         return terminals_beside ? MOUSE_RESIZE_COLUMNS : MOUSE_RESIZE_ROWS;
     Pane *divider = rect_contains(app->win->dock->rect, x, y)
                         ? NULL
@@ -1834,10 +1887,7 @@ bool panels_mouse_down(App *app, const Event *ev) {
         return true;
     }
     RectF dock = app->win->dock->rect;
-    RectF edge = dock_edge(app);
-    if (app->win->dock_visible &&
-        rect_contains((RectF){edge.x - slop, edge.y - slop, edge.w + 2 * slop, edge.h + 2 * slop},
-                      x, y)) {
+    if (on_dock_edge(app, x, y, slop)) {
         app->win->drag_dock = true;
         return true;
     }

@@ -237,6 +237,7 @@ values.
 | `tab.kind` | What the active tab shows: `text`, `markdown` (a rendered Markdown file), `image` (a picture, an SVG drawn or a PDF), `terminal`, `grid`, `containers`, `container`, `kubernetes`, `kubernetes-object`, `statistics`, `settings`, `notebook` (a notebook shown as its cells) or `hex` (a file in the hex editor) |
 | `panes` | Number of panes that hold tabs |
 | `pane` | Number of the focused pane, or `dock` |
+| `zoomed` | Number of the zoomed pane, `dock`, or `no` when none is |
 | `layout` | The pane tree: `row(tabs:2, column(tabs:1, tabs:1))` |
 | `scrollbars` | For each pane, in the order of `pane N`, whether its tab shows its scroll bars now (`scrollbar.show`; with `"auto"` they fade 1.3 s after the last scroll): `shown`, `hidden` or `empty`, comma separated: `hidden, shown` |
 | `scrollbars.side` | The scroll bars the side panel's list shows now: `down`, `sideways`, `down, sideways`, or `hidden` |

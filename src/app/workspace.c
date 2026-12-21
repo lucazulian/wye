@@ -661,6 +661,7 @@ static const DefaultBinding k_default_keymap[] = {
     {"ctrl-shift-tab", NULL, "tab-switcher-previous"},
     {"cmd-\\", NULL, "split-right"},
     {"cmd-shift-\\", NULL, "split-down"},
+    {"shift-escape", NULL, "toggle-zoom"},
     {"cmd-k cmd-right", NULL, "focus-next-pane"},
     {"cmd-b", NULL, "toggle-sidebar"},
     {"cmd-shift-e", NULL, "focus-file-tree"},
@@ -2115,6 +2116,7 @@ static void pane_collapse(App *app, Pane *p) {
         grand->a = sibling;
     else
         grand->b = sibling;
+    if (app->win->zoom.pane == p || app->win->zoom.pane == parent) app->win->zoom.pane = NULL;
     array_free(&p->tabs);
     array_free(&p->tab_rects);
     array_free(&p->crumb_items);
@@ -3993,6 +3995,24 @@ static void act_split(App *app, int dir, int b) {
     array_push(&second->tabs, view);
     app_activate(app, second, 0);
 }
+
+// The active pane, of files or of terminals, takes the room of every pane and dock, and gives it
+// back the second time. panels_layout ends it when the focus or a dock changes.
+static void act_toggle_zoom(App *app, int a, int b) {
+    UNUSED(a);
+    UNUSED(b);
+    AppWindow *w = app->win;
+    app->dirty = true;
+    if (w->zoom.pane) {
+        w->zoom.pane = NULL;
+        return;
+    }
+    w->zoom.pane = w->active_pane;
+    for (u32 i = 0; i < SIDE_DOCKS; i++) w->zoom.docks[i] = w->docks[i].visible;
+    w->zoom.terminal = w->dock_visible;
+    // The keys go to the pane, not to a dock it hides.
+    app_activate(app, w->active_pane, w->active_pane->active);
+}
 // --- moving tabs ---------------------------------------------------------------
 
 static void collect_leaves(Pane *p, Pane **out, u32 *n);
@@ -4737,6 +4757,7 @@ static const Action k_actions[] = {
     {"tab-switcher-previous", act_tab_switcher, 1, 0},
     {"split-right", act_split, UI_ROW, 0},
     {"split-down", act_split, UI_COLUMN, 0},
+    {"toggle-zoom", act_toggle_zoom, 0, 0},
     {"focus-next-pane", act_next_pane, 0, 0},
     {"toggle-sidebar", act_sidebar, 0, 0},
     {"toggle-file-sizes", act_toggle_file_sizes, 0, 0},

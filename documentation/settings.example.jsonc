@@ -272,7 +272,7 @@
     "tab_bar": {
         "show": true,                   // another form of show_tab_bar, and wins over it
         "show_nav_history_buttons": true, // back and forward before the tabs; default: true
-        "show_tab_bar_buttons": true,   // new file and split after them; default: true
+        "show_tab_bar_buttons": true,   // new file, split and zoom after them; default: true
     },
     "breadcrumbs": true,                // the file and the symbols around the cursor; default: true
     "sticky_scroll": true,              // headers of the scopes around the top line; default: true
