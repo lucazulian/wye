@@ -92,7 +92,8 @@ each key with its default and the values it takes. All the keys together are als
 | [The agent on the web](agent-browser.md) | Pages fetched and searched by the agent, a browser it drives and you watch, site rules, recordings, `wye ctl browser` and `wye ctl mcp` |
 | [Edit predictions](edit-predictions.md) | Next-edit suggestions from a local model |
 | [Voice input](voice-input.md) | Dictation and spoken commands, through Whisper on your machine |
-| [Extensions](extensions.md) | Languages, themes and commands brought by WebAssembly extensions |
+| [Extensions](extensions.md) | Languages, themes, commands and handlers of events brought by WebAssembly extensions; permissions, `wye-ext`, registries |
+| [Writing an extension](extension-tutorial.md) | A tutorial: a command that asks, a handler of saves, a setting, tests, a signed registry |
 
 ## Keeping this folder right
 
