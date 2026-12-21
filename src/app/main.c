@@ -1169,6 +1169,7 @@ static const char *app_pending(App *app, bool animating) {
     if (coverage_busy(app)) return "a coverage report being read";
     if (inline_assist_busy(app)) return "the inline assistant asking the model";
     if (agent_context_busy(app)) return "a page being fetched for the agent";
+    if (ext_runs_busy(app)) return "an extension's command running";
     if (git_writing_message(app)) return "a commit message being written";
     if (hosting_busy(app)) return "the hosting service being asked";
     if (record_finishing(app)) return "a recording being written";
