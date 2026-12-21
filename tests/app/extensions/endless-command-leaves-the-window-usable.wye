@@ -1,0 +1,15 @@
+# A command that never returns runs beside the window: typing goes on, and Wye stops the
+# command when it has used its time.
+project scripting
+open words.txt
+---
+action install-extension:ext/probe
+click text 1:1
+nosettle
+action ext:probe.spin
+text typed while it runs 
+expect-match text ^typed while it runs one two three
+settle
+expect status Spin stopped: it ran for too long
+expect-match text ^typed while it runs one two three
+quit

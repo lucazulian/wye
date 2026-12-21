@@ -394,6 +394,7 @@ An `agent.` query is about the thread shown; `agent.last:2` asks the same of the
 | `conflict.hover` | The button above a merge conflict under the pointer: `ours`, `theirs`, `both`, `base` or `agent`; empty for none |
 | `conflict.note N` | What is written after line `N` when it is a conflict's marker line: `current change (ours)`, `common ancestor (base)` or `incoming change (theirs)`; empty for any other line |
 | `extensions` | The installed extensions with their versions, `example 1.0.0 (off), quill 0.1.0 (update 0.2.0)` |
+| `extensions.output` | The Output tabs of the extensions: the tab's title and a colon on a line, then what the tab holds |
 | `problems` | The problems of the active file, its language server's and Wye's own inspections, as `row:col message`, separated by `; `, in order |
 | `misspelled` | The misspelled words of the active file, comma separated, in order |
 | `highlights` | Number of uses of the name at the cursor the language server pointed out |

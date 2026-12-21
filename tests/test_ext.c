@@ -2613,3 +2613,136 @@ TEST(ext_state_file) {
     CHECK(ext_state_parse(arena, ext_state_apply(arena, S(""), many, 17), &count) == NULL);
     arena_free(arena);
 }
+
+// The extension of the documentation, compiled from extensions/tidy/tidy.c: a prompt and a
+// new file, a picker over the project's files, and the handler that runs before a save.
+TEST(extension_tidy) {
+    char error[300];
+    Extension *ext = extension_load(WYE_SOURCE_DIR "/extensions/tidy", error, sizeof error);
+    CHECK_STR(str_from_cstr(error), S(""));
+    if (!ext) return;
+    CHECK_EQ(ext->api, 2);
+    CHECK_EQ(ext->setting_count, 1);
+
+    // New Note: asks for a title, creates notes/<title>.md, a heading, the cursor after it.
+    Driver d = {.answers = {{.text = S("Ideas")}, {.value = 1}}, .answer_count = 2};
+    ExtRun *run = ext_run_new(ext, S("new_note"), S("New Note"), NULL, NULL, error, sizeof error);
+    CHECK_EQ(drive(run, &d), EXT_STEP_DONE);
+    CHECK_EQ(d.kinds[0], EXT_ASK_PROMPT);
+    CHECK_STR(str_from_cstr(d.texts[0]), S("Note title"));
+    CHECK_EQ(d.kinds[1], EXT_ASK_CREATE);
+    CHECK_STR(str_from_cstr(d.texts[1]), S("notes/Ideas.md"));
+    const ExtEffects *e = ext_run_effects(run);
+    CHECK_EQ(e->doc_count, 1);
+    if (e->doc_count == 1) {
+        const ExtDocEffects *note = &e->docs[0];
+        CHECK_STR(note->path, S("notes/Ideas.md"));
+        CHECK_EQ(note->edit_count, 1);
+        CHECK_STR(note->edits[0].text, S("# Ideas\n\n"));
+        CHECK(note->save && note->show == 1);
+        ExtRange cursor = ext_map_range(note->edits, 1, note->selections[0]);
+        CHECK_EQ(cursor.start, 9);
+        CHECK_EQ(cursor.end, 9);
+    }
+    ext_run_free(run);
+    // Closed without a title, or the note exists: nothing is made.
+    Driver closed = {.answers = {{.cancelled = true}}, .answer_count = 1};
+    run = ext_run_new(ext, S("new_note"), S("New Note"), NULL, NULL, error, sizeof error);
+    CHECK_EQ(drive(run, &closed), EXT_STEP_DONE);
+    CHECK_EQ(closed.asked, 1);
+    CHECK_EQ(ext_run_effects(run)->doc_count, 0);
+    ext_run_free(run);
+    Driver exists = {.answers = {{.text = S("Ideas")}, {.value = 0}}, .answer_count = 2};
+    run = ext_run_new(ext, S("new_note"), S("New Note"), NULL, NULL, error, sizeof error);
+    CHECK_EQ(drive(run, &exists), EXT_STEP_DONE);
+    CHECK_STR(str_from_cstr(exists.message), S("That note already exists"));
+    CHECK_EQ(ext_run_effects(run)->doc_count, 0);
+    ext_run_free(run);
+    // The folder is a setting.
+    Arena *arena = arena_new(0);
+    ExtRunInput with = {.settings = json_parse(arena, S("{\"notes_folder\": \"doc\"}"), NULL)};
+    Driver set = {.answers = {{.text = S("A")}, {.value = 1}}, .answer_count = 2};
+    run = ext_run_new(ext, S("new_note"), S("New Note"), &with, NULL, error, sizeof error);
+    CHECK_EQ(drive(run, &set), EXT_STEP_DONE);
+    CHECK_STR(str_from_cstr(set.texts[1]), S("doc/A.md"));
+    ext_run_free(run);
+    arena_free(arena);
+
+    // Go to TODO: the C files listed, each opened, the TODOs in a picker, the chosen one
+    // selected and shown.
+    ExtDocInput a = doc_input(21, "int a; // TODO one\n", "a.c", NULL, 0);
+    ExtDocInput b = doc_input(22, "x\n  /* TODO two */\nTODO three", "src/b.c", NULL, 0);
+    Driver todo = {.answers = {{.text = S("a.c\nsrc/b.c")}, {.doc = &a}, {.doc = &b}, {.value = 1}},
+                   .answer_count = 4};
+    run = ext_run_new(ext, S("go_to_todo"), S("Go to TODO"), NULL, NULL, error, sizeof error);
+    CHECK_EQ(drive(run, &todo), EXT_STEP_DONE);
+    CHECK_EQ(todo.kinds[0], EXT_ASK_FILES);
+    CHECK_STR(str_from_cstr(todo.texts[0]), S("**/*.c"));
+    CHECK_EQ(todo.kinds[3], EXT_ASK_PICK);
+    CHECK_STR(str_from_cstr(todo.details[3]),
+              S("a.c: int a; // TODO one\nsrc/b.c: /* TODO two */\nsrc/b.c: TODO three"));
+    e = ext_run_effects(run);
+    CHECK_EQ(e->doc_count, 1);
+    if (e->doc_count == 1) {
+        CHECK_EQ(e->docs[0].id, 22);
+        CHECK_EQ(e->docs[0].selections[0].start, 7);
+        CHECK_EQ(e->docs[0].selections[0].end, 11);
+        CHECK_EQ(e->docs[0].show, 1);
+        CHECK_EQ(e->docs[0].edit_count, 0);
+    }
+    ext_run_free(run);
+    Driver none = {.answers = {{.text = S("")}}, .answer_count = 1};
+    run = ext_run_new(ext, S("go_to_todo"), S("Go to TODO"), NULL, NULL, error, sizeof error);
+    CHECK_EQ(drive(run, &none), EXT_STEP_DONE);
+    CHECK_STR(str_from_cstr(none.message), S("No TODO"));
+    ext_run_free(run);
+
+    // Before a save: blanks at the end of lines go, those inside them stay.
+    ExtDocInput doc = doc_input(31, "a  \n\tb c\t \n\n  \nlast ", "x.txt", NULL, 0);
+    ExtRunInput saving = {.docs = &doc, .doc_count = 1, .event = 1};
+    Driver quiet = {0};
+    run = ext_run_new(ext, S("strip_trailing"), S("Tidy"), &saving, NULL, error, sizeof error);
+    CHECK_EQ(drive(run, &quiet), EXT_STEP_DONE);
+    e = ext_run_effects(run);
+    CHECK_EQ(e->doc_count, 1);
+    if (e->doc_count == 1) {
+        Arena *scratch = arena_new(0);
+        Buffer *buf = buf_new(1, S("a  \n\tb c\t \n\n  \nlast "));
+        for (u32 i = e->docs[0].edit_count; i-- > 0;)
+            buf_edit(buf, e->docs[0].edits[i].start, e->docs[0].edits[i].end, S(""));
+        CHECK_STR(rope_to_str(buf_text(buf), scratch), S("a\n\tb c\n\n\nlast"));
+        buf_free(buf);
+        arena_free(scratch);
+    }
+    ext_run_free(run);
+    extension_free(ext);
+}
+
+// The application tests install copies of the extensions built here: a copy that was not
+// taken again after a rebuild would test an old module.
+TEST(extension_fixture_copies_are_current) {
+    const char *pairs[][2] = {
+        {"extensions/tidy/tidy.wasm", "tests/app/fixtures/scripting/ext/tidy/tidy.wasm"},
+        {"extensions/tidy/extension.json", "tests/app/fixtures/scripting/ext/tidy/extension.json"},
+        {"tests/data/probe-extension/probe.wasm",
+         "tests/app/fixtures/scripting/ext/probe/probe.wasm"},
+        {"tests/data/probe-extension/extension.json",
+         "tests/app/fixtures/scripting/ext/probe/extension.json"},
+    };
+    Arena *arena = arena_new(0);
+    for (u32 i = 0; i < ARRAY_LEN(pairs); i++) {
+        Str built = {0}, copy = {0};
+        CHECK(os_read_file(
+            arena, str_cstr(arena, str_fmt(arena, WYE_SOURCE_DIR "/%s", pairs[i][0])), &built));
+        CHECK(os_read_file(
+            arena, str_cstr(arena, str_fmt(arena, WYE_SOURCE_DIR "/%s", pairs[i][1])), &copy));
+        if (!str_eq(built, copy))
+            test_fail(__FILE__, __LINE__, "%s is not %s", pairs[i][1], pairs[i][0]);
+    }
+    char error[300];
+    Extension *probe =
+        extension_load(WYE_SOURCE_DIR "/tests/data/probe-extension", error, sizeof error);
+    CHECK_STR(str_from_cstr(error), S(""));
+    extension_free(probe);
+    arena_free(arena);
+}

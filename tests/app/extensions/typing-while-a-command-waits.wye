@@ -1,0 +1,30 @@
+# A command read the text and waits for an answer; meanwhile the text is typed in from
+# another window. When the command goes on, its change lands on the text as it is now, and
+# nothing that was typed is lost: not even what was typed inside the word it replaces.
+project scripting
+open words.txt
+---
+action install-extension:ext/probe
+action new-window-on-project
+click tree "words.txt"
+window 1
+double-click text 1:6
+expect selection two
+action ext:probe.upper-after-asking
+expect picker Probe: Upper case?
+window 2
+click text 1:1
+text >>
+click text 1:8
+text -
+expect text >>one t-wo three\nsecond line\n
+window 1
+key enter
+expect picker closed
+expect text >>one TWO- three\nsecond line\n
+# The selection holds on to the text around the word: what was typed inside is in it.
+expect selection TWO-
+# One undo step takes the command's change away, and leaves what was typed.
+action undo
+expect text >>one t-wo three\nsecond line\n
+quit

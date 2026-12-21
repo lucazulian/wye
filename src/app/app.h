@@ -4056,6 +4056,9 @@ void ext_runs_tick(App *app);
 // Whether there is an active document for a command: the file in front, or the file of the
 // excerpt the cursor is in.
 bool ext_runs_has_document(App *app);
+// The Output tabs of the extensions, as text: "Output · Name" and what it holds, one after
+// the other (scripted tests).
+Str ext_runs_output(App *app, Arena *arena);
 // A run is computing or about to ask. One that waits for the person's answer is not busy.
 bool ext_runs_busy(App *app);
 // Runs a function of an extension's module: in the background, applied when it returns.

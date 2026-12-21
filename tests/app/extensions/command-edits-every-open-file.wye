@@ -1,0 +1,19 @@
+# A command reaches every open document, not the active one alone: each is changed in one
+# undo step of its own.
+project scripting
+open words.txt
+---
+click tree "a.c"
+action install-extension:ext/probe
+click text 1:1
+action ext:probe.mark-all
+expect text > int a; // TODO one\n
+expect dirty true
+# The other file was changed too, and each undoes on its own.
+action undo
+expect text int a; // TODO one\n
+click tab "words.txt"
+expect text > one two three\nsecond line\n
+action undo
+expect text one two three\nsecond line\n
+quit

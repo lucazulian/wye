@@ -940,6 +940,8 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
         *out = update_card_text(app, arena);
     } else if (IS("extensions")) {
         *out = ext_summary(app, arena);
+    } else if (IS("extensions.output")) {
+        *out = ext_runs_output(app, arena);
     } else if (IS("problems")) {
         NEEDS(text_tab, "the active tab holds no text");
         *out = refactor_problems_text(app, arena);

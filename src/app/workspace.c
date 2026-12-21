@@ -3717,7 +3717,10 @@ OpenDoc *app_new_file_doc(App *app, const char *path) {
         free(abs);
         return NULL;
     }
-    return doc_add(app, doc_new(1), abs);
+    // The document knows where it goes, as one that was saved there does.
+    Document *doc = doc_new(1);
+    doc->path = dup_cstr(abs);
+    return doc_add(app, doc, abs);
 }
 
 static void save_as_answer(App *app, const PickItem *item, Str text) {

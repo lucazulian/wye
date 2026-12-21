@@ -1,0 +1,20 @@
+# In a tab that shows parts of several files, a command works on the file of the part the
+# cursor is in.
+project scripting
+open words.txt
+---
+action install-extension:ext/probe
+action find-in-project
+text second
+key enter
+expect search.count 1 matches, 1 files
+double-click text 3:1
+expect selection second
+action ext:probe.upper-after-asking
+expect picker Probe: Upper case?
+key enter
+expect-match text SECOND line
+click tab "words.txt"
+expect text one two three\nSECOND line\n
+expect dirty true
+quit
