@@ -238,6 +238,25 @@ TEST(bookmarks_saved_without_a_root_keep_their_paths) {
     arena_free(a);
 }
 
+TEST(bookmarks_paths_that_cannot_be_written_from_the_root_stay_whole) {
+    Arena *a = arena_new(0);
+    Bookmarks b = {0};
+    // Cut from "/p", these would read back as "/a.c" and as nothing.
+    bookmarks_toggle(&b, "/p//a.c", NULL, 0);
+    bookmarks_toggle(&b, "/p/", NULL, 1);
+    Str json = bookmarks_save(&b, "/p", a);
+    CHECK(str_find(json, S("\"/p//a.c\"")) != STR_NPOS);
+    CHECK(str_find(json, S("\"/p/\"")) != STR_NPOS);
+    Bookmarks back = {0};
+    CHECK(bookmarks_load(&back, "/p", json));
+    CHECK_EQ(back.items.len, 2);
+    CHECK(bookmarks_has(&back, "/p//a.c", 0));
+    CHECK(bookmarks_has(&back, "/p/", 1));
+    bookmarks_free(&b);
+    bookmarks_free(&back);
+    arena_free(a);
+}
+
 TEST(bookmarks_every_one_of_a_file_follows_it) {
     Arena *a = arena_new(0);
     Bookmarks b = {0};

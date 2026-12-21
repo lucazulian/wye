@@ -92,7 +92,11 @@ static bool parse_attributes(Str attrs, Proposal *p) {
         }
         // Other attributes are passed over: a model may add its own.
     }
-    if (p->summary) return true;
+    // A summary has no place: one given to it is not kept, as it would not be written again.
+    if (p->summary) {
+        *p = (Proposal){.summary = true, .id = p->id};
+        return true;
+    }
     if (!has_path || !has_line) return false;
     // A first line after the last one is taken as the last alone.
     p->first = has_start && start <= p->last ? start : p->last; // mutate: ignore (equal: same)

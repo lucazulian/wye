@@ -156,11 +156,13 @@ Str bookmarks_save(const Bookmarks *b, const char *root, Arena *arena) {
     json_begin_object(&w);
     json_key(&w, "bookmarks");
     json_begin_array(&w);
-    // Paths inside the root are written from it (with no root, cutting "" changes nothing).
+    // Paths inside the root are written from it (with no root, cutting "" changes nothing),
+    // unless what is left would read back as another path: nothing, or one from "/".
     Str inside = root ? str_fmt(arena, "%s/", root) : S("");
     for (usize i = 0; i < all.len; i++) {
         Str path = str_from_cstr(all.items[i].path);
-        if (str_starts_with(path, inside)) path = str_sub(path, inside.len, path.len);
+        Str rest = str_sub(path, MIN(inside.len, path.len), path.len);
+        if (str_starts_with(path, inside) && rest.len && rest.ptr[0] != '/') path = rest;
         json_begin_object(&w);
         json_key(&w, "path");
         json_write_str(&w, path);
@@ -195,7 +197,7 @@ bool bookmarks_load(Bookmarks *b, const char *root, Str json) {
         Bookmark m = {.path = owned, .row = (u32)(line - 1)};
         array_push(&b->items, m);
     }
-    b->serial++; // mutate: ignore (any change will do)
+    b->serial++;          // mutate: ignore (any change will do)
     scratch_end(scratch); // mutate: ignore (a mark left open keeps scratch memory, nothing else)
     return ok;
 }
