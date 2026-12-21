@@ -1,0 +1,15 @@
+{
+    "version": 2,
+    "serial": 1,
+    "extensions": [
+        {
+            "id": "example",
+            "name": "Example",
+            "license": "MIT",
+            "versions": [
+                { "version": "1.2.0", "api": 2, "archive": "example-1.2.0.tar.gz", "sha256": "bcebe8963d8e0c057bb0ad2877d5a529ce44377912fa214037fb2b61748f6a10",
+                  "permissions": { "actions": ["save"] } }
+            ]
+        }
+    ]
+}

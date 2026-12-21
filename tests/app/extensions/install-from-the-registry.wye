@@ -1,5 +1,6 @@
-# Browse Registry lists the registry's extensions; the one chosen is downloaded, checked against
-# its digest and installed, and the list then says it is installed.
+# Browse Registry lists the registry's extensions; the one chosen is shown with what it may do,
+# and once agreed to it is downloaded, checked against its digest and installed. The list then
+# says it is installed.
 project registry
 settings {"extension_registry": "index.json"}
 ---
@@ -10,6 +11,9 @@ expect picker.items 2
 expect picker.item 1 Broken
 expect picker.item 2 Example
 key down
+key enter
+expect picker Install Example 1.1.0? It asks for no permissions. License: not said.
+expect extensions 
 key enter
 expect status installed example
 expect extensions example 1.1.0

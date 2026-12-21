@@ -1,0 +1,13 @@
+# With "extension_registry_key", the index is read only when index.json.sig beside it is that
+# key's signature of it.
+project registry
+settings {"extension_registry": "signed.json", "extension_registry_key": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"}
+---
+action browse-extensions
+expect picker.items 1
+expect picker.item 1 Example
+key enter
+key enter
+expect status installed example
+expect extensions example 1.1.0
+quit

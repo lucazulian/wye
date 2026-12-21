@@ -1,0 +1,9 @@
+# A registry that has a key must sign: an index with no index.json.sig beside it is refused.
+# The same index is read when the settings name no key.
+project registry
+settings {"extension_registry": "index.json", "extension_registry_key": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"}
+---
+action browse-extensions
+expect-match status ^registry: its index is not signed: no index.json.sig
+expect picker closed
+quit

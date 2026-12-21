@@ -4,6 +4,8 @@ settings {"extension_registry": "index.json"}
 ---
 action browse-extensions
 key enter
+expect picker Install Broken 2.0.0? It asks for no permissions. License: not said.
+key enter
 expect status not installed: the archive is not the one the registry lists: its SHA-256 differs
 expect extensions 
 quit

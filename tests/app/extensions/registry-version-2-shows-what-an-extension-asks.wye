@@ -1,0 +1,24 @@
+# An index of version 2 lists every version of an extension: the one offered is the highest
+# this Wye can run. Before installing, the permissions, the license and the repository the
+# index gives are shown.
+project registry
+settings {"extension_registry": "v2.json"}
+---
+action browse-extensions
+expect picker.items 2
+expect picker.item 1 Example
+expect picker.detail 1 1.1.0
+expect picker.item 2 Shouter
+expect picker.detail 2 0.3.0
+expect picker.sub 2 asks for permissions • Runs tr on the selection.
+key down
+key enter
+expect picker Install Shouter 0.3.0? It may run tr; reach api.example.com. License: not said.
+key escape
+action browse-extensions
+key enter
+expect picker Install Example 1.1.0? It asks for no permissions. License: MIT. Repository: https://example.com/wye/example.
+key enter
+expect status installed example
+expect extensions example 1.1.0
+quit

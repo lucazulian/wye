@@ -1,0 +1,12 @@
+# With "extension_updates": "install", what counts is the manifest in the archive, not what
+# the index said of it: an update whose archive asks for a permission the index did not list
+# is not installed by itself, and that is said.
+project registry
+settings {"extension_registry": "liar.json", "extension_updates": "install"}
+---
+action install-extension:old/example
+action check-extension-updates
+expect status example 1.2.0 asks for more than the registry said: update it yourself
+expect picker closed
+expect extensions example 1.0.0 (update 1.2.0)
+quit

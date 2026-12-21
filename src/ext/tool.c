@@ -1,5 +1,7 @@
 #include "ext/tool.h"
 
+#include "base/ed25519.h"
+
 #include "base/json.h"
 #include "base/sha256.h"
 #include "ext/extension.h"
@@ -12,6 +14,7 @@
 #include <dirent.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 // extensions/wye.h, embedded at build time: what `new` writes beside the source.
@@ -24,7 +27,10 @@ static const char k_usage[] =
     "       wye-ext check DIR\n"
     "       wye-ext run DIR NAME [--file F]... [--project DIR] [--answers A] [--event KIND]\n"
     "                            [--setting KEY=VALUE]...\n"
-    "       wye-ext pack DIR [--out DIR]\n";
+    "       wye-ext pack DIR [--out DIR]\n"
+    "       wye-ext key               (the secret seed in $WYE_EXT_KEY)\n"
+    "       wye-ext sign INDEX        (the secret seed in $WYE_EXT_KEY)\n"
+    "       wye-ext verify INDEX KEY\n";
 
 static void say(ByteBuf *to, const char *format, ...) {
     char line[2048];
@@ -177,7 +183,7 @@ static int tool_check(const char *dir, ByteBuf *out, ByteBuf *err) {
         if (parts[i].count)
             say(out, ", %u %s", parts[i].count, parts[i].count == 1 ? parts[i].one : parts[i].many);
     say(out, "\n");
-    Str may = ext_permissions_text(ext->arena, ext);
+    Str may = ext_permissions_text(ext->arena, &ext->permissions);
     if (may.len) say(out, "permissions: %.*s\n", STR_ARG(may));
     if (ext->native) say(out, "native code: a grammar or a language server, not sandboxed\n");
     extension_free(ext);
@@ -561,10 +567,93 @@ static int tool_pack(const char *dir, const char *out_dir, ByteBuf *out, ByteBuf
 
 // --- arguments ------------------------------------------------------------------------
 
+// --- key, sign, verify ----------------------------------------------------------------
+
+// The seed a registry signs with, from the environment: it is never an argument, which other
+// processes can read, nor a file of the registry's repository.
+static bool signing_seed(u8 seed[ED25519_KEY], ByteBuf *err) {
+    const char *hex = getenv(EXT_TOOL_KEY_ENV);
+    if (!hex || !ext_registry_key_parse(str_from_cstr(hex), seed)) {
+        say(err,
+            "wye-ext: $%s must hold the secret seed: 64 hexadecimal digits, made once with a\n"
+            "random source (such as `openssl rand -hex 32`) and kept where secrets are kept\n",
+            EXT_TOOL_KEY_ENV);
+        return false;
+    }
+    return true;
+}
+
+static void say_key(ByteBuf *to, const u8 seed[ED25519_KEY]) {
+    u8 key[ED25519_KEY];
+    ed25519_public(seed, key);
+    for (usize i = 0; i < sizeof key; i++) say(to, "%02x", key[i]);
+    say(to, "\n");
+}
+
+static int tool_key(ByteBuf *out, ByteBuf *err) {
+    u8 seed[ED25519_KEY];
+    if (!signing_seed(seed, err)) return 1;
+    say_key(out, seed);
+    return 0;
+}
+
+static int tool_sign(const char *index, ByteBuf *out, ByteBuf *err) {
+    u8 seed[ED25519_KEY], signature[ED25519_SIGNATURE];
+    if (!signing_seed(seed, err)) return 1;
+    Arena *arena = arena_new(0);
+    Str text;
+    int status = 1;
+    char *to = str_cstr(arena, str_fmt(arena, "%s.sig", index));
+    Registry registry;
+    char error[300];
+    RegistryHost host = {EXT_API_VERSION, S(""), os_platform()};
+    if (!os_read_file(arena, index, &text)) {
+        say(err, "wye-ext: cannot read %s\n", index);
+    } else if (!ext_registry_parse(text, &host, arena, &registry, error, sizeof error)) {
+        // Only an index is signed: a signature on anything else would vouch for it.
+        say(err, "wye-ext: %s: %s\n", index, error);
+    } else {
+        ed25519_sign(seed, text, signature);
+        if (!os_write_file(to, (Str){(const char *)signature, sizeof signature})) {
+            say(err, "wye-ext: cannot write %s\n", to);
+        } else {
+            say(err, "wrote %s (serial %llu), for the key:\n", to,
+                (unsigned long long)registry.serial);
+            say_key(out, seed);
+            status = 0;
+        }
+    }
+    arena_free(arena);
+    return status;
+}
+
+static int tool_verify(const char *index, const char *key, ByteBuf *out, ByteBuf *err) {
+    Arena *arena = arena_new(0);
+    Str text, signature;
+    char error[300];
+    int status = 1;
+    char *from = str_cstr(arena, str_fmt(arena, "%s.sig", index));
+    if (!os_read_file(arena, index, &text))
+        say(err, "wye-ext: cannot read %s\n", index);
+    else if (!os_read_file(arena, from, &signature))
+        say(err, "wye-ext: %s is not signed: there is no %s\n", index, from);
+    else if (!ext_registry_verify(text, signature, str_from_cstr(key), error, sizeof error))
+        say(err, "wye-ext: %s\n", error);
+    else {
+        say(out, "%s is what the key signed\n", index);
+        status = 0;
+    }
+    arena_free(arena);
+    return status;
+}
+
 int ext_tool(int argc, char **argv, ByteBuf *out, ByteBuf *err) {
     const char *command = argc > 1 ? argv[1] : "";
     if (argc == 3 && !strcmp(command, "new")) return tool_new(argv[2], out, err);
     if (argc == 3 && !strcmp(command, "check")) return tool_check(argv[2], out, err);
+    if (argc == 2 && !strcmp(command, "key")) return tool_key(out, err);
+    if (argc == 3 && !strcmp(command, "sign")) return tool_sign(argv[2], out, err);
+    if (argc == 4 && !strcmp(command, "verify")) return tool_verify(argv[2], argv[3], out, err);
     if (argc >= 3 && !strcmp(command, "pack")) {
         const char *out_dir = ".";
         bool ok = argc == 3 || (argc == 5 && !strcmp(argv[3], "--out"));
