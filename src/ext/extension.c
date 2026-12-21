@@ -1,5 +1,7 @@
 #include "ext/extension.h"
 
+#include "ext/run.h"
+
 #include "base/array.h"
 #include "base/utf8.h"
 #include "platform/os.h"
@@ -31,14 +33,11 @@ enum {
     MAX_ACTION = 47, // "ext:<id>.<command>" fits where actions are kept
     MAX_INSTALL_FILES = 2000,
     MAX_INSTALL_DEPTH = 12,
-    MAX_EDITS = 100000,
-    MAX_MESSAGE = 300,
-    MAX_LOG = 4096,
+    MAX_SETTINGS = 64,
     MAX_SEARCH_BODY = 2 << 20,
     MAX_SEARCH_QUERY = 1000,
 };
 static const u64 k_max_install_bytes = 64ull << 20;
-static const u64 k_max_inserted = 64ull << 20;
 
 // --- the manifest -----------------------------------------------------------------
 
@@ -360,6 +359,48 @@ static void parse_search_provider(Check *c, const JsonValue *v, ExtSearchProvide
         bad(c, "%s: \"request\" and \"results\" must name functions", where);
 }
 
+// "settings": { "<key>": { "type": "string" | "number" | "boolean", "default": ...,
+//                           "description": "..." } }
+static void parse_settings(Check *c, Extension *ext, const JsonValue *v) {
+    if (!v || c->failed) return;
+    if (v->type != JSON_OBJECT || v->member_count > MAX_SETTINGS) {
+        bad(c, "\"settings\" must be an object of at most %d settings", MAX_SETTINGS);
+        return;
+    }
+    ext->settings = arena_alloc_n(ext->arena, ExtSetting, v->member_count + 1);
+    for (u32 i = 0; i < v->member_count && !c->failed; i++) {
+        ExtSetting *s = &ext->settings[i];
+        const JsonValue *spec = v->members[i].value;
+        s->key = v->members[i].key;
+        if (!word_ok(s->key, 40, "_") || !(s->key.ptr[0] >= 'a' && s->key.ptr[0] <= 'z')) {
+            bad(c, "the setting \"%.*s\" must be short and made of a-z, 0-9 and _",
+                (int)MIN(s->key.len, 40), s->key.ptr);
+            return;
+        }
+        for (u32 k = 0; k < i; k++)
+            if (str_eq(ext->settings[k].key, s->key))
+                bad(c, "the setting %.*s is there twice", STR_ARG(s->key));
+        char where[64];
+        snprintf(where, sizeof where, "setting %.*s", STR_ARG(s->key));
+        Str type = member(c, spec, "type", where, true);
+        s->description = member(c, spec, "description", where, false);
+        s->fallback = json_get(spec, "default");
+        JsonType want = str_eq(type, S("string"))    ? JSON_STRING
+                        : str_eq(type, S("number"))  ? JSON_NUMBER
+                        : str_eq(type, S("boolean")) ? JSON_BOOL
+                                                     : JSON_NULL;
+        if (c->failed) return;
+        if (want == JSON_NULL)
+            bad(c, "%s: \"type\" must be \"string\", \"number\" or \"boolean\"", where);
+        else if (!s->fallback || s->fallback->type != want)
+            bad(c, "%s: it needs a \"default\" of its type", where);
+        else if (!line_ok(s->description, 200) ||
+                 (want == JSON_STRING && !line_ok(s->fallback->string, 1000)))
+            bad(c, "%s: its default or description is too long or has more than one line", where);
+        ext->setting_count = i + 1;
+    }
+}
+
 Extension *extension_parse(Str manifest, char *error, usize error_cap) {
     Check c = {error, error_cap, false};
     if (error && error_cap) error[0] = 0;
@@ -381,6 +422,11 @@ Extension *extension_parse(Str manifest, char *error, usize error_cap) {
     ext->version = member(&c, root, "version", "the manifest", false);
     ext->description = member(&c, root, "description", "the manifest", false);
     ext->module_path = member(&c, root, "module", "the manifest", false);
+    const JsonValue *api = json_get(root, "api");
+    ext->api = api ? (u32)json_num(api, 0) : 1;
+    if (api && (api->type != JSON_NUMBER || api->number != ext->api || !ext->api ||
+                ext->api > EXT_API_VERSION))
+        bad(&c, "\"api\" must be 1 or %d, the versions of the API this Wye has", EXT_API_VERSION);
     if (c.failed) goto failed;
     if (!extension_id_ok(ext->id)) {
         bad(&c, "the id \"%.*s\" must be at most 24 of a-z, 0-9 and -", (int)MIN(ext->id.len, 40),
@@ -450,6 +496,7 @@ Extension *extension_parse(Str manifest, char *error, usize error_cap) {
                 bad(&c, "the search provider %.*s is there twice", STR_ARG(sp->id));
         ext->search_provider_count = i + 1;
     }
+    parse_settings(&c, ext, json_get(root, "settings"));
     if (!c.failed && (ext->command_count || ext->search_provider_count) && !ext->module_path.len)
         bad(&c, "commands and search providers need a \"module\", the WebAssembly file that "
                 "implements them");
@@ -485,298 +532,15 @@ static bool read_limited(Arena *arena, const char *path, u64 max, Str *out) {
     return info.exists && !info.is_dir && info.size <= max && os_read_file(arena, path, out);
 }
 
-// --- the command API ----------------------------------------------------------------
+// --- running a command at once ------------------------------------------------------
 
-typedef struct Edit {
-    Replacement r;
-    u32 order;
-} Edit;
-
-// One command being run.
-typedef struct Run {
-    const ExtHost *host;
-    Arena *arena;
-    ExtDocument doc;
-    bool has_doc;
-    Array(Edit) edits;
-    u64 inserted;
-    // A search provider's function: what it reads, and what it writes.
-    Str input;
+static void tell_host(ExtRun *run, const ExtHost *host) {
     u32 count;
-    Array(char) path;
-    Array(ExtSearchResult) results;
-    bool path_long;
-} Run;
-
-static bool guest_text(WasmInstance *inst, u64 ptr, u64 len, u32 max, Str *out, WasmTrap *trap) {
-    *trap = WASM_OK;
-    const u8 *bytes = wasm_memory(inst, (u32)ptr, (u32)len);
-    if (!bytes) {
-        *trap = WASM_TRAP_MEMORY;
-        return false;
+    const ExtTelling *told = ext_run_tellings(run, &count);
+    for (u32 i = 0; host && i < count; i++) {
+        void (*fn)(void *, Str) = told[i].kind == EXT_TELL_MESSAGE ? host->message : host->log;
+        if (fn) fn(host->user, told[i].text);
     }
-    *out = (Str){(const char *)bytes, (u32)len};
-    return (u32)len <= max && utf8_valid(*out);
-}
-
-static WasmTrap host_text_len(WasmInstance *inst, void *user, const u64 *args, u64 *result) {
-    UNUSED(inst);
-    UNUSED(args);
-    Run *run = user;
-    *result = run->has_doc ? run->doc.text.len : 0;
-    return WASM_OK;
-}
-
-// (offset, pointer, length) -> bytes copied.
-static WasmTrap host_text_read(WasmInstance *inst, void *user, const u64 *args, u64 *result) {
-    Run *run = user;
-    u32 offset = (u32)args[0], len = (u32)args[2];
-    Str text = run->has_doc ? run->doc.text : S("");
-    u32 n = offset < text.len ? (u32)MIN((usize)len, text.len - offset) : 0;
-    u8 *to = wasm_memory(inst, (u32)args[1], n);
-    if (!to) return WASM_TRAP_MEMORY;
-    if (n) memcpy(to, text.ptr + offset, n);
-    *result = n;
-    return WASM_OK;
-}
-
-// (pointer, capacity) -> the whole length; what fits is copied.
-static WasmTrap copy_out(WasmInstance *inst, Str s, const u64 *args, u64 *result) {
-    u32 n = (u32)MIN(s.len, (usize)(u32)args[1]);
-    u8 *to = wasm_memory(inst, (u32)args[0], n);
-    if (!to) return WASM_TRAP_MEMORY;
-    if (n) memcpy(to, s.ptr, n);
-    *result = s.len;
-    return WASM_OK;
-}
-
-static WasmTrap host_path(WasmInstance *inst, void *user, const u64 *args, u64 *result) {
-    Run *run = user;
-    return copy_out(inst, run->has_doc ? run->doc.path : S(""), args, result);
-}
-
-static WasmTrap host_language(WasmInstance *inst, void *user, const u64 *args, u64 *result) {
-    Run *run = user;
-    return copy_out(inst, run->has_doc ? run->doc.language : S(""), args, result);
-}
-
-static WasmTrap host_selection_count(WasmInstance *inst, void *user, const u64 *args, u64 *result) {
-    UNUSED(inst);
-    UNUSED(args);
-    Run *run = user;
-    *result = run->has_doc ? run->doc.selection_count : 0;
-    return WASM_OK;
-}
-
-static WasmTrap host_selection_start(WasmInstance *inst, void *user, const u64 *args, u64 *result) {
-    UNUSED(inst);
-    Run *run = user;
-    u32 i = (u32)args[0];
-    *result = run->has_doc && i < run->doc.selection_count ? run->doc.selections[i].start : 0;
-    return WASM_OK;
-}
-
-static WasmTrap host_selection_end(WasmInstance *inst, void *user, const u64 *args, u64 *result) {
-    UNUSED(inst);
-    Run *run = user;
-    u32 i = (u32)args[0];
-    *result = run->has_doc && i < run->doc.selection_count ? run->doc.selections[i].end : 0;
-    return WASM_OK;
-}
-
-static bool on_boundary(Str text, u32 offset) {
-    return offset == text.len || utf8_is_boundary((u8)text.ptr[offset]);
-}
-
-// (start, end, pointer, length) -> 1 when the edit was taken.
-static WasmTrap host_replace(WasmInstance *inst, void *user, const u64 *args, u64 *result) {
-    Run *run = user;
-    u32 start = (u32)args[0], end = (u32)args[1];
-    Str text;
-    WasmTrap trap;
-    *result = 0;
-    bool valid = guest_text(inst, args[2], args[3], UINT32_MAX, &text, &trap);
-    if (trap) return trap;
-    if (!valid || !run->has_doc || start > end || end > run->doc.text.len ||
-        !on_boundary(run->doc.text, start) || !on_boundary(run->doc.text, end) ||
-        run->edits.len >= MAX_EDITS || run->inserted + text.len > k_max_inserted)
-        return WASM_OK;
-    *result = 1;
-    if (start == end && !text.len) return WASM_OK; // nothing to do
-    run->inserted += text.len;
-    Edit e = {{start, end, str_dup(run->arena, text)}, (u32)run->edits.len};
-    array_push(&run->edits, e);
-    *result = 1;
-    return WASM_OK;
-}
-
-static WasmTrap say(WasmInstance *inst, Run *run, const u64 *args, u32 max, bool log) {
-    Str text;
-    WasmTrap trap;
-    bool valid = guest_text(inst, args[0], MIN(args[1], (u64)max), max, &text, &trap);
-    if (trap) return trap;
-    // Cut at `max` it may end inside a character: drop the broken end.
-    if (!valid) text.len = utf8_valid_prefix(text), valid = true;
-    if (!run->host || !text.len) return WASM_OK;
-    char *copy = str_cstr(run->arena, text);
-    for (usize i = 0; i < text.len; i++)
-        if ((u8)copy[i] < 0x20 && !(log && (copy[i] == '\n' || copy[i] == '\t'))) copy[i] = ' ';
-    void (*fn)(void *, Str) = log ? run->host->log : run->host->message;
-    if (fn) fn(run->host->user, (Str){copy, text.len});
-    return WASM_OK;
-}
-
-static WasmTrap host_message(WasmInstance *inst, void *user, const u64 *args, u64 *result) {
-    UNUSED(result);
-    return say(inst, user, args, MAX_MESSAGE, false);
-}
-
-static WasmTrap host_log(WasmInstance *inst, void *user, const u64 *args, u64 *result) {
-    UNUSED(result);
-    return say(inst, user, args, MAX_LOG, true);
-}
-
-// --- the search API -----------------------------------------------------------------
-//
-// A command has no input and writes no path or results: there these do nothing.
-
-static WasmTrap host_input_len(WasmInstance *inst, void *user, const u64 *args, u64 *result) {
-    UNUSED(inst);
-    UNUSED(args);
-    Run *run = user;
-    *result = run->input.len;
-    return WASM_OK;
-}
-
-// (offset, pointer, length) -> bytes copied.
-static WasmTrap host_input_read(WasmInstance *inst, void *user, const u64 *args, u64 *result) {
-    Run *run = user;
-    u32 offset = (u32)args[0], len = (u32)args[2];
-    u32 n = offset < run->input.len ? (u32)MIN((usize)len, run->input.len - offset) : 0;
-    u8 *to = wasm_memory(inst, (u32)args[1], n);
-    if (!to) return WASM_TRAP_MEMORY;
-    if (n) memcpy(to, run->input.ptr + offset, n);
-    *result = n;
-    return WASM_OK;
-}
-
-static void path_add(Run *run, const char *bytes, usize len) {
-    if (run->path.len + len > EXT_SEARCH_PATH_MAX) {
-        run->path_long = true;
-        return;
-    }
-    array_append(&run->path, bytes, len);
-}
-
-static WasmTrap host_search_path(WasmInstance *inst, void *user, const u64 *args, u64 *result) {
-    UNUSED(result);
-    Run *run = user;
-    u32 len = (u32)MIN(args[1], (u64)EXT_SEARCH_PATH_MAX + 1);
-    const u8 *bytes = wasm_memory(inst, (u32)args[0], len);
-    if (!bytes) return WASM_TRAP_MEMORY;
-    path_add(run, (const char *)bytes, len);
-    return WASM_OK;
-}
-
-// Everything but letters, digits and "-._~" as %XX, so that no byte of a query
-// can end the value it is written in.
-static WasmTrap host_search_path_escaped(WasmInstance *inst, void *user, const u64 *args,
-                                         u64 *result) {
-    UNUSED(result);
-    Run *run = user;
-    u32 len = (u32)MIN(args[1], (u64)EXT_SEARCH_PATH_MAX + 1);
-    const u8 *bytes = wasm_memory(inst, (u32)args[0], len);
-    if (!bytes) return WASM_TRAP_MEMORY;
-    for (u32 i = 0; i < len; i++) {
-        u8 ch = bytes[i];
-        bool plain = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
-                     (ch >= '0' && ch <= '9') || ch == '-' || ch == '.' || ch == '_' || ch == '~';
-        char hex[4];
-        snprintf(hex, sizeof hex, "%%%02X", ch);
-        path_add(run, plain ? (const char *)&bytes[i] : hex, plain ? 1 : 3);
-    }
-    return WASM_OK;
-}
-
-// The count asked for, in decimal.
-static WasmTrap host_search_count(WasmInstance *inst, void *user, const u64 *args, u64 *result) {
-    UNUSED(inst);
-    UNUSED(args);
-    UNUSED(result);
-    Run *run = user;
-    char digits[16];
-    int n = snprintf(digits, sizeof digits, "%u", run->count);
-    path_add(run, digits, (usize)n);
-    return WASM_OK;
-}
-
-// (title, length, address, length, extract, length). A field is cut at
-// EXT_SEARCH_FIELD_MAX; results past EXT_SEARCH_RESULTS_MAX are dropped.
-static WasmTrap host_search_result(WasmInstance *inst, void *user, const u64 *args, u64 *result) {
-    UNUSED(result);
-    Run *run = user;
-    Str field[3];
-    for (u32 i = 0; i < 3; i++) {
-        u32 len = (u32)MIN(args[2 * i + 1], (u64)EXT_SEARCH_FIELD_MAX);
-        const u8 *bytes = wasm_memory(inst, (u32)args[2 * i], len);
-        if (!bytes) return WASM_TRAP_MEMORY;
-        field[i] = (Str){(const char *)bytes, len};
-    }
-    if (run->results.len >= EXT_SEARCH_RESULTS_MAX) return WASM_OK;
-    ExtSearchResult r = {str_dup(run->arena, field[0]), str_dup(run->arena, field[1]),
-                         str_dup(run->arena, field[2])};
-    array_push(&run->results, r);
-    return WASM_OK;
-}
-
-static const WasmImport k_api[] = {
-    {"wye", "text_len", ":i", host_text_len},
-    {"wye", "text_read", "iii:i", host_text_read},
-    {"wye", "path", "ii:i", host_path},
-    {"wye", "language", "ii:i", host_language},
-    {"wye", "selection_count", ":i", host_selection_count},
-    {"wye", "selection_start", "i:i", host_selection_start},
-    {"wye", "selection_end", "i:i", host_selection_end},
-    {"wye", "replace", "iiii:i", host_replace},
-    {"wye", "message", "ii:", host_message},
-    {"wye", "log", "ii:", host_log},
-    {"wye", "input_len", ":i", host_input_len},
-    {"wye", "input_read", "iii:i", host_input_read},
-    {"wye", "search_path", "ii:", host_search_path},
-    {"wye", "search_path_escaped", "ii:", host_search_path_escaped},
-    {"wye", "search_count", ":", host_search_count},
-    {"wye", "search_result", "iiiiii:", host_search_result},
-};
-
-static int edit_cmp(const void *pa, const void *pb) {
-    const Edit *a = pa, *b = pb;
-    if (a->r.start != b->r.start) return a->r.start < b->r.start ? -1 : 1;
-    if (a->r.end != b->r.end) return a->r.end < b->r.end ? -1 : 1;
-    return a->order < b->order ? -1 : a->order > b->order;
-}
-
-// Sorts the edits and joins the ones that touch, so that what the host gets
-// is a list of separate places. False when two of them overlap.
-static bool settle_edits(Run *run, Replacement **out, u32 *count) {
-    usize n = run->edits.len;
-    *out = arena_alloc_n(run->arena, Replacement, n + 1);
-    *count = 0;
-    if (!n) return true;
-    qsort(run->edits.items, n, sizeof(Edit), edit_cmp);
-    for (usize i = 0; i < n; i++) {
-        Replacement r = run->edits.items[i].r;
-        Replacement *last = *count ? &(*out)[*count - 1] : NULL;
-        if (last && r.start < last->end) return false;
-        // Two replacements of the same range are a conflict too, not a sequence.
-        if (last && r.start == last->start && r.end == last->end && r.end > r.start) return false;
-        if (last && r.start == last->end) {
-            last->end = r.end;
-            last->text = str_concat(run->arena, last->text, r.text);
-        } else {
-            (*out)[(*count)++] = r;
-        }
-    }
-    return true;
 }
 
 bool extension_run(Extension *ext, Str command, const ExtHost *host, const WasmLimits *limits,
@@ -791,63 +555,77 @@ bool extension_run(Extension *ext, Str command, const ExtHost *host, const WasmL
         snprintf(error, error_cap, "no such command");
         return false;
     }
-    Run run = {.host = host, .arena = arena_new(0)};
-    if (host && host->document)
-        run.has_doc = host->document(host->user, run.arena, &run.doc) && utf8_valid(run.doc.text);
+    Arena *arena = arena_new(0);
+    ExtDocument doc = {0};
+    bool has_doc =
+        host && host->document && host->document(host->user, arena, &doc) && utf8_valid(doc.text);
+    ExtDocInput in = {.id = 1, .path = doc.path, .language = doc.language};
+    in.selections = doc.selections;
+    in.selection_count = doc.selection_count;
+    if (has_doc) {
+        Buffer *buf = buf_new(1, doc.text);
+        in.snap = buf_snapshot(buf);
+        buf_free(buf);
+    }
+    ExtRunInput input = {.docs = &in, .doc_count = has_doc, .active = has_doc};
+    ExtRun *run = ext_run_new(ext, cmd->function, cmd->title, &input, limits, error, error_cap);
     bool ok = false;
-    char why[160];
-    WasmInstance *inst =
-        wasm_instantiate(ext->module, k_api, ARRAY_LEN(k_api), &run, limits, why, sizeof why);
-    if (!inst) {
-        snprintf(error, error_cap, "%.*s: %s", STR_ARG(cmd->title), why);
-        goto done;
+    if (!run) goto done;
+    ExtStep step;
+    while ((step = ext_run_step(run)) == EXT_STEP_ASKS) {
+        tell_host(run, host);
+        ext_run_answer(run, &(ExtAnswer){.cancelled = true});
     }
-    WasmTrap trap = wasm_call(inst, cmd->function, NULL, 0, NULL, 0);
-    wasm_instance_free(inst);
-    if (trap) {
-        snprintf(error, error_cap, "%.*s stopped: %s", STR_ARG(cmd->title), wasm_trap_name(trap));
-        goto done;
-    }
-    Replacement *edits;
-    u32 count;
-    if (!settle_edits(&run, &edits, &count)) {
-        snprintf(error, error_cap, "%.*s asked for changes that overlap", STR_ARG(cmd->title));
+    tell_host(run, host);
+    if (step == EXT_STEP_FAILED) {
+        snprintf(error, error_cap, "%s", ext_run_error(run));
         goto done;
     }
     ok = true;
-    if (count && !(host && host->apply && host->apply(host->user, edits, count))) {
+    const ExtEffects *effects = ext_run_effects(run);
+    for (u32 i = 0; i < effects->doc_count; i++) {
+        const ExtDocEffects *d = &effects->docs[i];
+        if (d->id != in.id || !d->edit_count) continue;
+        u32 count;
+        Replacement *edits = ext_join_edits(arena, d->edits, d->edit_count, &count);
+        if (host->apply && host->apply(host->user, edits, count)) continue;
         snprintf(error, error_cap, "%.*s: the text cannot be changed", STR_ARG(cmd->title));
         ok = false;
     }
 done:
-    array_free(&run.edits);
-    arena_free(run.arena);
+    ext_run_free(run);
+    arena_free(arena);
     return ok;
 }
 
 // --- search providers -------------------------------------------------------------
 
-// Runs one function of a provider on `input`. False, with why.
-static bool search_call(Extension *ext, Str provider, bool results, Run *run, Str *error) {
+// Runs one function of a provider. NULL, with why; else the run, to read what it wrote from
+// and to free.
+static ExtRun *search_call(Extension *ext, Str provider, bool results, const ExtRunInput *input,
+                           Arena *arena, Str *error) {
     const ExtSearchProvider *sp = NULL;
     for (u32 i = 0; i < ext->search_provider_count; i++)
         if (str_eq(ext->search_providers[i].id, provider)) sp = &ext->search_providers[i];
     if (!sp || !ext->module) {
         *error = S("no such search provider");
-        return false;
+        return NULL;
     }
-    char why[160];
-    WasmInstance *inst =
-        wasm_instantiate(ext->module, k_api, ARRAY_LEN(k_api), run, NULL, why, sizeof why);
-    if (!inst) {
-        *error = str_fmt(run->arena, "%.*s: %s", STR_ARG(sp->title), why);
-        return false;
+    char why[240];
+    ExtRun *run = ext_run_new(ext, results ? sp->results : sp->request, sp->title, input, NULL, why,
+                              sizeof why);
+    if (!run) {
+        *error = str_dup(arena, str_from_cstr(why));
+        return NULL;
     }
-    WasmTrap trap = wasm_call(inst, results ? sp->results : sp->request, NULL, 0, NULL, 0);
-    wasm_instance_free(inst);
-    if (trap)
-        *error = str_fmt(run->arena, "%.*s stopped: %s", STR_ARG(sp->title), wasm_trap_name(trap));
-    return !trap;
+    // A provider reaches nothing and nobody: what it asks for is refused.
+    ExtStep step;
+    while ((step = ext_run_step(run)) == EXT_STEP_ASKS)
+        ext_run_answer(run, &(ExtAnswer){.cancelled = true});
+    if (step == EXT_STEP_DONE) return run;
+    *error = str_dup(arena, str_from_cstr(ext_run_error(run)));
+    ext_run_free(run);
+    return NULL;
 }
 
 bool extension_search_request(Extension *ext, Str provider, Str query, u32 count, Arena *arena,
@@ -857,21 +635,20 @@ bool extension_search_request(Extension *ext, Str provider, Str query, u32 count
         *error = S("the query is too long or is not text");
         return false;
     }
-    Run run = {.arena = arena, .input = query, .count = count};
-    bool ok = search_call(ext, provider, false, &run, error);
+    ExtRunInput input = {.search_input = query, .search_count = count};
+    ExtRun *run = search_call(ext, provider, false, &input, arena, error);
+    if (!run) return false;
+    ExtSearchWritten written = ext_run_search(run);
     // What goes on a request line: from '/', and nothing that could end the line or start
     // another header.
-    bool written = run.path.len && run.path.items[0] == '/' && !run.path_long;
-    for (usize i = 0; i < run.path.len; i++)
-        if ((u8)run.path.items[i] <= 0x20 || (u8)run.path.items[i] >= 0x7F) written = false;
-    if (ok && !written) {
+    bool ok = written.path.len && written.path.ptr[0] == '/' && !written.path_long;
+    for (usize i = 0; i < written.path.len; i++)
+        if ((u8)written.path.ptr[i] <= 0x20 || (u8)written.path.ptr[i] >= 0x7F) ok = false;
+    if (ok)
+        *path = str_dup(arena, written.path);
+    else
         *error = S("the provider wrote no path a request can be made of");
-        ok = false;
-    }
-    if (ok) *path = str_dup(arena, (Str){run.path.items, run.path.len});
-    array_free(&run.path);
-    array_free(&run.results);
-    array_free(&run.edits);
+    ext_run_free(run);
     return ok;
 }
 
@@ -884,18 +661,20 @@ bool extension_search_results(Extension *ext, Str provider, Str body, Arena *are
         *error = S("the answer is larger than 2 MiB");
         return false;
     }
-    Run run = {.arena = arena, .input = body};
-    bool ok = search_call(ext, provider, true, &run, error);
-    if (ok) {
-        *count = (u32)run.results.len;
-        *out = arena_alloc_n(arena, ExtSearchResult, run.results.len + 1);
-        if (run.results.len)
-            memcpy(*out, run.results.items, run.results.len * sizeof(ExtSearchResult));
+    ExtRunInput input = {.search_input = body};
+    ExtRun *run = search_call(ext, provider, true, &input, arena, error);
+    if (!run) return false;
+    // The run's results are in its own arena: copied before it goes.
+    ExtSearchWritten written = ext_run_search(run);
+    *count = written.result_count;
+    *out = arena_alloc_n(arena, ExtSearchResult, written.result_count + 1);
+    for (u32 i = 0; i < written.result_count; i++) {
+        const ExtSearchResult *r = &written.results[i];
+        (*out)[i] = (ExtSearchResult){str_dup(arena, r->title), str_dup(arena, r->url),
+                                      str_dup(arena, r->extract)};
     }
-    array_free(&run.path);
-    array_free(&run.results);
-    array_free(&run.edits);
-    return ok;
+    ext_run_free(run);
+    return true;
 }
 
 // --- loading from a folder --------------------------------------------------------
@@ -995,15 +774,8 @@ Extension *extension_load(const char *dir, char *error, usize error_cap) {
         }
         // Linked once here, so that a missing import shows now and not when a
         // command is first run.
-        Run run = {.arena = scratch};
-        WasmLimits limits = wasm_default_limits();
-        limits.fuel = 10000000;
-        WasmInstance *inst = c.failed ? NULL
-                                      : wasm_instantiate(ext->module, k_api, ARRAY_LEN(k_api), &run,
-                                                         &limits, why, sizeof why);
-        if (!c.failed && !inst) bad(&c, "%.*s: %s", STR_ARG(ext->module_path), why);
-        wasm_instance_free(inst);
-        array_free(&run.edits);
+        bool links = c.failed || ext_module_links(ext, why, sizeof why);
+        if (!links) bad(&c, "%.*s: %s", STR_ARG(ext->module_path), why);
     }
 done:
     arena_free(scratch);
