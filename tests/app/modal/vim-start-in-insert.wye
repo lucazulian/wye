@@ -1,0 +1,11 @@
+# "default_mode": "insert": an editor starts in Insert mode, and text is typed at once.
+project basic
+open a.txt
+settings {"modal_editing": "vim", "modal": {"default_mode": "insert"}}
+---
+expect modal.mode INSERT
+text dw
+expect line 1 dwline one
+key escape
+expect modal.mode NORMAL
+quit

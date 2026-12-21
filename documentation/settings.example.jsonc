@@ -448,6 +448,38 @@
         "text": "#ffffff",              // default: white
     },
 
+    // --- Modal editing -------------------------------------------------------------
+
+    // Vim's or Helix's keys over Wye's own in the editors (documentation/modal-editing.md):
+    // "off", "vim" or "helix"; default: "off". Edit > Modal Editing chooses it too.
+    "modal_editing": "off",
+    "modal": {
+        "default_mode": "normal",            // an editor starts in "normal" or "insert" mode;
+                                             // default: "normal"
+        "system_clipboard": "always",        // the unnamed register is the clipboard: "always",
+                                             // "never" (only + and *) or "on_yank" (yanks, not
+                                             // deletions); default: "always"
+        "smartcase_find": false,             // f t F T ignore case when the character typed is
+                                             // lowercase; default: false
+        "search": "regex",                   // / and ?: "regex" or "literal"; default: "regex"
+        "substitute_global": false,          // :s replaces every match of a line without g;
+                                             // default: false
+        "relative_numbers_in_normal": false, // relative line numbers except in Insert mode;
+                                             // default: false
+        "highlight_yank_ms": 200,            // the text yanked highlighted, 0 to 2000 ms; 0 for
+                                             // none; default: 200
+        // The cursor of each mode: "bar", "block", "underline" or "hollow".
+        "cursor": {
+            "normal": "block",               // default: "block"
+            "insert": "bar",                 // default: "bar"
+            "visual": "block",               // also Helix's Select mode; default: "block"
+            "replace": "underline",          // default: "underline"
+            "operator": "underline",         // Operator-pending; default: "underline"
+        },
+        "ctrl_keys": true,                   // outside macOS, where Cmd is Ctrl: the Ctrl keys
+                                             // the modes use are theirs; default: true
+    },
+
     // --- Zen mode ------------------------------------------------------------------
 
     // What View > Zen Mode (Ctrl+Cmd+Z on macOS, Alt+Shift+Ctrl+Z elsewhere, or the zen button

@@ -1,0 +1,18 @@
+# Vim mode: . repeats the last change, with what Insert mode typed, Enter included.
+project basic
+open a.txt
+settings {"modal_editing": "vim"}
+---
+text A!
+key enter
+text x
+key escape
+expect line 2 x
+text j.
+expect line 3 line two!
+expect line 4 x
+text 0cwrow
+key escape
+text j0.
+expect line 5 row three
+quit

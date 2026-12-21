@@ -1,0 +1,20 @@
+# Vim mode: the command line is written in the status bar, :s replaces, :w saves.
+project basic
+open a.txt
+settings {"modal_editing": "vim"}
+---
+text :%s/line/row/
+expect modal.mode COMMAND
+expect modal.line :%s/line/row/
+key enter
+expect modal.mode NORMAL
+expect line 1 row one
+expect line 3 row three
+expect dirty true
+text :w
+key enter
+expect dirty false
+text :frobnicate
+key enter
+expect status not an editor command: frobnicate
+quit

@@ -29,6 +29,7 @@ each key with its default and the values it takes. All the keys together are als
 | Page | What it covers |
 | --- | --- |
 | [Editing](editing.md) | Cursors and selections, editing commands, undo, find and replace in a file, saving, autosave |
+| [Modal editing](modal-editing.md) | Vim's or Helix's keys over Wye's own: modes, operators and motions, selections first, registers, macros, the command line, settings |
 | [Macros](macros.md) | Keys, menus and typed text recorded and played back, macros saved by name, run from a list or a key, the file they are kept in |
 | [Display](display.md) | Soft wrap, folds, inlay hints, panes and tabs, recent tabs (Ctrl+Tab), windows and what they share, docks, the status bar |
 | [Zen mode](zen-mode.md) | The text alone, in a column in the middle: what it hides, the status bar button, settings |

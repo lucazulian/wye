@@ -295,6 +295,45 @@ typedef struct ZenSettings {
     bool full_screen;       // the window goes full screen, and back when it ends
 } ZenSettings;
 
+// "modal_editing": Vim's or Helix's keys over Wye's own (editor/modal.h), or neither.
+typedef enum ModalEditing {
+    MODAL_EDITING_OFF,
+    MODAL_EDITING_VIM,
+    MODAL_EDITING_HELIX
+} ModalEditing;
+
+// "modal": { "system_clipboard" }: whether the unnamed register is the system clipboard.
+typedef enum ModalClipboardSetting {
+    MODAL_CLIPBOARD_SETTING_ALWAYS,
+    MODAL_CLIPBOARD_SETTING_NEVER,
+    MODAL_CLIPBOARD_SETTING_ON_YANK,
+} ModalClipboardSetting;
+
+// The modes that have a cursor of their own ("modal": { "cursor" }).
+typedef enum ModalCursorMode {
+    MODAL_CURSOR_NORMAL,
+    MODAL_CURSOR_INSERT,
+    MODAL_CURSOR_VISUAL,
+    MODAL_CURSOR_REPLACE,
+    MODAL_CURSOR_OPERATOR,
+    MODAL_CURSOR_MODES,
+} ModalCursorMode;
+
+#define MODAL_YANK_MS_MAX 2000u
+
+// "modal": how modal editing behaves, when "modal_editing" turns it on.
+typedef struct ModalSettings {
+    bool start_in_insert;            // "default_mode": "insert"; else "normal"
+    u8 system_clipboard;             // ModalClipboardSetting
+    bool smartcase_find;             // f t F T ignore case for a lowercase character
+    bool literal_search;             // "search": "literal"; else "regex"
+    bool substitute_global;          // :s replaces every match of a line without g
+    bool relative_numbers_in_normal; // relative numbers except in Insert mode
+    u32 highlight_yank_ms;           // 0 (off) to MODAL_YANK_MS_MAX
+    u8 cursor[MODAL_CURSOR_MODES];   // CursorShape of each mode
+    bool ctrl_keys;                  // Ctrl keys go to modal commands where Cmd is Ctrl
+} ModalSettings;
+
 // "large_files": { "background_kb", "plain_kb", "read_only_kb" }. A file at least that many KB
 // is read on the thread pool while its tab shows how far it got; has no syntax tree, so no
 // syntax colors, folds or outline, and no language server; opens read-only. Each limit is
@@ -488,6 +527,8 @@ typedef struct Settings {
     bool tree_auto_fold;        // a folder whose only entry is a folder shares its row
     bool tree_sizes;            // each entry of the file tree with its size on disk
     KeycastSettings keystrokes; // the keys pressed, shown on screen ("keystrokes")
+    u8 modal_editing;           // ModalEditing
+    ModalSettings modal;        // "modal"
     ZenSettings zen;            // what zen mode takes away ("zen_mode")
     RecordSettings record;      // screen recording ("record")
     ReviewSettings review;

@@ -134,7 +134,10 @@ containers are built and tested by machine, some not yet with a real counterpart
   Quitting asks nothing: unsaved changes and untitled tabs are kept and come back at the next
   start, also after a crash ([Hot exit](documentation/hot-exit.md), `hot_exit`). Macros: what
   is done at the keyboard recorded, played back, saved by name and bound to a key
-  ([Macros](documentation/macros.md)).
+  ([Macros](documentation/macros.md)). Vim's or Helix's keys over Wye's own, off by default:
+  operators and motions, Visual mode, registers, `.`, macros and a `:` command line, or
+  selections first with Helix's goto, match and space keys
+  ([Modal editing](documentation/modal-editing.md), `modal_editing`).
 - **Languages**: syntax highlighting, folding, outline (panel, breadcrumbs, sticky lines) and
   indentation from tree-sitter for C, C++, Arduino sketches, Objective-C, Rust, Java, Kotlin, Scala,
   C#, F# (and its signature files), Swift, JavaScript, TypeScript, TSX, Python, PHP, Elixir, Erlang,
@@ -232,6 +235,7 @@ other side of the protocol, so the outcome is the same on every run.
 | EditorConfig | [EditorConfig](documentation/editorconfig.md) | built; checked with unit, property and application tests and a fuzz target |
 | Encodings | [Encodings](documentation/encodings.md) | built: UTF-8, UTF-16 and seven single-byte encodings read and written without loss, Reopen with Encoding, Save with Encoding; checked with unit, property and application tests, a fuzz target and a mutation run, the tables against Python's codecs. Not yet tried by a person on files from other systems |
 | Macros | [Macros](documentation/macros.md) | built; checked with unit, property and application tests, a fuzz target and a mutation run, on macOS; not yet in daily use |
+| Modal editing (Vim, Helix) | [Modal editing](documentation/modal-editing.md) | built; checked with unit, property and application tests and a mutation run, on macOS; not yet in daily use, and the commands of either editor not all there |
 | HTML tags and Emmet | [HTML tags and Emmet](documentation/html-tags-and-emmet.md) | built; checked with unit, property and application tests and fuzz targets, not yet in daily use |
 | Agent threads | [Agent threads](documentation/agent-threads.md) | built: threads kept and listed with their state, mode, branch and changes, the branch each works on under its message box and on its tab (also a worktree its agent made with git), a worktree per thread whose commands can commit and whose branch is reviewed, merged or sent as a pull request here, commands with permission modes, rules and a sandbox, plans reviewed and commented before they are carried out, delegated threads that run at once, `wye ctl`; tested with scripted agents on macOS, the Linux sandbox by unit tests in a container, not on a Linux desktop, and not yet with a real agent |
 | Edit predictions | [Edit predictions](documentation/edit-predictions.md) | built and tested with a scripted model; not yet run with a real one |
@@ -463,7 +467,7 @@ its range. Settings of one feature are on its page: language servers (`lsp`,
 (`inline_blame`, `git`: blame column, commit messages, pull, pull requests), large files (`large_files`: read in the background, plain, read-only), the project scan (`file_scan_exclusions`,
 `file_scan_inclusions`), the review (`review`), comparing two files (`compare`), collaboration (`collab`), the agent (`ai`,
 `mcp_servers`, `agents`), edit predictions (`edit_predictions`), voice input (`voice`), screen recording (`record`), data sources
-(`data_sources`), local history (`local_history`), zen mode (`zen_mode`), telemetry (`telemetry`) and the check for a newer Wye (`updates`); [documentation/settings.md](documentation/settings.md#settings-described-elsewhere)
+(`data_sources`), local history (`local_history`), modal editing (`modal_editing`, `modal`), zen mode (`zen_mode`), telemetry (`telemetry`) and the check for a newer Wye (`updates`); [documentation/settings.md](documentation/settings.md#settings-described-elsewhere)
 has the table.
 
 Secrets are never written in the settings. The model key is read from the environment variable
@@ -496,7 +500,9 @@ src/language   tree-sitter (registry, syntax trees, highlighting, outline), JSON
                analysis: inspections, refactorings, postfix templates (python_*.c)
 src/display    display map: folds, inlays, tabs, soft wrap; the arithmetic of indent guides
                and of the minimap
-src/editor     selections, movement, editing commands, find and replace
+src/editor     selections, movement, editing commands, find and replace, Vim's and Helix's
+               modes (modal.c; the grammars in modal_vim.c, modal_helix.c, the command line
+               in modal_ex.c, text objects in modal_text.c)
 src/ui         flexbox-style layout
 src/workspace  project scan, .gitignore rules, settings, keymap, themes,
                project search, tasks, git, interactive rebase lists, review state,

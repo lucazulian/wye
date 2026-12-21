@@ -1,0 +1,11 @@
+# Vim mode: :e opens a file of the project, gt goes back to the tab before.
+project basic
+open a.txt
+settings {"modal_editing": "vim"}
+---
+text :e b.txt
+key enter
+expect tab b.txt
+text gT
+expect tab a.txt
+quit

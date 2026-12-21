@@ -2691,6 +2691,7 @@ static int idle_wait_ms(Wye *wye) {
         idle_ms = containers_wait_ms(app, idle_ms);
         idle_ms = kube_wait_ms(app, idle_ms);
         idle_ms = device_wait_ms(app, idle_ms);
+        idle_ms = modal_editing_wait_ms(app, idle_ms);
         ms = MIN(ms, idle_ms);
     }
     return (int)ms;

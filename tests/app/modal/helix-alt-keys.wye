@@ -1,0 +1,9 @@
+# Helix mode: Alt with a character is a command of its own, not a character typed.
+project basic
+open a.txt
+settings {"modal_editing": "helix"}
+---
+text x
+key alt-;
+expect selections 2:1-1:1
+quit

@@ -112,7 +112,7 @@ Everything goes through the Makefile, a thin wrapper around CMake presets.
 | `make check` | `format-check`, `werror`, `test`, `app-test` and every `smoke-*`, in turn, stopping at the first failure. Needs a display |
 | `build/debug/wye_tests [filter]` | Only the tests whose name contains `filter` (fastest loop) |
 | `make app-test` | The application tests `tests/app/<area>/*.wye`, in parallel, under ASan/UBSan; `TESTS="undo find"` filters, `TAGS=slow`, `JOBS=n`, `ALL=1`. Needs a display |
-| `make screenshots` | macOS: the README's pictures of the review, of agent threads, of a plan to review, of delegated threads, of an agent followed, of Mermaid diagrams, of a notebook, of Python, of a value viewed as a table, of a spreadsheet, of the Settings tab, of an update's card, of the list of themes, of the Containers tab, of the Podman tab and of the Kubernetes tab again, from `tests/app/screenshots/*.wye` (tagged `screenshot`, so `make app-test` skips them) into `documentation/screenshots/review-*.png`, `agent-threads*.png`, `agent-plan.png`, `agent-delegate.png`, `agent-follow.png`, `markdown-preview.png`, `mermaid.png`, `notebook.png`, `python.png`, `data-table.png`, `spreadsheet.png`, `settings-editor.png`, `update.png`, `theme-picker.png`, `containers.png`, `podman.png` and `kubernetes.png`; then `editor.png`, `search.png` and `preview.png` from `tests/app/readme/*.wye`, on a copy of Wye's sources in `build/readme-shots` |
+| `make screenshots` | macOS: the README's pictures of the review, of agent threads, of a plan to review, of delegated threads, of an agent followed, of Mermaid diagrams, of a notebook, of Python, of a value viewed as a table, of a spreadsheet, of the Settings tab, of an update's card, of the list of themes, of the Containers tab, of the Podman tab, of the Kubernetes tab and of Vim mode again, from `tests/app/screenshots/*.wye` (tagged `screenshot`, so `make app-test` skips them) into `documentation/screenshots/review-*.png`, `agent-threads*.png`, `agent-plan.png`, `agent-delegate.png`, `agent-follow.png`, `markdown-preview.png`, `mermaid.png`, `notebook.png`, `python.png`, `data-table.png`, `spreadsheet.png`, `settings-editor.png`, `update.png`, `theme-picker.png`, `containers.png`, `podman.png`, `kubernetes.png` and `modal-editing.png`; then `editor.png`, `search.png` and `preview.png` from `tests/app/readme/*.wye`, on a copy of Wye's sources in `build/readme-shots` |
 | `cmake --build build/debug --target wye_tests` | Build one target |
 | `make fuzz` | Every fuzz target for `FUZZ_SECONDS` (default 30) on `build/sanopt` |
 | `make converge DURATION=3600` | The long CRDT convergence run, 5 replicas |
@@ -282,7 +282,9 @@ src/language   tree-sitter registry and syntax, JSON-RPC, LSP client, snippets,
                (python_postfix.c)
 src/display    display map: folds, inlays, tabs, soft wrap; the arithmetic of indent guides
                and of the minimap
-src/editor     selections, movement, editing commands, find and replace
+src/editor     selections, movement, editing commands, find and replace, Vim's and Helix's
+               modes (modal.c; the grammars in modal_vim.c, modal_helix.c, the command line
+               in modal_ex.c, text objects in modal_text.c)
 src/ui         flexbox-style layout
 src/workspace  project scan, .gitignore rules, settings, keymap, themes, project search,
                tasks, git, a git worktree per agent thread (worktree.c), the list of an

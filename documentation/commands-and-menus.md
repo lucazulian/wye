@@ -213,7 +213,12 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Code Lens… | `code-lens` |  |
 | Refactor > Extract Method… | `extract-method` | `alt-cmd-m` |
 | Refactor > Change Signature… | `change-signature` | `cmd-f6` |
-| Refactor > Move… | `move-definition` | `f6` |
+| Refactor > Move… | `modal-editing-helix` |  | Edit > Modal Editing > Helix | Turns on Helix's keys in the editors: sets `"modal_editing": "helix"`. See [Modal editing](modal-editing.md) |
+| `modal-editing-off` |  | Edit > Modal Editing > Off | Turns modal editing off: sets `"modal_editing": "off"` |
+| `modal-editing-vim` |  | Edit > Modal Editing > Vim | Turns on Vim's keys in the editors: sets `"modal_editing": "vim"` |
+| `modal-insert-mode` |  | Edit > Modal Editing > Insert Mode | Enters Insert mode in the editor with the keyboard |
+| `modal-normal-mode` |  | Edit > Modal Editing > Normal Mode | Leaves what is pending and enters Normal mode in the editor with the keyboard |
+| `move-definition` | `f6` |
 | Templates > Expand Template | `expand-template` | `tab` |
 | Templates > Insert Template… | `insert-template` | `cmd-j` |
 | Templates > Surround With… | `surround-with-template` | `alt-cmd-j` |
@@ -229,6 +234,11 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Macros > Play Back | `macro-play` | `ctrl-shift-q` |
 | Macros > Save… | `macro-save` |  |
 | Macros > Run… | `macro-run` |  |
+| Modal Editing > Off | `modal-editing-off` |  |
+| Modal Editing > Vim | `modal-editing-vim` |  |
+| Modal Editing > Helix | `modal-editing-helix` |  |
+| Modal Editing > Normal Mode | `modal-normal-mode` |  |
+| Modal Editing > Insert Mode | `modal-insert-mode` |  |
 | Edit Predictions > Accept | `podman-show` |  | View > Podman | Opens the Podman tab |
 | `prediction-accept` | `tab` |
 | Edit Predictions > Accept Word | `prediction-accept-word` | `ctrl-cmd-right` |

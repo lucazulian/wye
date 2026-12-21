@@ -1,0 +1,11 @@
+# Vim mode: text selected with the mouse is Visual mode, and an operator acts on it.
+project basic
+open a.txt
+settings {"modal_editing": "vim"}
+---
+drag text 1:1 to text 1:5
+expect modal.mode VISUAL
+text d
+expect modal.mode NORMAL
+expect line 1  one
+quit

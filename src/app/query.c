@@ -426,6 +426,30 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
                           : str_dup(arena, project);
     } else if (IS("status")) {
         *out = str_dup(arena, str_from_cstr(app->win->status));
+    } else if (IS("modal.mode") || IS("modal.line")) {
+        // Modal editing, as the status bar shows it: the mode, and the command being written.
+        Str line;
+        bool command;
+        Str mode = modal_editing_status(app, arena, &line, &command);
+        *out = IS("modal.mode") ? mode : line;
+    } else if (IS("modal.at")) {
+        // Where the cursor is drawn, as the status bar gives it: on the last character of a
+        // Visual selection rather than after it.
+        NEEDS(ed, "the active tab holds no text");
+        *out = point_text(rope, eview_cursor(&text_tab->view, editor_primary_index(ed)), arena);
+    } else if (IS("modal.cursor") || IS("modal.yank") || IS("modal.numbers")) {
+        // What the last frame drew of it: the cursor's shape, the text highlighted as yanked,
+        // whether the line numbers count from the cursor.
+        NEEDS(ed, "the active tab holds no text");
+        const EditorView *v = &text_tab->view;
+        static const char *const k_shapes[] = {"bar", "block", "underline", "hollow"};
+        if (IS("modal.cursor"))
+            *out = str_from_cstr(v->modal.on ? k_shapes[v->modal.cursor_shape & 3] : "");
+        else if (IS("modal.yank"))
+            *out = editor_text(ed, arena, v->modal.yank_start, v->modal.yank_end);
+        else
+            *out = str_from_cstr(v->modal.relative || g_look.relative_line_numbers ? "relative"
+                                                                                   : "absolute");
     } else if (IS("markdown.text") || IS("markdown.diagrams")) {
         // The Markdown preview of the active tab: its text as a copy of the whole page gives
         // it, and how many flowcharts it draws.
@@ -1013,17 +1037,18 @@ static void dump_one(App *app, Arena *arena, Str *out, const char *query) {
 
 Str app_query_dump(App *app, Arena *arena) {
     static const char *const k_plain[] = {
-        "windows",         "tab",          "tabs",           "panes",        "pane",
-        "layout",          "scrollbars",   "minimap",        "swatches",     "scrollbar.marks",
-        "focus",           "dirty",        "cursor",         "cursors",      "selection",
-        "selections",      "lines",        "rows",           "scroll",       "status",
-        "picker",          "picker.items", "find",           "find.count",   "find.current",
-        "find.error",      "find.options", "search.options", "search.rows",  "search.count",
-        "excerpts.folded", "tree.rows",    "tree.problems",  "status.right", "tree.selected",
-        "tree.marked",     "tree.sizes",   "theme",          "icon-theme",   "clipboard",
-        "remote.cursors",  "conflicts",    "about",          "performance",  "telemetry",
-        "device",          "statistics",   "update",         "update.card",  "encoding",
-        "hot-exit",        "bookmarks"};
+        "windows",         "tab",           "tabs",           "panes",        "pane",
+        "layout",          "scrollbars",    "minimap",        "swatches",     "scrollbar.marks",
+        "focus",           "dirty",         "cursor",         "cursors",      "selection",
+        "selections",      "lines",         "rows",           "scroll",       "status",
+        "picker",          "picker.items",  "find",           "find.count",   "find.current",
+        "find.error",      "find.options",  "search.options", "search.rows",  "search.count",
+        "excerpts.folded", "tree.rows",     "tree.problems",  "status.right", "tree.selected",
+        "tree.marked",     "tree.sizes",    "theme",          "icon-theme",   "clipboard",
+        "remote.cursors",  "conflicts",     "about",          "performance",  "telemetry",
+        "device",          "statistics",    "update",         "update.card",  "encoding",
+        "hot-exit",        "bookmarks",     "modal.mode",     "modal.line",   "modal.cursor",
+        "modal.yank",      "modal.numbers", "modal.at"};
     Str out = S("");
     for (usize i = 0; i < ARRAY_LEN(k_plain); i++) dump_one(app, arena, &out, k_plain[i]);
     for (usize i = 0; app->win->picker.open && i < MIN(app->win->picker.items.len, 20); i++) {

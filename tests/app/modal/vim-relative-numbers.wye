@@ -1,0 +1,12 @@
+# "relative_numbers_in_normal": numbers count from the cursor, except in Insert mode.
+project basic
+open a.txt
+settings {"modal_editing": "vim", "modal": {"relative_numbers_in_normal": true, "cursor": {"normal": "hollow"}}}
+---
+expect modal.numbers relative
+expect modal.cursor hollow
+text i
+expect modal.numbers absolute
+key escape
+expect modal.numbers relative
+quit

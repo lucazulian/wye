@@ -84,6 +84,13 @@ void settings_default(Settings *s) {
     keycast_settings_default(&s->keystrokes);
     // Field by field: a compound literal may bring its padding from the stack, over the zeros
     // above, and settings are compared whole.
+    s->modal.highlight_yank_ms = 200;
+    s->modal.cursor[MODAL_CURSOR_NORMAL] = CURSOR_BLOCK;
+    s->modal.cursor[MODAL_CURSOR_INSERT] = CURSOR_BAR;
+    s->modal.cursor[MODAL_CURSOR_VISUAL] = CURSOR_BLOCK;
+    s->modal.cursor[MODAL_CURSOR_REPLACE] = CURSOR_UNDERLINE;
+    s->modal.cursor[MODAL_CURSOR_OPERATOR] = CURSOR_UNDERLINE;
+    s->modal.ctrl_keys = true;
     s->zen.hide_tab_bar = true;
     s->zen.hide_status_bar = true;
     s->zen.hide_line_numbers = true;
@@ -261,6 +268,35 @@ static void read_keystrokes(const JsonValue *v, KeycastSettings *k) {
     if (parse_color(json_str(json_get(v, "text"), S("")), &color)) k->text = color;
     const JsonValue *font = json_get(v, "font");
     if (font && font->type == JSON_STRING) copy_str(k->font, sizeof k->font, font->string);
+}
+
+static u8 pick(const JsonValue *v, const char *const *names, u8 count, u8 fallback);
+
+static const char *const k_cursor_shapes[] = {"bar", "block", "underline", "hollow"};
+static const char *const k_modal_cursor_modes[] = {"normal", "insert", "visual", "replace",
+                                                   "operator"};
+static const char *const k_modal_clipboard[] = {"always", "never", "on_yank"};
+
+// "modal": { "default_mode": "normal", "system_clipboard": "always", "cursor": { ... }, ... }
+static void read_modal(const JsonValue *v, ModalSettings *m) {
+    if (!v || v->type != JSON_OBJECT) return;
+    static const char *const modes[] = {"normal", "insert"};
+    m->start_in_insert = pick(json_get(v, "default_mode"), modes, 2, m->start_in_insert) == 1;
+    m->system_clipboard =
+        pick(json_get(v, "system_clipboard"), k_modal_clipboard, 3, m->system_clipboard);
+    m->smartcase_find = json_bool(json_get(v, "smartcase_find"), m->smartcase_find);
+    static const char *const searches[] = {"regex", "literal"};
+    m->literal_search = pick(json_get(v, "search"), searches, 2, m->literal_search) == 1;
+    m->substitute_global = json_bool(json_get(v, "substitute_global"), m->substitute_global);
+    m->relative_numbers_in_normal =
+        json_bool(json_get(v, "relative_numbers_in_normal"), m->relative_numbers_in_normal);
+    m->highlight_yank_ms = (u32)setting_read(
+        SETTING_modal_highlight_yank_ms, json_get(v, "highlight_yank_ms"), m->highlight_yank_ms);
+    const JsonValue *cursor = json_get(v, "cursor");
+    for (u32 i = 0; cursor && cursor->type == JSON_OBJECT && i < MODAL_CURSOR_MODES; i++)
+        m->cursor[i] =
+            pick(json_get(cursor, k_modal_cursor_modes[i]), k_cursor_shapes, 4, m->cursor[i]);
+    m->ctrl_keys = json_bool(json_get(v, "ctrl_keys"), m->ctrl_keys);
 }
 
 // "zen_mode": { "hide_tab_bar": true, "center_layout": true, "max_width": 100, ... }
@@ -828,6 +864,9 @@ bool settings_load(Settings *s, Str json, Arena *arena, Str *error) {
         copy_str(s->icon_theme, sizeof s->icon_theme, icon_theme->string);
     s->tree_indent_guides = json_bool(json_get(root, "tree_indent_guides"), s->tree_indent_guides);
     read_keystrokes(json_get(root, "keystrokes"), &s->keystrokes);
+    static const char *const modal_editing[] = {"off", "vim", "helix"};
+    s->modal_editing = pick(json_get(root, "modal_editing"), modal_editing, 3, s->modal_editing);
+    read_modal(json_get(root, "modal"), &s->modal);
     read_zen(json_get(root, "zen_mode"), &s->zen);
     read_record(json_get(root, "record"), &s->record);
     read_spell(json_get(root, "spell_check"), &s->spell);
@@ -1311,6 +1350,27 @@ void settings_write(JsonWriter *w, const Settings *s) {
     key_bool(w, "mouse_clicks", k->mouse);
     key_color(w, "background", k->background);
     key_color(w, "text", k->text);
+    json_end_object(w);
+
+    // Modal editing
+    static const char *const modal_editing[] = {"off", "vim", "helix"};
+    key_name(w, "modal_editing", modal_editing, 3, s->modal_editing);
+    const ModalSettings *md = &s->modal;
+    json_key(w, "modal");
+    json_begin_object(w);
+    key_str(w, "default_mode", md->start_in_insert ? "insert" : "normal");
+    key_name(w, "system_clipboard", k_modal_clipboard, 3, md->system_clipboard);
+    key_bool(w, "smartcase_find", md->smartcase_find);
+    key_str(w, "search", md->literal_search ? "literal" : "regex");
+    key_bool(w, "substitute_global", md->substitute_global);
+    key_bool(w, "relative_numbers_in_normal", md->relative_numbers_in_normal);
+    key_u32(w, "highlight_yank_ms", md->highlight_yank_ms);
+    json_key(w, "cursor");
+    json_begin_object(w);
+    for (u32 i = 0; i < MODAL_CURSOR_MODES; i++)
+        key_name(w, k_modal_cursor_modes[i], k_cursor_shapes, 4, md->cursor[i]);
+    json_end_object(w);
+    key_bool(w, "ctrl_keys", md->ctrl_keys);
     json_end_object(w);
 
     // Zen mode

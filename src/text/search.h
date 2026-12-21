@@ -21,6 +21,9 @@ Search *search_new(Str query, u32 flags, const char **error);
 void search_free(Search *s);
 // Appends the matches in text, in order, stopping when hits holds max.
 void search_all(const Search *s, Str text, u32 max, SearchHits *hits);
+// The same, with the empty matches of a regular expression such as ^ or x* kept, for a
+// substitution that inserts there.
+void search_all_with_empty(const Search *s, Str text, u32 max, SearchHits *hits);
 // What a match is replaced with: for regular expressions $0 to $9 stand for
 // the match and its groups, and $$ for a dollar sign.
 Str search_expand(const Search *s, Str text, SearchHit hit, Str replacement, Arena *arena);

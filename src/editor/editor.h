@@ -72,6 +72,8 @@ void editor_set_pairs(Editor *ed, Str openers);
 // new lines indent by the syntax, folds follow blocks, and the selection can
 // grow and shrink by syntax node.
 void editor_set_syntax(Editor *ed, Syntax *syntax);
+// The tree given to editor_set_syntax, or NULL.
+Syntax *editor_syntax(const Editor *ed);
 
 // --- selections ---
 u32 editor_sel_count(const Editor *ed);
@@ -82,6 +84,10 @@ void editor_set_cursor(Editor *ed, u32 offset);
 // Selects from tail to head (in either order).
 void editor_select(Editor *ed, u32 tail, u32 head);
 void editor_add_selection(Editor *ed, u32 tail, u32 head);
+// Replaces every selection at once (merged where they overlap); ranges[primary] is the primary.
+void editor_set_selections(Editor *ed, const SelRange *ranges, u32 count, u32 primary);
+// The index of the primary selection among editor_sel's, which are in the order of the text.
+u32 editor_primary_index(const Editor *ed);
 // Moves the head of the primary selection (mouse drag, shift-click).
 void editor_extend_to(Editor *ed, u32 head);
 void editor_select_all(Editor *ed);

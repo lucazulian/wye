@@ -1,0 +1,8 @@
+# Without "modal_editing", keys type as they always do and no mode is shown.
+project basic
+open a.txt
+---
+expect modal.mode
+text dw
+expect line 1 dwline one
+quit

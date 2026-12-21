@@ -1033,6 +1033,34 @@ static u32 count_hits(const char *query, u32 flags, const char *text, SearchHit 
     return count_hits_max(query, flags, text, 1000, first);
 }
 
+// Find skips the empty matches of a pattern such as x*; a substitution keeps them, and moves
+// past each by one whole character.
+TEST(search_empty_matches_only_when_asked) {
+    Search *s = search_new(S("x*"), FIND_REGEX, NULL);
+    SearchHits hits = {0};
+    search_all(s, S("a\xC3\xA9xx"), 100, &hits);
+    CHECK_EQ(hits.len, 1);
+    array_clear(&hits);
+    search_all_with_empty(s, S("a\xC3\xA9xx"), 100, &hits);
+    CHECK_EQ(hits.len, 4); // before a, before é, xx, and at the end
+    if (hits.len == 4) {
+        CHECK_EQ(hits.items[1].start, 1);
+        CHECK_EQ(hits.items[2].start, 3);
+        CHECK_EQ(hits.items[2].end, 5);
+        CHECK_EQ(hits.items[3].start, 5);
+    }
+    array_clear(&hits);
+    search_all_with_empty(s, S("abc"), 2, &hits);
+    CHECK_EQ(hits.len, 2);
+    search_free(s);
+    s = search_new(S("b"), 0, NULL);
+    array_clear(&hits);
+    search_all_with_empty(s, S("abcb"), 100, &hits);
+    CHECK_EQ(hits.len, 2);
+    search_free(s);
+    array_free(&hits);
+}
+
 TEST(search_ignoring_case_folds_every_script) {
     SearchHit h;
     CHECK_EQ(count_hits("hello", 0, "Hello HELLO hello", NULL), 3);
