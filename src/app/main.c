@@ -360,7 +360,7 @@ static bool update_views(App *app, Pane *p, f64 dt, FontMetrics m) {
     if (p->tabs.items[p->active]->kind == TAB_CONTAINERS ||
         p->tabs.items[p->active]->kind == TAB_CONTAINER)
         return containers_update(app, p->tabs.items[p->active]);
-    if (p->tabs.items[p->active]->kind == TAB_STATS) return false;    // laid out as it is drawn
+    if (p->tabs.items[p->active]->kind == TAB_STATS) return false; // laid out as it is drawn
     if (p->tabs.items[p->active]->kind == TAB_KUBE ||
         p->tabs.items[p->active]->kind == TAB_KUBE_OBJECT)
         return false; // laid out as it is drawn

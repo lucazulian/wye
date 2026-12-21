@@ -463,10 +463,10 @@ typedef struct Settings {
     bool editorconfig;
     bool auto_close_brackets; // typing ( [ { and the language's quotes writes the closer too
     u32 paragraph_width;      // the column Wrap Paragraph fills lines up to
-    bool auto_close_tags; // typing the '>' of an HTML, XML or JSX tag writes its closing tag
-    bool linked_edits;    // renaming a tag renames the tag it pairs with as it is typed
-    bool emmet_tab;       // "emmet": { "expand_with_tab" }: Tab expands an abbreviation
-    bool snippets_tab;    // "snippets": { "expand_with_tab" }: Tab expands a prefix typed whole
+    bool auto_close_tags;     // typing the '>' of an HTML, XML or JSX tag writes its closing tag
+    bool linked_edits;        // renaming a tag renames the tag it pairs with as it is typed
+    bool emmet_tab;           // "emmet": { "expand_with_tab" }: Tab expands an abbreviation
+    bool snippets_tab;        // "snippets": { "expand_with_tab" }: Tab expands a prefix typed whole
     // "diagnostics": { "include_warnings" }: the Problems view lists warnings, not only errors.
     bool problems_include_warnings;
     bool inlay_hints;

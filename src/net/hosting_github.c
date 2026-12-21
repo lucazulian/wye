@@ -9,12 +9,6 @@
 
 #define MAX_ID 9007199254740992.0 // integers a JSON number holds exactly
 
-
-
-
-
-
-
 static bool req_repo(Arena *arena, const HostClient *c, const char *method, Str tail,
                      HostRequest *out) {
     *out = (HostRequest){0};

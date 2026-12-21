@@ -72,18 +72,18 @@ static const Forge k_forges[] = {
 };
 
 typedef struct AppTest {
-    char file[1024];   // the .wye file
-    char name[512];    // its path under --tests, without .wye
-    char project[128]; // fixture name; empty for an empty project
-    char tags[256];    // space separated
-    int exits;         // the exit status that passes: 0, or what a test of the harness expects
-    bool model;        // it talks to the scripted model
-    bool git;          // its project is made a repository
+    char file[1024];    // the .wye file
+    char name[512];     // its path under --tests, without .wye
+    char project[128];  // fixture name; empty for an empty project
+    char tags[256];     // space separated
+    int exits;          // the exit status that passes: 0, or what a test of the harness expects
+    bool model;         // it talks to the scripted model
+    bool git;           // its project is made a repository
     const Forge *forge; // the scripted hosting service of its own, or NULL
-    bool signed_out;   // "origin" names a repository of the service, which nothing answers for
+    bool signed_out;    // "origin" names a repository of the service, which nothing answers for
     pid_t forge_pid;
-    char stash[256]; // a file of it changed and stashed, after the commit; empty for none
-    char kube[128];  // the scenario of tests/fake_kube, under tests/data/kube; empty for none
+    char stash[256];  // a file of it changed and stashed, after the commit; empty for none
+    char kube[128];   // the scenario of tests/fake_kube, under tests/data/kube; empty for none
     char docker[128]; // the scenario of tests/fake_docker, under tests/data/docker; empty: none
     pid_t docker_pid;
     char docker_dir[64]; // a short folder in /tmp for its socket: a socket's path is short

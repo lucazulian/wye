@@ -224,11 +224,11 @@ typedef struct DockerEventNote {
 
 // A container as the machine knows it: the last list's entry, its inspect, its stats.
 typedef struct DockerEntry {
-    DockerContainer c;      // strings in `arena`
+    DockerContainer c;         // strings in `arena`
     char pod[DOCKER_POD_NAME]; // Podman: the pod it is in; "" for none
     bool infra;                // Podman: the pod's own container, which only holds namespaces
-    Arena *arena;           // the list entry, copied
-    DockerInspect *inspect; // NULL until asked and answered; strings in inspect_arena
+    Arena *arena;              // the list entry, copied
+    DockerInspect *inspect;    // NULL until asked and answered; strings in inspect_arena
     Arena *inspect_arena;
     bool inspect_wanted; // to be asked again (new, or an event on it)
     // Stats.

@@ -1038,9 +1038,9 @@ void mermaid_place(MermaidGraph *g, f32 gap) {
     // mutate: ignore below: a link starts on its node, which is inside already; one past is
     // unused, with corners at -5; and the corners that stick out furthest are those of a
     // link that goes round, or of one that stays in its layer, where its label is too.
-    for (u32 e = 0; e < g->edge_count; e++)        // mutate: ignore
-        for (u32 c = 0; c < MERMAID_POINTS; c++) { // mutate: ignore
-            width = MAX(width, g->edges[e].px[c]); // mutate: ignore
+    for (u32 e = 0; e < g->edge_count; e++)          // mutate: ignore
+        for (u32 c = 0; c < MERMAID_POINTS; c++) {   // mutate: ignore
+            width = MAX(width, g->edges[e].px[c]);   // mutate: ignore
             height = MAX(height, g->edges[e].py[c]); // mutate: ignore
         }
     for (u32 e = 0; e < g->edge_count; e++) {

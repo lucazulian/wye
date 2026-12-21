@@ -23,11 +23,11 @@ struct Tls {
     // a handshake over the network.
     SSL_CTX *ctx;
     SSL *ssl;
-    char host[256];    // for messages only
-    bool verifying;    // certificates are checked: a failed handshake may be their fault
-    bool system_roots; // they are checked against the system's roots, not a given file
-    bool fatal;        // OpenSSL saw a fatal error: no other call is made, not even shutdown
-    bool closed;       // the other side ended the stream
+    char host[256];        // for messages only
+    bool verifying;        // certificates are checked: a failed handshake may be their fault
+    bool system_roots;     // they are checked against the system's roots, not a given file
+    bool fatal;            // OpenSSL saw a fatal error: no other call is made, not even shutdown
+    bool closed;           // the other side ended the stream
     BIO *mem_in, *mem_out; // a handshake carried by the caller (tls_client_mem); owned by ssl
     char error[512];
 };

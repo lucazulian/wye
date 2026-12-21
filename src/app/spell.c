@@ -35,7 +35,6 @@ typedef struct Spell {
     bool loading;
 } Spell;
 
-
 // --- dictionaries ------------------------------------------------------------------------------
 
 typedef struct LoadJob {
@@ -283,7 +282,6 @@ Str spell_misspelled_list(App *app, Arena *arena) {
 }
 
 // --- actions -------------------------------------------------------------------------------
-
 
 static bool asked_still_there(App *app) {
     for (usize i = 0; i < app->docs.len; i++)

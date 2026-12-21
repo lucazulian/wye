@@ -780,7 +780,6 @@ static void run_in(App *app, Tab *t, Console *c, int explain) {
     scratch_end(scratch);
 }
 
-
 static void source_answer(App *app, const PickItem *item, Str text) {
     UNUSED(text);
     Database *d = database_of(app);

@@ -77,7 +77,8 @@ static void load_done(App *app, OpenDoc *od) {
     doc_load_finish(od->load, od->doc);
     doc_load_free(od->load);
     od->load = NULL;
-    if (od->large & LARGE_FILE_READ_ONLY) buf_set_edit_filter(od->doc->buf, refuse_read_only, app);
+    if (od->large & LARGE_FILE_READ_ONLY)
+        buf_set_edit_filter(od->doc->buf, refuse_read_only, app);
     else
         hot_exit_doc_loaded(app, od); // its unsaved text, kept while Wye was closed
     app->loaded_doc = od;

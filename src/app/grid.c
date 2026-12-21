@@ -100,7 +100,7 @@ struct Grid {
     // Changes to cells, not yet submitted, and the submission on its way.
     DbChangeSet changes;
     u64 edit_request;
-    GridOwner owner;  // whose rows these are, for a grid that is not a database's
+    GridOwner owner; // whose rows these are, for a grid that is not a database's
     u64 edit_updated, edit_deleted, edit_inserted; // rows, from the command tags
     u32 edit_missed;                               // UPDATEs and DELETEs that found no row
     char edit_error[256];

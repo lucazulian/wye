@@ -31,7 +31,6 @@ struct Tests {
     u32 passed, failed, skipped;
 };
 
-
 static void strings_clear(CStrings *s) {
     for (usize i = 0; i < s->len; i++) free(s->items[i]);
     array_clear(s);

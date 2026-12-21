@@ -1089,8 +1089,8 @@ typedef struct Assist {
     LspDoc *symbols_doc;            // and the document it was asked through
     const LspManager *folders_told; // the servers that know the project's folders,
     u64 folders_hash;               // and which folders those were
-    u64 mouse_ns;        // when the pointer last moved; 0 once it has been dealt with
-    Array(Place) places; // behind the open list
+    u64 mouse_ns;                   // when the pointer last moved; 0 once it has been dealt with
+    Array(Place) places;            // behind the open list
     Array(Place) back, forward;
     // Code actions, gathered from every server of the file before they are listed: the
     // replies' arenas, each action with the server's document it goes back to, how many
@@ -1188,7 +1188,7 @@ struct AppWindow {
     RectF conflict_hot;
     ContextMenu ctx;
     bool about_open;
-    int about_button; // 0 OK, 1 Copy
+    int about_button;       // 0 OK, 1 Copy
     RectF about_buttons[2]; // where they were drawn
     struct {
         bool on;
@@ -1238,7 +1238,7 @@ struct AppWindow {
         u32 count;
         char shown[1024]; // "action keys" of each badge drawn last frame, for the tests
     } hints;              // hints.c
-    RectF perf_rect;   // of the last frame
+    RectF perf_rect;      // of the last frame
 
     SideDock docks[SIDE_DOCKS];
     RectF panes_rect, status_rect;
@@ -1412,7 +1412,7 @@ struct App {
     u8 containers_last;  // ContainerEngine: whose tab was used last, for actions from elsewhere
     struct Kube *kube;   // kube.c
     struct Stats *stats; // stats_view.c
-    struct SettingsView *settings_view;     // settings_view.c
+    struct SettingsView *settings_view; // settings_view.c
     FrameMeter meter; // everything from `settings` to here belongs to the open project
     struct {
         Keycast state;
@@ -1420,8 +1420,8 @@ struct App {
         u8 seen; // the setting last seen: 0 none yet, 1 off, 2 on
     } keycast;
     UsageMeter usage;
-    bool perf_open;    // the performance panel above the status bar
-    TelemetryView tel; // telemetry.c
+    bool perf_open;         // the performance panel above the status bar
+    TelemetryView tel;      // telemetry.c
     UpdateCard update_card; // update.c
 
     // A test's "hold-loads": files to read on the pool wait until released. Kept across a

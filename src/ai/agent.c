@@ -64,9 +64,9 @@ struct AiAgent {
     bool failed; // the turn said an error: what waits is held
     AiQuestion question;
     u64 questions;
-    usize question_for; // the pending call it is about
-    char rules[40];     // the rules file the last request quoted; "" for none
-    bool lazy;          // the servers' tools were offered on demand in the last request
+    usize question_for;    // the pending call it is about
+    char rules[40];        // the rules file the last request quoted; "" for none
+    bool lazy;             // the servers' tools were offered on demand in the last request
     Array(Offered) loaded; // the tools load_mcp_tools loaded, offered whole since
     McpAppHost *apps;
 };

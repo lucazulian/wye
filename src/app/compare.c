@@ -83,7 +83,6 @@ struct Compare {
     RectF b_unified, b_split, b_space, b_swap, b_prev, b_next;
 };
 
-
 static Compare *cmp_of(const Tab *t) {
     Compare *c = t && t->kind == TAB_TEXT && t->od ? t->od->compare : NULL;
     return c && c->od == t->od ? c : NULL;
@@ -1048,7 +1047,6 @@ static OpenDoc *active_doc(App *app) {
     if (!t || t->kind != TAB_TEXT || t->od->multi || t->od->load) return NULL;
     return t->od;
 }
-
 
 // What a file picker answered: a typed path that starts at the root or at home wins over the
 // file the typing happens to match.

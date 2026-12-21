@@ -1742,7 +1742,6 @@ static void down_answer(App *app, const PickItem *item, Str text) {
 
 // --- actions -------------------------------------------------------------------------------------
 
-
 static void remove_answer(App *app, const PickItem *item, Str text) {
     UNUSED(text);
     Containers *c = containers_current(app);

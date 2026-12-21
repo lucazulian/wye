@@ -87,7 +87,7 @@ struct Editor {
 
     Array(Stop) stops; // of the snippet being filled in, in visiting order
     Array(Mirror) mirrors;
-    usize stop;        // the first one of the group being edited
+    usize stop; // the first one of the group being edited
 
     Syntax *syntax;
     Ranges grow_stack; // selections to return to when shrinking

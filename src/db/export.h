@@ -29,11 +29,11 @@ typedef struct DbExport {
     DbExportFormat format;
     const PgColumn *cols; // names and types
     u32 col_count;
-    bool header; // CSV: the names first (TSV, Markdown and HTML always have them)
-    Str target;  // SQL: the table, already quoted ("public"."users")
+    bool header;        // CSV: the names first (TSV, Markdown and HTML always have them)
+    Str target;         // SQL: the table, already quoted ("public"."users")
     SqlDialect dialect; // SQL: how names and values are quoted
-    Str title;   // HTML: the page's title
-    u64 rows;    // written so far
+    Str title;          // HTML: the page's title
+    u64 rows;           // written so far
 } DbExport;
 
 void db_export_begin(DbExport *e, ByteBuf *out);

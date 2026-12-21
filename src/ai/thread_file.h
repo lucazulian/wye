@@ -39,30 +39,30 @@ bool thread_state_parse(Str name, ThreadState *out);
 bool thread_state_wants_person(ThreadState s);
 
 typedef struct ThreadRecord {
-    char id[40];          // [a-z0-9-], also the file's name
-    char name[64];        // given by the person; empty: from the first message
-    char agent[64];       // an external agent's name; empty for Wye's own agent
-    char model[128];      // Wye's own agent: the model it talks to
-    char session[256];    // an external agent: the session it opened
-    char root[1024];      // the folder it works in: the project's, or the same one in its worktree
-    char worktree[1024];  // the top of its worktree; empty when it has none
-    char branch[160];     // the branch of its worktree
-    char base[160];       // what that branch started from
-    char seen[1024];      // another worktree of the repository its agent was last at, one it
-                          // made by itself; empty while it is at its own files
+    char id[40];           // [a-z0-9-], also the file's name
+    char name[64];         // given by the person; empty: from the first message
+    char agent[64];        // an external agent's name; empty for Wye's own agent
+    char model[128];       // Wye's own agent: the model it talks to
+    char session[256];     // an external agent: the session it opened
+    char root[1024];       // the folder it works in: the project's, or the same one in its worktree
+    char worktree[1024];   // the top of its worktree; empty when it has none
+    char branch[160];      // the branch of its worktree
+    char base[160];        // what that branch started from
+    char seen[1024];       // another worktree of the repository its agent was last at, one it
+                           // made by itself; empty while it is at its own files
     char seen_branch[160]; // what was checked out there
-    char mode[16];        // its permission mode (see ai/command.h); empty for the default
-    char review[256];     // the review it talks about (its base, as review_base_spec writes
-                          // it); empty for a thread about nothing in particular
-    char proposals[1024]; // what became of the comments it proposed: "1:accepted,3:dismissed"
-    char parent[40];      // the thread that delegated it (a delegate call); empty for none
-    AgentPlan plan;       // the plan it wrote in plan mode, and the comments on it; owned
-    i64 created, updated; // seconds since 1970
-    bool archived;        // closed: listed, not shown as a tab
-    bool unseen;          // finished or failed since the person last looked
-    bool shown;           // the one the panel showed
-    i32 order;            // place among the open threads' tabs
-    Str draft;            // what was typed in its field and not sent; owned
+    char mode[16];         // its permission mode (see ai/command.h); empty for the default
+    char review[256];      // the review it talks about (its base, as review_base_spec writes
+                           // it); empty for a thread about nothing in particular
+    char proposals[1024];  // what became of the comments it proposed: "1:accepted,3:dismissed"
+    char parent[40];       // the thread that delegated it (a delegate call); empty for none
+    AgentPlan plan;        // the plan it wrote in plan mode, and the comments on it; owned
+    i64 created, updated;  // seconds since 1970
+    bool archived;         // closed: listed, not shown as a tab
+    bool unseen;           // finished or failed since the person last looked
+    bool shown;            // the one the panel showed
+    i32 order;             // place among the open threads' tabs
+    Str draft;             // what was typed in its field and not sent; owned
     Transcript transcript;
     AiConversation conversation;
     MessageQueue queue;
@@ -101,7 +101,7 @@ bool thread_image_name_valid(Str name);
 typedef struct ThreadSummary {
     char id[40], name[64], agent[64];
     char branch[160]; // of its worktree, else of the worktree its agent was last seen in
-    char title[96]; // the name, or the start of the first message
+    char title[96];   // the name, or the start of the first message
     i64 created, updated;
     bool archived, unseen, broken; // broken: the file does not decode
     bool failed;                   // its last note is an error

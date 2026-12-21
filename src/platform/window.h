@@ -73,7 +73,7 @@ typedef struct WindowOptions {
     const char *title;
     int width, height; // in points
     int x, y; // where its corner goes, in the system's coordinates; 0, 0: where the system puts it
-    bool hidden;       // for screenshots and benchmarks driven from scripts
+    bool hidden; // for screenshots and benchmarks driven from scripts
     bool vsync;
 } WindowOptions;
 

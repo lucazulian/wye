@@ -22,7 +22,6 @@ typedef struct InlineAssist {
     char *prompt;
 } InlineAssist;
 
-
 static void wake(void *user) {
     platform_wake();
 }

@@ -51,8 +51,8 @@ typedef struct AiConfig {
     char *api_key;        // from the environment only; never written anywhere
     bool refusal_fallback;
     u32 max_tokens;
-    bool notify;     // a notification when a thread finishes or asks, the window not active
-    u8 notify_sound; // AiNotifySound
+    bool notify;         // a notification when a thread finishes or asks, the window not active
+    u8 notify_sound;     // AiNotifySound
     u8 mcp_tool_loading; // AiMcpLoading
     u8 mcp_apps;         // AiMcpApps
     // Pictures.

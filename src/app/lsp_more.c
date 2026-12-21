@@ -797,7 +797,6 @@ static const struct {
                        "typeHierarchy/subtypes", NULL, "Subtypes of"},
 };
 
-
 static void on_hierarchy(void *user, u64 what, LspReply *reply) {
     App *app = user;
     if (reply->error.len) {

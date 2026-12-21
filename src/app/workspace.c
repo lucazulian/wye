@@ -5937,7 +5937,6 @@ void app_request_project(App *app, const char *path) {
     app->dirty = true;
 }
 
-
 static void switch_answer(App *app, const PickItem *item, Str text) {
     UNUSED(text);
     if (!app->win->asked.switch_to[0] || item->ref == 2) return;

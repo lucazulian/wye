@@ -167,7 +167,7 @@ typedef struct StepPlace {
 struct Review {
     App *app;
     Array(ReviewGuideHunk) guide_hunks; // every change, as the guide was last made from
-    OpenDoc *od; // the tab's document
+    OpenDoc *od;                        // the tab's document
     u64 serial;
     char spec[256];
     ReviewBase base;

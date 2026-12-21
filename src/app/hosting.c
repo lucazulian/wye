@@ -71,10 +71,10 @@ struct Hosting {
     HostNote *notes; // its conversation, in the detail arena
     u32 note_count;
     bool detail_due, have_files, have_threads;
-    bool marking;     // a viewed mark is on its way
-    u64 marks_seen;   // the review's marks as last compared with the service's
-    u8 event;         // of the review being sent
-    OpenDoc *log_doc; // a check's log
+    bool marking;      // a viewed mark is on its way
+    u64 marks_seen;    // the review's marks as last compared with the service's
+    u8 event;          // of the review being sent
+    OpenDoc *log_doc;  // a check's log
     char log_job[160]; // what the service names its job by; empty: none
     char log_name[200];
 };

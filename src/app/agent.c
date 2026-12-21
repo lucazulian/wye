@@ -2097,7 +2097,6 @@ static bool next_attention(App *app) {
     return false;
 }
 
-
 static void delete_answered(App *app, const PickItem *item, Str text) {
     UNUSED(text);
     Agent *a = app->agent;

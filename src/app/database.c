@@ -687,7 +687,6 @@ static void apply_sources(App *app, const DataSources *list) {
     app->dirty = true;
 }
 
-
 static void reload(App *app) {
     Database *d = app->db;
     ArenaMark scratch = scratch_begin(NULL);
