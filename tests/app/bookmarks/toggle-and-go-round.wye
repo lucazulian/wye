@@ -1,0 +1,33 @@
+# F3 sets a bookmark on the cursor's line and takes it away; Alt+F3 and Alt+Shift+F3 go from
+# one to the next, across files, and round the end.
+project lines
+open a.txt
+---
+click text 3:4
+key f3
+expect bookmarks a.txt:3
+action go-to-line
+text 7\n
+action bookmark-toggle
+expect bookmarks a.txt:3; a.txt:7
+key cmd-p
+text sub/b.txt
+key enter
+action go-to-line
+text 2\n
+menu Go > Bookmarks > Toggle Bookmark
+expect bookmarks a.txt:3; a.txt:7; sub/b.txt:2
+key alt-f3
+expect tab a.txt
+expect cursor 3:1
+key alt-f3
+expect cursor 7:1
+key alt-f3
+expect tab b.txt
+expect cursor 2:1
+key alt-shift-f3
+expect tab a.txt
+expect cursor 7:1
+key f3
+expect bookmarks a.txt:3; sub/b.txt:2
+quit

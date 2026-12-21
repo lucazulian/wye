@@ -418,6 +418,7 @@ typedef struct Settings {
     bool preview_tabs;             // a file opened by one click replaces the last such tab
     bool markdown_mermaid;         // the Markdown preview draws ```mermaid blocks as diagrams
     u32 spreadsheet_max_rows;      // of a spreadsheet or a CSV file shown as a table
+    u32 hex_bytes_per_row;         // the hex editor's bytes on a row
     // Of the whole window, 0.3..1: below 1 what is behind it shows through.
     f32 window_opacity;
     u8 current_line_highlight; // LineHighlight

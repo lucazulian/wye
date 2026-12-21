@@ -1,4 +1,5 @@
 #include "test.h"
+
 #include "base/css_color.h"
 
 #include "base/arena.h"
@@ -7,6 +8,8 @@
 #include "base/map.h"
 #include "base/rng.h"
 #include "base/str.h"
+
+#include <math.h>
 
 TEST(arena_push_and_reset) {
     Arena *a = arena_new(256);
@@ -285,6 +288,118 @@ TEST(css_colors_found_in_a_stylesheet) {
     CHECK_EQ(n, 2);
     CHECK_EQ(c[1].start, 8);
     CHECK_EQ(c[1].len, 4);
+}
+
+// A color read, then written back in its own notation.
+static Str rewritten(const char *text, Arena *a) {
+    CssColor c;
+    if (!css_color_parse(str_from_cstr(text), &c)) return S("(none)");
+    char out[64];
+    usize n = css_color_write(c, out, sizeof out);
+    return str_dup(a, (Str){out, n});
+}
+
+TEST(css_color_written_back_in_its_notation) {
+    Arena *a = arena_new(0);
+    CHECK_STR(rewritten("#FAB", a), S("#ffaabb"));
+    CHECK_STR(rewritten("#e066b080", a), S("#e066b080"));
+    CHECK_STR(rewritten("rgb(255, 0, 128)", a), S("rgb(255, 0, 128)"));
+    CHECK_STR(rewritten("rgb(255 0 128)", a), S("rgb(255 0 128)"));
+    CHECK_STR(rewritten("rgba(1,2,3,0.5)", a), S("rgba(1, 2, 3, 0.5)"));
+    CHECK_STR(rewritten("rgb(1 2 3 / 25%)", a), S("rgb(1 2 3 / 0.25)"));
+    CHECK_STR(rewritten("rgba(1, 2, 3, 1)", a), S("rgb(1, 2, 3)"));
+    CHECK_STR(rewritten("hsl(210, 50%, 40%)", a), S("hsl(210, 50%, 40%)"));
+    CHECK_STR(rewritten("hsl(120deg 100% 25%)", a), S("hsl(120 100% 25.1%)"));
+    CHECK_STR(rewritten("hsla(0, 100%, 50%, 0.5)", a), S("hsla(0, 100%, 50%, 0.5)"));
+    CHECK_STR(rewritten("hsl(0, 0%, 100%)", a), S("hsl(0, 0%, 100%)"));
+    CHECK_STR(rewritten("rgb(10 20 31)", a), S("rgb(10 20 31)"));
+    CHECK_STR(rewritten("hsl(10 20.5% 30.5%)", a), S("hsl(9.4 20.5% 30.6%)"));
+    // Cut to the room there is, and always ended.
+    CssColor c;
+    css_color_parse(S("rgb(255, 255, 255)"), &c);
+    char small[8];
+    CHECK_EQ(css_color_write(c, small, sizeof small), 7);
+    CHECK_STR(str_from_cstr(small), S("rgb(255"));
+    CHECK_EQ(css_color_write(c, small, 0), 0);
+    arena_free(a);
+}
+
+TEST(css_color_hue_saturation_and_value) {
+    CssColor c;
+    css_color_parse(S("#ff0000"), &c);
+    f32 h, s, v;
+    css_color_to_hsv(c, &h, &s, &v);
+    CHECK(h == 0 && s == 1 && v == 1);
+    css_color_parse(S("rgb(51 102 153)"), &c);
+    css_color_to_hsv(c, &h, &s, &v);
+    CHECK(fabsf(h - 210) < 0.01f && fabsf(s - 0.6667f) < 0.001f && fabsf(v - 0.6f) < 0.001f);
+    css_color_parse(S("#00ff00"), &c);
+    css_color_to_hsv(c, &h, &s, &v);
+    CHECK(fabsf(h - 120) < 0.01f);
+    css_color_parse(S("#0000ff"), &c);
+    css_color_to_hsv(c, &h, &s, &v);
+    CHECK(fabsf(h - 240) < 0.01f);
+    css_color_parse(S("#ff00ff"), &c);
+    css_color_to_hsv(c, &h, &s, &v);
+    CHECK(fabsf(h - 300) < 0.01f);
+    // Back from a hue, keeping the opacity and the notation; what is out of range is clamped.
+    css_color_parse(S("rgba(0, 0, 0, 0.5)"), &c);
+    CssColor d = css_color_from_hsv(c, 210, 2.0f / 3, 0.6f);
+    CHECK(d.r == 51 && d.g == 102 && d.b == 153 && d.a == 128 && d.form == CSS_COLOR_RGB);
+    d = css_color_from_hsv(c, -240, 1, 1);
+    CHECK(d.r == 0 && d.g == 255 && d.b == 0);
+    d = css_color_from_hsv(c, 60, 5, -1);
+    CHECK(d.r == 0 && d.g == 0 && d.b == 0);
+    d = css_color_from_hsv(c, NAN, NAN, NAN);
+    CHECK(d.r == 0 && d.g == 0 && d.b == 0);
+    d = css_color_from_hsv(c, 30 + 720, NAN, 1);
+    CHECK(d.r == 255 && d.g == 255 && d.b == 255);
+    d = css_color_from_hsv(c, 30 + 720, 1, 2);
+    CHECK(d.r == 255 && d.g == 128 && d.b == 0);
+    d = css_color_from_hsv(c, -330, 2, 1);
+    CHECK(d.r == 255 && d.g == 128 && d.b == 0);
+    d = css_color_from_hsv(c, INFINITY, 1, 1);
+    CHECK(d.r == 255 && d.g == 0 && d.b == 0);
+    css_color_parse(S("#808080"), &c);
+    css_color_to_hsv(c, &h, &s, &v);
+    CHECK(h == 0 && s == 0);
+    css_color_parse(S("#000"), &c);
+    css_color_to_hsv(c, &h, &s, &v);
+    CHECK(h == 0 && s == 0 && v == 0);
+}
+
+TEST(css_color_found_around_a_place) {
+    Str text = S("const a = '#fab', b = \"rgb(1, 2, 3)\"; // #12 #abcdefg\n");
+    CssColor c;
+    usize hex = str_find(text, S("#fab"));
+    CHECK(css_color_at(text, hex, &c) && c.start == hex && c.len == 4);
+    CHECK(css_color_at(text, hex + 2, &c) && c.start == hex);
+    CHECK(css_color_at(text, hex + 4, &c) && c.start == hex); // just after it
+    CHECK(!css_color_at(text, hex + 5, &c));
+    usize fn = str_find(text, S("rgb("));
+    CHECK(css_color_at(text, fn + 8, &c) && c.start == fn && c.len == 12 &&
+          c.form == CSS_COLOR_RGB && c.commas);
+    CHECK(!css_color_at(text, str_find(text, S("#12")) + 1, &c));
+    CHECK(!css_color_at(text, str_find(text, S("#abcdefg")) + 2, &c));
+    CHECK(!css_color_at(text, text.len + 1, &c));
+    CHECK(!css_color_at(S(""), 0, &c));
+    // Two side by side: the one the place is in, else the later.
+    Str two = S("#000 #fff");
+    CHECK(css_color_at(two, 5, &c) && c.start == 5);
+    CHECK(css_color_at(two, 4, &c) && c.start == 0);
+    CHECK(css_color_at(two, 2, &c) && c.start == 0);
+    CHECK(css_color_at(two, two.len, &c) && c.start == 5);
+    // Far into a text; in capitals; never inside a word.
+    Str far = S("/* a comment long enough to put the color past its first sixty-four bytes */ "
+                "color: RGB(1, 2, 3); background: HSL(0, 100%, 50%); x#fff");
+    usize upper = str_find(far, S("RGB"));
+    CHECK(css_color_at(far, upper + 3, &c) && c.start == upper && c.r == 1);
+    usize hsl = str_find(far, S("HSL"));
+    CHECK(css_color_at(far, hsl, &c) && c.start == hsl && c.r == 255);
+    CHECK(!css_color_at(far, far.len, &c));
+    CHECK(css_color_at(S("#fff"), 4, &c));
+    CHECK(css_color_at(S("a: hsl(0, 0%, 0%)"), 5, &c) && c.start == 3);
+    CHECK(!css_color_at(S("x#fff"), 3, &c));
 }
 
 // The color at the start of a text held in memory of exactly its size: reading a byte past

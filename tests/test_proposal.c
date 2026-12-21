@@ -63,6 +63,18 @@ TEST(proposal_summary_needs_no_place) {
     CHECK_EQ(parts[0].kind, PROPOSAL_BLOCK);
     CHECK(parts[0].p.summary);
     CHECK_STR(parts[0].p.text, S("Good, with two remarks."));
+    // A place given to a summary is not kept: written again, the summary has none.
+    n = proposal_split(a,
+                       S("<wye-summary path=\"a.c\" line=\"3\" start=\"2\" side=\"left\" "
+                         "id=\"4\">x</wye-summary>"),
+                       &parts);
+    CHECK_EQ(n, 1);
+    CHECK(parts[0].p.summary);
+    CHECK_STR(parts[0].p.path, S(""));
+    CHECK_EQ(parts[0].p.first, 0);
+    CHECK_EQ(parts[0].p.last, 0);
+    CHECK(!parts[0].p.left);
+    CHECK_EQ(parts[0].p.id, 4);
     arena_free(a);
 }
 

@@ -1,0 +1,11 @@
+# "hex_editor.bytes_per_row" sets how many bytes a row holds.
+project hex
+settings {"hex_editor": {"bytes_per_row": 8}}
+---
+click tree "data.bin"
+action open-in-hex-editor
+expect-match hex row: 00000000  57 59 45 21 00 01 02 03 \|WYE!\.\.\.\.\|
+key down
+expect-match hex cursor: 8
+expect-match hex row: 00000008  04 05
+quit

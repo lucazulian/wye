@@ -136,6 +136,7 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Save All | `save-all` | `alt-cmd-s` |
 | Reopen with Encoding… | `reopen-with-encoding` |  |
 | Save with Encoding… | `save-with-encoding` |  |
+| Open in Hex Editor | `open-in-hex-editor` |  |
 | Local History > Show Local History… | `local-history` |  |
 | Local History > Restore Deleted File… | `local-history-restore-deleted` |  |
 | Local History > Put Label… | `local-history-put-label` |  |
@@ -202,6 +203,7 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Transform > kebab-case | `convert-to-kebab-case` |  |
 | Transform > sWAP cASE | `swap-case` |  |
 | Transform > Transpose | `transpose` | `ctrl-t` |
+| Pick Color… | `pick-color` |  |
 | Rename Symbol… | `rename` | `f2` |
 | Format Document | `format-document` | `alt-shift-f` |
 | Format Selection | `format-selection` |  |
@@ -364,6 +366,12 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Open Link | `open-link` |  |
 | Next Problem | `next-problem` | `f8` |
 | Previous Problem | `previous-problem` | `shift-f8` |
+| Bookmarks > Toggle Bookmark | `bookmark-toggle` | `f3` |
+| Bookmarks > Next Bookmark | `bookmark-next` | `alt-f3` |
+| Bookmarks > Previous Bookmark | `bookmark-previous` | `alt-shift-f3` |
+| Bookmarks > All Bookmarks… | `bookmark-list` | `cmd-f3` |
+| Bookmarks > Clear Bookmarks in File | `bookmark-clear-file` |  |
+| Bookmarks > Clear All Bookmarks | `bookmark-clear-all` |  |
 | Go to Matching Bracket | `jump-to-bracket` | `cmd-m` |
 | Next Tab | `next-tab` | `cmd-shift-]` |
 | Previous Tab | `previous-tab` | `cmd-shift-[` |
@@ -687,7 +695,7 @@ commands are about what was clicked.
 
 | Where you click | The menu holds |
 | --- | --- |
-| A text file | Open File at This Line, Go to Definition, Go to Type Definition, Go to Implementation, Find All References, Show Callers, Show Supertypes; Rename Symbol…, Format Document, Format Selection, Code Actions…, Code Lens…, Extract Method…, Change Signature…, Move…, Surround With…, Inline Assist…; Show Change, Stage Change, Stage Selected Lines, Revert Change; Toggle Breakpoint, Edit Breakpoint…, Add Logpoint…, Run to Cursor, Run This Line's Test or Program, Debug This Line's Test or Program; Add to Agent Thread; Toggle Comment, Select All Occurrences, UPPERCASE, lowercase; Cut, Copy, Paste; Preview, Copy Path, Reveal in Finder (Reveal in File Manager outside macOS), Open in Terminal, Reveal in File Tree |
+| A text file | Open File at This Line, Go to Definition, Go to Type Definition, Go to Implementation, Find All References, Show Callers, Show Supertypes; Pick Color…, Rename Symbol…, Format Document, Format Selection, Code Actions…, Code Lens…, Extract Method…, Change Signature…, Move…, Surround With…, Inline Assist…; Show Change, Stage Change, Stage Selected Lines, Revert Change; Toggle Breakpoint, Edit Breakpoint…, Add Logpoint…, Run to Cursor, Toggle Bookmark, Run This Line's Test or Program, Debug This Line's Test or Program; Add to Agent Thread; Toggle Comment, Select All Occurrences, UPPERCASE, lowercase; Cut, Copy, Paste; Preview, Copy Path, Reveal in Finder (Reveal in File Manager outside macOS), Open in Terminal, Reveal in File Tree |
 | A misspelled word in a text file | Spelling Suggestions…, Add to Dictionary, Add to Project Dictionary, then the menu of a text file |
 | A merge conflict in a text file | Use Ours, Use Theirs, Use Both, Use Base, Resolve Conflict with Agent, then the menu of a text file |
 | The Git Log | Show Commit, Cherry-Pick Commit, Copy Commit Hash, Compare Selected Commits, Search Log…, Rebase Interactively from Here, then the menu of a text file |
@@ -711,14 +719,15 @@ commands are about what was clicked.
 | A Kubernetes card, or its detail | Show Detail, Show Logs, Describe, Show YAML; Copy Name |
 | The Kubernetes canvas | Fit, Zoom In, Zoom Out; Choose Context…, Refresh |
 | The Statistics tab | Refresh, Include Ignored Files, Up One Folder |
+| A hex tab (the click also moves the cursor to the byte) | Undo, Redo; Go to Offset…, Switch Column; Save |
 | The Settings tab | Search Settings, Reset to Default, Edit in settings.json, Settings of a Language… |
 | A terminal, or a terminal's tab | Copy, Paste, Find, Clear, Inline Assist…; New Terminal, Rename…, Close |
 | A Markdown preview | Edit Markdown; Copy, Select All; Copy Path, Reveal in Finder, Open in Terminal, Reveal in File Tree |
 | An SVG picture | Edit SVG; Zoom In, Zoom Out, Actual Size, Fit to View; Copy Path, Reveal in Finder, Open in Terminal, Reveal in File Tree |
 | A circuit board | Edit Text; Zoom In, Zoom Out, Actual Size, Fit to View; Other Side, Whole Board; Copper, Inner Layers, Solder Mask, Silkscreen, Paste, Outline, Holes, Drawings; Copy Path, Reveal in Finder, Reveal in File Tree |
 | An image | Zoom In, Zoom Out, Actual Size, Fit to View; Copy Path, Reveal in Finder, Open in Terminal, Reveal in File Tree |
-| A tab | Close, Close Others, Close to the Right, Close All; Copy Path, Copy Relative Path; Reveal in Finder, Open in Terminal, Reveal in File Tree, Show Local History…; Compare with Saved, Compare with Clipboard, Compare with…, Select for Compare, Compare with Selected; Pin or Unpin Tab, Move Tab Left, Move Tab Right, Move Tab to Next Pane, Move Tab to New Window; Split Right, Split Down; Record Tab |
-| The file tree | New File…, New Folder…; Find in Folder…, Folder Statistics, Reveal in Finder, Open in Terminal, Add to Agent Thread; Copy Path, Copy Relative Path; Restore File, Add to .gitignore, View History, Show Local History…, Restore Deleted File…; Select for Compare, Compare with Selected, Compare Selected Files; Add Folder to Project…, Remove Folder from Project; Cut, Copy, Paste, Duplicate; Rename…, Move to Trash |
+| A tab | Close, Close Others, Close to the Right, Close All; Copy Path, Copy Relative Path; Reveal in Finder, Open in Terminal, Reveal in File Tree, Show Local History…, Open in Hex Editor; Compare with Saved, Compare with Clipboard, Compare with…, Select for Compare, Compare with Selected; Pin or Unpin Tab, Move Tab Left, Move Tab Right, Move Tab to Next Pane, Move Tab to New Window; Split Right, Split Down; Record Tab |
+| The file tree | New File…, New Folder…; Find in Folder…, Folder Statistics, Reveal in Finder, Open in Terminal, Add to Agent Thread, Open in Hex Editor; Copy Path, Copy Relative Path; Restore File, Add to .gitignore, View History, Show Local History…, Restore Deleted File…; Select for Compare, Compare with Selected, Compare Selected Files; Add Folder to Project…, Remove Folder from Project; Cut, Copy, Paste, Duplicate; Rename…, Move to Trash |
 | The Debugger, Collab, Agent, Database or Extensions panel | A menu of that panel; see [Debugger](debugger.md), [Collaboration](collaboration.md), [AI agent](ai-agent.md), [Data sources](data-sources.md), [Extensions](extensions.md) |
 | The Outline panel | No menu |
 
@@ -801,6 +810,12 @@ is where the action is in the menu bar, when it is there.
 | `agent-toggle-plan-mode` | `shift-tab` |  | Turns plan mode on or off for the thread shown |
 | `agent-trust-folder` |  | Agent > Let Agents Run Commands Here… | Trusts the project's folder, after asking: agents may run commands |
 | `agent-undo-change` |  | Agent > Undo Agent Change | Takes back the last change of the agent's model, option or permission mode, while nothing was said after it |
+| `bookmark-clear-all` |  | Go > Bookmarks > Clear All Bookmarks | Removes every bookmark of the project |
+| `bookmark-clear-file` |  | Go > Bookmarks > Clear Bookmarks in File | Removes the bookmarks of the active file |
+| `bookmark-list` | `cmd-f3` | Go > Bookmarks > All Bookmarks… | Lists every bookmark of the project, and goes to the one chosen |
+| `bookmark-next` | `alt-f3` | Go > Bookmarks > Next Bookmark | Goes to the next bookmark, in this file and then in the next ones |
+| `bookmark-previous` | `alt-shift-f3` | Go > Bookmarks > Previous Bookmark | Goes to the previous bookmark |
+| `bookmark-toggle` | `f3` | Go > Bookmarks > Toggle Bookmark | Sets a bookmark on the cursor's line, or removes it |
 | `bring-all-to-front` |  | Window > Bring All to Front | Puts every window of Wye above the other programs' |
 | `browse-extensions` |  | Wye > Extensions > Browse Registry… | Installs an extension from the registry (asks which) |
 | `cancel` | `escape` |  | Closes what is open (menu, picker, find bar, panel focus) or drops extra cursors |
@@ -1063,7 +1078,7 @@ is where the action is in the menu bar, when it is there.
 | `go-forward` | `ctrl-shift--` | Go > Forward | Goes forward again |
 | `go-to-definition` | `f12` | Go > Go to Definition | Goes to the definition of the symbol |
 | `go-to-implementation` | `cmd-f12` | Go > Go to Implementation | Goes to the implementation |
-| `go-to-line` | `ctrl-g` | Go > Go to Line… | Goes to a line number |
+| `go-to-line` | `ctrl-g` | Go > Go to Line… | Goes to a line number; in the hex editor, asks for an offset |
 | `go-to-project-symbol` | `cmd-t` | Go > Go to Symbol in Project… | Goes to a symbol anywhere in the project |
 | `go-to-symbol` | `cmd-shift-o` | Go > Go to Symbol in Editor… | Goes to a symbol of the file |
 | `go-to-type-definition` |  | Go > Go to Type Definition | Goes to the definition of the symbol's type |
@@ -1104,6 +1119,18 @@ is where the action is in the menu bar, when it is there.
 | `grid-submit-changes` | `cmd-enter` | Database > Submit Changes… | Shows the DELETE, UPDATE and INSERT statements of the changes, then runs them once confirmed |
 | `grid-up` | `up` |  | Moves up a row |
 | `grid-view-value` | `enter` |  | Shows the whole value of the cell |
+| `hex-down` | `down` |  | In the hex editor: one row down |
+| `hex-file-end` | `cmd-down` |  | In the hex editor: the last byte of the file |
+| `hex-file-start` | `cmd-up` |  | In the hex editor: the first byte of the file |
+| `hex-go-to-offset` | `ctrl-g` |  | In the hex editor: asks for an offset, and goes there |
+| `hex-left` | `left` |  | In the hex editor: one byte back |
+| `hex-page-down` | `pagedown` |  | In the hex editor: a screen down |
+| `hex-page-up` | `pageup` |  | In the hex editor: a screen up |
+| `hex-right` | `right` |  | In the hex editor: one byte on |
+| `hex-row-end` | `end`, `cmd-right` |  | In the hex editor: the last byte of the row |
+| `hex-row-start` | `home`, `cmd-left` |  | In the hex editor: the first byte of the row |
+| `hex-switch-column` | `tab` |  | In the hex editor: the cursor to the digits or to the characters |
+| `hex-up` | `up` |  | In the hex editor: one row up |
 | `hosting-checks` |  | Git > Checks… | Lists the checks of the pull request under review, or of HEAD |
 | `hosting-comment` |  | Git > Comment on Pull Request… | Asks for a comment and adds it to the conversation of the pull request under review |
 | `hosting-open-log-line` | `enter` (in a check's log) | Git > Open File of Log Line | Opens the file the line of a check's log names, at its line |
@@ -1222,6 +1249,7 @@ is where the action is in the menu bar, when it is there.
 | `open-file` | `cmd-o` | File > Open File… | Opens a file (system dialog) |
 | `open-folder` | `alt-cmd-o` | File > Open Folder… | Opens a folder as the project (system dialog) |
 | `open-folder-in-new-window` |  | File > Open Folder in New Window… | Opens a folder in a window of its own (system dialog) |
+| `open-in-hex-editor` |  | File > Open in Hex Editor | Opens the active file, or the file selected in the tree, in the hex editor |
 | `open-in-terminal` |  | Run > Open in Terminal | Opens a terminal in the file's folder |
 | `open-keymap` |  | Wye > Settings > Open Keymap | Opens `keymap.json` |
 | `open-link` |  | Go > Open Link | Opens the link of the hover or completion documentation shown, else the language server's link at the cursor |
@@ -1248,6 +1276,7 @@ is where the action is in the menu bar, when it is there.
 | `pcb-toggle-paste` |  | View > Circuit Board > Paste | Shows or hides the solder paste of a circuit board |
 | `pcb-toggle-silkscreen` |  | View > Circuit Board > Silkscreen | Shows or hides the silkscreen of a circuit board |
 | `pcb-whole-board` |  | View > Circuit Board > Whole Board | Draws a Gerber or drill file with the other files of its board, or alone |
+| `pick-color` |  | Edit > Pick Color… | Opens the color picker on the color at the cursor, or for a new one |
 | `picker-confirm` | `enter` |  | Chooses the selected item of the picker |
 | `picker-next` | `down`, `ctrl-n` |  | Selects the next item of the picker |
 | `picker-next-tab` | `tab` |  | Shows the next tab of a picker that has tabs (the branch picker) |
@@ -1497,7 +1526,7 @@ is where the action is in the menu bar, when it is there.
 | `tree-trash` | `cmd-backspace`, `delete` | Tree context menu > Move to Trash | Moves the selected files to the Trash |
 | `trim-trailing-whitespace` |  | Edit > Lines > Trim Trailing Whitespace | Removes blanks at the end of lines |
 | `trust-folder` |  | Help > Trust This Folder… | Trusts the project folder to run its own programs (asks first) |
-| `undo` | `cmd-z` | Edit > Undo | Undoes your last edit |
+| `undo` | `cmd-z` | Edit > Undo | Undoes your last edit; in the hex editor, the last byte changed |
 | `unique-lines` |  | Edit > Lines > Remove Duplicate Lines | Removes duplicate lines from the selection |
 | `update-extension` |  | Wye > Extensions > Update Extension | Installs the registry's newer version of the selected extension |
 | `voice-cancel` | `escape` while recording | Edit > Voice > Cancel Recording | Drops the recording, or the transcription under way |

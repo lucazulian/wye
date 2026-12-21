@@ -164,6 +164,7 @@ A context says where a binding applies. Wye works out the context from what has 
 | `kubernetes` | The Kubernetes tab (the graph) |
 | `kubernetes-object` | A Kubernetes object's detail, in the dock |
 | `statistics` | The Statistics tab |
+| `hex` | A file in the hex editor |
 | `settings` | The Settings tab, while no value is edited |
 | `settings-field` | A value being edited in the Settings tab |
 | `image` | An image or SVG picture |
@@ -347,6 +348,9 @@ context, an earlier row wins over a later one with the same key.
 | `cmd--` | `font-smaller` |  |
 | `cmd-0` | `font-reset` |  |
 | `cmd-q` | `quit` |  |
+| `cmd-f3` | `bookmark-list` |  |
+| `alt-f3` | `bookmark-next` |  |
+| `alt-shift-f3` | `bookmark-previous` |  |
 
 ### editor
 
@@ -398,6 +402,7 @@ context, an earlier row wins over a later one with the same key.
 | `cmd-f12` | `go-to-implementation` |  |
 | `shift-f12` | `find-references` |  |
 | `f2` | `rename` |  |
+| `f3` | `bookmark-toggle` | See [Bookmarks](bookmarks.md) |
 | `cmd-.` | `code-actions` |  |
 | `alt-cmd-m` | `extract-method` | Python |
 | `cmd-f6` | `change-signature` | Python |
@@ -914,6 +919,28 @@ See [Project statistics](project-statistics.md).
 | `pagedown` | `statistics-page-down` |  |
 | `home` | `statistics-top` |  |
 | `end` | `statistics-bottom` |  |
+
+### hex
+
+See [Hex editor](hex-editor.md). Cmd+Z, Cmd+Shift+Z and Cmd+S are the ones of any tab, and
+undo, redo and save the bytes.
+
+| Key | Action | Note |
+| --- | --- | --- |
+| `left` | `hex-left` |  |
+| `right` | `hex-right` |  |
+| `up` | `hex-up` |  |
+| `down` | `hex-down` |  |
+| `pageup` | `hex-page-up` |  |
+| `pagedown` | `hex-page-down` |  |
+| `home` | `hex-row-start` |  |
+| `end` | `hex-row-end` |  |
+| `cmd-left` | `hex-row-start` |  |
+| `cmd-right` | `hex-row-end` |  |
+| `cmd-up` | `hex-file-start` |  |
+| `cmd-down` | `hex-file-end` |  |
+| `tab` | `hex-switch-column` | The digits or the characters |
+| `ctrl-g` | `hex-go-to-offset` |  |
 
 ### settings
 

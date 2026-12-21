@@ -543,6 +543,7 @@ extern const char k_query_latex_runnables[];
 extern const char k_query_python_runnables[];
 extern const char k_query_rust_runnables[];
 extern const char k_query_go_runnables[];
+extern const char k_query_javascript_runnables[];
 extern const char k_query_python_cells[];
 static const char *builtin_cells(const char *name) {
     return !strcmp(name, "python") ? k_query_python_cells : "";
@@ -554,6 +555,8 @@ static const char *builtin_runnables(const char *name) {
     if (!strcmp(name, "python")) return k_query_python_runnables;
     if (!strcmp(name, "rust")) return k_query_rust_runnables;
     if (!strcmp(name, "go")) return k_query_go_runnables;
+    if (!strcmp(name, "javascript") || !strcmp(name, "typescript") || !strcmp(name, "tsx"))
+        return k_query_javascript_runnables;
     return "";
 }
 // The names a file defines, for the languages whose colors depend on them.

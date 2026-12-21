@@ -2518,3 +2518,32 @@ TEST(settings_of_brackets_and_paragraphs) {
     array_free(&out);
     arena_free(a);
 }
+
+TEST(settings_hex_editor_bytes_per_row_read_and_clamped) {
+    Arena *a = arena_new(0);
+    Settings s;
+    Str err = {0};
+    settings_default(&s);
+    CHECK_EQ(s.hex_bytes_per_row, 16);
+    CHECK(settings_load(&s, S("{\"hex_editor\": {\"bytes_per_row\": 32}}"), a, &err));
+    CHECK_EQ(s.hex_bytes_per_row, 32);
+    CHECK(settings_load(&s, S("{\"hex_editor\": {\"bytes_per_row\": 8.7}}"), a, &err));
+    CHECK_EQ(s.hex_bytes_per_row, 8);
+    CHECK(settings_load(&s, S("{\"hex_editor\": {\"bytes_per_row\": 1}}"), a, &err));
+    CHECK_EQ(s.hex_bytes_per_row, 4);
+    CHECK(settings_load(&s, S("{\"hex_editor\": {\"bytes_per_row\": 1000}}"), a, &err));
+    CHECK_EQ(s.hex_bytes_per_row, 64);
+    // Written back as it was read.
+    s.hex_bytes_per_row = 24;
+    ByteBuf out = {0};
+    JsonWriter w = json_writer(&out);
+    json_begin_object(&w);
+    settings_write(&w, &s);
+    json_end_object(&w);
+    Settings back;
+    settings_default(&back);
+    CHECK(settings_load(&back, (Str){(const char *)out.items, out.len}, a, &err));
+    CHECK_EQ(back.hex_bytes_per_row, 24);
+    array_free(&out);
+    arena_free(a);
+}

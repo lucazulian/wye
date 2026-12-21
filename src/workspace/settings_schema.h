@@ -102,6 +102,7 @@ typedef struct SettingRow {
     X(preview_tabs, "preview_tabs.enabled", BOOL, 0, "Display", 0, 0, NULL, "A file opened by one click replaces the last such tab") \
     X(markdown_mermaid, "markdown.mermaid", BOOL, 0, "Display", 0, 0, NULL, "The Markdown preview draws Mermaid diagrams; off, it shows their source") \
     X(spreadsheet_max_rows, "spreadsheet.max_rows", NUMBER, SETTING_INTEGER, "Display", 1000, 1048576, NULL, "Rows of a spreadsheet or a CSV file shown as a table; those after are left out") \
+    X(hex_bytes_per_row, "hex_editor.bytes_per_row", NUMBER, SETTING_INTEGER, "Display", 4, 64, NULL, "Bytes on a row of the hex editor") \
     X(window_opacity, "window.opacity", NUMBER, 0, "Display", 0.3, 1, NULL, "How opaque the whole window is; below 1 what is behind shows through") \
     X(current_line_highlight, "current_line_highlight", ENUM, 0, "Display", 0, 0, "none|gutter|line|all", "What marks the cursor's line") \
     X(wrap_guides, "wrap_guides", NUMBERS, SETTING_INTEGER | SETTING_IGNORE, "Display", 1, 1000, NULL, "Columns of vertical lines in the text, at most 8") \

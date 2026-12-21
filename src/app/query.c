@@ -334,12 +334,19 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
         *out = tab ? tab_name(app, tab, arena) : S("");
     } else if (IS("tab.kind")) {
         static const char *const kinds[] = {
-            [TAB_TEXT] = "text",           [TAB_MARKDOWN] = "markdown",
-            [TAB_IMAGE] = "image",         [TAB_TERMINAL] = "terminal",
-            [TAB_GRID] = "grid",           [TAB_CONTAINERS] = "containers",
-            [TAB_CONTAINER] = "container", [TAB_STATS] = "statistics",
-            [TAB_KUBE] = "kubernetes",     [TAB_KUBE_OBJECT] = "kubernetes-object",
-            [TAB_NOTEBOOK] = "notebook",   [TAB_SETTINGS] = "settings",
+            [TAB_TEXT] = "text",
+            [TAB_MARKDOWN] = "markdown",
+            [TAB_IMAGE] = "image",
+            [TAB_TERMINAL] = "terminal",
+            [TAB_GRID] = "grid",
+            [TAB_CONTAINERS] = "containers",
+            [TAB_CONTAINER] = "container",
+            [TAB_STATS] = "statistics",
+            [TAB_KUBE] = "kubernetes",
+            [TAB_KUBE_OBJECT] = "kubernetes-object",
+            [TAB_NOTEBOOK] = "notebook",
+            [TAB_SETTINGS] = "settings",
+            [TAB_HEX] = "hex",
         };
         *out = tab ? str_from_cstr(kinds[tab->kind]) : S("");
     } else if (IS("panes")) {
@@ -524,6 +531,15 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
         *out = sheet_view_text(app, arena);
     } else if (IS("python.console")) {
         *out = python_console_text(app, arena);
+    } else if (IS("color-picker")) {
+        // The color picker: its field and the hue, saturation and value it shows.
+        *out = color_picker_text(app, arena);
+    } else if (IS("bookmarks")) {
+        // Every bookmark of the project, "path:line; ...".
+        *out = bookmarks_text(app, arena);
+    } else if (IS("hex")) {
+        // The active hex tab: its file, size, cursor, changes and the cursor's row.
+        *out = hex_view_text(app, arena);
     } else if (IS("runnables")) {
         // The rows of the active file that have a ▶, from 1, and what each would run.
         NEEDS(text_tab, "the active tab holds no text");
@@ -1007,7 +1023,7 @@ Str app_query_dump(App *app, Arena *arena) {
         "tree.marked",     "tree.sizes",   "theme",          "icon-theme",   "clipboard",
         "remote.cursors",  "conflicts",    "about",          "performance",  "telemetry",
         "device",          "statistics",   "update",         "update.card",  "encoding",
-        "hot-exit"};
+        "hot-exit",        "bookmarks"};
     Str out = S("");
     for (usize i = 0; i < ARRAY_LEN(k_plain); i++) dump_one(app, arena, &out, k_plain[i]);
     for (usize i = 0; app->win->picker.open && i < MIN(app->win->picker.items.len, 20); i++) {
@@ -1388,6 +1404,18 @@ bool app_target(App *app, Str spec, f32 *x, f32 *y, Arena *arena, Str *error) {
     } else if (str_eq(kind, S("grid-column"))) {
         if (!grid_header_target(app, arg, &r))
             return fail(arena, error, spec, "no such column of a grid on screen");
+    } else if (str_eq(kind, S("swatch"))) {
+        u32 n;
+        if (!parse_index(arg, &n) || !color_picker_swatch_target(app, n, x, y))
+            return fail(arena, error, spec, "no such square of color on screen");
+        centre = false;
+    } else if (str_starts_with(kind, S("color-"))) {
+        if (!color_picker_target(app, kind, arg, x, y))
+            return fail(arena, error, spec, "no such part of a color picker on screen");
+        centre = false;
+    } else if (str_eq(kind, S("hex-byte")) || str_eq(kind, S("hex-char"))) {
+        if (!hex_view_target(app, kind, arg, &r))
+            return fail(arena, error, spec, "no such byte of a hex tab on screen");
     } else if (str_eq(kind, S("sheet"))) {
         if (!sheet_view_target(app, arg, &r))
             return fail(arena, error, spec, "no such sheet of a spreadsheet on screen");

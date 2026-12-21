@@ -352,13 +352,20 @@ the grammar colored as a keyword (setting `semantic_highlighting`, see
 **Run marks.** In `run.command`, `{name}` is replaced by the text of `@name`, `{parent}` by the
 text of `@parent` (what contains it, such as a test's class), `{file}` by the file's name,
 `{path}` by its absolute path and `{dir}` by its folder, each quoted for the shell. `{junit}`
-becomes the path of a temporary file for a JUnit XML report. At most one ▶ per line. A click runs
+becomes the path of a temporary file for a report (JUnit XML, or Jest's JSON). `{name_re}` is
+`{name}` with the characters regular expressions treat specially escaped by a backslash, for a
+runner that takes a pattern. `{jstest}` is the Jest or Vitest command for the file, from the
+folder of the nearest `package.json` that names one (see
+[Terminal and tasks](terminal-and-tasks.md#run-buttons-in-the-gutter)), with its report in
+`{junit}`; the ▶ does nothing, and the status bar says why, when there is none. At most one ▶ per line. A click runs
 the command in a terminal of the dock, from the file's folder (see
 [Terminal and tasks](terminal-and-tasks.md)).
 
 `run.results` says what a run reports, so the gutter and Run > Test Results can show it:
-`"junit"` (the file given as `{junit}`), `"libtest"` (the text of Rust's `cargo test`) or
-`"gotest"` (the text of `go test -v`). A result belongs to a ▶ when the last part of its name
+`"junit"` (the file given as `{junit}`), `"libtest"` (the text of Rust's `cargo test`),
+`"gotest"` (the text of `go test -v`) or `"jest"` (the JSON report of Jest or Vitest, in the file
+given as `{junit}`; a result's name is the test's title and its class the innermost
+`describe`, both matched whole, as titles are free text). A result belongs to a ▶ when the last part of its name
 (after `::` or `.`, without `[parameters]` or `/subtests`) is the ▶'s name, and its class is the
 ▶'s `@parent` when there is one; a ▶ whose name is a result's class stands for all its tests.
 
@@ -377,7 +384,8 @@ at Cursor starts it.
 `{python}` is the project's Python interpreter (see [Python](python.md)), quoted for the
 shell in a command and written inside the JSON string in a debug configuration.
 
-The built-in ones are tests and entry points of Python, Rust and Go, Makefile targets
+The built-in ones are tests and entry points of Python, Rust and Go, tests of Jest and Vitest
+in JavaScript, TypeScript and TSX, Makefile targets
 (`make TARGET`) and LaTeX documents (a ▶ beside `\documentclass` runs `latexmk -pdf`); see
 [Terminal and tasks](terminal-and-tasks.md#run-buttons-in-the-gutter).
 

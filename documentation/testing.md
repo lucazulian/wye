@@ -234,7 +234,7 @@ values.
 | `focus` | `editor`, `find`, `replace`, `picker`, `tree`, `project-find`, `git`, `commit`, `debug`, `collab`, `agent`, `extensions`, `outline`, `database`, `review` or `compare-old` (the left column of a split comparison) |
 | `tabs` | Names of the active pane's tabs, comma separated, the active one marked with `*`: `a.txt,*b.txt` |
 | `tab` | Name of the active tab |
-| `tab.kind` | What the active tab shows: `text`, `markdown` (a rendered Markdown file), `image` (a picture, an SVG drawn or a PDF), `terminal`, `grid`, `containers`, `container`, `kubernetes`, `kubernetes-object`, `statistics`, `settings` or `notebook` (a notebook shown as its cells) |
+| `tab.kind` | What the active tab shows: `text`, `markdown` (a rendered Markdown file), `image` (a picture, an SVG drawn or a PDF), `terminal`, `grid`, `containers`, `container`, `kubernetes`, `kubernetes-object`, `statistics`, `settings`, `notebook` (a notebook shown as its cells) or `hex` (a file in the hex editor) |
 | `panes` | Number of panes that hold tabs |
 | `pane` | Number of the focused pane, or `dock` |
 | `layout` | The pane tree: `row(tabs:2, column(tabs:1, tabs:1))` |
@@ -243,6 +243,9 @@ values.
 | `dirty` | `true` or `false` for the active tab's document |
 | `encoding` | The encoding of the active tab's file, as `save-with-encoding:NAME` takes it: `utf-8`, `windows-1252`, `utf-16le-bom` (with a byte order mark); ` damaged` after it when bytes the encoding cannot read were replaced |
 | `tab.disk` | What the active tab's file became on disk under its unsaved changes: `unchanged`, `changed` (the yellow tab that asks at the next save) or `deleted` |
+| `bookmarks` | Every bookmark of the project ([Bookmarks](bookmarks.md)), `path:line` sorted by path and line, `; ` between; empty when there is none |
+| `color-picker` | The color picker ([Color picker](color-picker.md)): `TEXT h H s S v V`, the field's text and the hue (degrees), saturation and value (percent) the square shows, or `closed` |
+| `hex` | The hex tab in front ([Hex editor](hex-editor.md)), one line each: `file:` its path, `size:` in bytes, `cursor:` the offset, `digits` or `text` and ` low` before a byte's second digit, `modified:` `yes` or `no`, `undo:` the changes undo can take back, `row:` the cursor's row as drawn (offset, bytes, characters between bars), `first row shown:`; `closed` when the tab in front is not one |
 | `hot-exit` | The texts kept on disk for the project ([Hot exit](hot-exit.md)), sorted, `, ` between: a file by its path as its tab shows it, an untitled tab as `untitled N`; empty when nothing is kept |
 | `indent` | How the active tab indents: `spaces N` or `tabs N` (N: the width of a tab), from the settings, the language and `.editorconfig` |
 | `wrap-guide` | The column of the wrap guide an `.editorconfig`'s `max_line_length` adds to the active tab, or `none` |
@@ -492,6 +495,11 @@ the last frame drawn, so it follows the layout, the font size and the window siz
 | `cell-prompt N` | The prompt (`[1]:`) at the left of cell `N`; a click there selects the cell without editing it |
 | `grid-column NAME` | The header of the column `NAME` of the grid in front, or of the dock's |
 | `sheet NAME` | The button of the sheet `NAME` below the table of the workbook in front |
+| `swatch N` | The square of color before the `N`-th color of the active file, from 1 (among its first 64), when it is on screen |
+| `color-square S,V` | The point of the color picker's square at saturation `S` and value `V`, in percent |
+| `color-hue H` | The point of the color picker's bar of hues at `H` degrees |
+| `color-alpha A` | The point of the color picker's bar of opacity at `A` percent |
+| `hex-byte N`, `hex-char N` | Byte `N` of the hex tab in front (an offset as Go to Offset reads it): its two digits, or its character. Only a byte on screen |
 | `review PART` | A part of the review: of its bar `branch`, `base`, `tab-changes`, `tab-commits`, `tab-discussion`, `filter-unreviewed`, `filter-reviewed`, `filter-all`, `unchanged` (Show unchanged lines), `all-changes` (Show all changes, with one commit shown), `guide`, `diff`, `agent`, and of a pull request `checks`, `submit` and `more`; `comment-explain`, `comment-ask` and `comment-review` (the agent's buttons in the comment being written); the columns `older-side` and `newer-side` of the split layout; the `+` of the gutter on display row N: `plus:N`, or `older-plus:N` on the older side of the split layout; the mark and the Revert of the Nth change shown: `hunk:N`, `hunk-revert:N`; in the Commits `commit:N`; in the Discussion `thread:N` and its buttons `thread-reply:N`, `thread-resolve:N`, `thread-copy:N`, the tabs `threads-open` and `threads-resolved`, and `page-checks`, `page-comment` of a pull request; the buttons of the agent's proposal N under its lines: `proposal-accept:N`, `proposal-discuss:N`, `proposal-dismiss:N` |
 | `find-option NAME`, `search-option NAME` | A button of the find bar, or of the project search: `case` (Aa), `word` (W) or `regex` (.*) |
 | `dock-icon NAME` | An icon at the top of the dock that holds the files: `files` or `git` |

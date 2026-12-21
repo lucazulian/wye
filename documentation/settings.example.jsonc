@@ -150,6 +150,10 @@
     "spreadsheet": {
         "max_rows": 100000,             // default: 100000
     },
+    // Bytes on a row of the hex editor, 4..64 (see documentation/hex-editor.md).
+    "hex_editor": {
+        "bytes_per_row": 16,            // default: 16
+    },
     // How opaque the whole window is, text included, 0.3..1: below 1 what is behind the
     // window shows through. Default: 1.
     "window": {

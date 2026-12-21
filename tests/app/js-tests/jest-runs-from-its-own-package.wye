@@ -1,0 +1,12 @@
+# A package of its own that names jest: its tests run with jest from that package's folder,
+# and a describe's ▶ runs every test inside it.
+project jstests
+open legacy/old.test.js
+---
+expect runnables 1 legacy; 2 still works
+click text 1:1
+action run-at-cursor
+expect-match status ^running tests: jest old\.test\.js -t
+action toggle-terminal
+expect-match text cd '.*/project/legacy' && npx jest --json --outputFile='[^']+' --testLocationInResults --runTestsByPath old\.test\.js -t '\(\^\| \)'legacy'\( \|\$\)'
+quit

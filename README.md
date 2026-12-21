@@ -123,7 +123,10 @@ containers are built and tested by machine, some not yet with a real counterpart
   its comments kept. In the text: indent guides, brackets colored by
   depth (`colorize_brackets`), diagnostics written in the line (`diagnostics.inline`), squares
   of color beside the colors of a stylesheet, a minimap (`minimap.show`), and the matches of
-  find and the diagnostics marked on the scroll bar. Autosave (`autosave`), the tabs by when
+  find and the diagnostics marked on the scroll bar. Bookmarks on lines, kept per project
+  ([Bookmarks](documentation/bookmarks.md)); a color picker for colors written in the text
+  ([Color picker](documentation/color-picker.md)); a hex editor for a file's bytes
+  ([Hex editor](documentation/hex-editor.md), `hex_editor.bytes_per_row`). Autosave (`autosave`), the tabs by when
   they were last used (Ctrl+Tab), the rules of `.editorconfig` files, HTML, XML and JSX tags
   closed and renamed in pairs as they are typed, and Emmet abbreviations. Files that are not
   UTF-8 (Latin-1, Windows 1252, UTF-16 and others) are read and written as they are, with
@@ -157,7 +160,7 @@ containers are built and tested by machine, some not yet with a real counterpart
   `.xls`, `.ods` and CSV) shown as tables, and printed
   circuit boards drawn from their Gerber, drill and KiCad files.
 - **Tools**: a terminal (search in the output, lines laid out again on resize, sixel and kitty
-  pictures), tasks, tests run from the gutter (Python, Rust, Go) with their results, git (staging by change or line, commits and amend, branches, stashes, the log
+  pictures), tasks, tests run from the gutter (Python, Rust, Go, JavaScript and TypeScript with Jest or Vitest) with their results, git (staging by change or line, commits and amend, branches, stashes, the log
   with its graph, conflicts solved in the file, blame; with folders added to the project, the
   repository of the folder selected or in front), a review of a change
   against any base with comments, which the agent explains and reviews with you, two arbitrary
@@ -239,6 +242,10 @@ other side of the protocol, so the outcome is the same on every run.
 | Review with the agent | [Review with the agent](documentation/review-agent.md) | built; checked with a scripted model, not yet with a real one |
 | Pull requests | [Pull requests](documentation/hosting.md) | built; GitHub, GitLab (merge requests) and Bitbucket Cloud checked with scripted services (GitHub's REST and GraphQL, GitLab's REST v4, Bitbucket's REST 2.0), not yet against the services themselves |
 | Compare | [Compare](documentation/compare.md) | built; checked with application tests, a smoke target and screenshots, not yet in daily use |
+| Tests of JavaScript and TypeScript | [Terminal and tasks](documentation/terminal-and-tasks.md#run-buttons-in-the-gutter) | built; Jest and Vitest found from `package.json`, their JSON report read; checked with unit, property and fuzz tests, a mutation run and application tests on the commands Wye writes, and by hand once against Jest 29 and Vitest 3. Not yet used on real projects |
+| Bookmarks | [Bookmarks](documentation/bookmarks.md) | built; checked with unit, property and application tests, a fuzz target and a mutation run, the mark looked at in screenshots under Metal; not yet in daily use |
+| Color picker | [Color picker](documentation/color-picker.md) | built; reading and writing colors checked with unit and property tests and a mutation run, the popup with application tests and looked at in screenshots under Metal; not yet in daily use, not looked at under OpenGL |
+| Hex editor | [Hex editor](documentation/hex-editor.md) | built; editing and undo checked with unit and property tests against a plain array and a mutation run, the tab with application tests and looked at in screenshots under Metal; not yet in daily use, not looked at under OpenGL |
 | Data sources | [Data sources](documentation/data-sources.md) | built; PostgreSQL checked against a scripted server and PostgreSQL 18.6, SQLite against the real sqlite3; MySQL, MariaDB and SQL Server only against scripted servers; not yet with 1Password |
 | Containers | [Containers](documentation/containers.md) | built; checked with a scripted Engine API (34 containers) and the real Docker |
 | Podman | [Podman](documentation/podman.md) | built; checked with a scripted podman program and Podman API (unit, fuzz and application tests), and by hand against Podman 6.2.1 on macOS (a machine's socket, pods, a Compose-labelled project, links, stats, logs, stop and start); `podman system service` on Linux and `podman compose` not yet against a real Podman |

@@ -1,0 +1,39 @@
+# A file opened in the hex editor from the file tree: two digits make a byte, Tab goes to the
+# characters, where a letter is its own byte. Saving writes the bytes; undo takes them back.
+project hex
+---
+click tree "data.bin"
+action open-in-hex-editor
+expect tab.kind hex
+expect tab data.bin (hex)
+expect-match hex cursor: 0 digits\n
+expect-match hex row: 00000000  57 59 45 21 00 01 02 03 04 05 06 07 08 09 0A 0B \|WYE!\.\.\.\.\.\.\.\.\.\.\.\.\|
+text 4
+expect-match hex cursor: 0 digits low
+expect-match hex row: 00000000  47 59
+text 1
+expect-match hex row: 00000000  41 59
+expect-match hex cursor: 1 digits\n
+key tab
+text z
+expect-match hex row: 00000000  41 7A 45 21 .*\|AzE!
+expect-match hex cursor: 2 text
+text é
+expect status only printable ASCII here
+expect dirty true
+expect-match hex modified: yes
+key cmd-s
+expect-match status saved .*data.bin
+expect dirty false
+key cmd-z
+expect-match hex row: 00000000  41 59
+expect dirty true
+key cmd-shift-z
+expect-match hex row: 00000000  41 7A
+expect dirty false
+action close-tab
+click tree "data.bin"
+action open-in-hex-editor
+expect-match hex row: 00000000  41 7A 45 21
+expect-match hex undo: 0\n
+quit

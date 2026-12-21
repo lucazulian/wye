@@ -9,6 +9,7 @@
 
 #include "base/utf8.h"
 #include "platform/os.h"
+#include "workspace/js_test.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -106,6 +107,40 @@ TestMark tests_mark(const OpenDoc *od, const ViewRun *run) {
 
 // --- running ------------------------------------------------------------------------------
 
+// `text` with its first `key` replaced by `value`.
+static Str replace_once(Arena *arena, Str text, Str key, Str value) {
+    usize at = str_find(text, key);
+    if (at == STR_NPOS) return text;
+    return str_fmt(arena, "%.*s%.*s%.*s", (int)at, text.ptr, STR_ARG(value),
+                   (int)(text.len - at - key.len), text.ptr + at + key.len);
+}
+
+// A runnable's command as a run keeps it: {jstest} becomes the runner of the file's package
+// and the folder it runs from (workspace/js_test.h); `label` gets the runner's name and the
+// file's instead.
+// False, with the status bar saying why, when the file's package names no runner.
+static bool command_for(App *app, const char *command, const char *path, Arena *arena, Str *out,
+                        Str *label) {
+    *out = str_from_cstr(command);
+    if (label) *label = *out;
+    if (str_find(*out, S("{jstest}")) == STR_NPOS) return true;
+    Str dir;
+    JsRunner runner = js_test_find(arena, path, app->root, &dir);
+    if (!runner) {
+        app_set_status(app, "no package.json above %s names jest or vitest", path);
+        return false;
+    }
+    *out = replace_once(arena, *out, S("{jstest}"),
+                        js_test_command(arena, runner, dir, str_from_cstr(path)));
+    if (label) {
+        const char *slash = strrchr(path, '/');
+        Str shown = str_fmt(arena, "%s %s", runner == JS_RUNNER_VITEST ? "vitest" : "jest",
+                            slash ? slash + 1 : path);
+        *label = replace_once(arena, *label, S("{jstest}"), shown);
+    }
+    return true;
+}
+
 // A path for a report that does not exist yet: made, so no one else takes it, then emptied.
 static bool report_path(char *out, usize cap) {
     const char *tmp = getenv("TMPDIR");
@@ -176,27 +211,30 @@ void tests_run(App *app, const char *path, const ViewRun *run) {
     dir_of(path, dir, sizeof dir);
     // What a person reads says "python"; what runs is the project's interpreter.
     ArenaMark scratch = scratch_begin(NULL);
+    Str command, label;
+    if (!command_for(app, run->command, path, scratch.arena, &command, &label)) {
+        scratch_end(scratch);
+        return;
+    }
     char shown[sizeof run->command];
-    Str readable = python_fill(app, scratch.arena, str_from_cstr(run->command), PYTHON_FILL_LABEL);
+    Str readable = python_fill(app, scratch.arena, label, PYTHON_FILL_LABEL);
     snprintf(shown, sizeof shown, "%.*s", (int)MIN(readable.len, sizeof shown - 1), readable.ptr);
     char mark[160];
     snprintf(mark, sizeof mark, "Test run: %.140s", run->name[0] ? run->name : shown);
     localhist_label(app, mark);
     // What reports nothing runs as it always did, in a tab named by its command.
     if (!t || run->results == TEST_FORMAT_NONE) {
-        char label[160];
-        snprintf(label, sizeof label, "%.150s", shown);
-        terminal_run(
-            app, label,
-            python_fill(app, scratch.arena, str_from_cstr(run->command), PYTHON_FILL_SHELL), dir,
-            NULL);
+        char tab_label[160];
+        snprintf(tab_label, sizeof tab_label, "%.150s", shown);
+        terminal_run(app, tab_label, python_fill(app, scratch.arena, command, PYTHON_FILL_SHELL),
+                     dir, NULL);
         scratch_end(scratch);
         return;
     }
-    scratch_end(scratch);
     set_run(t, shown, dir, (TestFormat)run->results);
-    strings_add(&t->commands, run->command);
+    strings_add(&t->commands, str_cstr(scratch.arena, command));
     strings_add(&t->files, path);
+    scratch_end(scratch);
     start(app);
 }
 
@@ -307,12 +345,12 @@ void tests_finished(App *app, bool closed, u32 serial, int code, Str output) {
         drop_reports(t);
         return;
     }
-    if (t->format == TEST_FORMAT_JUNIT) {
+    if (test_format_in_file(t->format)) {
         for (usize i = 0; i < t->junit.len; i++) {
-            Str xml;
+            Str report;
             const char *path = t->junit.items[i];
-            if (os_file_info(path).size < MB(64) && os_read_file(t->arena, path, &xml))
-                test_results_junit(xml, t->arena, &t->results);
+            if (os_file_info(path).size < MB(64) && os_read_file(t->arena, path, &report))
+                test_results_read(t->format, report, t->arena, &t->results);
         }
     } else {
         test_results_read(t->format, str_dup(t->arena, output), t->arena, &t->results);
@@ -360,9 +398,12 @@ static void failed_again(App *app) {
             if (v->results != t->format) continue;
             for (usize k = 0; k < t->results.len; k++) {
                 const TestResult *r = &t->results.items[k];
+                Str command;
                 if (r->status == TEST_FAILED &&
                     test_result_is_exactly(r, str_from_cstr(v->name), str_from_cstr(v->parent))) {
-                    strings_add(&commands, v->command);
+                    if (command_for(app, v->command, t->files.items[f], scratch.arena, &command,
+                                    NULL))
+                        strings_add(&commands, str_cstr(scratch.arena, command));
                     break;
                 }
             }

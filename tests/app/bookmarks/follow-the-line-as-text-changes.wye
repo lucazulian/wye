@@ -1,0 +1,23 @@
+# A bookmark stays with its line: lines added above it move it down, and it is still there
+# after the file is closed and opened again.
+project lines
+open a.txt
+---
+action go-to-line
+text 4\n
+action bookmark-toggle
+action go-to-line
+text 1\n
+key enter
+key enter
+expect bookmarks a.txt:6
+key cmd-s
+action close-tab
+expect bookmarks a.txt:6
+key cmd-p
+text a.txt
+key enter
+action bookmark-next
+expect cursor 6:1
+expect-match text line 04
+quit

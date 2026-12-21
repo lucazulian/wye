@@ -367,6 +367,7 @@ static bool update_views(App *app, Pane *p, f64 dt, FontMetrics m) {
     if (p->tabs.items[p->active]->kind == TAB_SETTINGS)
         return settings_view_update(app, p->tabs.items[p->active]);
     if (p->tabs.items[p->active]->kind == TAB_NOTEBOOK) return false; // the same
+    if (p->tabs.items[p->active]->kind == TAB_HEX) return false;      // the same
     if (p->tabs.items[p->active]->kind != TAB_TEXT)
         return preview_update(app, p->tabs.items[p->active], dt, p->content);
     Tab *t = p->tabs.items[p->active];
@@ -583,6 +584,10 @@ static void dispatch_event(App *app, const Event *ev) {
             notebook_scroll(app, pane->tabs.items[pane->active], ev);
             break;
         }
+        if (pane->tabs.items[pane->active]->kind == TAB_HEX) {
+            hex_view_scroll(app, pane->tabs.items[pane->active], ev);
+            break;
+        }
         if (pane->tabs.items[pane->active]->kind != TAB_TEXT) {
             preview_scroll(app, pane->tabs.items[pane->active], ev);
             break;
@@ -692,6 +697,10 @@ static void dispatch_event(App *app, const Event *ev) {
             notebook_mouse_down(app, t, ev);
             break;
         }
+        if (t->kind == TAB_HEX) {
+            hex_view_mouse_down(app, t, ev);
+            break;
+        }
         if (t->kind != TAB_TEXT) {
             app->win->drag_tab = t; // a click may close it, and then clears this
             preview_mouse_down(app, t, ev);
@@ -704,6 +713,7 @@ static void dispatch_event(App *app, const Event *ev) {
         if (ev->button == 1 && multi_header_click(app, t, ev->x, ev->y)) break;
         if (git_peek_click(app, t, ev->x, ev->y)) break;
         if (git_blame_click(app, t, ev->x, ev->y)) break;
+        if (ev->button == 1 && color_picker_swatch_click(app, t, ev->x, ev->y)) break;
 #ifdef __APPLE__
         const u32 cmd = MOD_SUPER;
 #else
@@ -724,6 +734,7 @@ static void dispatch_event(App *app, const Event *ev) {
         app->assist.mouse_y = ev->y;
         app->assist.mouse_ns = app->now_ns;
         menus_mouse_move(app, ev->x, ev->y);
+        if (color_picker_mouse_drag(app, ev->x, ev->y)) break;
         status_bar_mouse_move(app, ev->x, ev->y);
         stats_mouse_move(app, ev->x, ev->y);
         settings_view_mouse_move(app, ev->x, ev->y);
@@ -813,6 +824,7 @@ static void dispatch_event(App *app, const Event *ev) {
         break;
     }
     case EV_MOUSE_UP:
+        color_picker_mouse_up(app);
         if (app->win->drag_tab && app->win->drag_tab->kind == TAB_TERMINAL)
             terminal_mouse(app, app->win->drag_tab, ev);
         app->win->drag_dock = false;

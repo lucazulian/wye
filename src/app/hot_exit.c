@@ -40,7 +40,7 @@ Str hot_exit_folder(const App *app, Arena *arena) {
 // What can be kept of a document that needs saving: a text of this Wye, all of it in memory,
 // short enough, under a path that can be written down.
 static bool can_keep(const App *app, const OpenDoc *od) {
-    if (od->load || app->peer.od == od) return false;
+    if (od->load || od->hex || app->peer.od == od) return false; // a hex tab's bytes are not text
     return hot_exit_can_keep(od->path ? str_from_cstr(od->path) : S(""), buf_len(od->doc->buf));
 }
 

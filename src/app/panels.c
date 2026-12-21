@@ -730,6 +730,11 @@ static void draw_pane_content(App *app, Pane *p) {
                       p == app->win->active_pane && app->win->focus == FOCUS_EDITOR);
         return;
     }
+    if (t->kind == TAB_HEX) {
+        hex_view_draw(app, t, p->content,
+                      p == app->win->active_pane && app->win->focus == FOCUS_EDITOR);
+        return;
+    }
     if (t->kind != TAB_TEXT) {
         preview_draw(app, t, p->content);
         return;
@@ -1213,12 +1218,16 @@ static void draw_picker(App *app) {
     // box, not over its edge.
     bool says_none = !p->items.len && has_field && p->kind != PICK_INPUT && p->kind != PICK_SECRET;
     u32 slots = shown ? shown : p->two_lines || says_none ? 1 : 0;
+    f32 color_h = p->color.on ? color_picker_height(app) : 0;
     f32 h = pad + (title_line ? m.line_height + px(app, 6) : 0) + tabs_h +
-            (has_field ? field_h + px(app, 8) : 0) + header_h + (f32)slots * rh + pad;
+            (has_field ? field_h + px(app, 8) : 0) + header_h + (f32)slots * rh + color_h + pad;
     f32 w, x, y;
     if (anchored) {
-        x = MAX(pad, p->anchor.x - pad);
-        w = MIN(px(app, 600), (f32)app->win->fb_w - x - pad);
+        // A color picker is narrow, and moves left to stay in the window.
+        w = p->color.on ? px(app, 300) : px(app, 600);
+        x = MAX(pad, p->color.on ? MIN(p->anchor.x - pad, (f32)app->win->fb_w - w - pad)
+                                 : p->anchor.x - pad);
+        w = MIN(w, (f32)app->win->fb_w - x - pad);
         y = p->anchor.y + p->anchor.h + px(app, 2);
     } else {
         w = MIN(px(app, 640), (f32)app->win->fb_w - 4 * pad);
@@ -1273,6 +1282,10 @@ static void draw_picker(App *app) {
         draw_text(r, app->win->ui_fonts, str_from_cstr(p->header), x + pad + px(app, 4),
                   cy + px(app, 4) + m.baseline, g_theme.dim, x, x + w - pad);
         cy += header_h;
+    }
+    if (p->color.on) {
+        color_picker_draw(app, (RectF){x + pad, cy, w - 2 * pad, color_h - px(app, 8)});
+        cy += color_h;
     }
     p->list = (RectF){x, cy, w, (f32)slots * rh};
     p->none_row = says_none ? (RectF){x, cy, w, rh} : (RectF){0};
@@ -1671,6 +1684,7 @@ bool panels_mouse_down(App *app, const Event *ev) {
     f32 x = ev->x, y = ev->y;
     Picker *p = &app->win->picker;
     if (p->open) {
+        if (color_picker_mouse_down(app, x, y)) return true;
         // A click on a row picks it; a click outside closes the picker.
         for (u32 i = 0; i < p->tab_count; i++)
             if (rect_contains(p->tab_rects[i], x, y)) {

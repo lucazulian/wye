@@ -1,0 +1,45 @@
+# The arrows move a byte or a row, Home and End to the row's ends, Cmd+Up and Cmd+Down to the
+# file's; Go to Line asks for an offset, in decimal or hexadecimal. A click puts the cursor on
+# a byte, in the column clicked; a right click too, and opens the context menu.
+project hex
+window 1800 600
+---
+click tree "data.bin"
+action open-in-hex-editor
+key down
+expect-match hex cursor: 16 digits
+key right
+expect-match hex cursor: 17
+key end
+expect-match hex cursor: 31
+key home
+expect-match hex cursor: 16
+key cmd-down
+expect-match hex cursor: 39
+expect-match hex row: 00000020  1C 1D 1E 1F 74 61 69 6C \|\.\.\.\.tail\|
+key cmd-up
+expect-match hex cursor: 0
+action go-to-line
+expect picker Go to offset (decimal, 0x1F or 1Fh)
+text 0x24\n
+expect-match hex cursor: 36
+key ctrl-g
+text 20\n
+expect-match hex cursor: 20
+key ctrl-g
+text twelve\n
+expect status not an offset: twelve (decimal, 0x1F or 1Fh)
+key ctrl-g
+text 9999\n
+expect status the file ends at offset 39
+expect-match hex cursor: 39
+expect-match status.right hex-go-to-offset
+click hex-char 5
+expect-match hex cursor: 5 text
+click hex-byte 3
+expect-match hex cursor: 3 digits
+rclick hex-byte 9
+expect-match hex cursor: 9 digits
+expect menu Undo (off), Redo (off), -, Go to Offset…, Switch Column, -, Save
+key escape
+quit

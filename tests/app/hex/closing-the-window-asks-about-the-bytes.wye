@@ -1,0 +1,12 @@
+# Hot exit keeps unsaved texts for the next start, not a hex tab's bytes: closing the last
+# window asks about them, and saving them from the question closes it (a save that fails keeps
+# the window open, and the test would end without its quit).
+project hex
+---
+click tree "data.bin"
+action open-in-hex-editor
+text 00
+action close-window
+expect picker 1 file has unsaved changes
+expect picker.item 1 Save all and close the window
+key enter
