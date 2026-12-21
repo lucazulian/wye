@@ -1,6 +1,8 @@
 #include "base/css_color.h"
 
 #include <math.h>
+#include <stdio.h>
+#include <string.h>
 
 static bool is_word(char c) {
     return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' ||
@@ -28,7 +30,8 @@ static usize parse_hex(Str t, CssColor *out) {
         int lo = wide ? hex_digit(t.ptr[2 + i * 2]) : hi;
         v[i] = (u8)(hi * 16 + lo);
     }
-    *out = (CssColor){0, (u32)n, v[0], v[1], v[2], v[3]};
+    *out = (CssColor){
+        .len = (u32)n, .r = v[0], .g = v[1], .b = v[2], .a = v[3], .form = CSS_COLOR_HEX};
     return n;
 }
 
@@ -171,7 +174,9 @@ static usize parse_function(Str t, CssColor *out) {
     } else {
         for (int i = 0; i < 3; i++) rgb[i] = to_byte(percent[i] ? v[i] * 255 / 100 : v[i]);
     }
-    *out = (CssColor){0, (u32)a.at, rgb[0], rgb[1], rgb[2], opacity};
+    bool commas = str_find_char(str_sub(t, name, a.at), ',') != STR_NPOS;
+    *out = (CssColor){
+        0, (u32)a.at, rgb[0], rgb[1], rgb[2], opacity, hsl ? CSS_COLOR_HSL : CSS_COLOR_RGB, commas};
     return a.at;
 }
 
@@ -199,4 +204,127 @@ u32 css_colors_find(Str text, CssColor *out, u32 cap) {
         i += len - 1; // mutate: ignore: no color holds #, r or h
     }
     return n;
+}
+
+bool css_color_at(Str text, usize at, CssColor *out) {
+    if (at > text.len) return false;
+    // The longest color, rgba() with blanks and fractions, is under 64 bytes.
+    usize from = at > 64 ? at - 64 : 0; // mutate: ignore (a bound: one byte more finds the same)
+    bool found = false;
+    for (usize i = from; i <= at && i < text.len; i++) { // mutate: ignore (nothing after the end)
+        char c = text.ptr[i];
+        if (c != '#' && c != 'r' && c != 'R' && c != 'h' && c != 'H') continue;
+        if (i > 0 && is_word(text.ptr[i - 1])) continue;
+        CssColor here;
+        usize len = css_color_parse(str_sub(text, i, text.len), &here);
+        if (!len || i + len < at) continue;
+        here.start = (u32)i;
+        *out = here;
+        found = true; // a later start is nearer: keep looking
+    }
+    return found;
+}
+
+// A number with at most `places` decimals, without trailing zeros: 0.5, 33.3, 1.
+static void write_number(char *out, usize cap, f64 v, int places) {
+    snprintf(out, cap, "%.*f", places, v);
+    char *dot = strchr(out, '.');
+    if (!dot) return;
+    char *end = out + strlen(out);
+    while (end[-1] == '0') *--end = 0; // the dot stops it
+    if (end[-1] == '.') end[-1] = 0;
+}
+
+static void to_hsl(CssColor c, f64 *h, f64 *s, f64 *l) {
+    f64 r = c.r / 255.0, g = c.g / 255.0, b = c.b / 255.0;
+    f64 hi = MAX(r, MAX(g, b)), lo = MIN(r, MIN(g, b)), d = hi - lo;
+    *l = (hi + lo) / 2;
+    *s = d == 0 ? 0 : d / (1 - fabs(2 * *l - 1));
+    *h = 0;
+    if (d > 0) {
+        if (hi == r)
+            *h = fmod((g - b) / d + 6, 6);
+        else if (hi == g)
+            *h = (b - r) / d + 2;
+        else
+            *h = (r - g) / d + 4;
+        *h *= 60;
+    }
+}
+
+usize css_color_write(CssColor c, char *out, usize cap) {
+    if (!cap) return 0;
+    bool opaque = c.a == 255;
+    char alpha[16]; // mutate: ignore (room to spare for "0.25")
+    write_number(alpha, sizeof alpha, c.a / 255.0, 2);
+    int n;
+    if (c.form == CSS_COLOR_HEX) {
+        n = opaque ? snprintf(out, cap, "#%02x%02x%02x", c.r, c.g, c.b)
+                   : snprintf(out, cap, "#%02x%02x%02x%02x", c.r, c.g, c.b, c.a);
+    } else {
+        char parts[3][16]; // mutate: ignore (room to spare for "100%")
+        const char *name = c.form == CSS_COLOR_HSL ? "hsl" : "rgb";
+        if (c.form == CSS_COLOR_HSL) {
+            f64 h, s, l;
+            to_hsl(c, &h, &s, &l);
+            write_number(parts[0], sizeof parts[0], h, 1);
+            write_number(parts[1], sizeof parts[1], s * 100, 1);
+            write_number(parts[2], sizeof parts[2], l * 100, 1);
+            strcat(parts[1], "%");
+            strcat(parts[2], "%");
+        } else {
+            snprintf(parts[0], sizeof parts[0], "%u", c.r);
+            snprintf(parts[1], sizeof parts[1], "%u", c.g);
+            snprintf(parts[2], sizeof parts[2], "%u", c.b);
+        }
+        if (c.commas)
+            n = opaque ? snprintf(out, cap, "%s(%s, %s, %s)", name, parts[0], parts[1], parts[2])
+                       : snprintf(out, cap, "%sa(%s, %s, %s, %s)", name, parts[0], parts[1],
+                                  parts[2], alpha);
+        else
+            n = opaque ? snprintf(out, cap, "%s(%s %s %s)", name, parts[0], parts[1], parts[2])
+                       : snprintf(out, cap, "%s(%s %s %s / %s)", name, parts[0], parts[1], parts[2],
+                                  alpha);
+    }
+    return n < 0 ? 0 : MIN((usize)n, cap - 1); // mutate: ignore (these formats never fail)
+}
+
+void css_color_to_hsv(CssColor c, f32 *h, f32 *s, f32 *v) {
+    f32 r = c.r / 255.0f, g = c.g / 255.0f, b = c.b / 255.0f;
+    f32 hi = MAX(r, MAX(g, b)), lo = MIN(r, MIN(g, b)), d = hi - lo;
+    *v = hi;
+    *s = hi > 0 ? d / hi : 0;
+    *h = 0;
+    if (d > 0) {
+        if (hi == r)
+            *h = fmodf((g - b) / d + 6, 6);
+        else if (hi == g)
+            *h = (b - r) / d + 2;
+        else
+            *h = (r - g) / d + 4;
+        *h *= 60;
+        if (*h >= 360) *h -= 360; // mutate: ignore (only rounding reaches 360)
+    }
+}
+
+CssColor css_color_from_hsv(CssColor c, f32 h, f32 s, f32 v) {
+    h = fmodf(h, 360);
+    if (h < 0) h += 360; // mutate: ignore (0 and 360 are one hue)
+    s = CLAMP(s, 0.0f, 1.0f);
+    v = CLAMP(v, 0.0f, 1.0f);
+    // NaN, which CLAMP lets through.
+    if (h != h) h = 0;
+    if (s != s) s = 0;
+    if (v != v) v = 0;
+    f32 k[3] = {5, 3, 1};
+    u8 rgb[3];
+    for (int i = 0; i < 3; i++) {
+        f32 t = fmodf(k[i] + h / 60, 6);
+        f32 f = v - v * s * MAX(0.0f, MIN(t, MIN(4 - t, 1.0f)));
+        rgb[i] = to_byte(f * 255.0);
+    }
+    c.r = rgb[0];
+    c.g = rgb[1];
+    c.b = rgb[2];
+    return c;
 }

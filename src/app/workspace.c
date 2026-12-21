@@ -533,6 +533,25 @@ static const DefaultBinding k_default_keymap[] = {
     {"cmd-f12", "editor", "go-to-implementation"},
     {"shift-f12", "editor", "find-references"},
     {"f2", "editor", "rename"},
+    // JetBrains' keys for bookmarks; next and previous have none there.
+    {"f3", "editor", "bookmark-toggle"},
+    {"cmd-f3", NULL, "bookmark-list"},
+    {"alt-f3", NULL, "bookmark-next"},
+    {"alt-shift-f3", NULL, "bookmark-previous"},
+    {"left", "hex", "hex-left"},
+    {"right", "hex", "hex-right"},
+    {"up", "hex", "hex-up"},
+    {"down", "hex", "hex-down"},
+    {"pageup", "hex", "hex-page-up"},
+    {"pagedown", "hex", "hex-page-down"},
+    {"home", "hex", "hex-row-start"},
+    {"end", "hex", "hex-row-end"},
+    {"cmd-left", "hex", "hex-row-start"},
+    {"cmd-right", "hex", "hex-row-end"},
+    {"cmd-up", "hex", "hex-file-start"},
+    {"cmd-down", "hex", "hex-file-end"},
+    {"tab", "hex", "hex-switch-column"},
+    {"ctrl-g", "hex", "hex-go-to-offset"},
     {"cmd-.", "editor", "code-actions"},
     {"alt-cmd-m", "editor", "extract-method"},
     {"cmd-f6", "editor", "change-signature"},
@@ -1625,6 +1644,7 @@ static void share_stop(App *app) {
 
 // A guest's copy belongs to the host, who saves it.
 static bool needs_saving(const OpenDoc *od) {
+    if (od->hex) return hex_view_modified(od);
     return !od->title && doc_is_dirty(od->doc) && !(od->shared_name && !od->path);
 }
 
@@ -1644,6 +1664,7 @@ bool app_is_dirty(const OpenDoc *od) {
     if (collab_remote_dirty(od, &on_host)) return on_host;
     for (usize i = 0; i < od->sources.len; i++)
         if (needs_saving(od->sources.items[i])) return true;
+    if (od->hex) return hex_view_modified(od);
     return !od->title && doc_is_dirty(od->doc);
 }
 
@@ -1657,6 +1678,7 @@ void app_drop_doc(App *app, OpenDoc *od) {
     assist_detach(app, od);
     assist_doc_dropped(app, od);
     debug_doc_dropped(app, od);
+    bookmarks_doc_dropped(app, od);
     review_doc_free(app, od); // reads the documents it shows: before they are let go
     compare_doc_free(app, od);
     if (od->multi) multi_release(app, od);
@@ -1673,6 +1695,7 @@ void app_drop_doc(App *app, OpenDoc *od) {
     }
     outline_doc_free(od);
     refactor_doc_free(od);
+    hex_view_free(od);
     syntax_free(od->syntax);
     doc_load_free(od->load); // stops a load still running; it frees what it read
     doc_free(od->doc);
@@ -2145,7 +2168,7 @@ static void close_answer(App *app, const PickItem *item, Str text) {
     if (!pane) return;
     Tab *t = pane->tabs.items[index];
     if (item->ref == 0) {
-        if (!t->od->path || !app_save_now(app, t->od)) {
+        if ((!t->od->path && !t->od->hex) || !app_save_now(app, t->od)) {
             app_set_status(app, "not saved: use Save As first");
             return;
         }
@@ -2295,6 +2318,7 @@ void picker_open(App *app, PickerKind kind, const char *title, PickAccept accept
     p->on_tab = NULL;
     p->header[0] = p->create_hint[0] = 0;
     p->anchor = (RectF){0};
+    p->color.on = false;
     array_clear(&p->items);
     p->selected = p->first_visible = 0;
     snprintf(p->title, sizeof p->title, "%s", title);
@@ -3216,6 +3240,7 @@ static void act_comment(App *app, int block, int b) {
 // b: soft undo and redo, which take back changes of selection too.
 static void act_undo(App *app, int redo, int soft) {
     if (app->win->focus == FOCUS_EDITOR && notebook_undo(app, redo != 0)) return;
+    if (hex_view_undo(app, redo != 0)) return;
     NEED_EDITOR();
     if (app->win->focus == FOCUS_EDITOR && app_active_tab(app)->od->multi) {
         multi_undo_tab(app, app_active_tab(app), redo != 0);
@@ -3623,6 +3648,7 @@ static bool refuse_while_loading(App *app, const OpenDoc *od) {
 }
 
 bool app_save_now(App *app, OpenDoc *od) {
+    if (od->hex) return hex_view_save(app, od);
     if (od->path && preview_is_binary(od->path)) {
         app_set_status(app, "%s cannot be edited",
                        preview_is_image(od->path) ? "images" : "spreadsheets");
@@ -3743,6 +3769,10 @@ static void conflict_answer(App *app, const PickItem *item, Str text) {
 
 static void act_save(App *app, int a, int b) {
     NEED_ANY_TAB();
+    if (tab->od->hex) {
+        hex_view_save(app, tab->od);
+        return;
+    }
     if (tab->od->title) {
         // Excerpts save the files they show; the rest has nothing to save.
         u32 saved = 0, skipped = 0;
@@ -3780,7 +3810,12 @@ static void act_save_all(App *app, int now, int b) {
     for (usize i = 0; i < app->docs.len; i++) {
         OpenDoc *od = app->docs.items[i];
         if (!needs_saving(od)) continue;
-        if (!od->path || doc_disk_state(od->doc) == DISK_MODIFIED)
+        if (od->hex) {
+            if (hex_view_save(app, od))
+                saved++;
+            else
+                skipped++;
+        } else if (!od->path || doc_disk_state(od->doc) == DISK_MODIFIED)
             skipped++;
         else if (now ? app_save_now(app, od) : save_doc(app, od))
             saved++;
@@ -3860,7 +3895,7 @@ static void close_window_answer(App *app, const PickItem *item, Str text) {
             OpenDoc *od = app->docs.items[i];
             if (!goes_with_window(app, od)) continue;
             if (last ? !lost_on_exit(app, od) : !needs_saving(od)) continue;
-            if (!od->path || !app_save_now(app, od)) {
+            if ((!od->path && !od->hex) || !app_save_now(app, od)) {
                 app_set_status(app, "not saved: use Save As first");
                 return;
             }
@@ -4367,6 +4402,7 @@ static void line_answer(App *app, const PickItem *item, Str text) {
     editor_set_cursor(tab->ed, rope_line_start(rope, (u32)MIN(line - 1, 0x7fffffff)));
 }
 static void act_go_to_line(App *app, int a, int b) {
+    if (hex_view_go_to_offset(app)) return; // a hex tab has offsets, not lines
     picker_open(app, PICK_INPUT, "Go to line", line_answer);
 }
 static void symbol_answer(App *app, const PickItem *item, Str text) {
@@ -4898,6 +4934,26 @@ static const Action k_actions[] = {
     {"test-run-again", act_tests, TESTS_AGAIN, 0},
     {"test-run-failed", act_tests, TESTS_FAILED_AGAIN, 0},
     {"test-results", act_tests, TESTS_RESULTS, 0},
+    {"pick-color", act_pick_color, 0, 0},
+    {"open-in-hex-editor", act_hex, HEX_OPEN, 0},
+    {"hex-left", act_hex, HEX_LEFT, 0},
+    {"hex-right", act_hex, HEX_RIGHT, 0},
+    {"hex-up", act_hex, HEX_UP, 0},
+    {"hex-down", act_hex, HEX_DOWN, 0},
+    {"hex-page-up", act_hex, HEX_PAGE_UP, 0},
+    {"hex-page-down", act_hex, HEX_PAGE_DOWN, 0},
+    {"hex-row-start", act_hex, HEX_ROW_START, 0},
+    {"hex-row-end", act_hex, HEX_ROW_END, 0},
+    {"hex-file-start", act_hex, HEX_FILE_START, 0},
+    {"hex-file-end", act_hex, HEX_FILE_END, 0},
+    {"hex-switch-column", act_hex, HEX_SWITCH_COLUMN, 0},
+    {"hex-go-to-offset", act_hex, HEX_GO_TO_OFFSET, 0},
+    {"bookmark-toggle", act_bookmark, BOOKMARK_TOGGLE, 0},
+    {"bookmark-next", act_bookmark, BOOKMARK_NEXT, 0},
+    {"bookmark-previous", act_bookmark, BOOKMARK_PREVIOUS, 0},
+    {"bookmark-list", act_bookmark, BOOKMARK_LIST, 0},
+    {"bookmark-clear-file", act_bookmark, BOOKMARK_CLEAR_FILE, 0},
+    {"bookmark-clear-all", act_bookmark, BOOKMARK_CLEAR_ALL, 0},
     {"test-show-failures", act_tests, TESTS_FAILURES, 0},
     {"edit-tasks", act_terminal, TASK_EDIT, 0},
     {"serial-monitor", act_device, DEVICE_MONITOR, 0},
@@ -5551,6 +5607,7 @@ static const char *focus_context(const App *app) {
         if (t && t->kind == TAB_KUBE) return "kubernetes";
         if (t && t->kind == TAB_KUBE_OBJECT) return "kubernetes-object";
         if (t && t->kind == TAB_STATS) return "statistics";
+        if (hex_view_is(t)) return "hex";
         if (t && t->kind == TAB_SETTINGS) return settings_view_context((App *)app);
         if (notebook_is(t)) return notebook_context((App *)app, t);
         if (review_is(t)) return "review";
@@ -5770,6 +5827,7 @@ void app_type_text(App *app, Str s) {
     }
     if (!app->win->ctx.open && !app->win->picker.open && containers_type(app, s)) return;
     if (!app->win->ctx.open && !app->win->picker.open && kube_type(app, s)) return;
+    if (!app->win->ctx.open && !app->win->picker.open && hex_view_type(app, s)) return;
     Tab *term = app_active_tab(app);
     if (app->win->focus == FOCUS_EDITOR && term && term->kind == TAB_TERMINAL &&
         !app->win->ctx.open) {
@@ -6105,6 +6163,7 @@ void app_tick(App *app) {
     http_client_tick(app);
     images_tick(app);
     sheet_view_tick(app);
+    bookmarks_tick(app);
     app_refresh_fields(app);
     settings_view_tick(app); // after the list: the theme it has selected is the one drawn
     if (app->win->status[0] && app->now_ns > app->win->status_until_ns) {
@@ -6168,6 +6227,7 @@ void app_init_workspace(App *app, const char *path) {
     debug_init(app);
     device_init(app);
     tests_init(app);
+    bookmarks_init(app);
     python_init(app);
     collab_init(app);
     agent_init(app);
@@ -6332,6 +6392,7 @@ void app_shutdown_workspace(App *app) {
         app_window_free_tabs(app);
     }
     tests_shutdown(app); // after the terminals, which may be waited for
+    bookmarks_shutdown(app);
     python_shutdown(app);
     database_shutdown(app);   // after the grids, which give their portals back
     containers_shutdown(app); // after its tabs, which stopped its engine

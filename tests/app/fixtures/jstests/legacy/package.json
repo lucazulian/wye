@@ -1,0 +1,4 @@
+{
+  "name": "legacy",
+  "devDependencies": { "jest": "^29.7.0" }
+}

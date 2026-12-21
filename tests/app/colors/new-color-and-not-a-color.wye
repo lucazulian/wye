@@ -1,0 +1,25 @@
+# With no color at the cursor, Pick Color writes a new one there; Escape leaves the text as
+# it was, and what is not a color is refused with a word in the status bar.
+project code
+open main.c
+---
+disk-write plain.txt a = \n
+action find-file
+text plain.txt
+key enter
+key cmd-right
+action pick-color
+expect color-picker #3366cc h 220 s 75 v 80
+key escape
+expect color-picker closed
+expect text a = \n
+action pick-color
+key cmd-a
+text blue
+key enter
+expect status not a color: blue
+expect text a = \n
+action pick-color
+key enter
+expect text a = #3366cc\n
+quit

@@ -104,7 +104,8 @@ folded part) that is shown instead.
 that color before it: `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, `rgb()`, `rgba()`, `hsl()` and
 `hsla()`, with commas or blanks between their parts, percentages, and an opacity after a
 comma or a slash. The square takes two cells of the line and is not part of the text: the
-cursor steps over it and nothing of it is saved. `"color_swatches": false` takes them away.
+cursor steps over it and nothing of it is saved. Clicking it opens the
+[color picker](color-picker.md) on its color. `"color_swatches": false` takes them away.
 
 **The minimap.** With `"minimap": {"show": "always"}` a strip left of the scroll bar shows the
 file in small: one thin line for each row, each word a bar in the color of its syntax, the

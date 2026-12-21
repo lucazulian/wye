@@ -1,0 +1,16 @@
+# A click on the square of color before a color in a stylesheet opens the picker on that color;
+# a click on the color's text only moves the cursor.
+project code
+open main.c
+---
+disk-write style.css a {\n  color: #e066b0;\n}\n
+action find-file
+text style.css
+key enter
+expect swatches 1
+click text 2:12
+expect color-picker closed
+click swatch 1
+expect picker Color
+expect-match color-picker ^#e066b0
+quit

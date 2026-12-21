@@ -1,8 +1,9 @@
 // workspace/test_results: what a test run reports, read from the files and output test runners
-// write: JUnit XML (pytest, vitest, cargo-nextest, go-junit-report...), the text of Rust's test
-// harness (`cargo test`), and the text of `go test -v`.
+// write: JUnit XML (pytest, vitest, cargo-nextest, go-junit-report...), the JSON report of Jest
+// (`jest --json`, also written by Vitest's json reporter), the text of Rust's test harness
+// (`cargo test`), and the text of `go test -v`.
 //
-// All three are input from programs of the project, so they are read as hostile: malformed
+// All four are input from programs of the project, so they are read as hostile: malformed
 // input gives fewer results, never a crash; results, names and messages are bounded.
 // Results are allocated in the arena given.
 #ifndef WYE_TEST_RESULTS_H
@@ -32,11 +33,15 @@ typedef enum TestFormat {
     TEST_FORMAT_NONE,
     TEST_FORMAT_JUNIT,
     TEST_FORMAT_LIBTEST,
-    TEST_FORMAT_GO
+    TEST_FORMAT_GO,
+    TEST_FORMAT_JEST
 } TestFormat;
 
-// "junit", "libtest", "gotest"; TEST_FORMAT_NONE for anything else.
+// "junit", "libtest", "gotest", "jest"; TEST_FORMAT_NONE for anything else.
 TestFormat test_format_named(Str name);
+// Whether the runner writes its results to a file ({junit} in its command) rather than to the
+// terminal: JUnit and Jest.
+bool test_format_in_file(TestFormat format);
 
 // Every <testcase> of a JUnit XML document, at any depth. False when the text is not XML that
 // holds a <testsuite> or <testsuites>; the cases read before a fault are kept.
@@ -47,6 +52,12 @@ void test_results_libtest(Str output, Arena *arena, TestResults *out);
 // The lines `--- PASS|FAIL|SKIP: NAME (0.01s)` of `go test -v`, with the `file_test.go:12:
 // message` lines printed while the test ran.
 void test_results_gotest(Str output, Arena *arena, TestResults *out);
+// Every test of a Jest JSON report: the title as the name, the innermost `describe` as the
+// suite, the place of a failure from the first line of its stack in the test's file. A test
+// file that failed before its tests ran (it does not build) is one failed result named after
+// the file. False when the text is not JSON with `testResults`; color escapes are removed from
+// messages.
+bool test_results_jest(Str json, Arena *arena, TestResults *out);
 // Reads text in the given format; JUnit's failure to parse gives no results.
 void test_results_read(TestFormat format, Str text, Arena *arena, TestResults *out);
 

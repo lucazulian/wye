@@ -1,0 +1,11 @@
+# Without jest or vitest in a package.json above the file, nothing runs and the status bar
+# says why.
+project jstests
+open src/math.test.ts
+---
+disk-write package.json {"name": "shop"}
+click text 4:3
+action run-at-cursor
+expect-match status ^no package\.json above .*/src/math\.test\.ts names jest or vitest
+expect tests none
+quit

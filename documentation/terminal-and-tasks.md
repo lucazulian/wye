@@ -256,14 +256,25 @@ at Cursor) starts the debugger on it instead, where that is possible.
 | Python | Functions named `test…` at the top of a module, `Test…` classes and their `test…` methods (decorated or not); `if __name__ == "__main__":` | `PYTHON -m pytest FILE::NAME` (`FILE::CLASS::NAME` for a method), with a JUnit report; `PYTHON FILE` for the entry point | Yes, JUnit XML | With debugpy: pytest on that test, or the script |
 | Rust | Functions with `#[test]` or an attribute ending in `test` (`#[tokio::test]`); a module after `#[cfg(test)]`; `fn main` at the top of a file | `cargo test NAME`, `cargo test MODULE::`, `cargo run` | Yes, from cargo test's output | No |
 | Go | `func TestX`, `func BenchmarkX`, `func main` | `go test -v -run '^TestX$' .`, `go test -run '^$' -bench '^BenchmarkX$' .`, `go run .` | Yes, from `go test -v`'s output | No |
+| JavaScript, TypeScript (Jest, Vitest) | `test(...)`, `it(...)` and `describe(...)` whose name is a string, also as `test.only`, `it.skip`, `describe.each`... | From the folder of the nearest `package.json` that names the runner: `npx jest --json --outputFile=REPORT --testLocationInResults --runTestsByPath FILE -t NAME` or `npx vitest run --reporter=default --reporter=json --outputFile.json=REPORT FILE -t NAME` | Yes, Jest's JSON report (Vitest writes the same) | No |
 | Makefile | Each target, except special targets (starting with `.`), pattern rules (with `%`) and targets made of variables | `make TARGET`, or `make -f FILE TARGET` when the file is not named `Makefile`, `makefile` or `GNUmakefile` | No | No |
 | LaTeX | The `\documentclass` line | `latexmk -pdf -interaction=nonstopmode -halt-on-error FILE` | No | No |
 
 `PYTHON` is the project's interpreter, not `python3`: the one of its `.venv`, or whichever
 [Python](python.md) says the project uses. The tab's name says `python`.
 
-The test runners themselves (pytest, cargo, go) are not part of Wye: they must be installed
-(pytest in the project's environment) and on the `PATH` of the shell. `cargo test NAME` runs every test whose path contains NAME, as cargo
+For JavaScript and TypeScript, the runner is the one named by the nearest `package.json` above
+the file, up to the project's folder: its `scripts.test` first (`"vitest"`, `"jest --ci"`),
+else its `devDependencies` and then its `dependencies`. Vitest wins when both are named. The
+command runs from that file's folder, so a project with several packages runs each test with
+its own package's runner and configuration. `-t` filters by the test's full name: a test runs
+when its name ends the full name ("describe name test name"), a `describe` runs every test in
+it. Without a `package.json` that names one of the two, the status bar says so and nothing
+runs. The tab's name says `jest` or `vitest` and the file's name.
+
+The test runners themselves (pytest, cargo, go, jest, vitest) are not part of Wye: they must be
+installed (pytest in the project's environment, jest and vitest in the package's
+`node_modules`, run through `npx`) and on the `PATH` of the shell. `cargo test NAME` runs every test whose path contains NAME, as cargo
 does.
 
 ### Test results
@@ -287,13 +298,17 @@ in the editor; the run's terminal tab shows in the dock. Then:
   repeats the last run as it was.
 
 Only the last run is kept. pytest writes its JUnit report to a temporary file (`--junitxml`),
-which Wye reads and removes when the run ends.
+and Jest and Vitest their JSON report (`--outputFile`), which Wye reads and removes when the run
+ends. In Jest's report a test's place is the line Jest gives (`--testLocationInResults`), else
+the first line of the failure's stack in the test's file; a file that fails before any test
+runs (it does not compile) is one failed result named after the file.
 
 ### Debugging from the gutter
 
 Debug at Cursor uses the ▶'s debug configuration, as if it were one of `.wye/debug.json` (see
 [Debugger](debugger.md)): for Python, `debugpy` running pytest on the test, or the script, from
-the file's folder. Rust and Go have none built in: use a configuration of your own there.
+the file's folder. Rust, Go, JavaScript and TypeScript have none built in: use a configuration
+of your own there.
 
 ### Your own
 
@@ -354,4 +369,11 @@ theme's `terminal_background`, `terminal_foreground` and the sixteen `terminal_a
 - How pictures look on screen is checked by the application test, not by a person against
   each of the programs named above.
 - Closing Wye ends what runs in its terminals.
+- JavaScript and TypeScript tests run with Jest or Vitest only (not Mocha, Jasmine, AVA, the
+  test runners of Node, Deno or Bun), through `npx`, and only for tests whose name is a plain
+  string: a template literal or a name built at run time has no ▶. Jest counts the tests of the
+  file that `-t` leaves out as skipped, so a run of one test says "N skipped" for the others.
+  The ▶ of a test whose name is also another test's ending (`"adds"` and `"also adds"`) runs
+  both. Both runners are checked by hand against Jest 29 and Vitest 3 installed with npm; the
+  application tests use the commands Wye writes, not the runners.
 - Tasks have no variables of their own (such as `${file}`); use the `WYE_` environment variables.

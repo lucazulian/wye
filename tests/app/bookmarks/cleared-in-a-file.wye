@@ -1,0 +1,17 @@
+# Clear Bookmarks in File takes away the bookmarks of the file in front only; with none, the
+# next and previous bookmark say so.
+project lines
+open a.txt
+---
+key f3
+key cmd-p
+text sub/b.txt
+key enter
+key f3
+menu Go > Bookmarks > Clear Bookmarks in File
+expect bookmarks a.txt:1
+expect status 1 bookmarks removed
+action bookmark-clear-all
+action bookmark-next
+expect status no bookmarks
+quit

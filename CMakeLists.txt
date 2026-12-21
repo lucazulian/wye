@@ -92,7 +92,7 @@ target_link_libraries(wye_telemetry PUBLIC wye_os)
 
 add_library(wye_text STATIC
   src/text/tree.c src/text/rope.c src/text/buffer.c src/text/op_codec.c
-  src/text/document.c src/text/encoding.c src/text/undo_file.c src/text/diff.c src/text/merge3.c src/text/patch.c src/text/markdown.c
+  src/text/document.c src/text/encoding.c src/text/hex.c src/text/undo_file.c src/text/diff.c src/text/merge3.c src/text/patch.c src/text/markdown.c
   src/text/markdown_cells.c src/text/md_math.c src/text/mermaid.c
   src/text/mermaid_draw.c src/text/mermaid_flowchart.c src/text/mermaid_sequence.c
   src/text/mermaid_class.c src/text/mermaid_state.c src/text/mermaid_er.c
@@ -263,6 +263,7 @@ embed_text(${CMAKE_BINARY_DIR}/embedded_queries.c
   k_query_rust_runnables ${Q}/rust/runnables.scm
   k_query_javascript_highlights ${TP}/tree-sitter-javascript/queries/highlights.scm
   k_query_javascript_injections ${Q}/javascript/injections.scm
+  k_query_javascript_runnables ${Q}/javascript/runnables.scm
   k_query_javascript_folds ${Q}/javascript/folds.scm
   k_query_javascript_indents ${Q}/javascript/indents.scm
   k_query_javascript_outline ${Q}/javascript/outline.scm
@@ -598,7 +599,7 @@ configure_file(tests/data/quill-night.json ${TEST_EXT_DIR}/themes/night.json COP
 # terminal core.
 add_library(wye_workspace STATIC src/workspace/ignore.c src/workspace/project.c
   src/workspace/config.c src/workspace/settings_schema.c src/workspace/theme_palettes.c src/workspace/icon_theme.c src/workspace/keycast.c src/workspace/project_search.c src/workspace/tasks.c src/workspace/disk_usage.c src/workspace/code_stats.c src/workspace/git.c src/workspace/conflict.c src/workspace/rebase.c src/workspace/spell.c src/workspace/user_snippets.c src/workspace/review.c
-  src/workspace/test_results.c
+  src/workspace/test_results.c src/workspace/js_test.c src/workspace/bookmarks.c
   src/workspace/worktree.c
   src/workspace/windows.c
   src/workspace/hot_exit.c
@@ -844,6 +845,8 @@ add_executable(wye_tests
   tests/test_regex.c tests/test_fuzzy.c tests/test_json.c tests/test_jsonc_edit.c tests/test_settings_schema.c tests/test_diff.c
   tests/test_ignore.c tests/test_term.c tests/test_workspace.c tests/test_windows.c tests/test_language.c tests/test_cells.c tests/test_notebook.c tests/test_jupyter.c
   tests/test_test_results.c
+  tests/test_bookmarks.c
+  tests/test_hex.c
   tests/test_editorconfig.c tests/test_encoding.c tests/test_inline_assist.c
   tests/test_macro.c
   tests/test_lsp.c tests/test_collab.c tests/test_preview.c tests/test_mermaid_draw.c tests/test_mermaid_sequence.c tests/test_mermaid_graphs.c tests/test_mermaid_charts.c tests/test_mermaid_misc.c tests/test_multi.c tests/test_terminal.c tests/test_git.c tests/test_conflict.c tests/test_merge3.c tests/test_rebase.c tests/test_spell.c tests/test_snippets.c
@@ -930,7 +933,7 @@ endif()
 # libFuzzer binaries; otherwise fuzz/fuzz_main.c drives them with random input.
 
 foreach(target utf8 rope ops converge editor regex json diff term sixel syntax lsp snippets preview multi
-        dap net http wasm pg sql sqlite mysql tds git telemetry docker kube voice icons thread history control http_file testresults spell merge3 hosting proposal plan pcb uf2 gdbmi svd code_stats
+        dap net http wasm pg sql sqlite mysql tds git telemetry docker kube voice icons thread history control http_file testresults bookmarks spell merge3 hosting proposal plan pcb uf2 gdbmi svd code_stats
         editorconfig emmet html_tags inline_assist html_text rule python_env pip_list python_code notebook zmtp jupyter_msg python_data instance jsonc_edit update encoding hot_exit macro agent_plan zip office import oauth mcp_remote)
   add_executable(fuzz_${target} fuzz/fuzz_${target}.c)
   target_include_directories(fuzz_${target} PRIVATE fuzz)
@@ -1051,7 +1054,7 @@ if(WYE_BUILD_APP)
                  src/app/panels.c src/app/assist.c src/app/lsp_more.c src/app/spell.c src/app/menus.c src/app/files.c src/app/large_files.c
                  src/app/local_history.c
                  src/app/about.c src/app/defaults.c src/app/preview.c src/app/markdown_view.c src/app/pdf_view.c src/app/pcb_view.c src/app/keycast.c src/app/zen.c src/app/autosave.c src/app/encoding.c src/app/hot_exit.c src/app/macros.c src/app/tab_switcher.c src/app/assistant.c src/app/agent_context.c src/app/tags.c src/app/refactor.c src/app/multi.c
-                 src/app/terminal.c src/app/tests.c src/app/python.c src/app/notebook.c src/app/notebook_kernel.c src/app/data_view.c src/app/sheet_view.c src/app/git.c src/app/conflicts.c src/app/merge.c src/app/hosting.c src/app/review.c src/app/review_agent.c src/app/compare.c src/app/hints.c src/app/status_bar.c src/app/telemetry.c
+                 src/app/terminal.c src/app/tests.c src/app/bookmarks.c src/app/color_picker.c src/app/hex_view.c src/app/python.c src/app/notebook.c src/app/notebook_kernel.c src/app/data_view.c src/app/sheet_view.c src/app/git.c src/app/conflicts.c src/app/merge.c src/app/hosting.c src/app/review.c src/app/review_agent.c src/app/compare.c src/app/hints.c src/app/status_bar.c src/app/telemetry.c
                  src/app/debug.c src/app/device.c
                  src/app/collab.c
                  src/app/agent.c

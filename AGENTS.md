@@ -273,7 +273,8 @@ src/text       metric tree, rope, CRDT buffer, operation codec, documents, the e
                files are read and written in (encoding.c), diff, patch,
                three-way merge (merge3.c), multibuffer, search, Markdown parsing, formulas as
                text (md_math.c), Mermaid diagrams read and laid out as pictures (mermaid*.c), Jupyter
-               notebooks read and edited as JSON text (notebook.c)
+               notebooks read and edited as JSON text (notebook.c), a file's bytes edited one at
+               a time, with their undo (hex.c)
 src/language   tree-sitter registry and syntax, JSON-RPC, LSP client, snippets,
                language server download (install.c), code cells such as `# %%` (cells.c),
                Wye's own Python analysis: names and scopes (python_syntax.c), inspections
@@ -293,7 +294,9 @@ src/workspace  project scan, .gitignore rules, settings, keymap, themes, project
                value as a table and its answer (python_data.c), the windows of the process
                and the projects they are on, where a path opens, the session's list of
                windows (windows.c), the texts of unsaved files kept for the next start
-               (hot_exit.c), a macro's steps and its file (macro.c)
+               (hot_exit.c), a macro's steps and its file (macro.c), the bookmarks of a project
+               and their file (bookmarks.c), the Jest or Vitest a package.json names and the
+               command that runs it (js_test.c), what test runners report (test_results.c)
 src/term       terminal core: escape sequences, cell grid, scrollback, keys
 src/debug      DAP client and launch configurations; for boards behind a probe, the adapter
                that drives gdb (gdb_adapter.c; gdb_main.c -> wye-gdb), gdb's records (gdbmi.c)

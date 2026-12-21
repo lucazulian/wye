@@ -359,6 +359,21 @@ TEST(syntax_test_runnables) {
                              "func main() {}\n"),
                            a),
               S("2 TestAdd - gotest\n6 BenchmarkAdd - -\n8 main - -\n"));
+    // Jest and Vitest: test, it and describe with a string name, also with .only or .each;
+    // a call of another name, or with a computed name, is not a test.
+    Str js = S("import { add } from './math';\n"
+               "describe('math', () => {\n"
+               "  it(\"adds 1.5\", () => {});\n"
+               "  test.only('subtracts', () => {});\n"
+               "  test(`template ${x}`, () => {});\n"
+               "  check('not a test', () => {});\n"
+               "});\n"
+               "test.each([1])('each %i', (n) => {});\n"
+               "test(name, () => {});\n");
+    Str want = S("1 math - jest\n2 adds 1.5 - jest\n3 subtracts - jest\n");
+    CHECK_STR(runnables_of("src/math.test.js", js, a), want);
+    CHECK_STR(runnables_of("src/math.test.ts", js, a), want);
+    CHECK_STR(runnables_of("src/math.test.tsx", js, a), want);
     arena_free(a);
 }
 

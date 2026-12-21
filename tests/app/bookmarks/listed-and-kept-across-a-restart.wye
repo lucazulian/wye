@@ -1,0 +1,29 @@
+# Cmd+F3 lists the bookmarks with their lines; choosing one goes there. They are kept for the
+# project, and come back after a restart.
+project lines
+open a.txt
+---
+action go-to-line
+text 2\n
+key f3
+action go-to-line
+text 5\n
+key f3
+action go-to-line
+text 1\n
+key cmd-f3
+expect picker Bookmarks
+expect picker.items 2
+expect picker.item 1 line 02
+expect picker.item 2 line 05
+key down
+key enter
+expect cursor 5:1
+restart
+expect bookmarks a.txt:2; a.txt:5
+action bookmark-clear-all
+expect bookmarks 
+expect status 2 bookmarks removed
+restart
+expect bookmarks 
+quit

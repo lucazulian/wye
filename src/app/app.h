@@ -12,6 +12,9 @@
 //   multi.c        tabs of excerpts: project search, references, problems
 //   terminal.c     terminals in the dock below the editors, tasks
 //   tests.c        what a ▶ in the gutter runs or debugs, and what a test run reports
+//   bookmarks.c    lines marked to come back to: their mark in the gutter, list and file
+//   color_picker.c a color of the text chosen with a square, a bar of hues and one of opacity
+//   hex_view.c     a file's bytes in a tab of their own, edited a byte at a time (text/hex.h)
 //   python.c       the project's Python interpreter: found, shown, chosen, and given to what runs
 //   it notebook.c     Jupyter notebooks as cells; notebook_kernel.c  the kernel that runs them
 //   data_view.c    a DataFrame, an array or a list of a kernel or of the debugger as a table
@@ -83,6 +86,7 @@
 
 #include "base/array.h"
 #include "base/base.h"
+#include "base/css_color.h"
 #include "base/map.h"
 #include "base/pool.h"
 #include "editor/editor.h"
@@ -477,6 +481,7 @@ struct OpenDoc {
     u64 syntax_seen; // generation of the tree last drawn
     char *path;      // absolute; NULL for a file that was never saved
     u32 views;       // tabs showing this document
+    struct HexView *hex; // a hex tab's bytes and file (hex_view.c); its document is virtual
     bool conflict;   // changed on disk while it had unsaved changes
     bool missing;    // deleted on disk
 
@@ -571,6 +576,7 @@ typedef enum TabKind {
     TAB_SETTINGS,    // every setting with a control (settings_view.c), one per project
     TAB_KUBE,        // a Kubernetes cluster as a graph, read only (kube.c), one per project
     TAB_KUBE_OBJECT, // the selected Kubernetes object's detail, in the dock (kube.c)
+    TAB_HEX,         // a file's bytes, edited one at a time (hex_view.c)
 } TabKind;
 
 typedef struct TermView TermView;
@@ -848,6 +854,19 @@ typedef struct Wye Wye;
 typedef struct FontGroup FontGroup; // main.c: font sets shared by windows of one density
 typedef void (*PickAccept)(App *app, const PickItem *item, Str text);
 
+// The color picker's part of the picker (color_picker.c): the field holds the color as text,
+// and the body below it shows the same color as a square, a bar of hues and one of opacity.
+typedef struct PickerColor {
+    bool on;
+    CssColor value, original; // in the notation it is written in
+    f32 h, s, v;              // what the square and the bar show, kept for greys and black
+    u8 held;                  // the part the mouse holds
+    char written[64];         // the field's text when it was last written or read
+    OpenDoc *od;              // where the color goes: between two anchors of its text
+    Anchor start, end;
+    RectF body, square, hue, alpha;
+} PickerColor;
+
 typedef struct Picker {
     bool open;
     PickerKind kind;
@@ -881,6 +900,7 @@ typedef struct Picker {
     f32 row_h;
     FieldDrawn field; // of the last frame
     RectF none_row;   // the row that says nothing matches, in the last frame; empty for none
+    PickerColor color;
 } Picker;
 
 // A panel's scrolling area as drawn in a frame (scrollbar_draw).
@@ -1394,6 +1414,7 @@ struct App {
     struct Debug *debug;                    // debug.c
     struct Device *device;                  // device.c
     struct Tests *tests;                    // tests.c
+    struct AppBookmarks *bookmarks;         // bookmarks.c
     struct Python *python;                  // python.c
     struct NotebookKernels *kernels;        // notebook_kernel.c
     struct DataViews *data_views;           // data_view.c
@@ -1570,6 +1591,9 @@ void app_set_status(App *app, const char *fmt, ...) WYE_PRINTF(2, 3);
 Tab *app_active_tab(App *app);
 // The active tab when it holds text to edit, not a preview; NULL otherwise.
 Tab *app_text_tab(App *app);
+// Where the text at an offset of a tab is drawn (its top left corner), and whether that is in
+// the view.
+bool eview_place_on_screen(Tab *t, u32 offset, f32 *x, f32 *y);
 // How much the scroll bars of `what` (a Tab, or &app->win->tree) show, from 0 to 1
 // ("scrollbar.show"). With "auto", as macOS does: only in what was last scrolled or has the
 // pointer over its scroll bar's edge, in a focused window, fading a moment after.
@@ -3175,6 +3199,87 @@ enum {
     TESTS_FAILURES,
 };
 void act_tests(App *app, int what, int b);
+
+// color_picker.c: a color of the text, or a new one, chosen in the picker.
+void act_pick_color(App *app, int a, int b);
+// A click on the square of color drawn before a color in a stylesheet opens the picker on it.
+bool color_picker_swatch_click(App *app, Tab *t, f32 x, f32 y);
+// Where the square of the nth color (from 1) of the text in front is, for a script's
+// `swatch N`.
+bool color_picker_swatch_target(App *app, u32 n, f32 *x, f32 *y);
+// How tall the body under the field is, and its drawing.
+f32 color_picker_height(App *app);
+void color_picker_draw(App *app, RectF body);
+bool color_picker_mouse_down(App *app, f32 x, f32 y);
+bool color_picker_mouse_drag(App *app, f32 x, f32 y);
+void color_picker_mouse_up(App *app);
+// Where a point of the body is, for a script's `color-square S,V`, `color-hue H`,
+// `color-alpha A`.
+bool color_picker_target(App *app, Str kind, Str arg, f32 *x, f32 *y);
+// "closed", or the field's text and the hue, saturation and value shown (application tests).
+Str color_picker_text(App *app, Arena *arena);
+
+// bookmarks.c: lines marked to come back to (workspace/bookmarks.h), kept per project.
+void bookmarks_init(App *app);
+void bookmarks_shutdown(App *app);
+void bookmarks_tick(App *app);
+// The document is about to be freed: its bookmarks keep their rows.
+void bookmarks_doc_dropped(App *app, const OpenDoc *od);
+// Whether a row of a file has a bookmark, and the drawing of its mark in the gutter.
+bool bookmark_on_row(const OpenDoc *od, u32 row);
+void bookmark_draw_mark(Renderer *r, RectF at);
+bool bookmarks_enabled(App *app, const char *action);
+enum {
+    BOOKMARK_TOGGLE,
+    BOOKMARK_NEXT,
+    BOOKMARK_PREVIOUS,
+    BOOKMARK_LIST,
+    BOOKMARK_CLEAR_FILE,
+    BOOKMARK_CLEAR_ALL,
+};
+void act_bookmark(App *app, int what, int arg);
+// Every bookmark as "path:line; ...", paths relative to the project (application tests).
+Str bookmarks_text(App *app, Arena *arena);
+
+// hex_view.c: a file's bytes in a tab of their own (TAB_HEX), edited one at a time.
+typedef struct HexView HexView;
+bool hex_view_is(const Tab *t);
+// Whether the bytes differ from the file's; the document's hex view let go (app_drop_doc).
+bool hex_view_modified(const OpenDoc *od);
+void hex_view_free(OpenDoc *od);
+// Writes the bytes to the file; false when they were not (the file changed on disk meanwhile
+// asks first).
+bool hex_view_save(App *app, OpenDoc *od);
+enum {
+    HEX_OPEN, // the file of the tree's row, or of the active tab
+    HEX_LEFT,
+    HEX_RIGHT,
+    HEX_UP,
+    HEX_DOWN,
+    HEX_PAGE_UP,
+    HEX_PAGE_DOWN,
+    HEX_ROW_START,
+    HEX_ROW_END,
+    HEX_FILE_START,
+    HEX_FILE_END,
+    HEX_SWITCH_COLUMN,
+    HEX_GO_TO_OFFSET,
+};
+void act_hex(App *app, int what, int b);
+bool hex_view_enabled(App *app, const char *action);
+// Typing, undo and Go to Line when a hex tab is active: false when it is not, and the text's
+// own takes over.
+bool hex_view_type(App *app, Str s);
+bool hex_view_undo(App *app, bool redo);
+bool hex_view_go_to_offset(App *app);
+void hex_view_draw(App *app, Tab *t, RectF area, bool focused);
+void hex_view_mouse_down(App *app, Tab *t, const Event *ev);
+void hex_view_scroll(App *app, Tab *t, const Event *ev);
+// The status bar's offset and byte, for the active hex tab.
+bool hex_view_status(App *app, char *out, usize cap);
+// For tests: the active hex tab as text, and where "hex-byte N" and "hex-char N" are.
+Str hex_view_text(App *app, Arena *arena);
+bool hex_view_target(App *app, Str kind, Str arg, RectF *out);
 
 // notebook.c: a Jupyter notebook shown as its cells (text/notebook.h reads them).
 bool notebook_is_path(const char *path);

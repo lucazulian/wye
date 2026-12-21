@@ -2922,6 +2922,67 @@ PROP(testresults_prop_junit_written_reads_back, 300) {
     array_free(&xml);
 }
 
+// Results written as Jest's JSON report read back the same, whatever the titles hold.
+PROP(testresults_prop_jest_written_reads_back, 300) {
+    Arena *arena = prop_arena(p);
+    ByteBuf json = {0};
+    JsonWriter w = json_writer(&json);
+    json_begin_object(&w);
+    json_key(&w, "testResults");
+    json_begin_array(&w);
+    json_begin_object(&w);
+    json_key(&w, "name");
+    json_write_str(&w, S("/p/a.test.js"));
+    json_key(&w, "assertionResults");
+    json_begin_array(&w);
+    static const char *const k_status[3] = {"passed", "failed", "skipped"};
+    Array(TestResult) want = {0};
+    u32 n = 0;
+    while (prop_more(p, &n, 4, 12)) {
+        TestResult r = {.status = (TestStatus)prop_pick(p, 3), .seconds = -1};
+        r.name = str_trim(prop_utf8(p, 20));
+        r.suite = str_trim(prop_utf8(p, 12));
+        r.message = r.status == TEST_FAILED ? str_trim(prop_from(p, S("ab \n\"\\x"), 30)) : S("");
+        json_begin_object(&w);
+        json_key(&w, "ancestorTitles");
+        json_begin_array(&w);
+        if (prop_bool(p)) json_write_str(&w, S("outer"));
+        json_write_str(&w, r.suite);
+        json_end_array(&w);
+        json_key(&w, "title");
+        json_write_str(&w, r.name);
+        json_key(&w, "status");
+        json_write_str(&w, str_from_cstr(k_status[r.status]));
+        json_key(&w, "failureMessages");
+        json_begin_array(&w);
+        if (r.message.len) json_write_str(&w, r.message);
+        json_end_array(&w);
+        json_end_object(&w);
+        array_push(&want, r);
+    }
+    json_end_array(&w);
+    json_end_object(&w);
+    json_end_array(&w);
+    json_end_object(&w);
+    Str doc = {(const char *)json.items, json.len};
+    prop_note(p, "%.*s", STR_ARG(doc));
+    TestResults got = {0};
+    PROP_CHECK(test_results_jest(doc, arena, &got));
+    PROP_CHECK_EQ(got.len, want.len);
+    for (usize i = 0; i < got.len && i < want.len; i++) {
+        PROP_CHECK_STR(got.items[i].name, want.items[i].name);
+        PROP_CHECK_STR(got.items[i].suite, want.items[i].suite);
+        PROP_CHECK_EQ(got.items[i].status, want.items[i].status);
+        PROP_CHECK_STR(got.items[i].message, want.items[i].message);
+        // Every test is matched by its own title, as its ▶ names it.
+        if (want.items[i].name.len)
+            PROP_CHECK(test_result_is_exactly(&got.items[i], want.items[i].name, S("")));
+    }
+    array_free(&got);
+    array_free(&want);
+    array_free(&json);
+}
+
 // --- Spell checking ---------------------------------------------------------------------------
 
 static Str prop_word(Prop *p, Arena *a) {
@@ -11138,4 +11199,241 @@ PROP(tds_prop_date_as_text, 400) {
     PROP_CHECK(tds_value_text(&column, (Str){(const char *)b.items + 1, b.len - 1}, arena, &got));
     PROP_CHECK_STR(got, want);
     array_free(&b);
+}
+
+// --- Bookmarks --------------------------------------------------------------------------------
+
+#include "workspace/bookmarks.h"
+
+// Any sequence of toggles and clears agrees with a set of (file, row), and the set saved and
+// read back is the same set.
+PROP(bookmarks_prop_agree_with_a_set_and_read_back, 300) {
+    Arena *arena = prop_arena(p);
+    static const char *const k_files[3] = {"/p/a.c", "/p/src/b.c", "/elsewhere/c.c"};
+    bool model[3][8] = {{0}};
+    Bookmarks b = {0};
+    u32 n = 0;
+    while (prop_more(p, &n, 20, 60)) {
+        u32 f = prop_pick(p, 3), row = prop_u32(p, 7);
+        if (prop_pick(p, 10) == 0) {
+            bool all = prop_bool(p);
+            prop_note(p, "clear %s", all ? "all" : k_files[f]);
+            bookmarks_clear(&b, all ? NULL : k_files[f]);
+            for (u32 k = 0; k < 3; k++)
+                if (all || k == f) memset(model[k], 0, sizeof model[k]);
+            continue;
+        }
+        prop_note(p, "toggle %s:%u", k_files[f], row);
+        PROP_CHECK_EQ(bookmarks_toggle(&b, k_files[f], NULL, row), !model[f][row]);
+        model[f][row] = !model[f][row];
+    }
+    u32 want = 0;
+    for (u32 f = 0; f < 3; f++)
+        for (u32 row = 0; row < 8; row++) {
+            PROP_CHECK_EQ(bookmarks_has(&b, k_files[f], row), model[f][row]);
+            want += model[f][row];
+        }
+    BookmarkPlaces list = {0};
+    bookmarks_list(&b, &list);
+    PROP_CHECK_EQ(list.len, want);
+    // Each place once, in order.
+    for (usize i = 1; i < list.len; i++) {
+        int c = strcmp(list.items[i - 1].path, list.items[i].path);
+        PROP_CHECK(c < 0 || (c == 0 && list.items[i - 1].row < list.items[i].row));
+    }
+    Bookmarks back = {0};
+    PROP_CHECK(bookmarks_load(&back, "/p", bookmarks_save(&b, "/p", arena)));
+    BookmarkPlaces again = {0};
+    bookmarks_list(&back, &again);
+    PROP_CHECK_EQ(again.len, list.len);
+    for (usize i = 0; i < again.len && i < list.len; i++) {
+        PROP_CHECK_STR(str_from_cstr(again.items[i].path), str_from_cstr(list.items[i].path));
+        PROP_CHECK_EQ(again.items[i].row, list.items[i].row);
+    }
+    // Stepping forward from a bookmark through the whole list comes back to it.
+    if (list.len) {
+        BookmarkPlace at = list.items[0];
+        for (usize i = 0; i < list.len; i++)
+            PROP_CHECK(bookmarks_step(&b, at.path, at.row, 1, &at));
+        PROP_CHECK_STR(str_from_cstr(at.path), str_from_cstr(list.items[0].path));
+        PROP_CHECK_EQ(at.row, list.items[0].row);
+    }
+    array_free(&again);
+    array_free(&list);
+    bookmarks_free(&back);
+    bookmarks_free(&b);
+}
+
+// While a file is open, a bookmark stays on the line it was set on: lines inserted and deleted
+// elsewhere move it as they move that line's text.
+PROP(bookmarks_prop_follow_their_line, 300) {
+    Arena *arena = prop_arena(p);
+    // Lines named by number, so the line a bookmark is on can be found by its text.
+    u32 count = 3 + prop_u32(p, 8), next = count;
+    Str text = S("");
+    for (u32 i = 0; i < count; i++) text = str_fmt(arena, "%.*sL%u\n", STR_ARG(text), i);
+    Buffer *buf = buf_new(1, text);
+    Bookmarks b = {0};
+    u32 marked = prop_u32(p, count - 1);
+    bookmarks_toggle(&b, "/p/a.c", buf, marked);
+    Str name = str_fmt(arena, "L%u\n", marked);
+    u32 steps = 0;
+    while (prop_more(p, &steps, 6, 20)) {
+        const Rope *r = buf_text(buf);
+        u32 rows = rope_line_count(r) - 1; // the text ends with a newline
+        u32 row = prop_u32(p, rows);
+        u32 at = rope_line_start(r, row);
+        bool insert = prop_bool(p) || rows <= 1;
+        // The marked line itself is never deleted: where it goes is the question.
+        u32 bookmark_row =
+            b.items.len
+                ? rope_offset_to_point(r, buf_anchor_offset(buf, b.items.items[0].anchor)).row
+                : 0;
+        if (insert) {
+            prop_note(p, "insert at row %u", row);
+            buf_edit(buf, at, at, str_fmt(arena, "L%u\n", next++));
+        } else if (row != bookmark_row && row < rows) {
+            prop_note(p, "delete row %u", row);
+            buf_edit(buf, at, rope_line_start(r, row + 1), S(""));
+        }
+    }
+    const Rope *r = buf_text(buf);
+    BookmarkPlaces list = {0};
+    bookmarks_list(&b, &list);
+    PROP_CHECK_EQ(list.len, 1);
+    if (list.len == 1) {
+        u32 start = rope_line_start(r, list.items[0].row);
+        char got[32] = {0};
+        rope_read(r, start, MIN(start + name.len, rope_len(r)), got);
+        PROP_CHECK_STR(str_from_cstr(got), name);
+    }
+    array_free(&list);
+    bookmarks_detach(&b, buf);
+    bookmarks_free(&b);
+    buf_free(buf);
+}
+
+// --- Colors written back -------------------------------------------------------------------
+
+#include "base/css_color.h"
+
+// Any color written in any notation reads back as the same color: exactly for hex and rgb(),
+// within rounding for hsl(); and through hue, saturation and value it comes back within one.
+PROP(css_color_prop_written_reads_back, 500) {
+    CssColor c = {.r = (u8)prop_u32(p, 255),
+                  .g = (u8)prop_u32(p, 255),
+                  .b = (u8)prop_u32(p, 255),
+                  .a = prop_bool(p) ? 255 : (u8)prop_u32(p, 255),
+                  .form = (u8)prop_pick(p, 3),
+                  .commas = prop_bool(p)};
+    char text[64];
+    usize n = css_color_write(c, text, sizeof text);
+    prop_note(p, "%s", text);
+    CssColor back;
+    PROP_CHECK_EQ(css_color_parse((Str){text, n}, &back), n);
+    PROP_CHECK_EQ(back.form, c.form);
+    int slack = c.form == CSS_COLOR_HSL ? 2 : 0;
+    PROP_CHECK(abs(back.r - c.r) <= slack && abs(back.g - c.g) <= slack &&
+               abs(back.b - c.b) <= slack);
+    // The opacity is written with two decimals.
+    PROP_CHECK(abs(back.a - c.a) <= (c.form == CSS_COLOR_HEX ? 0 : 2));
+    if (c.form != CSS_COLOR_HEX) PROP_CHECK_EQ(back.commas, c.commas);
+    f32 h, s, v;
+    css_color_to_hsv(c, &h, &s, &v);
+    PROP_CHECK(h >= 0 && h < 360 && s >= 0 && s <= 1 && v >= 0 && v <= 1);
+    CssColor again = css_color_from_hsv(c, h, s, v);
+    PROP_CHECK(abs(again.r - c.r) <= 1 && abs(again.g - c.g) <= 1 && abs(again.b - c.b) <= 1);
+    PROP_CHECK_EQ(again.a, c.a);
+}
+
+// --- Hex editing ----------------------------------------------------------------------------
+
+#include "text/hex.h"
+
+// Any sequence of typing, moving, undo and redo agrees with a plain array of bytes, keeps the
+// length, and undoing everything gives the bytes back as they were.
+PROP(hex_prop_agrees_with_an_array_and_undoes_to_the_start, 300) {
+    Arena *arena = prop_arena(p);
+    Str start = prop_bytes(p, 24);
+    HexDoc h;
+    hex_init(&h, start);
+    u8 *model = arena_push(arena, start.len + 1, 1);
+    if (start.len) memcpy(model, start.ptr, start.len);
+    // What undo and redo would do, as a stack of whole bytes.
+    Array(HexEdit) undo = {0}, redo = {0};
+    u32 n = 0;
+    while (prop_more(p, &n, 30, 80)) {
+        switch (prop_pick(p, 5)) {
+        case 0: {
+            u32 c = (u32) "0123456789abcdefXz! ~"[prop_pick(p, 21)];
+            bool text = h.text;
+            u64 at = h.cursor;
+            bool second = h.low;
+            prop_note(p, "type %c in %s at %llu", c, text ? "text" : "digits",
+                      (unsigned long long)at);
+            if (!hex_type(&h, c)) break;
+            u8 before = model[at];
+            u8 after = text ? (u8)c
+                       : second
+                           ? (u8)((before & 0xf0) | (u8)strtol((char[]){(char)c, 0}, 0, 16))
+                           : (u8)(((u8)strtol((char[]){(char)c, 0}, 0, 16) << 4) | (before & 0x0f));
+            model[at] = after;
+            if (second && undo.len && undo.items[undo.len - 1].at == at && h.undo.len == undo.len)
+                undo.items[undo.len - 1].after = after;
+            else
+                array_push(&undo, ((HexEdit){at, before, after}));
+            array_clear(&redo);
+            break;
+        }
+        case 1:
+            prop_note(p, "move");
+            hex_move(&h, (i64)prop_u32(p, 6) - 3);
+            break;
+        case 2:
+            prop_note(p, "column");
+            hex_set_text_column(&h, prop_bool(p));
+            break;
+        case 3:
+            prop_note(p, "undo");
+            PROP_CHECK_EQ(hex_undo(&h), undo.len > 0);
+            if (undo.len) {
+                HexEdit e = undo.items[--undo.len];
+                model[e.at] = e.before;
+                array_push(&redo, e);
+            }
+            break;
+        default:
+            prop_note(p, "redo");
+            PROP_CHECK_EQ(hex_redo(&h), redo.len > 0);
+            if (redo.len) {
+                HexEdit e = redo.items[--redo.len];
+                model[e.at] = e.after;
+                array_push(&undo, e);
+            }
+        }
+        PROP_CHECK_EQ(h.bytes.len, start.len);
+        PROP_CHECK(!start.len || !memcmp(h.bytes.items, model, start.len));
+        PROP_CHECK(h.cursor < MAX(start.len, 1));
+    }
+    while (hex_undo(&h)) {
+    }
+    PROP_CHECK(!start.len || !memcmp(h.bytes.items, start.ptr, start.len));
+    PROP_CHECK(!hex_modified(&h));
+    array_free(&undo);
+    array_free(&redo);
+    hex_free(&h);
+}
+
+// Offsets written in decimal or hexadecimal read back as themselves.
+PROP(hex_prop_offsets_read_back, 300) {
+    u64 v = ((u64)prop_u32(p, UINT32_MAX) << 31) ^ prop_u32(p, UINT32_MAX);
+    char text[40];
+    int form = (int)prop_pick(p, 3);
+    if (form == 0) snprintf(text, sizeof text, "%llu", (unsigned long long)v);
+    if (form == 1) snprintf(text, sizeof text, "0x%llX", (unsigned long long)v);
+    if (form == 2) snprintf(text, sizeof text, "%llxh", (unsigned long long)v);
+    prop_note(p, "%s", text);
+    u64 back;
+    PROP_CHECK(hex_parse_offset(str_from_cstr(text), &back));
+    PROP_CHECK_EQ(back, v);
 }

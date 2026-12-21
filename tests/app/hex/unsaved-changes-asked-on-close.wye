@@ -1,0 +1,23 @@
+# A hex tab with changes asks before it closes; discarding them leaves the file as it was,
+# and opening it again shows its bytes. Opening it twice comes back to the same tab.
+project hex
+---
+click tree "data.bin"
+action open-in-hex-editor
+text ff
+expect tab data.bin (hex)
+action close-tab
+expect picker data.bin (hex) has unsaved changes
+expect picker.item 2 Discard changes
+key down
+key enter
+expect-not tab data.bin (hex)
+click tree "data.bin"
+action open-in-hex-editor
+expect-match hex row: 00000000  57 59
+action open-in-hex-editor
+expect status choose a file, in the file tree or in a tab
+click tree "data.bin"
+action open-in-hex-editor
+expect-match tabs ^data.bin,\*data.bin \(hex\)$
+quit

@@ -75,6 +75,7 @@ static const MenuDef k_bar[] = {
     {1, "Save All", "save-all"},
     {1, "Reopen with Encoding…", "reopen-with-encoding"},
     {1, "Save with Encoding…", "save-with-encoding"},
+    {1, "Open in Hex Editor", "open-in-hex-editor"},
     {1, "Local History", NULL},
     {2, "Show Local History…", "local-history"},
     {2, "Restore Deleted File…", "local-history-restore-deleted"},
@@ -152,6 +153,7 @@ static const MenuDef k_bar[] = {
     {2, "-", NULL},
     {2, "Transpose", "transpose"},
     {1, "-", NULL},
+    {1, "Pick Color…", "pick-color"},
     {1, "Rename Symbol…", "rename"},
     {1, "Format Document", "format-document"},
     {1, "Format Selection", "format-selection"},
@@ -316,6 +318,15 @@ static const MenuDef k_bar[] = {
     {1, "-", NULL},
     {1, "Next Problem", "next-problem"},
     {1, "Previous Problem", "previous-problem"},
+    {1, "-", NULL},
+    {1, "Bookmarks", NULL},
+    {2, "Toggle Bookmark", "bookmark-toggle"},
+    {2, "Next Bookmark", "bookmark-next"},
+    {2, "Previous Bookmark", "bookmark-previous"},
+    {2, "All Bookmarks…", "bookmark-list"},
+    {2, "-", NULL},
+    {2, "Clear Bookmarks in File", "bookmark-clear-file"},
+    {2, "Clear All Bookmarks", "bookmark-clear-all"},
     {1, "-", NULL},
     {1, "Go to Matching Bracket", "jump-to-bracket"},
     {1, "Next Tab", "next-tab"},
@@ -653,6 +664,7 @@ static const RowDef k_editor_menu[] = {
     {"Show Callers", "show-incoming-calls"},
     {"Show Supertypes", "show-supertypes"},
     {"-", NULL},
+    {"Pick Color…", "pick-color"},
     {"Rename Symbol…", "rename"},
     {"Format Document", "format-document"},
     {"Format Selection", "format-selection"},
@@ -673,6 +685,7 @@ static const RowDef k_editor_menu[] = {
     {"Edit Breakpoint…", "debug-edit-breakpoint"},
     {"Add Logpoint…", "debug-add-logpoint"},
     {"Run to Cursor", "debug-run-to-cursor"},
+    {"Toggle Bookmark", "bookmark-toggle"},
     {"Run This Line's Test or Program", "run-at-cursor"},
     {"Debug This Line's Test or Program", "debug-at-cursor"},
     {"-", NULL},
@@ -1017,6 +1030,7 @@ static const RowDef k_tab_menu[] = {
     {"Open in Terminal", "open-in-terminal"},
     {"Reveal in File Tree", "reveal-in-file-tree"},
     {"Show Local History…", "local-history"},
+    {"Open in Hex Editor", "open-in-hex-editor"},
     {"-", NULL},
     {"Compare with Saved", "compare-with-saved"},
     {"Compare with Clipboard", "compare-with-clipboard"},
@@ -1076,6 +1090,16 @@ static const RowDef k_stats_menu[] = {
     {"Up One Folder", "statistics-up"},
 };
 
+static const RowDef k_hex_menu[] = {
+    {"Undo", "undo"},
+    {"Redo", "redo"},
+    {"-", NULL},
+    {"Go to Offset…", "hex-go-to-offset"},
+    {"Switch Column", "hex-switch-column"},
+    {"-", NULL},
+    {"Save", "save"},
+};
+
 static const RowDef k_tree_menu[] = {
     {"New File…", "tree-new-file"},
     {"New Folder…", "tree-new-folder"},
@@ -1085,6 +1109,7 @@ static const RowDef k_tree_menu[] = {
     {REVEAL, "reveal-in-file-manager"},
     {"Open in Terminal", "open-in-terminal"},
     {"Add to Agent Thread", "agent-add-tree-file"},
+    {"Open in Hex Editor", "open-in-hex-editor"},
     {"-", NULL},
     {"Copy Path", "copy-path"},
     {"Copy Relative Path", "copy-relative-path"},
@@ -1232,6 +1257,11 @@ bool menus_enabled(App *app, const char *action) {
     if (!strncmp(action, "review-", 7)) return review_enabled(app, action);
     if (!strncmp(action, "compare-", 8)) return compare_enabled(app, action);
     if (!strncmp(action, "python-", 7)) return python_enabled(app, action);
+    if (!strncmp(action, "bookmark-", 9)) return bookmarks_enabled(app, action);
+    if (!strncmp(action, "hex-", 4) || !strcmp(action, "open-in-hex-editor") ||
+        (hex_view_is(tab) &&
+         (!strcmp(action, "undo") || !strcmp(action, "redo") || !strcmp(action, "go-to-line"))))
+        return hex_view_enabled(app, action);
     if (!strncmp(action, "test-", 5) || !strcmp(action, "run-at-cursor") ||
         !strcmp(action, "debug-at-cursor"))
         return tests_enabled(app, action);
@@ -1924,6 +1954,11 @@ void menus_context(App *app, const Event *ev) {
         notebook_mouse_down(app, t, &down);
         notebook_mouse_up(app, t);
         ctx_open(app, x, y, k_notebook_menu, ARRAY_LEN(k_notebook_menu));
+        return;
+    }
+    if (hex_view_is(t)) {
+        hex_view_mouse_down(app, t, ev); // on the byte under the pointer
+        ctx_open(app, x, y, k_hex_menu, ARRAY_LEN(k_hex_menu));
         return;
     }
     if (compare_is(t)) {

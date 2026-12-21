@@ -4,6 +4,7 @@
 
 #include "ai/follow.h"
 #include "base/css_color.h"
+#include "workspace/js_test.h"
 #include "display/indent_guides.h"
 #include "display/minimap.h"
 #include "workspace/spell.h"
@@ -56,15 +57,17 @@ static void json_word(char *out, usize cap, Str s) {
     out[n] = 0;
 }
 
-// Fills a template's {name}, {parent}, {file}, {path} and {dir}, each made a shell word or a
-// JSON string's inside. {junit} is left for the run, which gives every run a file of its own.
-static void fill(char *out, usize cap, Str tmpl, const char *const values[5], bool json) {
-    static const char *const keys[5] = {"{name}", "{parent}", "{file}", "{path}", "{dir}"};
+// Fills a template's {name}, {parent}, {file}, {path}, {dir} and {name_re} (the name with its
+// regular expression metacharacters escaped), each made a shell word or a JSON string's inside.
+// {junit} and {jstest} are left for the run, which gives every run a file of its own.
+static void fill(char *out, usize cap, Str tmpl, const char *const values[6], bool json) {
+    static const char *const keys[6] = {"{name}", "{parent}", "{file}",
+                                        "{path}", "{dir}",    "{name_re}"};
     usize n = 0;
     for (usize k = 0; k < tmpl.len && n + 1 < cap;) {
         Str rest = str_sub(tmpl, k, tmpl.len);
         int key = -1;
-        for (int i = 0; i < 5 && key < 0; i++)
+        for (int i = 0; i < 6 && key < 0; i++)
             if (str_starts_with(rest, str_from_cstr(keys[i]))) key = i;
         if (key < 0) {
             out[n++] = tmpl.ptr[k++];
@@ -90,13 +93,16 @@ void eview_fill_run(const Runnable *f, const char *path, ViewRun *v) {
     char name[96], parent[96];
     snprintf(name, sizeof name, "%.*s", (int)MIN(f->name.len, 95), f->name.ptr);
     snprintf(parent, sizeof parent, "%.*s", (int)MIN(f->parent.len, 95), f->parent.ptr);
-    const char *values[5] = {name, parent, slash ? slash + 1 : path, path, dir};
+    ArenaMark scratch = scratch_begin(NULL);
+    const char *name_re = str_cstr(scratch.arena, js_test_regex_escape(scratch.arena, f->name));
+    const char *values[6] = {name, parent, slash ? slash + 1 : path, path, dir, name_re};
     v->row = f->row;
     memcpy(v->name, name, sizeof name);
     memcpy(v->parent, parent, sizeof parent);
     v->results = (u8)test_format_named(f->results);
     fill(v->command, sizeof v->command, f->command, values, false);
     if (f->debug.len) fill(v->debug, sizeof v->debug, f->debug, values, true);
+    scratch_end(scratch);
     // The file make reads anyway needs no -f.
     static const char *const usual[] = {"make -f GNUmakefile ", "make -f makefile ",
                                         "make -f Makefile "};
@@ -204,6 +210,13 @@ void eview_init(App *app, EditorView *view, Editor *ed) {
     view->focused = true;
     view->scrollbar_alpha = 1;
     view->seen_revision = editor_revision(ed);
+}
+
+bool eview_place_on_screen(Tab *t, u32 offset, f32 *x, f32 *y) {
+    DisplayPoint p = dmap_offset_to_point(editor_display(t->ed), offset, BIAS_RIGHT);
+    *x = roundf((f32)(t->view.text_x + p.col * (f64)t->view.cell_w - t->view.scroll_x));
+    *y = roundf((f32)(t->view.area.y + eview_row_y(&t->view, p.row) - t->view.scroll_y));
+    return *y >= t->view.area.y - t->view.line_h && *y < t->view.area.y + t->view.area.h;
 }
 
 void eview_scroll_by(EditorView *view, f64 dx, f64 dy, bool smooth) {
@@ -1524,6 +1537,10 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
         if (debug_marks)
             debug_draw_marks(r, debug_marks, (RectF){area.x, y, area.w, m.line_height},
                              view->gutter_w - view->blame_w, scale);
+        // A bookmark: a ribbon between the number and the text, on the line's first row.
+        if (od == view->od && row->segment == 0 && !row->fold_marker && bookmark_on_row(od, line))
+            bookmark_draw_mark(
+                r, (RectF){area.x + view->gutter_w - view->blame_w - pad, y, pad, m.line_height});
         // Relative numbers count from the cursor's line, which keeps its own.
         u32 shown = line + 1;
         if (g_look.relative_line_numbers && od == view->od && row->buffer_row != primary_row)

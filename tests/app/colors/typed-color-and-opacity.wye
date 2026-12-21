@@ -1,0 +1,20 @@
+# What is typed in the picker's field is the color: the square and the bars follow it, and
+# Enter writes it as it was typed, even in another notation. The opacity bar adds an alpha.
+project code
+open main.c
+---
+disk-write theme.ts export const accent = '#3366cc';\n
+action find-file
+text theme.ts
+key enter
+click text 1:26
+menu Edit > Pick Color…
+expect color-picker #3366cc h 220 s 75 v 80
+key cmd-a
+text hsl(120, 100%, 25%)
+expect color-picker hsl(120, 100%, 25%) h 120 s 100 v 50
+click color-alpha 50
+expect color-picker hsla(120, 100%, 25.1%, 0.5) h 120 s 100 v 50
+key enter
+expect-match text accent = 'hsla\(120, 100%, 25\.1%, 0\.5\)';
+quit

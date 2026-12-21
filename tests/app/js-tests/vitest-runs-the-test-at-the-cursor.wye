@@ -1,0 +1,13 @@
+# The ▶ of a Vitest test: its package.json names vitest, so the test runs with it, from that
+# folder, filtered by the end of its full name, with a JSON report for the results.
+project jstests
+open src/math.test.ts
+---
+expect runnables 3 math; 4 adds 1.5; 8 divides
+click text 4:3
+action run-at-cursor
+expect-match status ^running tests: vitest math\.test\.ts -t '\(\^\| \)''adds 1\\\.5''\$'$
+action toggle-terminal
+expect tab.kind terminal
+expect-match text cd '.*/project' && npx vitest run --reporter=default --reporter=json --outputFile\.json='[^']+' src/math\.test\.ts -t '\(\^\| \)''adds 1\\\.5''\$'
+quit

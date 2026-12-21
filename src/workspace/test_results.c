@@ -1,5 +1,6 @@
 #include "workspace/test_results.h"
 
+#include "base/json.h"
 #include "base/utf8.h"
 
 #include <stdlib.h>
@@ -8,7 +9,12 @@ TestFormat test_format_named(Str name) {
     if (str_eq(name, S("junit"))) return TEST_FORMAT_JUNIT;
     if (str_eq(name, S("libtest"))) return TEST_FORMAT_LIBTEST;
     if (str_eq(name, S("gotest"))) return TEST_FORMAT_GO;
+    if (str_eq(name, S("jest"))) return TEST_FORMAT_JEST;
     return TEST_FORMAT_NONE;
+}
+
+bool test_format_in_file(TestFormat format) {
+    return format == TEST_FORMAT_JUNIT || format == TEST_FORMAT_JEST;
 }
 
 // A copy cut to TEST_TEXT_MAX bytes, at a character boundary, with blanks at both ends gone.
@@ -464,6 +470,128 @@ void test_results_gotest(Str output, Arena *arena, TestResults *out) {
     array_free(&said); // mutate: ignore (a leak, seen by ASan only)
 }
 
+// --- Jest's JSON ----------------------------------------------------------------------------
+
+// The last byte of an escape ESC [ ...: from @ to ~.
+static bool ends_escape(u8 c) {
+    return c >= 0x40 && c <= 0x7e;
+}
+
+// The text without its terminal escapes (ESC [ ... letter): Jest colors its messages.
+static Str without_escapes(Arena *arena, Str s) {
+    if (str_find_char(s, 0x1b) == STR_NPOS) return s;
+    char *out = arena_push(arena, s.len + 1, 1); // mutate: ignore (room to spare)
+    usize n = 0;
+    for (usize i = 0; i < s.len;) {
+        if (s.ptr[i] != 0x1b) {
+            out[n++] = s.ptr[i++];
+            continue;
+        }
+        i++;
+        // A mutant that reads one byte past the end reads the arena's: no test sees it.
+        if (i < s.len && s.ptr[i] == '[') { // mutate: ignore (past the end)
+            i++;
+            while (i < s.len && !ends_escape((u8)s.ptr[i])) i++; // mutate: ignore (past the end)
+            if (i < s.len) i++;                                  // mutate: ignore (past the end)
+        }
+    }
+    return (Str){out, n};
+}
+
+static bool ends_place(char c) {
+    return c == ')' || c == ' ' || c == '\n';
+}
+
+// Where a place that starts at `at` ends: at ")", a blank or the end of its line.
+static usize place_end(Str s, usize at) {
+    while (at < s.len && !ends_place(s.ptr[at])) at++; // mutate: ignore (past the end)
+    return at;
+}
+
+// The line of the first place in `message` that is in `file`: a stack's "(FILE:12:5)".
+static u32 line_in(Str message, Str file) {
+    if (!file.len) return 0;
+    for (usize from = 0; from < message.len;) { // mutate: ignore (nothing found at the end)
+        usize at = str_find(str_sub(message, from, message.len), file);
+        if (at == STR_NPOS) return 0;
+        at += from;
+        usize end = place_end(message, at + file.len);
+        Str place_file;
+        u32 line = 0; // mutate: ignore (set when used)
+        if (split_place(str_sub(message, at, end), &place_file, &line) && str_eq(place_file, file))
+            return line;
+        from = at + file.len;
+    }
+    return 0;
+}
+
+static TestStatus jest_status(Str status) {
+    if (str_eq(status, S("passed"))) return TEST_PASSED;
+    if (str_eq(status, S("failed"))) return TEST_FAILED;
+    return TEST_SKIPPED; // pending, skipped, todo, disabled, focused away
+}
+
+bool test_results_jest(Str json, Arena *arena, TestResults *out) {
+    ArenaMark scratch = scratch_begin(arena);
+    JsonValue *root = json_parse(scratch.arena, json, NULL);
+    JsonValue *files = json_get(root, "testResults");
+    if (!files || files->type != JSON_ARRAY) {
+        scratch_end(scratch); // mutate: ignore (a mark left open keeps scratch memory)
+        return false;
+    }
+    for (u32 f = 0; f < files->item_count; f++) {
+        JsonValue *file = files->items[f];
+        Str path = json_str(json_get(file, "name"), S(""));
+        JsonValue *tests = json_get(file, "assertionResults");
+        u32 count = tests && tests->type == JSON_ARRAY ? tests->item_count : 0;
+        Str message = without_escapes(scratch.arena, json_str(json_get(file, "message"), S("")));
+        // A file that did not run: its tests are not known, its message says why.
+        if (!count && str_eq(json_str(json_get(file, "status"), S("")), S("failed"))) {
+            usize slash = path.len;
+            while (slash > 0 && path.ptr[slash - 1] != '/') slash--;
+            TestResult r = {.suite = S(""),
+                            .name = keep(arena, str_sub(path, slash, path.len)),
+                            .file = keep(arena, path),
+                            .message = keep(arena, message),
+                            .seconds = -1,
+                            .status = TEST_FAILED};
+            if (!add(out, r)) break;
+            continue; // mutate: ignore (no tests: the loop below does nothing)
+        }
+        for (u32 i = 0; i < count; i++) {
+            JsonValue *t = tests->items[i];
+            JsonValue *ancestors = json_get(t, "ancestorTitles");
+            u32 depth = ancestors && ancestors->type == JSON_ARRAY ? ancestors->item_count : 0;
+            Str why = S("");
+            JsonValue *failures = json_get(t, "failureMessages");
+            for (u32 k = 0; failures && failures->type == JSON_ARRAY && k < failures->item_count &&
+                            why.len < TEST_TEXT_MAX; // mutate: ignore (a bound on what is kept)
+                 k++) {
+                Str m = json_str(failures->items[k], S(""));
+                why = why.len ? str_fmt(scratch.arena, "%.*s\n%.*s", STR_ARG(why), STR_ARG(m)) : m;
+            }
+            why = without_escapes(scratch.arena, why);
+            f64 ms = json_num(json_get(t, "duration"), -1);
+            if (ms >= 1e15) ms = -1; // mutate: ignore (a bound)
+            i64 line = json_int(json_path(t, "location.line"), 0);
+            if (line >= 100000000) line = 0; // mutate: ignore (a bound)
+            TestResult r = {
+                .suite = depth ? keep(arena, json_str(ancestors->items[depth - 1], S(""))) : S(""),
+                .name = keep(arena, json_str(json_get(t, "title"), S(""))),
+                .file = keep(arena, path),
+                .message = keep(arena, why),
+                .seconds = ms >= 0 ? ms / 1000 : -1,
+                .status = jest_status(json_str(json_get(t, "status"), S("")))};
+            r.line = line > 0 ? (u32)line : line_in(why, path);
+            if (!r.line) r.file = S("");
+            if (!add(out, r)) break;
+        }
+        if (out->len >= TEST_RESULTS_MAX) break; // mutate: ignore (add refuses past it anyway)
+    }
+    scratch_end(scratch); // mutate: ignore (a mark left open keeps scratch memory)
+    return true;
+}
+
 void test_results_read(TestFormat format, Str text, Arena *arena, TestResults *out) {
     switch (format) {
     case TEST_FORMAT_JUNIT:
@@ -475,6 +603,9 @@ void test_results_read(TestFormat format, Str text, Arena *arena, TestResults *o
     case TEST_FORMAT_GO:
         test_results_gotest(text, arena, out);
         break;
+    case TEST_FORMAT_JEST:
+        test_results_jest(text, arena, out);
+        break; // mutate: ignore (default breaks the same)
     default:
         break;
     }
@@ -493,6 +624,9 @@ static Str last_part(Str s) {
 
 static bool result_is(const TestResult *r, Str name, Str parent, bool exactly) {
     if (!name.len) return false;
+    // A title of Jest's is free text: "adds 1.5 [x]/y" is a whole name, not a path.
+    if (!parent.len && str_eq(r->name, name)) return true;
+    if (!exactly && !parent.len && str_eq(r->suite, name)) return true;
     Str n = r->name;
     usize cut = str_find_char(n, '[');
     if (cut != STR_NPOS) n.len = cut;

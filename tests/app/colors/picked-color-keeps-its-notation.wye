@@ -1,0 +1,24 @@
+# Pick Color on a color written in the text opens the picker on it; a hue chosen on the bar
+# and a point of the square change it, and Enter writes it back in the notation it had, as one
+# edit that Undo takes back.
+project code
+open main.c
+---
+disk-write style.css .card {\n  background: rgb(30, 120, 200);\n}\n
+action find-file
+text style.css
+key enter
+click text 2:20
+action pick-color
+expect picker Color
+expect color-picker rgb(30, 120, 200) h 208 s 85 v 78
+click color-hue 0
+expect color-picker rgb(200, 30, 30) h 0 s 85 v 78
+click color-square 100,100
+expect color-picker rgb(255, 0, 0) h 0 s 100 v 100
+key enter
+expect color-picker closed
+expect-match text background: rgb\(255, 0, 0\);
+key cmd-z
+expect-match text background: rgb\(30, 120, 200\);
+quit

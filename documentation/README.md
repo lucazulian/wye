@@ -38,6 +38,9 @@ each key with its default and the values it takes. All the keys together are als
 | [Hot exit](hot-exit.md) | Quitting without a question: unsaved changes and untitled tabs kept on disk and back at the next start, also after a crash |
 | [Local history](local-history.md) | Revisions of every file apart from git, labels, deleted files brought back, undo kept across restarts |
 | [Search](search.md) | Search and replace across the project, excerpts, symbols, the outline |
+| [Bookmarks](bookmarks.md) | Lines marked to come back to: the mark beside the line, next and previous, the list, kept per project |
+| [Color picker](color-picker.md) | A color written in the text changed with a square of saturation and value, hues and opacity, in its own notation |
+| [Hex editor](hex-editor.md) | A file's bytes as hexadecimal digits and characters, changed one at a time, saved, undone |
 | [Previews](previews.md) | Markdown preview, images, SVG and PDF |
 | [Spreadsheets](spreadsheets.md) | Excel and OpenDocument workbooks and CSV files as tables, read-only: sheets, what is shown, the limit of rows |
 | [Circuit boards](circuit-boards.md) | Gerber, drill and KiCad files drawn as the board: one layer or the whole board, both sides |
