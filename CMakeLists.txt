@@ -672,7 +672,7 @@ target_link_libraries(wye_ai PUBLIC wye_net wye_language wye_workspace wye_offic
 
 # The WebAssembly interpreter and the extension loader.
 add_library(wye_ext STATIC
-  src/ext/wasm.c src/ext/extension.c src/ext/registry.c)
+  src/ext/wasm.c src/ext/extension.c src/ext/run.c src/ext/registry.c)
 target_link_libraries(wye_ext PUBLIC wye_language wye_workspace)
 
 # Edit predictions from a local model.

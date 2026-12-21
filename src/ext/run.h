@@ -1,0 +1,172 @@
+// ext/run: one run of a function of an extension's module. Headless.
+//
+// A run is one call of one exported function, a command or an event handler,
+// in a fresh instance. It reads the documents it was given as they were when
+// it started, each an immutable BufferSnapshot, so it can execute on another
+// thread; what it asks to change is recorded and handed back as ExtEffects
+// when the function returns. A run that traps, runs out of fuel or is freed
+// before its end changes nothing.
+//
+// What needs the editor or the person (a file that is not open, the list of
+// the project's files, a prompt) suspends the run: ext_run_step returns
+// EXT_STEP_ASKS, the caller answers ext_run_request with ext_run_answer and
+// calls ext_run_step again. To the module the import is an ordinary call that
+// returns the answer.
+//
+//   ExtRun *run = ext_run_new(ext, S("sort_lines"), S("Sort Lines"), &input, NULL);
+//   for (;;) {
+//       ExtStep step = ext_run_step(run);          // on any one thread
+//       ... ext_run_tellings(run, &count) ...      // messages so far
+//       if (step != EXT_STEP_ASKS) break;
+//       ext_run_answer(run, &answer);
+//   }
+//   if (step == EXT_STEP_DONE) ... ext_run_effects(run) ...
+//   ext_run_free(run);
+//
+// A run belongs to one thread at a time: nothing here locks.
+#ifndef WYE_EXT_RUN_H
+#define WYE_EXT_RUN_H
+
+#include "ext/extension.h"
+
+// What a run can ask for at most. One table, the same numbers as the page.
+enum {
+    EXT_MAX_OPENED = 64,           // documents opened or created by one run
+    EXT_MAX_EDITS = 100000,        // replacements, over every document
+    EXT_MAX_SELECTIONS = 1000,     // ranges of one wye_doc_select
+    EXT_MAX_ASKS = 32,             // prompts, pickers and confirmations
+    EXT_MAX_PICK_ITEMS = 2000,     // lines of one picker
+    EXT_MAX_PATH = 1024,           // bytes of a path or a glob
+    EXT_MAX_TITLE = 160,           // bytes of a prompt's or picker's title
+    EXT_MAX_MESSAGE = 300,         // bytes of a status bar message
+    EXT_MAX_LOG = 4096,            // bytes of one log line
+    EXT_MAX_FILES = 20000,         // files one wye_files lists
+    EXT_MAX_STATE_KEY = 64,        // bytes of a state key
+    EXT_MAX_STATE_VALUE = 64 << 10 // bytes of one state value
+};
+#define EXT_MAX_INSERTED (64ull << 20) // bytes of text inserted by one run
+#define EXT_MAX_OUTPUT (1u << 20)      // bytes one run appends to its Output tab
+#define EXT_MAX_ANSWER (1u << 20)      // bytes of a prompt's answer, a list of files or of items
+#define EXT_MAX_STATE (1u << 20)       // bytes of an extension's whole state for a project
+#define EXT_CANCELLED (-1)             // WYE_CANCELLED: the person closed what was asked
+
+// A document as a run gets it. The run takes the snapshot over and frees it.
+typedef struct ExtDocInput {
+    u64 id;              // the host's name for it, given back with its effects
+    BufferSnapshot snap; // the text the run reads
+    Str path;            // as wye_path gives it: absolute, empty for an untitled document
+    Str relative;        // inside the project's folder: what wye_doc_path gives; else empty
+    Str language;
+    const ExtRange *selections; // the primary one first
+    u32 selection_count;
+    bool dirty;
+} ExtDocInput;
+
+typedef struct ExtStateEntry {
+    Str key, value;
+} ExtStateEntry;
+
+typedef struct ExtRunInput {
+    const ExtDocInput *docs; // the open documents
+    u32 doc_count;
+    u32 active; // index + 1 of the active document and of the event's; 0 for none
+    u32 event;
+    const ExtStateEntry *state; // what the extension kept for this project
+    u32 state_count;
+    // The person's values for the extension's settings, a JSON object; NULL for none. Keys the
+    // manifest does not declare are not readable.
+    const JsonValue *settings;
+} ExtRunInput;
+
+typedef enum ExtStep {
+    EXT_STEP_DONE,   // it returned: ext_run_effects
+    EXT_STEP_FAILED, // ext_run_error says why; nothing is to be applied
+    EXT_STEP_ASKS,   // ext_run_request, then ext_run_answer and another step
+} ExtStep;
+
+typedef enum ExtAsk {
+    EXT_ASK_OPEN,    // text: a path of the project. Answer: the document, or none
+    EXT_ASK_CREATE,  // text: a path. Answer: value 1 when no such file exists
+    EXT_ASK_FILES,   // text: a glob. Answer: the paths, one per line
+    EXT_ASK_PROMPT,  // text: the title, detail: what the field starts with. Answer: text
+    EXT_ASK_PICK,    // text: the title, detail: the items, one per line. Answer: value, an index
+    EXT_ASK_CONFIRM, // text: the question. Answer: value 1 or 0
+} ExtAsk;
+
+typedef struct ExtRequest {
+    ExtAsk kind;
+    Str text, detail;
+} ExtRequest;
+
+typedef struct ExtAnswer {
+    bool cancelled; // closed by the person, or not possible here
+    i32 value;
+    Str text;               // copied
+    const ExtDocInput *doc; // EXT_ASK_OPEN: copied, its snapshot taken over; NULL for none
+} ExtAnswer;
+
+typedef enum ExtTellKind { EXT_TELL_MESSAGE, EXT_TELL_LOG, EXT_TELL_OUTPUT } ExtTellKind;
+
+typedef struct ExtTelling {
+    ExtTellKind kind;
+    Str text;
+} ExtTelling;
+
+// What a run changed in one document.
+typedef struct ExtDocEffects {
+    u64 id;                     // 0 for a document the run created
+    Str path;                   // of a created one, inside the project
+    const BufferSnapshot *snap; // what its offsets refer to; NULL for a created one (empty)
+    // Sorted, not overlapping, as offsets of the text the run read. Two of them may touch:
+    // ext_join_edits makes them one.
+    const Replacement *edits;
+    u32 edit_count;
+    // What wye_doc_select asked for, as offsets of the text the run read: ext_map_range
+    // carries them through the edits.
+    const ExtRange *selections;
+    u32 selection_count;
+    bool save;
+    u32 show; // 0 when it is not to be shown; else its turn among those shown, from 1
+} ExtDocEffects;
+
+typedef struct ExtEffects {
+    const ExtDocEffects *docs; // only those with something to do; created ones in order
+    u32 doc_count;
+    const ExtStateEntry *state; // keys set, each once with its last value; empty removes
+    u32 state_count;
+} ExtEffects;
+
+// `title` names the run in errors. `limits` may be NULL. NULL, with the reason in `error`, when
+// the module does not export the function or cannot be instantiated.
+typedef struct ExtRun ExtRun;
+ExtRun *ext_run_new(const Extension *ext, Str function, Str title, const ExtRunInput *input,
+                    const WasmLimits *limits, char *error, usize error_cap);
+void ext_run_free(ExtRun *run);
+// Runs until the function returns, fails or asks. Each stretch has the whole fuel.
+ExtStep ext_run_step(ExtRun *run);
+const ExtRequest *ext_run_request(const ExtRun *run);
+void ext_run_answer(ExtRun *run, const ExtAnswer *answer);
+const char *ext_run_error(const ExtRun *run);
+const ExtEffects *ext_run_effects(const ExtRun *run);
+// What it said since the last call, in order. Valid until the next step.
+const ExtTelling *ext_run_tellings(ExtRun *run, u32 *count);
+
+// Where an offset of the original text is once `edits` (sorted, not overlapping) are made.
+// The start of a replaced range stays before the new text and its end goes after it, so a
+// range that was replaced becomes its replacement; a cursor counts as an end.
+ExtRange ext_map_range(const Replacement *edits, u32 count, ExtRange range);
+// Edits that touch made one, so that what is left are separate places.
+Replacement *ext_join_edits(Arena *arena, const Replacement *edits, u32 count, u32 *out_count);
+// Carries edits and ranges from the text a run read to the text as it is now, as a concurrent
+// replica's would be: each end is an anchor on `read`, resolved on `now`. A range whose text
+// was deleted meanwhile becomes the place that is left. The edits stay sorted and apart.
+void ext_rebase(const BufferSnapshot *read, const BufferSnapshot *now, Replacement *edits,
+                u32 edit_count, ExtRange *ranges, u32 range_count);
+
+// Whether the module can be instantiated with the imports its extension's API version has:
+// what extension_load checks, so that a missing import shows before a command is run.
+bool ext_module_links(const Extension *ext, char *error, usize error_cap);
+// The imports of module "wye": the ten of version 1, then those of version 2.
+const WasmImport *ext_api(u32 version, u32 *count);
+
+#endif

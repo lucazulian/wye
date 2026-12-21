@@ -32,6 +32,8 @@
 #include "language/language.h"
 #include "text/buffer.h"
 
+#define EXT_API_VERSION 2
+
 typedef struct ExtLanguage {
     Str name;
     Str *extensions, *filenames;
@@ -54,16 +56,27 @@ typedef struct ExtCommand {
     Str menu;     // a menu of the bar, "Extensions" for the application menu's; may be empty
 } ExtCommand;
 
+// A setting the extension reads with wye_setting, as "settings" of the manifest declares it:
+//   "settings": { "notes_folder": { "type": "string", "default": "notes",
+//                                   "description": "Where New Note puts its files." } }
+// The person's value is "extensions": { "<id>": { "notes_folder": ... } } of settings.json.
+typedef struct ExtSetting {
+    Str key, description;
+    const JsonValue *fallback; // the default: a string, a number or a boolean, as "type" says
+} ExtSetting;
+
 typedef struct Extension {
     Arena *arena;
     Str dir; // absolute; empty for a manifest that was only parsed
     Str id, name, version, description;
+    u32 api;         // which imports its module may use: 1, or 2 for all of extensions/wye.h
     Str module_path; // relative; empty when it has no commands
     ExtLanguage *languages;
     ExtTheme *themes;
     ExtTheme *icon_themes; // see workspace/icon_theme.h; drawings beside the file
     ExtCommand *commands;
-    u32 language_count, theme_count, icon_theme_count, command_count;
+    ExtSetting *settings;
+    u32 language_count, theme_count, icon_theme_count, command_count, setting_count;
     bool native; // it brings a grammar or a language server: code that runs unconfined
     WasmModule *module;
 } Extension;
@@ -104,6 +117,9 @@ typedef struct ExtRange {
     u32 start, end;
 } ExtRange;
 
+// Running a command at once, with one document and nobody to ask: what a test or a tool
+// needs. The editor's runs, which wait and see every document, are ext/run.h's.
+
 // The document a command sees: the text as it was when the command started.
 typedef struct ExtDocument {
     Str text, path, language;
@@ -125,7 +141,8 @@ typedef struct ExtHost {
 
 // Runs a command in a fresh instance of the module. False with the reason in
 // `error` when it trapped, ran out of fuel, or asked for edits that overlap;
-// then nothing was changed. `limits` may be NULL.
+// then nothing was changed. What it asks the person is answered as cancelled, and what it
+// does to other documents is dropped. `limits` may be NULL.
 bool extension_run(Extension *ext, Str command, const ExtHost *host, const WasmLimits *limits,
                    char *error, usize error_cap);
 
