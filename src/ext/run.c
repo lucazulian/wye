@@ -897,3 +897,53 @@ ExtRange ext_rebase_range(const BufferSnapshot *read, const BufferSnapshot *now,
     if (range.start == range.end) return (ExtRange){end, end};
     return (ExtRange){MIN(carried(read, now, range.start, BIAS_LEFT), end), end};
 }
+
+// --- the state file -------------------------------------------------------------------
+
+ExtStateEntry *ext_state_parse(Arena *arena, Str json, u32 *count) {
+    *count = 0;
+    const JsonValue *root =
+        json.len <= 2 * EXT_MAX_STATE ? json_parse(arena, str_dup(arena, json), NULL) : NULL;
+    if (!root || root->type != JSON_OBJECT) return NULL;
+    ExtStateEntry *entries = arena_alloc_n(arena, ExtStateEntry, root->member_count + 1);
+    usize bytes = 0;
+    for (u32 i = 0; i < root->member_count; i++) {
+        Str key = root->members[i].key;
+        const JsonValue *v = root->members[i].value;
+        // As wye_state_set takes them, or the file was not written by it.
+        bool valid = v->type == JSON_STRING && key.len && key.len <= EXT_MAX_STATE_KEY &&
+                     one_line(key) && v->string.len && v->string.len <= EXT_MAX_STATE_VALUE;
+        bytes += key.len + v->string.len;
+        for (u32 k = 0; valid && k < *count; k++) valid = !str_eq(entries[k].key, key);
+        if (!valid || bytes > EXT_MAX_STATE) {
+            *count = 0;
+            return NULL;
+        }
+        entries[(*count)++] = (ExtStateEntry){key, v->string};
+    }
+    return entries;
+}
+
+Str ext_state_apply(Arena *arena, Str json, const ExtStateEntry *changes, u32 count) {
+    u32 kept_count;
+    ExtStateEntry *kept = ext_state_parse(arena, json, &kept_count);
+    ByteBuf out = {0};
+    JsonWriter w = json_writer_pretty(&out, 2);
+    json_begin_object(&w);
+    for (u32 i = 0; i < kept_count; i++) {
+        bool changed = false;
+        for (u32 k = 0; k < count; k++) changed |= str_eq(changes[k].key, kept[i].key);
+        if (changed) continue;
+        json_key(&w, str_cstr(arena, kept[i].key));
+        json_write_str(&w, kept[i].value);
+    }
+    for (u32 k = 0; k < count; k++) {
+        if (!changes[k].value.len) continue;
+        json_key(&w, str_cstr(arena, changes[k].key));
+        json_write_str(&w, changes[k].value);
+    }
+    json_end_object(&w);
+    Str text = str_dup(arena, (Str){(const char *)out.items, out.len});
+    array_free(&out);
+    return text;
+}

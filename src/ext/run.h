@@ -167,6 +167,12 @@ Replacement *ext_rebase(Arena *arena, const BufferSnapshot *read, const BufferSn
 // The same for a range: its start holds on to the text before it, its end to the text after.
 ExtRange ext_rebase_range(const BufferSnapshot *read, const BufferSnapshot *now, ExtRange range);
 
+// What an extension keeps for a project, as its file holds it: a JSON object of strings. A file
+// that is not one, or holds more than EXT_MAX_STATE, is no state at all.
+ExtStateEntry *ext_state_parse(Arena *arena, Str json, u32 *count);
+// The file once a run's changes are made to it: keys set, and removed by an empty value.
+Str ext_state_apply(Arena *arena, Str json, const ExtStateEntry *changes, u32 count);
+
 // Whether the module can be instantiated with the imports its extension's API version has:
 // what extension_load checks, so that a missing import shows before a command is run.
 bool ext_module_links(const Extension *ext, char *error, usize error_cap);

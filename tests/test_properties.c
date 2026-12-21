@@ -12042,3 +12042,39 @@ PROP(ext_prop_rebased_edits_converge_with_a_second_replica, 400) {
     buf_free(person);
     buf_free(second);
 }
+
+// The state file after any changes holds what a list of keys and values kept the slow way
+// holds: the last value of each key, and no key that was emptied.
+PROP(ext_prop_state_file_agrees_with_a_list, 300) {
+    Arena *arena = prop_arena(p);
+    Str file = S("");
+    Str keys[4] = {S("a"), S("b\"q"), S("c d"), S("\xC3\xA9")}, values[4] = {{0}};
+    u32 rounds = 0;
+    while (prop_more(p, &rounds, 3, 8)) {
+        ExtStateEntry changes[4];
+        u32 count = 0, more = 0;
+        bool used[4] = {false};
+        while (count < 4 && prop_more(p, &more, 2, 4)) {
+            u32 k = prop_pick(p, 4);
+            if (used[k]) continue; // a run hands each key once
+            used[k] = true;
+            Str value = prop_utf8(p, 12);
+            for (usize i = 0; i < value.len; i++) // not NUL: a value is text
+                if (!value.ptr[i]) value = str_sub(value, 0, i);
+            changes[count++] = (ExtStateEntry){keys[k], value};
+            values[k] = value;
+        }
+        file = ext_state_apply(arena, file, changes, count);
+    }
+    u32 count, expected = 0;
+    ExtStateEntry *e = ext_state_parse(arena, file, &count);
+    for (u32 k = 0; k < 4; k++) {
+        if (!values[k].len) continue;
+        expected++;
+        bool found = false;
+        for (u32 i = 0; i < count; i++)
+            if (str_eq(e[i].key, keys[k])) found = str_eq(e[i].value, values[k]);
+        PROP_CHECK(found);
+    }
+    PROP_CHECK_EQ(count, expected);
+}

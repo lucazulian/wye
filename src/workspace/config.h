@@ -807,5 +807,8 @@ void config_trust(Str folder);
 Str config_session_path(Arena *arena, Str project_root);
 // Where the agent threads of a project are kept: <config_dir>/threads/<hash>.
 Str config_threads_dir(Arena *arena, Str project_root);
+// Where an extension keeps its state for a project:
+// <config_dir>/extension-state/<id>/<hash>.json. The folder goes with the extension.
+Str config_extension_state_path(Arena *arena, Str extension_id, Str project_root);
 
 #endif

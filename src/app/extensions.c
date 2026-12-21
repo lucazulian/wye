@@ -149,6 +149,7 @@ static void load_all(App *app) {
 
 static void unload_all(App *app) {
     struct Extensions *x = app->ext;
+    ext_runs_cancel(app, NULL); // none runs a module that is about to be freed
     for (usize i = 0; i < x->items.len; i++) {
         Installed *it = &x->items.items[i];
         for (usize k = 0; k < it->languages.len; k++)
@@ -192,12 +193,14 @@ static void reload(App *app) {
 void ext_init(App *app) {
     app->ext = calloc(1, sizeof *app->ext);
     ASSERT(app->ext);
+    ext_runs_init(app);
     load_all(app);
 }
 
 void ext_shutdown(App *app) {
     struct Extensions *x = app->ext;
     if (!x) return;
+    ext_runs_shutdown(app);
     // The registry is freed next, and the languages with it.
     for (usize i = 0; i < x->items.len; i++) {
         array_free(&x->items.items[i].languages);
@@ -212,8 +215,7 @@ void ext_shutdown(App *app) {
 }
 
 void ext_configure(App *app, const JsonValue *settings) {
-    UNUSED(app);
-    UNUSED(settings);
+    ext_runs_configure(app, settings);
 }
 
 void ext_tick(App *app) {
@@ -221,6 +223,7 @@ void ext_tick(App *app) {
     // A folder dialog that was closed without a choice says nothing: stop
     // waiting, or a folder dropped later would be taken for an extension.
     if (x->asked_ns && app->now_ns - x->asked_ns > 120ull * 1000000000ull) x->asked_ns = 0;
+    ext_runs_tick(app);
 }
 
 // --- what the rest of the editor asks ---------------------------------------------
@@ -318,69 +321,12 @@ bool ext_action_exists(App *app, const char *name) {
 
 // --- running a command ------------------------------------------------------------
 
-typedef struct RunHost {
-    App *app;
-    Tab *tab;
-    const char *id;
-} RunHost;
-
-// Commands work on a file's text, not on a list of excerpts or a terminal.
-static Tab *command_tab(App *app) {
-    Tab *t = app_text_tab(app);
-    return t && !t->od->multi ? t : NULL;
-}
-
-static bool host_document(void *user, Arena *arena, ExtDocument *out) {
-    RunHost *h = user;
-    Tab *t = h->tab;
-    if (!t) return false;
-    out->text = rope_to_str(buf_text(editor_buffer(t->ed)), arena);
-    out->path = str_from_cstr(t->od->path ? t->od->path : "");
-    const Language *lang = app_doc_language(h->app, t->od);
-    out->language = lang ? language_name(lang) : S("");
-    u32 n = editor_sel_count(t->ed);
-    ExtRange *ranges = arena_alloc_n(arena, ExtRange, n + 1);
-    SelRange primary = editor_primary(t->ed);
-    u32 count = 0;
-    ranges[count++] = (ExtRange){primary.start, primary.end};
-    for (u32 i = 0; i < n; i++) {
-        SelRange s = editor_sel(t->ed, i);
-        if (s.start == primary.start && s.end == primary.end) continue;
-        ranges[count++] = (ExtRange){s.start, s.end};
-    }
-    out->selections = ranges;
-    out->selection_count = count;
-    return true;
-}
-
-static bool host_apply(void *user, const Replacement *edits, u32 count) {
-    RunHost *h = user;
-    if (!h->tab) return false;
-    editor_set_time(h->tab->ed, h->app->now_ns / 1000000);
-    editor_apply(h->tab->ed, edits, count);
-    return true;
-}
-
-static void host_message(void *user, Str text) {
-    RunHost *h = user;
-    app_set_status(h->app, "%.*s", STR_ARG(text));
-}
-
-static void host_log(void *user, Str text) {
-    RunHost *h = user;
-    fprintf(stderr, "wye: [%s] %.*s\n", h->id, STR_ARG(text));
-}
-
 bool ext_run_action(App *app, const char *name) {
     const Command *c = find_command(app, name);
     if (!c) return false;
-    Installed *it = &app->ext->items.items[c->owner];
-    RunHost run = {app, command_tab(app), it->id};
-    ExtHost host = {&run, host_document, host_apply, host_message, host_log};
-    char error[240];
-    if (!extension_run(it->ext, it->ext->commands[c->index].id, &host, NULL, error, sizeof error))
-        app_set_status(app, "%s", error);
-    app->dirty = true;
+    const Installed *it = &app->ext->items.items[c->owner];
+    const ExtCommand *cmd = &it->ext->commands[c->index];
+    ext_runs_start(app, it->ext, it->id, cmd->function, cmd->title);
     return true;
 }
 
@@ -500,6 +446,7 @@ static void remove_answer(App *app, const PickItem *item, Str text) {
     // Unloaded first: nothing of it is in use when its files go.
     unload_all(app);
     bool ok = platform_trash(path);
+    if (ok) ext_runs_forget(app, x->removing);
     reload(app);
     app_set_status(app, ok ? "moved the extension %s to the Trash" : "cannot remove %s",
                    x->removing);
@@ -516,7 +463,11 @@ static void fetch_index(App *app, int purpose, const char *id);
 static void toggle(App *app);
 
 bool ext_enabled(App *app, const char *action) {
-    if (!strncmp(action, "ext:", 4)) return command_tab(app) != NULL;
+    if (!strncmp(action, "ext:", 4)) {
+        // A command of the first API can only work on the active document.
+        const Command *c = find_command(app, action + 4);
+        return c && (app->ext->items.items[c->owner].ext->api >= 2 || ext_runs_has_document(app));
+    }
     if (!strcmp(action, "remove-extension"))
         return app_side_shown(app, SIDE_EXTENSIONS) && selected(app) != NULL;
     if (!strcmp(action, "extension-next") || !strcmp(action, "extension-previous"))

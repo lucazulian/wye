@@ -2557,3 +2557,59 @@ TEST(extension_api_version_gates_the_imports) {
     CHECK(ext != NULL);
     extension_free(ext);
 }
+
+TEST(ext_state_file) {
+    Arena *arena = arena_new(0);
+    u32 count;
+    // Nothing yet, then two keys, one changed and one removed, a key with a quote.
+    Str file = ext_state_apply(arena, S(""), NULL, 0);
+    CHECK_STR(file, S("{}"));
+    ExtStateEntry first[] = {{S("count"), S("1")}, {S("na\"me"), S("two\nlines \\ \xC3\xA9")}};
+    file = ext_state_apply(arena, file, first, 2);
+    ExtStateEntry *e = ext_state_parse(arena, file, &count);
+    CHECK_EQ(count, 2);
+    if (count == 2) {
+        CHECK_STR(e[0].key, S("count"));
+        CHECK_STR(e[1].key, S("na\"me"));
+        CHECK_STR(e[1].value, S("two\nlines \\ \xC3\xA9"));
+    }
+    ExtStateEntry second[] = {{S("count"), S("2")}, {S("na\"me"), S("")}, {S("gone"), S("")}};
+    file = ext_state_apply(arena, file, second, 3);
+    e = ext_state_parse(arena, file, &count);
+    CHECK_EQ(count, 1);
+    if (count == 1) CHECK_STR(e[0].value, S("2"));
+    // A file that is not what wye_state_set writes is no state, and is written over.
+    const char *refused[] = {"",
+                             "[]",
+                             "{\"a\": 1}",
+                             "{\"a\": \"\"}",
+                             "{\"\": \"v\"}",
+                             "{\"a\": \"1\", \"a\": \"2\"}",
+                             "{\"two\\nlines\": \"v\"}",
+                             "{"};
+    for (u32 i = 0; i < ARRAY_LEN(refused); i++) {
+        CHECK(ext_state_parse(arena, str_from_cstr(refused[i]), &count) == NULL);
+        CHECK_EQ(count, 0);
+    }
+    file = ext_state_apply(arena, S("not json"), first, 1);
+    e = ext_state_parse(arena, file, &count);
+    CHECK_EQ(count, 1);
+    // A key longer than a key may be, and more state than an extension may keep.
+    char *big = arena_push(arena, EXT_MAX_STATE_VALUE + 1, 1);
+    memset(big, 'x', EXT_MAX_STATE_VALUE + 1);
+    ExtStateEntry long_key[] = {{{big, EXT_MAX_STATE_KEY + 1}, S("v")}};
+    CHECK(ext_state_parse(arena, ext_state_apply(arena, S(""), long_key, 1), &count) == NULL);
+    ExtStateEntry long_value[] = {{S("k"), {big, EXT_MAX_STATE_VALUE + 1}}};
+    CHECK(ext_state_parse(arena, ext_state_apply(arena, S(""), long_value, 1), &count) == NULL);
+    long_value[0].value.len = EXT_MAX_STATE_VALUE;
+    CHECK(ext_state_parse(arena, ext_state_apply(arena, S(""), long_value, 1), &count) != NULL);
+    ExtStateEntry many[20];
+    char keys[20][4];
+    for (u32 i = 0; i < 20; i++) {
+        snprintf(keys[i], sizeof keys[i], "k%u", i);
+        many[i] = (ExtStateEntry){str_from_cstr(keys[i]), {big, EXT_MAX_STATE_VALUE}};
+    }
+    CHECK(ext_state_parse(arena, ext_state_apply(arena, S(""), many, 15), &count) != NULL);
+    CHECK(ext_state_parse(arena, ext_state_apply(arena, S(""), many, 17), &count) == NULL);
+    arena_free(arena);
+}

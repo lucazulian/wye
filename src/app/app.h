@@ -36,6 +36,7 @@
 //   control.c      the control socket, and its client `wye ctl`
 //   predict.c      edit predictions: what a local model would change next
 //   extensions.c   extensions: languages, themes and commands added at run time
+//   ext_run.c      an extension's function run on the thread pool, answered and applied
 //   outline.c      the symbols of a file: the Outline panel, breadcrumbs
 //   ui.c           theme, text drawing, frame-time meter
 //   widgets.c      buttons, checkboxes, badges and cards, and the spacings they share
@@ -1459,6 +1460,7 @@ struct App {
     struct Collab *collab;                  // collab.c
     struct Agent *agent;                    // agent.c
     struct Extensions *ext;                 // extensions.c
+    struct ExtRuns *ext_runs;               // ext_run.c
     struct Predict *predict;                // predict.c
     struct Voice *voice;                    // voice.c
     struct Mic *mic;                        // mic.c: the microphone, for voice.c and record.c
@@ -1822,6 +1824,11 @@ bool app_tab_open(App *app, const Tab *t, bool docks);
 AppWindow *app_tab_window(App *app, const Tab *t);
 // Writes the file, without formatting it first.
 bool app_save_now(App *app, OpenDoc *od);
+// Saves it as the Save command does: formatted first where that is set, written then.
+bool app_save_doc(App *app, OpenDoc *od);
+// A document for a file that does not exist yet, with no views: written when it is saved.
+// NULL when the file exists or is open.
+OpenDoc *app_new_file_doc(App *app, const char *path);
 // Typing in a field updates what it drives: the matches of the find bar, the list of a
 // picker. Once a frame, and after each step of a macro, whose steps have no frame between them.
 void app_refresh_fields(App *app);
@@ -4038,6 +4045,26 @@ enum {
     EXT_TOGGLE,        // the panel's extension, turned off or on
 };
 void act_ext(App *app, int what, int b);
+// ext_run.c: runs of extension functions.
+struct Extension;
+void ext_runs_init(App *app);
+void ext_runs_shutdown(App *app);
+// "extensions" of the settings: what each extension's wye_setting reads.
+void ext_runs_configure(App *app, const JsonValue *settings);
+// Asks the person what the next run in line wants to know, and notices a question closed.
+void ext_runs_tick(App *app);
+// Whether there is an active document for a command: the file in front, or the file of the
+// excerpt the cursor is in.
+bool ext_runs_has_document(App *app);
+// A run is computing or about to ask. One that waits for the person's answer is not busy.
+bool ext_runs_busy(App *app);
+// Runs a function of an extension's module: in the background, applied when it returns.
+void ext_runs_start(App *app, const struct Extension *ext, const char *id, Str function, Str title);
+// Ends the runs of one extension, or of all (NULL), with nothing applied. Before a module
+// is freed: it waits for a run that is computing to leave it.
+void ext_runs_cancel(App *app, const char *id);
+// Removes what an extension kept, for every project: it goes with the extension.
+void ext_runs_forget(App *app, const char *id);
 // An extension's command, "ext:<extension>.<command>" without the prefix.
 bool ext_action_exists(App *app, const char *name);
 bool ext_run_action(App *app, const char *name);

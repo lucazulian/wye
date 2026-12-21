@@ -2051,6 +2051,12 @@ Str config_threads_dir(Arena *arena, Str project_root) {
                    (unsigned long long)str_hash(project_root));
 }
 
+Str config_extension_state_path(Arena *arena, Str extension_id, Str project_root) {
+    Str dir = config_dir(arena);
+    return str_fmt(arena, "%.*s/extension-state/%.*s/%016llx.json", STR_ARG(dir),
+                   STR_ARG(extension_id), (unsigned long long)str_hash(project_root));
+}
+
 Str config_data_dir(Arena *arena) {
     const char *own = getenv("WYE_DATA_DIR"), *config = getenv("WYE_CONFIG_DIR");
     const char *xdg = getenv("XDG_DATA_HOME"), *home = getenv("HOME");

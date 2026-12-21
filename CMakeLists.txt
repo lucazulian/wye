@@ -1070,7 +1070,7 @@ if(WYE_BUILD_APP)
                  src/app/predict.c
                  src/app/voice.c src/app/mic.c src/app/record.c
                  src/app/query.c src/app/update.c
-                 src/app/extensions.c
+                 src/app/extensions.c src/app/ext_run.c
                  src/app/outline.c
                  src/app/database.c src/app/grid.c src/app/plan_view.c src/app/console.c
                  src/app/http_client.c

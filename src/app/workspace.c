@@ -3707,6 +3707,19 @@ static bool save_doc(App *app, OpenDoc *od) {
     return assist_format_then_save(app, od) || app_save_now(app, od);
 }
 
+bool app_save_doc(App *app, OpenDoc *od) {
+    return save_doc(app, od);
+}
+
+OpenDoc *app_new_file_doc(App *app, const char *path) {
+    char *abs = absolute_path(app, path);
+    if (app_find_doc(app, abs) || os_file_info(abs).exists) {
+        free(abs);
+        return NULL;
+    }
+    return doc_add(app, doc_new(1), abs);
+}
+
 static void save_as_answer(App *app, const PickItem *item, Str text) {
     UNUSED(item);
     NEED_ANY_TAB();
@@ -6396,6 +6409,7 @@ void app_shutdown_workspace(App *app) {
     project_find_shutdown(app); // ends a search that is still running
     git_closing(app);
     tree_sizes_drop(app);
+    ext_runs_cancel(app, NULL); // what is left of them comes back with the pool's work
     pool_wait_idle(app->pool);
     pool_run_main(app->pool); // a scan that just finished hands over its snapshot
     // That scan may have started a walk for the sizes, which is not left to finish later,
