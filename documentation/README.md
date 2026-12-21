@@ -39,6 +39,7 @@ each key with its default and the values it takes. All the keys together are als
 | [Local history](local-history.md) | Revisions of every file apart from git, labels, deleted files brought back, undo kept across restarts |
 | [Search](search.md) | Search and replace across the project, excerpts, symbols, the outline |
 | [Previews](previews.md) | Markdown preview, images, SVG and PDF |
+| [Spreadsheets](spreadsheets.md) | Excel and OpenDocument workbooks and CSV files as tables, read-only: sheets, what is shown, the limit of rows |
 | [Circuit boards](circuit-boards.md) | Gerber, drill and KiCad files drawn as the board: one layer or the whole board, both sides |
 | [Encodings](encodings.md) | Files that are not UTF-8 (Latin-1, Windows 1252, UTF-16 and others) read and written as they are; Reopen with Encoding, Save with Encoding, the fallback |
 | [EditorConfig](editorconfig.md) | The `.editorconfig` files of a project: indentation, line endings, white space on save, a wrap guide |

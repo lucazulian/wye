@@ -1,6 +1,6 @@
-#include "ai/office.h"
-#include "ai/html_text.h"
-#include "ai/office_parts.h"
+#include "office/office.h"
+#include "office/html_text.h"
+#include "office/office_parts.h"
 
 #include "base/utf8.h"
 
@@ -76,6 +76,17 @@ void office_table(OfficeOut *o, const Str *cells, u32 rows, u32 cols) {
         for (u32 c = 0; c < cols; c++) office_put(o, S(" --- |"));
     }
     o->list_item = false;
+}
+
+void office_add_cell(OfficeCells *c, u32 row, u32 col, Str text) {
+    if (!str_trim(text).len) return;
+    c->any = true;
+    c->max_row = MAX(c->max_row, row);
+    if (c->items.len >= c->max) {
+        c->too_many = true;
+        return;
+    }
+    array_push(&c->items, ((OfficeCell){row, col, text}));
 }
 
 Str office_out_str(Arena *arena, const OfficeOut *o) {
@@ -361,7 +372,7 @@ static OfficeKind manifest_kind(OfficePackage *p) {
     return OFFICE_NONE;
 }
 
-static OfficeKind package_kind(OfficePackage *p, Str *main) {
+OfficeKind office_package_kind(OfficePackage *p, Str *main) {
     OfficeKind kind =
         zip_find(&p->zip, S("[Content_Types].xml")) ? ooxml_kind(p, main) : manifest_kind(p);
     return kind ? kind : OFFICE_ZIP;
@@ -377,7 +388,7 @@ OfficeKind office_kind(Str bytes) {
     Str main;
     // An archive that does not open is still one: office_text says what is wrong with it.
     OfficeKind kind =
-        zip_open(&p.zip, p.arena, bytes, &p.error) ? package_kind(&p, &main) : OFFICE_ZIP;
+        zip_open(&p.zip, p.arena, bytes, &p.error) ? office_package_kind(&p, &main) : OFFICE_ZIP;
     scratch_end(scratch);
     return kind;
 }
@@ -586,7 +597,7 @@ static bool convert(Arena *arena, Str bytes, OfficeKind kind, OfficeOut *o, bool
         scratch_end(scratch);
         return false;
     }
-    OfficeKind found = package_kind(&p, &main);
+    OfficeKind found = office_package_kind(&p, &main);
     switch (found) {
     case OFFICE_WORD:
         ok = office_word(&p, main, o);

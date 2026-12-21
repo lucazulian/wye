@@ -1,17 +1,35 @@
 // Documents made into text, on arbitrary bytes: office_kind and office_text never crash, and
-// text that comes out is valid UTF-8 within OFFICE_TEXT_MAX and the last note. The first byte
+// text that comes out is valid UTF-8 within OFFICE_TEXT_MAX and the last note. The same bytes
+// read as a spreadsheet's cells (office_book) and as CSV (office_csv) keep within max_cells
+// and give cells that are not blank. The first byte
 // chooses where the rest goes: as the file itself, as the XML of a Word, Excel, PowerPoint or
 // OpenDocument file's main part, as an RTF document's body, as the entries of a ZIP archive,
 // or as changes to a compound file holding a Word, Excel or PowerPoint 97-2003 stream.
 #include "cfb_writer.h"
 #include "zip_writer.h"
 
-#include "ai/office.h"
+#include "office/office.h"
+#include "office/sheet.h"
 #include "base/utf8.h"
 
 #include <stdio.h>
 
 int LLVMFuzzerTestOneInput(const u8 *data, usize size);
+
+static void check_book(bool ok, const OfficeBook *book, Str error) {
+    if (!ok) {
+        ASSERT(error.len);
+        return;
+    }
+    for (u32 s = 0; s < book->count; s++) {
+        const OfficeSheet *sheet = &book->sheets[s];
+        ASSERT(sheet->count <= 64);
+        for (usize i = 0; i < sheet->count; i++) {
+            ASSERT(str_trim(sheet->cells[i].text).len);
+            ASSERT(sheet->cells[i].row <= sheet->max_row);
+        }
+    }
+}
 
 static void check(Arena *a, Str bytes) {
     OfficeKind kind = office_kind(bytes);
@@ -23,6 +41,9 @@ static void check(Arena *a, Str bytes) {
     } else {
         ASSERT(error.len);
     }
+    OfficeBook book;
+    check_book(office_book(a, bytes, 64, &book, &error), &book, error);
+    check_book(office_csv(a, bytes, 64, &book, &error), &book, error);
 }
 
 static const char *const k_main[][3] = {

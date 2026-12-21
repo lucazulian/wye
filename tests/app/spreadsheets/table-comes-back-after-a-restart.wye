@@ -1,0 +1,18 @@
+# A workbook and a CSV file shown as a table come back as tables after a restart; the
+# workbook opens on its first sheet again.
+project sheets
+open budget.xlsx
+open people.csv
+---
+menu View > Preview
+expect tab Preview people.csv
+click tab "budget.xlsx"
+click sheet Notes
+expect-match sheet sheet Notes active\n
+restart
+click tab "Preview people.csv"
+expect tab Preview people.csv
+expect-match sheet \nname\tcity\tage\n
+click tab "budget.xlsx"
+expect-match sheet ^sheet Costs active\n
+quit

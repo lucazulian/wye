@@ -1,4 +1,4 @@
-// ai/office: documents made into Markdown text for a model to read, for files attached to the
+// office/office: documents made into Markdown text for a model to read, for files attached to the
 // agent and for its read_file tool. Headless.
 //
 // It reads Word, Excel and PowerPoint files (Office Open XML, and the binary files of Office
@@ -11,8 +11,8 @@
 // The input is hostile: malformed files give false and a reason, never a crash; ZIP archives
 // are read within base/zip's bounds; the text is at most OFFICE_TEXT_MAX bytes, valid UTF-8,
 // and says where something was left out.
-#ifndef WYE_AI_OFFICE_H
-#define WYE_AI_OFFICE_H
+#ifndef WYE_OFFICE_OFFICE_H
+#define WYE_OFFICE_OFFICE_H
 
 #include "base/arena.h"
 #include "base/str.h"

@@ -197,12 +197,15 @@ typedef enum GridOwner {
     GRID_OWNER_DATABASE, // a console's result
     GRID_OWNER_PACKAGES, // python.c: the packages of the environment
     GRID_OWNER_DATA,     // data_view.c: a DataFrame or an array, a page at a time
+    GRID_OWNER_SHEET,    // sheet_view.c: a spreadsheet or a CSV file, in the file's tab
 } GridOwner;
 // The dock's tab of this owner with this title, made when there is none. The keyboard stays
 // where it is.
 Tab *grid_data_tab(App *app, const char *title, GridOwner owner);
 GridOwner grid_owner(const Grid *g);
-// Starts the rows again with these columns; numeric[i] says a column holds numbers.
+void grid_set_owner(Grid *g, GridOwner owner);
+// Starts the rows again with these columns; numeric[i] says a column holds numbers. With no
+// columns, the grid shows the tag grid_data_end gives it, or "Loading…" until then.
 void grid_data_begin(Grid *g, const Str *names, const bool *numeric, u32 cols);
 // Appends rows: rows * cols cells, row by row; nulls may be NULL.
 void grid_data_rows(App *app, Grid *g, const Str *cells, const bool *nulls, u32 rows);

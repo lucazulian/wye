@@ -1,0 +1,10 @@
+# Rows past spreadsheet.max_rows are left out of the table, and the toolbar says how many there
+# are.
+project sheets
+open long.csv
+settings {"spreadsheet": {"max_rows": 1000}}
+---
+action markdown-preview
+expect-match sheet ^grid result rows=1000 complete tag=rows after 1000 of 1501 left out\n
+expect-match sheet \n\.\.\. last row: 999\t998001\n$
+quit

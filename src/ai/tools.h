@@ -145,7 +145,7 @@ const char *tool_replace(Arena *arena, Str text, Str old, Str new_text, bool all
 const char *tool_file_text(const ToolEnv *env, const char *abs, Arena *arena, Str *out,
                            bool *exists);
 // The same for reading alone: a document (Word, Excel, PowerPoint, OpenDocument, EPUB, RTF) or
-// a ZIP archive gives its text as ai/office reads it.
+// a ZIP archive gives its text as office/office reads it.
 const char *tool_read_text(const ToolEnv *env, const char *abs, Arena *arena, Str *out,
                            bool *exists);
 

@@ -153,7 +153,8 @@ containers are built and tested by machine, some not yet with a real counterpart
 - **Project**: file tree (move, copy, duplicate, drag and drop; sizes on disk beside each
   entry, on request), fuzzy file finder, project
   search and replace in one editable tab, image, Markdown (with footnotes, formulas written
-  as Unicode text and Mermaid diagrams of every kind but ZenUML), SVG and PDF previews, and printed
+  as Unicode text and Mermaid diagrams of every kind but ZenUML), SVG and PDF previews, spreadsheets (`.xlsx`,
+  `.xls`, `.ods` and CSV) shown as tables, and printed
   circuit boards drawn from their Gerber, drill and KiCad files.
 - **Tools**: a terminal (search in the output, lines laid out again on resize, sixel and kitty
   pictures), tasks, tests run from the gutter (Python, Rust, Go) with their results, git (staging by change or line, commits and amend, branches, stashes, the log
@@ -220,6 +221,7 @@ other side of the protocol, so the outcome is the same on every run.
 | Python refactoring | [Python refactoring](documentation/refactoring.md) | built: Extract Method, Change Signature, Move, eight inspections with their fixes, live templates with contexts and Surround With, postfix templates; checked with unit, property and fuzz tests and application tests. Not yet compared by hand with PyCharm on real projects |
 | Notebooks | [Notebooks](documentation/notebooks.md) | built; checked with a scripted kernel and a scripted debug adapter, and with `make jupyter` against a real ipykernel with NumPy, pandas and polars (not in CI). The debugger's table run once by hand with a real debugpy. Under the OpenGL renderer only its application tests were run, on macOS; Markdown cells are not rendered and HTML outputs are not shown |
 | Mermaid diagrams | [Previews](documentation/previews.md#mermaid-diagrams) | built; every kind but ZenUML read and drawn, checked with unit, property and fuzz tests, mutation tested, with application tests through the text of the page and by looking at each kind in screenshots under Metal, and at some under OpenGL on macOS. Compared by eye with what Mermaid draws, not pixel for pixel |
+| Spreadsheets | [Spreadsheets](documentation/spreadsheets.md) | built, read only; `.xlsx`, `.xls`, `.ods` and CSV read into a table, checked with unit, property and fuzz tests and application tests on files made by `tools/make_office_fixtures.py`. Not yet tried on many workbooks made by Excel or LibreOffice |
 | Boards and microcontrollers | [Boards and microcontrollers](documentation/embedded.md) | built; the serial monitor and the UF2 flash checked with a scripted board, debugging with a scripted gdb and, by hand, with `arm-none-eabi-gdb` against a scripted gdb server; not yet with a real board or probe |
 | Collaboration over the network | [Collaboration](documentation/collaboration.md) | built; checked with five processes on one machine, not yet between two networks. The cryptography is hand-written and not audited |
 | AI agent | [AI agent](documentation/ai-agent.md) | built and tested with a scripted model; not yet run with a real one. @-mentions, slash commands, the rules library, profiles and checkpoints: built, checked with application tests against the scripted model. Following the agent, with the marks and the `AGENT` label of what it reads and writes: built, checked with application tests against the scripted model and a scripted external agent that writes files on disk itself as Claude's adapter does; not yet with a real agent. PDF and other files sent as themselves: built, checked against the scripted model and a scripted external agent; not yet with a real model. Documents and ZIP archives sent as their text: built, checked with unit, property and fuzz tests on files made by hand, by Python and by macOS's TextEdit, and with application tests; not yet on files saved by Microsoft Office or LibreOffice. Gemini, reasoning effort and `generate_image`: built, checked with unit tests against services played on the loopback and with application tests; not yet with Google's or OpenAI's services. MCP at an address, OAuth, permissions per tool, tools loaded on demand and MCP Apps: built, checked with unit and fuzz tests against a scripted server and authorization server (the test as the browser) and with application tests on a scripted stdio server; not yet with a real remote server or identity provider, and no view was run in a real browser |
@@ -472,7 +474,8 @@ op run --env-file=.env.tpl -- build/release/wye .
 
 ```
 src/base       arenas, strings, arrays, hash maps, UTF-8, grapheme clusters, thread pool,
-               regular expressions, fuzzy matching, JSON, SHA-256, PNG, SVG, DEFLATE, ZIP
+               regular expressions, fuzzy matching, JSON, SHA-256, PNG, SVG, DEFLATE, ZIP,
+               CSV records (csv.c)
 src/platform   headless: clock, files, child processes, pty, sockets, file watching, TLS (tls.c)
                window_sdl.c: window, events, timers, clipboard, dialogs
                cocoa.m: the macOS menu bar and Trash (Objective-C)
@@ -507,8 +510,9 @@ src/net        HTTP client (plain sockets, Unix sockets, curl for HTTPS), child 
                one that runs (instance.c), whether a newer Wye exists (update.c)
 src/ai         model providers (Anthropic, Gemini, chat completions), pictures (image_gen.c),
                tools, MCP over stdio and HTTP with MCP Apps, agent loop, ACP, project rules files, following
-               an agent through the files (follow.c), the plan written for review (agent_plan.c),
-               documents and archives made into text (office*.c)
+               an agent through the files (follow.c), the plan written for review (agent_plan.c)
+src/office     documents and archives made into text for the agent (office*.c, html_text.c),
+               workbooks and CSV read as sheets of cells for the table view (sheet.c)
 src/predict    edit predictions: history, prompt, engine, models, llama-server
 src/voice      voice input: WAV, speech detection, Whisper requests, spoken commands, whisper-server
 src/record     screen recording: the clock of frames and sound, frames fitted and the pointer drawn,

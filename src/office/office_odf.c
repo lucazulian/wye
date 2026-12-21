@@ -1,6 +1,6 @@
 // OpenDocument text, spreadsheets and presentations (ODF 1.2 and later), read for their text
 // from content.xml, with the list and table styles of content.xml and styles.xml.
-#include "ai/office_parts.h"
+#include "office/office_parts.h"
 
 #include <string.h>
 
@@ -435,5 +435,80 @@ bool office_odf(OfficePackage *p, OfficeKind kind, OfficeOut *o) {
     array_free(&d.hidden_tables);
     array_free(&d.notes);
     array_free(&d.comments);
+    return ok;
+}
+
+// --- spreadsheets as cells ------------------------------------------------------------------
+
+// As far as a spreadsheet goes: repetitions past these are rows and columns that do not exist.
+#define ODS_MAX_ROWS 1048576u
+#define ODS_MAX_COLS 16384u
+
+// The rows of a table by their place, from *row: a repeated row that holds something adds its
+// cells at each row it repeats to, a repeated cell at each column, until cells are too many.
+typedef Array(OfficeCell) CellLine;
+
+static void ods_rows(Odf *d, Xml *x, u32 *row, OfficeCells *cells, CellLine *line) {
+    u32 depth = x->depth;
+    while (office_next_child(x, depth)) {
+        if (office_is(x, "table-header-rows") || office_is(x, "table-rows") ||
+            office_is(x, "table-row-group")) {
+            ods_rows(d, x, row, cells, line);
+            continue; // mutate: ignore (a group is not a row: the next line skips it too)
+        }
+        if (!office_is(x, "table-row")) continue;
+        u32 repeat = MAX(office_u32(office_attr(x, d->a, "table:number-rows-repeated")), 1u);
+        u32 first = *row;
+        *row = (u32)MIN((u64)first + repeat, (u64)ODS_MAX_ROWS);
+        array_clear(line);
+        u32 col = 0, tr = x->depth;
+        while (office_next_child(x, tr)) {
+            if (!office_is(x, "table-cell") && !office_is(x, "covered-table-cell")) continue;
+            u32 n = MAX(office_u32(office_attr(x, d->a, "table:number-columns-repeated")), 1u);
+            Str value = odf_value(d, x);
+            OfficeOut cell = {0};
+            odf_blocks(d, x, &cell, 0, S(""));
+            Str text = value.len ? value : office_joined(d->a, &cell, "\n");
+            office_out_free(&cell); // mutate: ignore (a leak, not seen by LeakSanitizer on macOS)
+            u32 end = (u32)MIN((u64)col + n, (u64)ODS_MAX_COLS);
+            for (u32 c = col; str_trim(text).len && c < end && line->len <= cells->max; c++)
+                array_push(line, ((OfficeCell){.col = c, .text = text}));
+            col = end;
+        }
+        if (!line->len) continue;
+        cells->max_row = MAX(cells->max_row, *row - 1);
+        for (u32 r = first; r < *row && !cells->too_many; r++)
+            for (usize i = 0; i < line->len && !cells->too_many; i++)
+                office_add_cell(cells, r, line->items[i].col, line->items[i].text);
+    }
+}
+
+bool office_ods_book(OfficePackage *p, usize max_cells, OfficeSheets *book) {
+    Odf d = {.p = p, .a = p->arena, .kind = OFFICE_ODS};
+    Str content, styles;
+    if (!office_part(p, S("content.xml"), &content)) return false;
+    if (zip_find(&p->zip, S("styles.xml")) && office_part(p, S("styles.xml"), &styles))
+        odf_read_styles(&d, styles);
+    odf_read_styles(&d, content);
+    CellLine line = {0};
+    Xml x;
+    xml_init(&x, content);
+    x.keep_space = true;
+    for (XmlEvent ev; (ev = xml_next(&x)) != XML_END && ev != XML_ERROR;) {
+        if (ev != XML_OPEN || !office_is(&x, "table")) continue;
+        Str name = office_attr(&x, d.a, "table:name");
+        bool hidden = hidden_table(&d, office_attr(&x, d.a, "table:style-name"));
+        OfficeCells cells = {.max = max_cells};
+        u32 row = 0;
+        ods_rows(&d, &x, &row, &cells, &line);
+        office_sheets_add(book, name, hidden, S(""), &cells);
+        array_free(&cells.items); // mutate: ignore (a leak, not seen by LeakSanitizer on macOS)
+    }
+    bool ok = office_xml_ok(p, &x, S("content.xml"));
+    array_free(&line);            // mutate: ignore (a leak, not seen by LeakSanitizer on macOS)
+    array_free(&d.list_styles);   // mutate: ignore (a leak, not seen by LeakSanitizer on macOS)
+    array_free(&d.hidden_tables); // mutate: ignore (a leak, not seen by LeakSanitizer on macOS)
+    array_free(&d.notes);         // mutate: ignore (a leak, not seen by LeakSanitizer on macOS)
+    array_free(&d.comments);      // mutate: ignore (a leak, not seen by LeakSanitizer on macOS)
     return ok;
 }

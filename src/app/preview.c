@@ -34,6 +34,10 @@ bool preview_is_image(const char *path) {
     return preview_is_pdf(path);
 }
 
+bool preview_is_binary(const char *path) {
+    return preview_is_image(path) || sheet_is_workbook(path);
+}
+
 // A PDF file's tab, which shows pages rather than one picture.
 static bool is_pdf_tab(const Tab *t) {
     return t->kind == TAB_IMAGE && t->od->path && !preview_is_svg(t->od) &&
@@ -58,7 +62,19 @@ static bool is_pcb_tab(const Tab *t) {
 }
 
 TabKind preview_kind(const OpenDoc *od) {
-    return preview_is_drawn(od) ? TAB_IMAGE : TAB_MARKDOWN;
+    return preview_is_drawn(od) ? TAB_IMAGE : sheet_is_csv(od) ? TAB_GRID : TAB_MARKDOWN;
+}
+
+void preview_turn_on(App *app, Tab *t) {
+    if (sheet_is_csv(t->od))
+        sheet_view_attach(app, t);
+    else
+        t->kind = preview_kind(t->od);
+}
+
+bool preview_is_shown(const Tab *t) {
+    return t->kind == TAB_MARKDOWN || (t->kind == TAB_IMAGE && preview_is_drawn(t->od)) ||
+           (t->kind == TAB_GRID && sheet_is_csv(t->od));
 }
 
 // --- images -------------------------------------------------------------------------
@@ -393,6 +409,7 @@ static bool is_markdown(const Tab *t) {
 
 bool preview_available_for(const Tab *t) {
     if (preview_is_drawn(t->od)) return t->kind == TAB_TEXT || t->kind == TAB_IMAGE;
+    if (sheet_is_csv(t->od)) return t->kind == TAB_TEXT || t->kind == TAB_GRID;
     return t->kind == TAB_MARKDOWN || (t->kind == TAB_TEXT && is_markdown(t));
 }
 
@@ -420,11 +437,13 @@ void act_preview(App *app, int what, int b) {
     if (!t) return;
     if (what == PREVIEW_OPEN || what == PREVIEW_OPEN_SIDE) {
         if (!preview_available(app))
-            app_set_status(app, "only Markdown, SVG and circuit board files have a preview");
+            app_set_status(app, "only Markdown, SVG, CSV and circuit board files have a preview");
         else if (what == PREVIEW_OPEN_SIDE && t->kind == TAB_TEXT)
             app_open_preview(app, t);
         else if (preview_is_drawn(t->od))
             svg_toggle(app, t);
+        else if (sheet_is_csv(t->od))
+            sheet_view_toggle(app, t);
         else
             markdown_toggle(app, t);
         return;

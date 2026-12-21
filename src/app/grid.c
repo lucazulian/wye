@@ -195,6 +195,7 @@ void grid_free(App *app, Tab *t) {
     Grid *g = t->grid;
     if (!g) return;
     if (g->owner == GRID_OWNER_DATA) data_view_closed(app, g);
+    if (g->owner == GRID_OWNER_SHEET) sheet_view_closed(app, g);
     Database *d = database_of(app);
     // A portal left open for this grid is closed now rather than in a minute.
     if (g->suspended && g->console) console_finish(app, g);
@@ -483,6 +484,10 @@ GridOwner grid_owner(const Grid *g) {
     return g->owner;
 }
 
+void grid_set_owner(Grid *g, GridOwner owner) {
+    g->owner = owner;
+}
+
 void grid_data_begin(Grid *g, const Str *names, const bool *numeric, u32 cols) {
     f64 x = g->scroll_x, y = g->scroll_y;
     u64 row = g->cur_row;
@@ -490,6 +495,7 @@ void grid_data_begin(Grid *g, const Str *names, const bool *numeric, u32 cols) {
     bool same = g->cols && g->col_count == cols;
     for (u32 i = 0; same && i < cols; i++) same = str_eq(g->cols[i].name, names[i]);
     grid_begin(g, 0, 0);
+    if (!cols) return;
     PgColumn *columns = calloc(MAX(cols, 1), sizeof *columns);
     ASSERT(columns);
     for (u32 i = 0; i < cols; i++) {
@@ -778,12 +784,16 @@ static void draw_toolbar(App *app, Grid *g, RectF bar) {
     if (g->error[0])
         snprintf(info, sizeof info, "%s", g->error);
     else
-        snprintf(info, sizeof info, "%s%s%llu row%s%s · %.0f ms", g->tag, g->tag[0] ? " · " : "",
+        snprintf(info, sizeof info, "%s%s%llu row%s%s", g->tag, g->tag[0] ? " · " : "",
                  (unsigned long long)g->rows, g->rows == 1 ? "" : "s",
                  g->suspended   ? " so far"
                  : g->truncated ? " (cut at the memory limit)"
-                                : "",
-                 (f64)g->elapsed_ns / 1e6);
+                                : "");
+    // A file read takes no time worth saying.
+    if (!g->error[0] && g->owner != GRID_OWNER_SHEET) {
+        usize n = strlen(info);
+        snprintf(info + n, sizeof info - n, " · %.0f ms", (f64)g->elapsed_ns / 1e6);
+    }
     if (g->loading && !g->rows && !g->error[0]) snprintf(info, sizeof info, "running…");
     x = draw_text(r, app->win->ui_fonts, str_from_cstr(info), x, baseline,
                   g->error[0] ? g_theme.bad : g_theme.text, bar.x, bar.x + bar.w) +
@@ -2434,6 +2444,7 @@ void act_grid(App *app, int what, int b) {
         if (g->kind == GRID_TABLE) grid_reload(app, g);
         if (g->owner == GRID_OWNER_PACKAGES) python_packages_reload(app);
         if (g->owner == GRID_OWNER_DATA) data_view_reload(app, g);
+        if (g->owner == GRID_OWNER_SHEET) sheet_view_reload(app, g);
         break;
     case GRID_COUNT_ROWS:
         count_rows(app, g);

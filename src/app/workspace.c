@@ -275,6 +275,8 @@ static const DefaultBinding k_default_keymap[] = {
     {"cmd-shift-c", "grid", "grid-copy-csv"},
     {"enter", "grid", "grid-view-value"},
     {"cmd-r", "grid", "grid-refresh"},
+    {"ctrl-pagedown", "grid", "sheet-next"},
+    {"ctrl-pageup", "grid", "sheet-previous"},
     {"f2", "grid", "grid-edit-cell"},
     {"cmd-alt-n", "grid", "grid-set-null"},
     {"cmd-alt-z", "grid", "grid-revert-changes"},
@@ -1723,6 +1725,7 @@ static Tab *tab_new(App *app, OpenDoc *od) {
     eview_init(app, &t->view, t->ed);
     t->view.wrap = app->settings.soft_wrap;
     tab_apply_settings(app, t);
+    if (od->path && !od->multi && sheet_is_workbook(od->path)) sheet_view_attach(app, t);
     return t;
 }
 
@@ -1851,7 +1854,7 @@ static Document *app_doc_open(App *app, const char *abs) {
 OpenDoc *app_load_light(App *app, const char *path) {
     char *abs = absolute_path(app, path);
     OpenDoc *od = app_find_doc(app, abs);
-    Document *doc = od || preview_is_image(abs) ? NULL : app_doc_open(app, abs);
+    Document *doc = od || preview_is_binary(abs) ? NULL : app_doc_open(app, abs);
     free(abs);
     return doc ? app_adopt_doc(app, doc) : od;
 }
@@ -1876,7 +1879,7 @@ Tab *app_show_doc(App *app, OpenDoc *od) {
 OpenDoc *app_load_doc(App *app, const char *path) {
     char *abs = absolute_path(app, path);
     OpenDoc *od = app_find_doc(app, abs);
-    Document *doc = od || preview_is_image(abs) ? NULL : app_doc_open(app, abs);
+    Document *doc = od || preview_is_binary(abs) ? NULL : app_doc_open(app, abs);
     localhist_restore_undo(app, doc);
     if (doc) return doc_add(app, doc, abs);
     free(abs);
@@ -2012,12 +2015,12 @@ Tab *app_open_path(App *app, const char *path) {
             free(abs);
             return NULL;
         }
-        // An image is never read as text: its document stays empty, and has no
+        // An image or a workbook is never read as text: its document stays empty, and has no
         // path, so nothing can be saved over the file. A large file is read on the thread
         // pool while its tab shows how far it got.
         DocLoad *load = NULL;
         Document *doc;
-        if (info.exists && preview_is_image(abs))
+        if (info.exists && preview_is_binary(abs))
             doc = doc_new(1);
         else if (!info.exists || !(doc = large_doc_new(app, abs, info, &load)))
             doc = app_doc_open(app, abs);
@@ -2812,7 +2815,7 @@ static void session_write_pane(App *app, JsonWriter *w, Pane *p) {
             bool untitled = !t->od->path && !t->od->title && t->od->hot_exit_kept;
             if (!untitled && (!t->od->path || t->od->title)) continue;
             json_begin_object(w);
-            if (t->kind == TAB_MARKDOWN || (t->kind == TAB_IMAGE && preview_is_drawn(t->od))) {
+            if (preview_is_shown(t)) {
                 json_key(w, "preview");
                 json_write_bool(w, true);
             }
@@ -2958,7 +2961,7 @@ static void session_read_pane(App *app, Pane *p, const JsonValue *v, int depth, 
             Tab *t = file ? app_open_path(app, path) : hot_exit_open_untitled(app, (u32)untitled);
             if (t) {
                 if (json_bool(json_get(tv, "preview"), false) && p->tabs.len > tabs_before)
-                    t->kind = preview_kind(t->od);
+                    preview_turn_on(app, t);
                 editor_set_cursor(t->ed, (u32)json_int(json_get(tv, "cursor"), 0));
                 t->view.wrap = json_bool(json_get(tv, "wrap"), t->view.wrap);
                 t->pinned = json_bool(json_get(tv, "pinned"), false);
@@ -3620,8 +3623,9 @@ static bool refuse_while_loading(App *app, const OpenDoc *od) {
 }
 
 bool app_save_now(App *app, OpenDoc *od) {
-    if (od->path && preview_is_image(od->path)) {
-        app_set_status(app, "images cannot be edited");
+    if (od->path && preview_is_binary(od->path)) {
+        app_set_status(app, "%s cannot be edited",
+                       preview_is_image(od->path) ? "images" : "spreadsheets");
         return false;
     }
     if (refuse_while_loading(app, od)) return false;
@@ -3658,7 +3662,7 @@ static void whitespace_on_save(App *app, OpenDoc *od) {
     bool trim = app->settings.remove_trailing_whitespace_on_save;
     bool newline = app->settings.ensure_final_newline_on_save;
     if (!od->multi) editorconfig_on_save(app, od, &trim, &newline);
-    if ((!trim && !newline) || od->multi || (od->path && preview_is_image(od->path))) return;
+    if ((!trim && !newline) || od->multi || (od->path && preview_is_binary(od->path))) return;
     Editor *ed = doc_editor(app, od);
     if (!ed) return;
     if (trim) editor_trim_trailing_whitespace(ed, true, is_markdown(app, od));
@@ -4122,7 +4126,7 @@ void app_open_preview(App *app, Tab *source) {
         act_split(app, UI_ROW, 0);
         app->win->active_pane = app->win->active_pane->parent->a;
         // The second view of the text a split starts with becomes the preview.
-        app->win->active_pane->parent->b->tabs.items[0]->kind = kind;
+        preview_turn_on(app, app->win->active_pane->parent->b->tabs.items[0]);
     }
     Pane *home = app->win->active_pane, *pane = home->parent->b;
     usize i = 0;
@@ -4131,7 +4135,7 @@ void app_open_preview(App *app, Tab *source) {
         i++;
     if (i == pane->tabs.len) {
         Tab *t = tab_new(app, od);
-        t->kind = kind;
+        preview_turn_on(app, t);
         array_push(&pane->tabs, t);
     }
     app_activate(app, pane, (u32)i);
@@ -5174,6 +5178,8 @@ static const Action k_actions[] = {
     {"grid-copy-insert", act_grid, GRID_COPY, 3},
     {"grid-view-value", act_grid, GRID_VIEW_VALUE, 0},
     {"grid-refresh", act_grid, GRID_REFRESH, 0},
+    {"sheet-next", act_sheet, 1, 0},
+    {"sheet-previous", act_sheet, -1, 0},
     {"grid-count-rows", act_grid, GRID_COUNT_ROWS, 0},
     {"grid-fetch-all", act_grid, GRID_FETCH_ALL, 0},
     {"grid-export", act_grid, GRID_EXPORT, 0},
@@ -6098,6 +6104,7 @@ void app_tick(App *app) {
     kube_tick(app);
     http_client_tick(app);
     images_tick(app);
+    sheet_view_tick(app);
     app_refresh_fields(app);
     settings_view_tick(app); // after the list: the theme it has selected is the one drawn
     if (app->win->status[0] && app->now_ns > app->win->status_until_ns) {
@@ -6319,6 +6326,7 @@ void app_shutdown_workspace(App *app) {
     http_client_shutdown(app);
     notebook_kernel_shutdown(app); // before its tabs, which look for it as they close
     data_view_shutdown(app);       // its grids then find no view to tell
+    sheet_view_shutdown(app);      // the same
     for (usize i = 0; i < app->windows.len; i++) {
         app->win = app->windows.items[i];
         app_window_free_tabs(app);

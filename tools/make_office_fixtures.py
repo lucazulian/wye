@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Writes the fixtures of the documents read for the agent (ai/office).
+"""Writes the fixtures of the documents read for the agent (office/office).
 
 tests/data/office/mixed.zip: fuzz/zip_writer.h, which the unit tests build their archives
 with, deflates with fixed Huffman codes only; zlib, which Python's zipfile uses, writes
 dynamic ones. tests/app/fixtures/attachments: report.docx, archive.zip, long.docx, locked.docx
-(a compound file as Office writes one for a document behind a password) and blob.bin. Run with
+(a compound file as Office writes one for a document behind a password) and blob.bin.
+tests/app/fixtures/sheets: budget.xlsx, plan.ods, people.csv and long.csv, shown as tables. Run with
 python3 -I from the repository's root; the output is the same at every run (fixed dates).
 """
 import os
@@ -121,7 +122,110 @@ def attachments():
         f.write(b"\0\1\2\3binary bytes\xff\xfe")
 
 
+SHEETS = os.path.join("tests", "app", "fixtures", "sheets")
+REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
+SML = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+
+
+def xlsx_sheet(rows):
+    """rows: (row number, [(column letter, attributes, inner XML)])."""
+    out = []
+    for r, cells in rows:
+        cs = "".join('<c r="%s%d"%s>%s</c>' % (c, r, attrs, inner) for c, attrs, inner in cells)
+        out.append('<row r="%d">%s</row>' % (r, cs))
+    return '<?xml version="1.0" encoding="UTF-8"?><worksheet %s><sheetData>%s</sheetData></worksheet>' % (
+        SML, "".join(out))
+
+
+def budget():
+    types = """<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+<Default Extension="xml" ContentType="application/xml"/>
+<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+</Types>"""
+    root = """<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId1" Type="%sofficeDocument" Target="xl/workbook.xml"/>
+</Relationships>""" % REL
+    workbook = ('<?xml version="1.0" encoding="UTF-8"?><workbook %s xmlns:r="%s"><sheets>'
+                '<sheet name="Costs" sheetId="1" r:id="rId1"/><sheet name="Notes" sheetId="2" r:id="rId2"/>'
+                '<sheet name="Draft" sheetId="3" state="hidden" r:id="rId3"/></sheets></workbook>') % (SML, REL[:-1])
+    rels = ('<?xml version="1.0" encoding="UTF-8"?><Relationships '
+            'xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="%sworksheet" Target="worksheets/sheet1.xml"/>'
+            '<Relationship Id="rId2" Type="%sworksheet" Target="worksheets/sheet2.xml"/>'
+            '<Relationship Id="rId3" Type="%sworksheet" Target="worksheets/sheet3.xml"/>'
+            '<Relationship Id="rId4" Type="%ssharedStrings" Target="sharedStrings.xml"/>'
+            '<Relationship Id="rId5" Type="%sstyles" Target="styles.xml"/></Relationships>') % ((REL,) * 5)
+    strings = ["Item", "Amount", "Date", "Rent", "Food", "Total"]
+    sst = '<?xml version="1.0" encoding="UTF-8"?><sst %s>%s</sst>' % (
+        SML, "".join("<si><t>%s</t></si>" % t for t in strings))
+    styles = ('<?xml version="1.0" encoding="UTF-8"?><styleSheet %s><cellXfs>'
+              '<xf numFmtId="0"/><xf numFmtId="14"/></cellXfs></styleSheet>') % SML
+
+    def s(i):
+        return (' t="s"', "<v>%d</v>" % i)
+
+    costs = xlsx_sheet([
+        (1, [("A",) + s(0), ("B",) + s(1), ("C",) + s(2)]),
+        (2, [("A",) + s(3), ("B", "", "<v>1200</v>"), ("C", ' s="1"', "<v>45366</v>")]),
+        (3, [("A",) + s(4), ("B", "", "<v>350.5</v>"), ("C", ' s="1"', "<v>45367</v>")]),
+        (4, [("A",) + s(5), ("B", "", "<f>SUM(B2:B3)</f><v>1550.5</v>")]),
+    ])
+    notes = xlsx_sheet([
+        (1, [("A", ' t="inlineStr"', "<is><t>Prices include VAT</t></is>")]),
+        (3, [("A", ' t="inlineStr"', "<is><t>Updated monthly</t></is>")]),
+    ])
+    draft = xlsx_sheet([(2, [("B", ' t="inlineStr"', "<is><t>not yet</t></is>")])])
+    with zipfile.ZipFile(os.path.join(SHEETS, "budget.xlsx"), "w") as z:
+        add(z, "[Content_Types].xml", types)
+        add(z, "_rels/.rels", root)
+        add(z, "xl/workbook.xml", workbook)
+        add(z, "xl/_rels/workbook.xml.rels", rels)
+        add(z, "xl/sharedStrings.xml", sst)
+        add(z, "xl/styles.xml", styles)
+        add(z, "xl/worksheets/sheet1.xml", costs)
+        add(z, "xl/worksheets/sheet2.xml", notes)
+        add(z, "xl/worksheets/sheet3.xml", draft)
+
+
+def plan():
+    ns = ('xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" '
+          'xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" '
+          'xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"')
+
+    def cell(text, attrs='office:value-type="string"'):
+        return "<table:table-cell %s><text:p>%s</text:p></table:table-cell>" % (attrs, text)
+
+    rows = [
+        cell("Task") + cell("Done"),
+        cell("Write") + cell("TRUE", 'office:value-type="boolean" office:boolean-value="true"'),
+        cell("Test") + cell("FALSE", 'office:value-type="boolean" office:boolean-value="false"'),
+    ]
+    body = "".join("<table:table-row>%s</table:table-row>" % r for r in rows)
+    body += ('<table:table-row table:number-rows-repeated="1048573"><table:table-cell '
+             'table:number-columns-repeated="1024"/></table:table-row>')
+    content = ('<?xml version="1.0" encoding="UTF-8"?><office:document-content %s><office:body>'
+               '<office:spreadsheet><table:table table:name="Plan">%s</table:table>'
+               '</office:spreadsheet></office:body></office:document-content>') % (ns, body)
+    with zipfile.ZipFile(os.path.join(SHEETS, "plan.ods"), "w") as z:
+        add(z, "mimetype", "application/vnd.oasis.opendocument.spreadsheet", zipfile.ZIP_STORED)
+        add(z, "content.xml", content)
+
+
+def spreadsheets():
+    os.makedirs(SHEETS, exist_ok=True)
+    budget()
+    plan()
+    with open(os.path.join(SHEETS, "people.csv"), "w", newline="") as f:
+        f.write('name,city,age\nAda,"London, UK",36\nLinus,Helsinki,54\n')
+    with open(os.path.join(SHEETS, "long.csv"), "w", newline="") as f:
+        f.write("n,square\n" + "".join("%d,%d\n" % (i, i * i) for i in range(1, 1501)))
+
+
 if __name__ == "__main__":
     os.makedirs(OUT, exist_ok=True)
     mixed()
     attachments()
+    spreadsheets()

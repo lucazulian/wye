@@ -243,6 +243,9 @@ static const MenuDef k_bar[] = {
     {1, "-", NULL},
     {1, "Preview", "markdown-preview"},
     {1, "Preview to the Side", "markdown-preview-to-the-side"},
+    {1, "Spreadsheet", NULL},
+    {2, "Next Sheet", "sheet-next"},
+    {2, "Previous Sheet", "sheet-previous"},
     {1, "Circuit Board", NULL},
     {2, "Other Side", "pcb-flip"},
     {2, "Whole Board", "pcb-whole-board"},
@@ -863,6 +866,40 @@ static const RowDef k_grid_menu[] = {
     {"Pin Result", "pin-tab"},
 };
 
+// A spreadsheet's table, read-only: what is copied and exported, its sheets, its file.
+static const RowDef k_sheet_menu[] = {
+    {"Copy", "grid-copy"},
+    {"Copy as CSV", "grid-copy-csv"},
+    {"Copy as JSON", "grid-copy-json"},
+    {"Select All", "grid-select-all"},
+    {"View Value", "grid-view-value"},
+    {"Export Data…", "grid-export"},
+    {"-", NULL},
+    {"Next Sheet", "sheet-next"},
+    {"Previous Sheet", "sheet-previous"},
+    {"Refresh", "grid-refresh"},
+    {"-", NULL},
+    {"Copy Path", "copy-path"},
+    {REVEAL, "reveal-in-file-manager"},
+    {"Reveal in File Tree", "reveal-in-file-tree"},
+};
+
+// A CSV file's table: the same, and the way back to its text.
+static const RowDef k_csv_menu[] = {
+    {"Edit CSV", "markdown-preview"},
+    {"-", NULL},
+    {"Copy", "grid-copy"},
+    {"Copy as CSV", "grid-copy-csv"},
+    {"Copy as JSON", "grid-copy-json"},
+    {"Select All", "grid-select-all"},
+    {"View Value", "grid-view-value"},
+    {"Export Data…", "grid-export"},
+    {"-", NULL},
+    {"Copy Path", "copy-path"},
+    {REVEAL, "reveal-in-file-manager"},
+    {"Reveal in File Tree", "reveal-in-file-tree"},
+};
+
 // The menu of the list of a Python environment's packages.
 static const RowDef k_packages_menu[] = {
     {"Upgrade", "python-upgrade-package"},
@@ -1185,6 +1222,7 @@ bool menus_enabled(App *app, const char *action) {
         return console_enabled(app, action);
     if (!strncmp(action, "grid-", 5) || !strncmp(action, "db-plan-", 8))
         return grid_enabled(app, action);
+    if (!strncmp(action, "sheet-", 6)) return sheet_view_enabled(app, action);
     if (!strncmp(action, "container", 9) || !strncmp(action, "compose-", 8))
         return containers_enabled(app, action);
     if (!strncmp(action, "kube-", 5)) return kube_enabled(app, action);
@@ -1849,6 +1887,13 @@ void menus_context(App *app, const Event *ev) {
     }
     if (python_packages_tab(t)) {
         ctx_open(app, x, y, k_packages_menu, ARRAY_LEN(k_packages_menu));
+        return;
+    }
+    if (sheet_view_tab(app, t)) {
+        if (sheet_is_csv(t->od))
+            ctx_open(app, x, y, k_csv_menu, ARRAY_LEN(k_csv_menu));
+        else
+            ctx_open(app, x, y, k_sheet_menu, ARRAY_LEN(k_sheet_menu));
         return;
     }
     if (t->kind == TAB_GRID) {

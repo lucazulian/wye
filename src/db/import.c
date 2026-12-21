@@ -1,6 +1,7 @@
 #include "db/import.h"
 
 #include "base/array.h"
+#include "base/csv.h"
 #include "base/json.h"
 #include "db/export.h"
 #include "db/sql.h"
@@ -115,91 +116,25 @@ static Str column_name(Arena *arena, u32 c) {
 // --- CSV and TSV ---------------------------------------------------------------------------
 
 // The fields of one record, before they are known to be a header or a row.
-typedef struct Record {
-    Array(Str) fields;
-    Array(u8) quoted;
-    u32 line;
-} Record;
+typedef CsvRecord Record;
 
-static char csv_delimiter(Str text) {
-    usize commas = 0, semicolons = 0;
-    bool quoted = false;
-    for (usize i = 0; i < text.len && (quoted || text.ptr[i] != '\n'); i++) {
-        char c = text.ptr[i];
-        if (c == '"') quoted = !quoted;
-        if (!quoted) {
-            commas += c == ',';
-            semicolons += c == ';';
-        }
-    }
-    return semicolons > commas ? ';' : ',';
-}
-
-// One CSV record from r->at. False at the end of the text (no record) or on a mistake (error
-// set).
-static bool csv_record(Reader *r, char delim, Record *rec) {
-    array_clear(&rec->fields);
-    array_clear(&rec->quoted);
-    if (r->at >= r->text.len) return false;
-    rec->line = r->line;
-    ByteBuf field = {0};
-    for (;;) {
-        bool quoted = r->at < r->text.len && r->text.ptr[r->at] == '"';
-        field.len = 0;
-        if (quoted) {
-            u32 opened = r->line;
-            r->at++;
-            for (;;) {
-                if (r->at >= r->text.len) {
-                    r->line = opened;
-                    array_free(&field);
-                    return fail(r, "a quoted field is not closed");
-                }
-                char c = r->text.ptr[r->at++];
-                if (c == '\n') r->line++;
-                if (c == '"') {
-                    if (r->at < r->text.len && r->text.ptr[r->at] == '"') {
-                        r->at++;
-                        array_push(&field, '"');
-                        continue;
-                    }
-                    break;
-                }
-                array_push(&field, (u8)c);
-            }
-            char next = r->at < r->text.len ? r->text.ptr[r->at] : '\n';
-            if (next != delim && next != '\n' && next != '\r') {
-                array_free(&field);
-                return fail(r, "a quoted field goes on after its closing quote");
-            }
-        } else {
-            while (r->at < r->text.len) {
-                char c = r->text.ptr[r->at];
-                if (c == delim || c == '\n' ||
-                    (c == '\r' && (r->at + 1 >= r->text.len || r->text.ptr[r->at + 1] == '\n')))
-                    break;
-                array_push(&field, (u8)c);
-                r->at++;
-            }
-        }
-        if (rec->fields.len >= DB_IMPORT_MAX_COLUMNS) {
-            array_free(&field);
-            return fail(r, "more than %d fields", DB_IMPORT_MAX_COLUMNS);
-        }
-        array_push(&rec->fields, str_dup(r->arena, (Str){(const char *)field.items, field.len}));
-        array_push(&rec->quoted, quoted);
-        if (r->at < r->text.len && r->text.ptr[r->at] == delim) {
-            r->at++;
-            continue;
-        }
-        // The end of the record: "\r\n", "\n", or the end of the text.
-        if (r->at < r->text.len && r->text.ptr[r->at] == '\r') r->at++;
-        if (r->at < r->text.len && r->text.ptr[r->at] == '\n') r->at++;
-        r->line++;
+// One CSV record, the reader's place kept in r for the errors and for the JSON readers' sake.
+// False at the end of the text (no record) or on a mistake (error set).
+static bool csv_record(Reader *r, CsvReader *csv, Record *rec) {
+    bool ok = csv_next(csv, r->arena, rec, DB_IMPORT_MAX_COLUMNS);
+    r->at = csv->at;
+    r->line = csv->line;
+    switch (csv->error) {
+    case CSV_OK:
         break;
+    case CSV_UNCLOSED:
+        return fail(r, "a quoted field is not closed");
+    case CSV_AFTER_QUOTE:
+        return fail(r, "a quoted field goes on after its closing quote");
+    case CSV_TOO_MANY:
+        return fail(r, "more than %d fields", DB_IMPORT_MAX_COLUMNS);
     }
-    array_free(&field);
-    return true;
+    return ok;
 }
 
 // COPY's escapes, those Wye writes: \t \n \r \\; anything else after a backslash stays as it is.
@@ -249,17 +184,19 @@ static bool tsv_record(Reader *r, Record *rec) {
     return true;
 }
 
-static bool next_record(Reader *r, DbImportFormat f, char delim, Record *rec) {
-    return f == DB_IMPORT_TSV ? tsv_record(r, rec) : csv_record(r, delim, rec);
+static bool next_record(Reader *r, DbImportFormat f, CsvReader *csv, Record *rec) {
+    return f == DB_IMPORT_TSV ? tsv_record(r, rec) : csv_record(r, csv, rec);
 }
 
 static bool read_delimited(Reader *r, const DbImportOptions *o) {
-    char delim = o->format == DB_IMPORT_TSV ? '\t' : csv_delimiter(r->text);
+    CsvReader csv = csv_reader(r->text);
+    csv.at = r->at;
+    csv.line = r->line;
     Record rec = {0};
     bool ok = true, first = true;
     u32 cols = 0;
     while (ok && (!r->max_rows || r->rows < r->max_rows)) {
-        if (!next_record(r, o->format, delim, &rec)) {
+        if (!next_record(r, o->format, &csv, &rec)) {
             ok = !r->error[0];
             break;
         }
@@ -293,8 +230,7 @@ static bool read_delimited(Reader *r, const DbImportOptions *o) {
         array_push(&r->lines, rec.line);
         r->rows++;
     }
-    array_free(&rec.fields);
-    array_free(&rec.quoted);
+    csv_record_free(&rec);
     return ok;
 }
 

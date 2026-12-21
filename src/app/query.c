@@ -70,7 +70,7 @@ static Str tab_name(App *app, Tab *t, Arena *arena) {
     for (usize i = 0; i < path.len; i++)
         if (path.ptr[i] == '/') slash = i, any = true;
     Str name = any ? str_sub(path, slash + 1, path.len) : path;
-    if (t->kind == TAB_MARKDOWN) name = str_concat(arena, S("Preview "), name);
+    if (preview_is_shown(t)) name = str_concat(arena, S("Preview "), name);
     return name;
 }
 
@@ -519,6 +519,9 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
     } else if (IS("data")) {
         // The table of a Python value in the dock: its columns, rows and state.
         *out = data_view_text(app, arena);
+    } else if (IS("sheet")) {
+        // The spreadsheet or CSV table in front: its sheets, then its grid.
+        *out = sheet_view_text(app, arena);
     } else if (IS("python.console")) {
         *out = python_console_text(app, arena);
     } else if (IS("runnables")) {
@@ -1385,6 +1388,9 @@ bool app_target(App *app, Str spec, f32 *x, f32 *y, Arena *arena, Str *error) {
     } else if (str_eq(kind, S("grid-column"))) {
         if (!grid_header_target(app, arg, &r))
             return fail(arena, error, spec, "no such column of a grid on screen");
+    } else if (str_eq(kind, S("sheet"))) {
+        if (!sheet_view_target(app, arg, &r))
+            return fail(arena, error, spec, "no such sheet of a spreadsheet on screen");
     } else if (str_eq(kind, S("compare-button"))) {
         if (!compare_button(app, arg, &r))
             return fail(arena, error, spec, "no such button of a comparison on screen");

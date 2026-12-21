@@ -112,7 +112,7 @@ Everything goes through the Makefile, a thin wrapper around CMake presets.
 | `make check` | `format-check`, `werror`, `test`, `app-test` and every `smoke-*`, in turn, stopping at the first failure. Needs a display |
 | `build/debug/wye_tests [filter]` | Only the tests whose name contains `filter` (fastest loop) |
 | `make app-test` | The application tests `tests/app/<area>/*.wye`, in parallel, under ASan/UBSan; `TESTS="undo find"` filters, `TAGS=slow`, `JOBS=n`, `ALL=1`. Needs a display |
-| `make screenshots` | macOS: the README's pictures of the review, of agent threads, of a plan to review, of delegated threads, of an agent followed, of Mermaid diagrams, of a notebook, of Python, of a value viewed as a table, of the Settings tab, of an update's card, of the list of themes, of the Containers tab, of the Podman tab and of the Kubernetes tab again, from `tests/app/screenshots/*.wye` (tagged `screenshot`, so `make app-test` skips them) into `documentation/screenshots/review-*.png`, `agent-threads*.png`, `agent-plan.png`, `agent-delegate.png`, `agent-follow.png`, `markdown-preview.png`, `mermaid.png`, `notebook.png`, `python.png`, `data-table.png`, `settings-editor.png`, `update.png`, `theme-picker.png`, `containers.png`, `podman.png` and `kubernetes.png`; then `editor.png`, `search.png` and `preview.png` from `tests/app/readme/*.wye`, on a copy of Wye's sources in `build/readme-shots` |
+| `make screenshots` | macOS: the README's pictures of the review, of agent threads, of a plan to review, of delegated threads, of an agent followed, of Mermaid diagrams, of a notebook, of Python, of a value viewed as a table, of a spreadsheet, of the Settings tab, of an update's card, of the list of themes, of the Containers tab, of the Podman tab and of the Kubernetes tab again, from `tests/app/screenshots/*.wye` (tagged `screenshot`, so `make app-test` skips them) into `documentation/screenshots/review-*.png`, `agent-threads*.png`, `agent-plan.png`, `agent-delegate.png`, `agent-follow.png`, `markdown-preview.png`, `mermaid.png`, `notebook.png`, `python.png`, `data-table.png`, `spreadsheet.png`, `settings-editor.png`, `update.png`, `theme-picker.png`, `containers.png`, `podman.png` and `kubernetes.png`; then `editor.png`, `search.png` and `preview.png` from `tests/app/readme/*.wye`, on a copy of Wye's sources in `build/readme-shots` |
 | `cmake --build build/debug --target wye_tests` | Build one target |
 | `make fuzz` | Every fuzz target for `FUZZ_SECONDS` (default 30) on `build/sanopt` |
 | `make converge DURATION=3600` | The long CRDT convergence run, 5 replicas |
@@ -239,8 +239,9 @@ formatted with it (`brew install clang-format`; `clang-format` on Debian and Ubu
    installed.
    For `src/net/update.c` or `src/app/update.c`: `fuzz_update` and
    `make app-test TESTS=updates/`.
-   For `src/base/inflate.c`, `zip.c` or `src/ai/office*.c`: `fuzz_zip`, `fuzz_office`,
-   `build/debug/wye_tests zip`, `office` and `png`, and `make app-test TESTS=agent/`.
+   For `src/base/inflate.c`, `zip.c`, `csv.c` or `src/office`: `fuzz_zip`, `fuzz_office`,
+   `fuzz_import`, `build/debug/wye_tests zip`, `office`, `csv`, `import` and `png`, and
+   `make app-test TESTS="agent/ spreadsheets/"`.
 8. The feature's file in `documentation/` says what the code now does (see Documentation).
    A change to what the interface looks like also takes the pictures again: `make screenshots`
    (see Documentation).
@@ -258,7 +259,8 @@ is no display is a fact to state, not to hide.
 ```
 src/base       arenas, strings, arrays, hash maps, UTF-8, graphemes, thread pool, regex,
                fuzzy matching, JSON, SHA-256, PNG, SVG, a small XML reader (xml.c), the colors
-               written in a stylesheet (css_color.c), DEFLATE (inflate.c), ZIP archives (zip.c)
+               written in a stylesheet (css_color.c), DEFLATE (inflate.c), ZIP archives (zip.c),
+               CSV records (csv.c)
 src/platform   os.c files/clock, process.c, pty.c, socket.c, watch.c, channel.c, serial.c
                (serial ports) (headless),
                command.c (an agent's command, in the sandbox: sandbox-exec, Landlock)
@@ -314,10 +316,11 @@ src/ai         model providers, tools, MCP, agent loop, ACP, Gemini (gemini.c), 
                a description (image_gen.c), MCP at an address (mcp_http.c) and the views of
                MCP Apps served to the browser (mcp_apps.c),
                threads kept on disk (thread_file.c), what following an agent through the
-               files needs (follow.c), the plan written in plan mode for review (agent_plan.c),
-               documents and archives made into Markdown for the agent (office.c; Office Open
+               files needs (follow.c), the plan written in plan mode for review (agent_plan.c)
+src/office     documents and archives made into Markdown for the agent (office.c; Office Open
                XML in office_ooxml.c, OpenDocument in office_odf.c, Office 97-2003 and RTF in
-               office_legacy.c)
+               office_legacy.c; HTML as text in html_text.c), and workbooks and CSV files read
+               as sheets of cells for the spreadsheet tab (sheet.c)
 src/ext        WebAssembly interpreter, extension loader
 src/predict    edit predictions: history, prompt, engine, models, llama-server
 src/voice      voice input: settings and models, WAV and the speech listener, transcription
@@ -370,7 +373,8 @@ wye_text <- wye_workspace (also holds src/ui/layout.c)
 wye_base <- wye_term
 wye_language + wye_workspace <- wye_collab, wye_ext
 wye_os <- wye_net
-wye_net + wye_language + wye_workspace <- wye_ai
+wye_text <- wye_office
+wye_net + wye_language + wye_workspace + wye_office <- wye_ai
 wye_ai <- wye_predict <- wye_voice (which reuses predict_fetch for its downloads)
 wye_net <- wye_docker
 wye_net <- wye_kube

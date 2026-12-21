@@ -1,14 +1,15 @@
-// ai/office_parts: what the readers of ai/office share, and nothing else includes. The
+// office/office_parts: what the readers of office/office share, and nothing else includes. The
 // Markdown being written (OfficeOut), the XML of a part read by its local names, and the parts
 // of a ZIP package and the relationships between them.
 //
 // office.c tells the kind and writes ZIP listings and EPUB books, office_ooxml.c reads Word,
 // Excel and PowerPoint, office_odf.c OpenDocument, office_legacy.c the Office 97-2003 files and
 // RTF.
-#ifndef WYE_AI_OFFICE_PARTS_H
-#define WYE_AI_OFFICE_PARTS_H
+#ifndef WYE_OFFICE_OFFICE_PARTS_H
+#define WYE_OFFICE_OFFICE_PARTS_H
 
-#include "ai/office.h"
+#include "office/office.h"
+#include "office/sheet.h"
 #include "base/array.h"
 #include "base/xml.h"
 #include "base/zip.h"
@@ -77,6 +78,9 @@ typedef struct OfficePackage {
 // False, and p->error set, when the reader of the part ended in XML_ERROR.
 bool office_xml_ok(OfficePackage *p, const Xml *x, Str part);
 
+// What a package is (OFFICE_ZIP when nothing else), and the name of its main part for an
+// Office Open XML one.
+OfficeKind office_package_kind(OfficePackage *p, Str *main);
 // A part by its name in the archive; false (and error set) when it is missing or unreadable.
 bool office_part(OfficePackage *p, Str name, Str *bytes);
 // A target relative to the part that names it, as a name in the archive: "word/media/a.png"
@@ -103,20 +107,36 @@ bool office_word(OfficePackage *p, Str main_part, OfficeOut *o);
 bool office_excel(OfficePackage *p, Str main_part, OfficeOut *o);
 bool office_powerpoint(OfficePackage *p, Str main_part, OfficeOut *o);
 bool office_odf(OfficePackage *p, OfficeKind kind, OfficeOut *o);
-// A cell of a sheet, row and column from 0.
-typedef struct OfficeCell {
-    u32 row, col;
-    Str text;
-} OfficeCell;
+// The cells of a sheet as a reader finds them: those that are blank are not kept, nor those
+// after `max`.
+typedef struct OfficeCells {
+    Array(OfficeCell) items;
+    usize max;
+    u32 max_row; // the last row that held something, kept or not
+    bool any;    // some cell held something
+    bool too_many;
+} OfficeCells;
 
-// A sheet's cells (none empty) as one table over the rectangle they fill, at most
-// OFFICE_MAX_ROWS by OFFICE_MAX_COLS, with notes for what is beyond and for max_row, the last
-// row that held something. any: some cell held something (else "(empty)"); too_many: cells
-// were dropped before they reached this.
-void office_sheet(Arena *arena, OfficeOut *o, const OfficeCell *cells, usize count, u32 max_row,
-                  bool any, bool too_many);
-// "A", "Z", "AA"... for column 0, 25, 26.
-Str office_column_name(Arena *arena, u32 col);
+// Of one sheet, for office_text: what is beyond is left out of the table anyway.
+#define OFFICE_TEXT_MAX_CELLS ((usize)OFFICE_MAX_ROWS * OFFICE_MAX_COLS * 4)
+
+void office_add_cell(OfficeCells *c, u32 row, u32 col, Str text);
+// A sheet's cells as one table over the rectangle they fill, at most OFFICE_MAX_ROWS by
+// OFFICE_MAX_COLS, with notes for what is beyond and for the last row that held something;
+// "(empty)" when nothing did.
+void office_sheet(Arena *arena, OfficeOut *o, const OfficeCells *cells);
+// The sheets of a book being read, each with its name and cells copied into `arena`, which
+// outlives the package they were read from.
+typedef struct OfficeSheets {
+    Array(OfficeSheet) items;
+    Arena *arena;
+} OfficeSheets;
+// Adds a sheet; the cells stay the caller's to free.
+void office_sheets_add(OfficeSheets *book, Str name, bool hidden, Str absent,
+                       const OfficeCells *cells);
+bool office_excel_book(OfficePackage *p, Str main_part, usize max_cells, OfficeSheets *book);
+bool office_ods_book(OfficePackage *p, usize max_cells, OfficeSheets *book);
+bool office_excel97_book(Arena *arena, Str bytes, usize max_cells, OfficeSheets *book, Str *error);
 // Whether an Excel number format writes a date or a time.
 bool office_format_is_date(Str code);
 // Whether a built-in number format (by its id, below 164) is a date or a time.

@@ -15,6 +15,7 @@
 //   python.c       the project's Python interpreter: found, shown, chosen, and given to what runs
 //   it notebook.c     Jupyter notebooks as cells; notebook_kernel.c  the kernel that runs them
 //   data_view.c    a DataFrame, an array or a list of a kernel or of the debugger as a table
+//   sheet_view.c   a spreadsheet (.xlsx, .xls, .ods) or a CSV file as a table, read-only
 //   git.c          change marks, staging, blame, the git panel, stashes, the log and its graph
 //   preview.c      image files; markdown_view.c  Markdown as it reads; pdf_view.c  PDF pages
 //   pcb_view.c     circuit boards drawn from their Gerber, drill and KiCad files
@@ -1396,6 +1397,7 @@ struct App {
     struct Python *python;                  // python.c
     struct NotebookKernels *kernels;        // notebook_kernel.c
     struct DataViews *data_views;           // data_view.c
+    struct SheetViews *sheet_views;         // sheet_view.c
     struct LocalHist *lhist;                // local_history.c
     struct Collab *collab;                  // collab.c
     struct Agent *agent;                    // agent.c
@@ -2585,6 +2587,9 @@ void preview_icon_draw(App *app, bool editing, RectF box, Color color);
 // preview.c
 // A file shown as a picture, never read as text: an image or a PDF.
 bool preview_is_image(const char *path);
+// A file shown, never read as text: an image, a PDF or a spreadsheet's workbook. Its document
+// stays empty, and nothing saves over the file.
+bool preview_is_binary(const char *path);
 bool preview_is_pdf(const char *path);
 // An SVG file, open as text: its preview is the picture the text draws.
 bool preview_is_svg(const OpenDoc *od);
@@ -2593,8 +2598,12 @@ bool preview_is_pcb(const OpenDoc *od);
 // Text whose preview is a picture: an SVG or a circuit board.
 bool preview_is_drawn(const OpenDoc *od);
 // The kind of tab that shows a document as it reads: TAB_IMAGE for an SVG or a circuit board,
-// else TAB_MARKDOWN.
+// TAB_GRID for a CSV file, else TAB_MARKDOWN.
 TabKind preview_kind(const OpenDoc *od);
+// Turns a tab into the preview of its document (preview_kind).
+void preview_turn_on(App *app, Tab *t);
+// Whether a tab shows its document's preview rather than its text.
+bool preview_is_shown(const Tab *t);
 // An image file, being loaded or ready. Valid until the next images_tick.
 const Image *image_get(App *app, const char *path);
 // The same for the text of a document, redrawn when `version` changes. The last picture
@@ -3274,6 +3283,33 @@ void data_view_closed(App *app, Grid *g);
 void data_view_shutdown(App *app);
 // The state of the data tab in front, as grid_state_text gives it; "" when there is none.
 Str data_view_text(App *app, Arena *arena);
+
+// sheet_view.c: a spreadsheet's workbook (.xlsx, .xls, .ods) as a table in its own tab, a
+// sheet at a time; a CSV file's tab turned into a table by Preview. Read-only.
+bool sheet_is_workbook(const char *path);
+bool sheet_is_csv(const OpenDoc *od);
+// Makes the tab a table (TAB_GRID) of its file and starts reading it; a CSV tab's grid is kept
+// while it shows the text again.
+void sheet_view_attach(App *app, Tab *t);
+// A CSV file's tab between its text and its table.
+void sheet_view_toggle(App *app, Tab *t);
+// Whether a tab shows a spreadsheet's table.
+bool sheet_view_tab(App *app, const Tab *t);
+void sheet_view_reload(App *app, Grid *g);
+void sheet_view_closed(App *app, Grid *g);
+void sheet_view_shutdown(App *app);
+void sheet_view_tick(App *app);
+void sheet_view_select(App *app, Grid *g, u32 sheet);
+bool sheet_view_enabled(App *app, const char *action);
+void act_sheet(App *app, int step, int b);
+// The grid with the bar of the workbook's sheets below it.
+void sheet_view_draw(App *app, Tab *t, RectF area, bool focused);
+// A click on the bar of sheets; false when it is elsewhere.
+bool sheet_view_mouse_down(App *app, Tab *t, const Event *ev);
+// Where the button of a sheet of the tab in front is, for a script's `sheet NAME`.
+bool sheet_view_target(App *app, Str name, RectF *out);
+// The sheets of the tab in front, then its grid as grid_state_text gives it.
+Str sheet_view_text(App *app, Arena *arena);
 
 // python.c: the project's Python interpreter (workspace/python_env.h).
 void python_init(App *app);

@@ -2,8 +2,9 @@
 #include "cfb_writer.h"
 #include "zip_writer.h"
 
-#include "ai/office.h"
-#include "ai/office_parts.h"
+#include "office/office.h"
+#include "office/office_parts.h"
+#include "office/sheet.h"
 #include "base/utf8.h"
 #include "platform/os.h"
 
@@ -1346,5 +1347,258 @@ TEST(office_zip_says_which_entry_it_could_not_read) {
     CHECK(str_find(t, S("## bad.txt\n\n(not read: its CRC does not match)")) != STR_NPOS);
     CHECK(str_find(t, S("## good.txt\n\n```\nfine\n```")) != STR_NPOS);
     zw_free(&w);
+    arena_free(a);
+}
+
+// --- spreadsheets as cells ------------------------------------------------------------------
+
+// "A1 text; C1 text; ..." in the order the reader found them.
+static Str cells_of(Arena *a, const OfficeSheet *s) {
+    Str out = S("");
+    for (usize i = 0; i < s->count; i++) {
+        const OfficeCell *c = &s->cells[i];
+        out = str_fmt(a, "%.*s%s%.*s%u %.*s", STR_ARG(out), i ? "; " : "",
+                      STR_ARG(office_column_name(a, c->col)), c->row + 1, STR_ARG(c->text));
+    }
+    return out;
+}
+
+TEST(office_book_excel_sheets_and_cells) {
+    Arena *a = arena_new(0);
+    ZipWriter w;
+    Str d = xlsx(a, &w, "0", k_xlsx_sheet1), error;
+    OfficeBook book;
+    CHECK(office_book(a, d, 1000, &book, &error));
+    CHECK_STR(error, S(""));
+    CHECK_EQ(book.count, 3);
+    if (book.count == 3) {
+        CHECK_STR(book.sheets[0].name, S("Data & more"));
+        CHECK(!book.sheets[0].hidden && !book.sheets[0].absent.len);
+        CHECK_STR(cells_of(a, &book.sheets[0]),
+                  S("A1 Name; C1 When; A2 Rich text; B2 3.25; C2 2024-03-15; "
+                    "D2 2024-03-15 12:00:00; A4 inline; B4 TRUE; C4 #DIV/0!; D4 inline!; A5 7; "
+                    "B5 18:00:00; C5 1900-02-29"));
+        CHECK_EQ(book.sheets[0].max_row, 4);
+        CHECK(book.sheets[1].hidden);
+        CHECK_STR(cells_of(a, &book.sheets[1]), S("C3 1; D3 2; D4 00:00:00"));
+        CHECK_STR(book.sheets[2].name, S("Chart"));
+        CHECK_STR(book.sheets[2].absent, S("a chart"));
+        CHECK_EQ(book.sheets[2].count, 0);
+    }
+    zw_free(&w);
+    arena_free(a);
+}
+
+TEST(office_book_keeps_up_to_max_cells_and_says_so) {
+    Arena *a = arena_new(0);
+    ByteBuf sheet = {0};
+    Str head = S("<worksheet><sheetData>");
+    array_append(&sheet, (const u8 *)head.ptr, head.len);
+    for (int r = 1; r <= 1205; r++) {
+        Str row = str_fmt(a, "<row r=\"%d\"><c r=\"A%d\"><v>%d</v></c></row>", r, r, r);
+        array_append(&sheet, (const u8 *)row.ptr, row.len);
+    }
+    Str tail = S("</sheetData></worksheet>");
+    array_append(&sheet, (const u8 *)tail.ptr, tail.len);
+    array_push(&sheet, 0);
+    ZipWriter w;
+    Str d = xlsx(a, &w, "0", (const char *)sheet.items), error;
+    OfficeBook book;
+    // More rows than the agent's text takes.
+    CHECK(office_book(a, d, 100000, &book, &error));
+    CHECK(book.count && book.sheets[0].count == 1205 && !book.sheets[0].too_many);
+    CHECK(office_book(a, d, 1000, &book, &error));
+    CHECK(book.count && book.sheets[0].count == 1000 && book.sheets[0].too_many);
+    CHECK(book.count && book.sheets[0].max_row == 1204);
+    array_free(&sheet);
+    zw_free(&w);
+    arena_free(a);
+}
+
+TEST(office_book_ods_by_place) {
+    Arena *a = arena_new(0);
+    ZipWriter w;
+    Str d = odf(a, &w, "application/vnd.oasis.opendocument.spreadsheet",
+                "<style:style style:name=\"ta2\" style:family=\"table\"><style:table-properties "
+                "table:display=\"false\"/></style:style>",
+                "<office:spreadsheet><table:table table:name=\"Main\">"
+                "<table:table-column table:number-columns-repeated=\"3\"/>"
+                "<table:table-row><table:table-cell office:value-type=\"string\"><text:p>Kind"
+                "</text:p></table:table-cell><table:table-cell "
+                "table:number-columns-repeated=\"16383\"/></table:table-row>"
+                "<table:table-row table:number-rows-repeated=\"2\"><table:table-cell/>"
+                "</table:table-row>"
+                "<table:table-header-rows><table:table-row table:number-rows-repeated=\"2\">"
+                "<table:table-cell/><table:table-cell office:value-type=\"float\" "
+                "office:value=\"1.5\" table:number-columns-repeated=\"2\"><text:p>1,50</text:p>"
+                "</table:table-cell></table:table-row></table:table-header-rows>"
+                "<table:table-row table:number-rows-repeated=\"1048570\"><table:table-cell "
+                "table:number-columns-repeated=\"16384\"/></table:table-row></table:table>"
+                "<table:table table:name=\"Hidden\" table:style-name=\"ta2\"><table:table-row>"
+                "<table:covered-table-cell/></table:table-row></table:table>"
+                "</office:spreadsheet>");
+    Str error;
+    OfficeBook book;
+    CHECK(office_book(a, d, 1000, &book, &error));
+    CHECK_EQ(book.count, 2);
+    if (book.count == 2) {
+        CHECK_STR(book.sheets[0].name, S("Main"));
+        CHECK_STR(cells_of(a, &book.sheets[0]), S("A1 Kind; B4 1.5; C4 1.5; B5 1.5; C5 1.5"));
+        CHECK_EQ(book.sheets[0].max_row, 4);
+        CHECK(book.sheets[1].hidden && book.sheets[1].count == 0);
+    }
+    // A cell repeated past what is kept: cut, and the last row still known.
+    CHECK(office_book(a, d, 3, &book, &error));
+    CHECK(book.count && book.sheets[0].count == 3 && book.sheets[0].too_many);
+    CHECK(book.count && book.sheets[0].max_row == 4);
+    zw_free(&w);
+    arena_free(a);
+}
+
+// Rows inside groups, a covered cell that takes its column, spans with a space between them, a
+// table hidden by a style of styles.xml, and the rows a cut leaves out still counted.
+TEST(office_book_ods_groups_and_cuts) {
+    Arena *a = arena_new(0);
+    ZipWriter w = {0};
+    zw_add(&w, "mimetype", S("application/vnd.oasis.opendocument.spreadsheet"), false);
+    zw_add(&w, "styles.xml",
+           S("<office:document-styles " ODF_NS "><office:styles><style:style style:name=\"off\" "
+             "style:family=\"table\"><style:table-properties table:display=\"false\"/>"
+             "</style:style></office:styles></office:document-styles>"),
+           true);
+    zw_add(&w, "content.xml",
+           S("<office:document-content " ODF_NS "><office:body><office:spreadsheet>"
+             "<table:table table:name=\"T\" table:style-name=\"off\">"
+             "<table:table-row-group><table:table-row><table:covered-table-cell/>"
+             "<table:table-cell><text:p><text:span>a</text:span> <text:span>b</text:span>"
+             "</text:p></table:table-cell></table:table-row></table:table-row-group>"
+             "<table:table-rows><table:table-row><table:table-cell><text:p>x</text:p>"
+             "</table:table-cell></table:table-row></table:table-rows>"
+             "<table:table-row table:number-rows-repeated=\"5\"><table:table-cell "
+             "table:number-columns-repeated=\"4\"><text:p>y</text:p></table:table-cell>"
+             "</table:table-row></table:table></office:spreadsheet></office:body>"
+             "</office:document-content>"),
+           true);
+    zw_add(&w, "META-INF/manifest.xml",
+           S("<manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:"
+             "manifest:1.0\"><manifest:file-entry manifest:full-path=\"/\" manifest:media-type="
+             "\"application/vnd.oasis.opendocument.spreadsheet\"/></manifest:manifest>"),
+           true);
+    Str d = zw_finish(&w), error;
+    OfficeBook book;
+    CHECK(office_book(a, d, 1000, &book, &error));
+    CHECK(book.count == 1 && book.sheets[0].hidden);
+    if (book.count == 1) {
+        CHECK_STR(cells_of(a, &book.sheets[0]),
+                  S("B1 a b; A2 x; A3 y; B3 y; C3 y; D3 y; A4 y; B4 y; C4 y; D4 y; A5 y; B5 y; "
+                    "C5 y; D5 y; A6 y; B6 y; C6 y; D6 y; A7 y; B7 y; C7 y; D7 y"));
+        CHECK_EQ(book.sheets[0].max_row, 6);
+    }
+    // Cut inside the line of four, and inside the five rows: the last row is still known.
+    CHECK(office_book(a, d, 5, &book, &error));
+    CHECK(book.count && book.sheets[0].count == 5 && book.sheets[0].too_many);
+    CHECK(book.count && book.sheets[0].max_row == 6);
+    CHECK(office_book(a, d, 2, &book, &error));
+    CHECK(book.count && book.sheets[0].count == 2 && book.sheets[0].too_many);
+    CHECK(book.count && book.sheets[0].max_row == 6);
+    zw_free(&w);
+
+    // One line longer than what is kept is cut, and says so.
+    d = odf(a, &w, "application/vnd.oasis.opendocument.spreadsheet", "",
+            "<office:spreadsheet><table:table table:name=\"L\"><table:table-row><table:table-cell "
+            "table:number-columns-repeated=\"3\"><text:p>z</text:p></table:table-cell>"
+            "</table:table-row></table:table></office:spreadsheet>");
+    CHECK(office_book(a, d, 2, &book, &error));
+    CHECK(book.count && book.sheets[0].count == 2 && book.sheets[0].too_many);
+    zw_free(&w);
+
+    // A spreadsheet without its content.
+    w = (ZipWriter){0};
+    zw_add(&w, "mimetype", S("application/vnd.oasis.opendocument.spreadsheet"), false);
+    d = zw_finish(&w);
+    CHECK(!office_book(a, d, 1000, &book, &error));
+    CHECK(str_starts_with(error, S("the file is malformed")));
+    zw_free(&w);
+    arena_free(a);
+}
+
+TEST(office_book_excel97) {
+    Arena *a = arena_new(0);
+    CfbWriter c;
+    ByteBuf s;
+    Str d = xls97(a, &c, &s, false), error;
+    OfficeBook book;
+    CHECK(office_book(a, d, 1000, &book, &error));
+    CHECK_EQ(book.count, 3);
+    if (book.count == 3) {
+        CHECK_STR(book.sheets[0].name, S("Sheet1"));
+        CHECK(str_starts_with(cells_of(a, &book.sheets[0]), S("A1 Name; B1 Café; A2 3.5; ")));
+        CHECK(book.sheets[1].hidden && book.sheets[1].count == 3);
+        CHECK_STR(book.sheets[2].absent, S("a chart"));
+    }
+    cfbw_free(&c);
+    array_free(&s);
+    d = xls97(a, &c, &s, true);
+    CHECK(!office_book(a, d, 1000, &book, &error));
+    CHECK_STR(error, S("it is protected by a password"));
+    cfbw_free(&c);
+    array_free(&s);
+    arena_free(a);
+}
+
+TEST(office_book_refuses_what_is_not_a_spreadsheet) {
+    Arena *a = arena_new(0);
+    ZipWriter w;
+    Str d = docx(a, &w, "<w:p><w:r><w:t>words</w:t></w:r></w:p>"), error;
+    OfficeBook book;
+    CHECK(!office_book(a, d, 1000, &book, &error));
+    CHECK_STR(error, S("it is not a spreadsheet Wye reads"));
+    CHECK(!office_book(a, S("a,b\n1,2\n"), 1000, &book, &error));
+    CHECK_STR(error, S("it is not a spreadsheet Wye reads"));
+    zw_free(&w);
+    arena_free(a);
+}
+
+// The size is looked at before a byte is read, so a short buffer stands for a huge file.
+TEST(office_book_and_csv_refuse_a_file_too_large) {
+    Arena *a = arena_new(0);
+    OfficeBook book;
+    Str error, huge = {"PK", (usize)OFFICE_FILE_MAX + 1};
+    CHECK(!office_book(a, huge, 1000, &book, &error));
+    CHECK_STR(error, S("it is larger than 200 MB"));
+    CHECK_EQ(book.count, 0);
+    error = S("");
+    CHECK(!office_csv(a, huge, 1000, &book, &error));
+    CHECK_STR(error, S("it is larger than 200 MB"));
+    arena_free(a);
+}
+
+TEST(office_csv_records_as_rows) {
+    Arena *a = arena_new(0);
+    OfficeBook book;
+    Str error;
+    CHECK(office_csv(a, S("\xEF\xBB\xBFname,note\r\nAda,\"one, \"\"two\"\"\nthree\"\n\n,4,extra\n"),
+                     1000, &book, &error));
+    CHECK_EQ(book.count, 1);
+    if (book.count == 1) {
+        CHECK_STR(book.sheets[0].name, S(""));
+        CHECK(!book.sheets[0].hidden);
+        CHECK_STR(error, S(""));
+        CHECK_STR(cells_of(a, &book.sheets[0]),
+                  S("A1 name; B1 note; A2 Ada; B2 one, \"two\"\nthree; B4 4; C4 extra"));
+        CHECK_EQ(book.sheets[0].max_row, 3);
+    }
+    // Semicolons when the first line has more of them.
+    CHECK(office_csv(a, S("a;b;c,d\n1;2\n"), 1000, &book, &error));
+    CHECK(book.count && str_eq(cells_of(a, &book.sheets[0]), S("A1 a; B1 b; C1 c,d; A2 1; B2 2")));
+    CHECK(office_csv(a, S("1,2,3\n4,5,6\n"), 4, &book, &error));
+    CHECK(book.count && book.sheets[0].count == 4 && book.sheets[0].too_many &&
+          book.sheets[0].max_row == 1);
+    CHECK(office_csv(a, S(""), 1000, &book, &error));
+    CHECK(book.count == 1 && book.sheets[0].count == 0);
+    CHECK(!office_csv(a, S("a,b\n\"open,\n\n"), 1000, &book, &error));
+    CHECK_STR(error, S("line 2: a quoted field is not closed"));
+    CHECK(!office_csv(a, S("a\n\"x\"y\n"), 1000, &book, &error));
+    CHECK_STR(error, S("line 2: a quoted field goes on after its closing quote"));
     arena_free(a);
 }

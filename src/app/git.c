@@ -344,7 +344,7 @@ static void load_base(App *app, OpenDoc *od) {
 }
 
 static void watch_doc(App *app, OpenDoc *od) {
-    if (od->git || !od->path || od->title || preview_is_image(od->path)) return;
+    if (od->git || !od->path || od->title || preview_is_binary(od->path)) return;
     od->git = calloc(1, sizeof *od->git);
     ASSERT(od->git);
     od->git->edits = (usize)-1;

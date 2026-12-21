@@ -28,8 +28,10 @@
 #include "ai/provider.h"
 #include "ai/rules.h"
 #include "ai/checkpoint.h"
-#include "ai/html_text.h"
-#include "ai/office.h"
+#include "office/html_text.h"
+#include "office/office.h"
+#include "office/office_parts.h"
+#include "office/sheet.h"
 #include "base/inflate.h"
 #include "base/zip.h"
 #include "zip_writer.h"
@@ -9004,7 +9006,7 @@ PROP(agent_plan_prop_comments_follow_their_step, 300) {
     agent_plan_free(&plan);
 }
 
-// --- ZIP archives and documents as text (base/zip, ai/office) --------------------------------
+// --- ZIP archives and documents as text (base/zip, office/office) --------------------------------
 
 PROP(inflate_prop_deflate_round_trip, 300) {
     Arena *a = prop_arena(p);
@@ -9118,6 +9120,127 @@ PROP(office_prop_archive_lists_every_entry, 150) {
     for (u32 i = 0; i < count; i++)
         PROP_CHECK(str_find(text, str_fmt(a, "| %.*s |", STR_ARG(names[i]))) != STR_NPOS);
     zw_free(&w);
+}
+
+// What a cell's text is once read: blank ones are no cells.
+static void prop_want_cell(Prop *p, ByteBuf *want, u32 row, u32 col, Str text) {
+    if (!str_trim(text).len) return;
+    Str line = str_fmt(prop_arena(p), "%u,%u=%.*s\x1f", row, col, STR_ARG(text));
+    array_append(want, (const u8 *)line.ptr, line.len);
+}
+
+static Str prop_book_cells(Prop *p, const OfficeBook *book) {
+    ByteBuf got = {0};
+    for (u32 s = 0; s < book->count; s++)
+        for (usize i = 0; i < book->sheets[s].count; i++) {
+            const OfficeCell *c = &book->sheets[s].cells[i];
+            Str line = str_fmt(prop_arena(p), "%u,%u=%.*s\x1f", c->row, c->col, STR_ARG(c->text));
+            array_append(&got, (const u8 *)line.ptr, line.len);
+        }
+    Str out = str_dup(prop_arena(p), (Str){(const char *)got.items, got.len});
+    array_free(&got);
+    return out;
+}
+
+PROP(office_prop_csv_fields_come_back_as_cells, 200) {
+    Arena *a = prop_arena(p);
+    // Fields with delimiters, quotes and line breaks in them, quoted when they need it and
+    // sometimes when they do not.
+    ByteBuf csv = {0}, want = {0};
+    u32 row = 0;
+    for (u32 r = 0; prop_more(p, &r, 5, 12); row++) {
+        u32 cols = prop_pick(p, 5) + 1;
+        for (u32 c = 0; c < cols; c++) {
+            Str field = prop_from(p, S("ab 1,;\"\n\r"), 8);
+            bool needs =
+                str_find_char(field, ',') != STR_NPOS || str_find_char(field, ';') != STR_NPOS ||
+                str_find_char(field, '"') != STR_NPOS || str_find_char(field, '\n') != STR_NPOS ||
+                str_find_char(field, '\r') != STR_NPOS;
+            if (c) array_push(&csv, ',');
+            if (needs || prop_chance(p, 20)) {
+                array_push(&csv, '"');
+                for (usize i = 0; i < field.len; i++) {
+                    if (field.ptr[i] == '"') array_push(&csv, '"');
+                    array_push(&csv, (u8)field.ptr[i]);
+                }
+                array_push(&csv, '"');
+            } else {
+                array_append(&csv, (const u8 *)field.ptr, field.len);
+            }
+            prop_want_cell(p, &want, row, c, field);
+        }
+        if (prop_bool(p)) array_push(&csv, '\r');
+        array_push(&csv, '\n');
+    }
+    Str text = str_dup(a, (Str){(const char *)csv.items, csv.len}), error = S("");
+    prop_note(p, "%.*s", STR_ARG(text));
+    OfficeBook book;
+    PROP_CHECK(office_csv(a, text, 100000, &book, &error));
+    PROP_CHECK_STR(prop_book_cells(p, &book), ((Str){(const char *)want.items, want.len}));
+    array_free(&csv);
+    array_free(&want);
+}
+
+PROP(office_prop_xlsx_cells_come_back, 150) {
+    Arena *a = prop_arena(p);
+    // Cells at places in rising order, some with what XML escapes, as inline strings.
+    ByteBuf sheet = {0}, want = {0};
+    Str head = S("<worksheet><sheetData>");
+    array_append(&sheet, (const u8 *)head.ptr, head.len);
+    u32 row = 0;
+    for (u32 r = 0; prop_more(p, &r, 4, 10);) {
+        row += prop_pick(p, 3) + (r > 1);
+        Str xml = str_fmt(a, "<row r=\"%u\">", row + 1);
+        u32 col = 0;
+        for (u32 c = 0; prop_more(p, &c, 3, 6);) {
+            col += prop_pick(p, 30) + (c > 1);
+            Str text = prop_from(p, S("ab 1<>&\"'"), 8);
+            Str escaped = S("");
+            for (usize k = 0; k < text.len; k++) {
+                char ch = text.ptr[k];
+                Str e = ch == '<'   ? S("&lt;")
+                        : ch == '>' ? S("&gt;")
+                        : ch == '&' ? S("&amp;")
+                                    : (Str){&text.ptr[k], 1};
+                escaped = str_concat(a, escaped, e);
+            }
+            xml = str_fmt(a,
+                          "%.*s<c r=\"%.*s%u\" t=\"inlineStr\"><is><t xml:space=\"preserve\">"
+                          "%.*s</t></is></c>",
+                          STR_ARG(xml), STR_ARG(office_column_name(a, col)), row + 1,
+                          STR_ARG(escaped));
+            prop_want_cell(p, &want, row, col, text);
+        }
+        xml = str_concat(a, xml, S("</row>"));
+        array_append(&sheet, (const u8 *)xml.ptr, xml.len);
+    }
+    Str tail = S("</sheetData></worksheet>");
+    array_append(&sheet, (const u8 *)tail.ptr, tail.len);
+    ZipWriter w = {0};
+    zw_add(&w, "[Content_Types].xml",
+           S("<Types><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/"
+             "vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/></Types>"),
+           true);
+    zw_add(&w, "_rels/.rels",
+           S("<Relationships><Relationship Id=\"r\" Type=\"x/officeDocument\" "
+             "Target=\"xl/workbook.xml\"/></Relationships>"),
+           true);
+    zw_add(&w, "xl/workbook.xml",
+           S("<workbook><sheets><sheet name=\"S\" r:id=\"rId1\"/></sheets></workbook>"), true);
+    zw_add(&w, "xl/_rels/workbook.xml.rels",
+           S("<Relationships><Relationship Id=\"rId1\" Type=\"x/worksheet\" "
+             "Target=\"sheet.xml\"/></Relationships>"),
+           true);
+    Str xml = str_dup(a, (Str){(const char *)sheet.items, sheet.len});
+    zw_add(&w, "xl/sheet.xml", xml, prop_bool(p));
+    prop_note(p, "%.*s", STR_ARG(xml));
+    OfficeBook book;
+    Str error = S("");
+    PROP_CHECK(office_book(a, zw_finish(&w), 100000, &book, &error));
+    PROP_CHECK_STR(prop_book_cells(p, &book), ((Str){(const char *)want.items, want.len}));
+    zw_free(&w);
+    array_free(&sheet);
+    array_free(&want);
 }
 
 // Mermaid: C4, mind maps, kanban, block and architecture diagrams.

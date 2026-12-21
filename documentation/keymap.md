@@ -847,6 +847,8 @@ See [Pull requests](hosting.md#checks).
 | `cmd-d` | `grid-duplicate-row` |  |
 | `cmd-backspace` | `grid-delete-rows` |  |
 | `cmd-f` | `grid-filter` |  |
+| `ctrl-pagedown` | `sheet-next` | A workbook's table: see [Spreadsheets](spreadsheets.md) |
+| `ctrl-pageup` | `sheet-previous` |  |
 
 ### containers
 
