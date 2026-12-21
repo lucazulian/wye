@@ -127,6 +127,26 @@ TEST(testresults_libtest) {
     arena_free(a);
 }
 
+// The reason of an ignored test is what follows "ignored, ": nothing else after "ignored" is
+// one, and none is cut inside a character (what the fuzzer found: "ignoredFɢ,1").
+TEST(testresults_libtest_reason_only_after_ignored_comma) {
+    Arena *a = arena_new(0);
+    TestResults r = {0};
+    test_results_libtest(S("test a ... ignored\n"
+                           "test b ... ignoredF\xc9\xa2,1\n"
+                           "test c ... ignored, slow\n"),
+                         a, &r);
+    CHECK_EQ(r.len, 3);
+    if (r.len == 3) {
+        for (usize i = 0; i < 3; i++) CHECK_EQ(r.items[i].status, TEST_SKIPPED);
+        CHECK_STR(r.items[0].message, S(""));
+        CHECK_STR(r.items[1].message, S(""));
+        CHECK_STR(r.items[2].message, S("slow"));
+    }
+    array_free(&r);
+    arena_free(a);
+}
+
 TEST(testresults_gotest) {
     Arena *a = arena_new(0);
     TestResults r = {0};
