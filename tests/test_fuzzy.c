@@ -211,6 +211,8 @@ TEST(fuzzy_find_forgives_a_typo) {
     CHECK(!finds("xgemt", "src/app/agent.c"));
     CHECK(finds("agnet_cotnext", "src/app/agent_context.c"));
     CHECK(!finds("agnet_cotnexx", "src/app/agent_context.c"));
+    // Three mistakes, though a count the table held for an earlier byte would say two.
+    CHECK(!finds("abbbabbb", "bbb//aaabbba"));
     CHECK(!finds("zzzzqq", "a.txt"));
     // Each word of a query is forgiven on its own.
     CHECK(finds("agnet cotnext", "src/app/agent_context.c"));
@@ -248,6 +250,9 @@ TEST(fuzzy_find_reads_nothing_past_the_strings) {
     CHECK(score < -(1 << 19));
     CHECK(fuzzy_find((Str){"ab  zz", 2}, S("ab.c"), &score));
     CHECK(!fuzzy_find((Str){"ab  zz", 6}, S("ab.c"), NULL));
+    // A slash after the name does not move the typo out of the file name.
+    CHECK(fuzzy_find(S("agent"), (Str){"lib/agnet/x", 9}, &score));
+    CHECK_EQ(score, found_score("agent", "lib/agnet"));
 }
 
 TEST(fuzzy_find_orders_typos_by_where_they_are) {
@@ -263,4 +268,6 @@ TEST(fuzzy_find_orders_typos_by_where_they_are) {
     CHECK(found_score("agnet/x", "agent/x.c.") > found_score("agnet/x", "agent/x/y.c"));
     // Of two stretches with as many mistakes, the one in the file name counts.
     CHECK(found_score("abcd", "bacd/abd.c") > found_score("abcd", "bacd/xyz.c"));
+    // A slash right after the stretch, as the last byte, puts it in a folder.
+    CHECK_EQ(found_score("agent", "agnet/"), found_score("agent", "agnet/x"));
 }

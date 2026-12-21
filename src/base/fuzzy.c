@@ -202,17 +202,17 @@ bool fuzzy_match(Str pattern, Str candidate, i32 *score, u32 *positions) {
 static bool typo_distance(Str word, Str cand, u32 most, u32 *distance, usize *end) {
     usize m = word.len;
     u32 cap = most + 1;
-    u32 rows[3][TYPO_WORD_MAX + 1];
+    u32 rows[3][TYPO_WORD_MAX + 2]; // mutate: ignore (a larger array holds the same)
     for (u32 r = 0; r < 3; r++)
         for (usize i = 0; i <= m; i++) rows[r][i] = (u32)MIN(i, (usize)cap);
     u32 *before = rows[0], *prev = rows[1], *col = rows[2];
-    // Per row: its last entry that may be under the cap; the rest hold the cap.
-    usize top_before = m, top_prev = m, top_col = m;
+    usize top_prev = m; // prev's last entry under the cap; past it, prev is read as the cap
     u32 best = cap;
-    u8 c_before = 0; // no byte of a word typed is 0, so nothing swaps before the first
+    u8 c_before = 0; // mutate: ignore (no byte of a word typed is 0 or 1: nothing swaps)
     for (usize j = 0; j < cand.len; j++) {
         u8 c = (u8)cand.ptr[j];
-        usize top = MIN(m, top_prev + 1), last = 0;
+        usize top = MIN(m, top_prev + 1);
+        usize last = 0; // mutate: ignore (row 1 is always under the cap)
         for (usize i = 1; i <= top; i++) {
             u8 w = (u8)word.ptr[i - 1];
             u32 v = prev[i - 1] + !byte_matches(w, c);
@@ -221,10 +221,10 @@ static bool typo_distance(Str word, Str cand, u32 most, u32 *distance, usize *en
             if (i > 1 && byte_matches(w, c_before) && byte_matches((u8)word.ptr[i - 2], c))
                 v = MIN(v, before[i - 2] + 1); // two bytes swapped
             col[i] = MIN(v, cap);
-            if (col[i] < cap) last = i;
+            if (col[i] < cap) last = i; // mutate: ignore (a later last only computes more)
         }
-        // What this row held two bytes ago, past the new top, goes back to the cap.
-        for (usize i = top + 1; i <= top_col; i++) col[i] = cap;
+        // The next byte reads one entry past the top; what this row held before is stale.
+        col[top + 1] = cap;
         // On a tie the later stretch, nearer the file name.
         if (top == m && col[m] <= best) {
             best = col[m];
@@ -235,9 +235,7 @@ static bool typo_distance(Str word, Str cand, u32 most, u32 *distance, usize *en
         before = prev;
         prev = col;
         col = t;
-        top_col = top_before;
-        top_before = top_prev;
-        top_prev = last;
+        top_prev = last; // mutate: ignore (without the cut-off, the same counts, slower)
     }
     *distance = best;
     return best <= most;
@@ -249,11 +247,11 @@ static bool word_found(Str word, Str cand, i32 *score) {
     if (fuzzy_match(word, cand, score, NULL)) return true;
     if (word.len < FUZZY_TYPO_MIN || word.len > TYPO_WORD_MAX) return false;
     u32 most = word.len >= FUZZY_TYPO_TWO ? 2 : 1, distance;
-    usize end, basename = 0; // mutate: ignore (a stretch is 3 bytes or more: end > 1)
+    usize end;
     if (!typo_distance(word, cand, most, &distance, &end)) return false;
-    for (usize j = 0; j < cand.len; j++)
-        if (cand.ptr[j] == '/') basename = j + 1;
-    *score = -(i32)distance * TYPO_COST + (end > basename ? BONUS_BASENAME : 0) -
+    // In the file name: no '/' from the stretch's last byte on.
+    bool in_name = !memchr(cand.ptr + end - 1, '/', cand.len - end + 1);
+    *score = -(i32)distance * TYPO_COST + (in_name ? BONUS_BASENAME : 0) -
              (i32)(cand.len / LENGTH_DIVISOR);
     return true;
 }
