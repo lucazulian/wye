@@ -1429,13 +1429,19 @@ bool app_target(App *app, Str spec, f32 *x, f32 *y, Arena *arena, Str *error) {
         if (sscanf(buf, "%u:%u", &row, &col) != 2 || !compare_left_point(app, row, col, x, y))
             return fail(arena, error, spec, "no such place in the old column on screen");
         centre = false;
-    } else if (str_eq(kind, S("text")) || str_eq(kind, S("gutter")) || str_eq(kind, S("run"))) {
+    } else if (str_eq(kind, S("text")) || str_eq(kind, S("gutter")) || str_eq(kind, S("run")) ||
+               str_eq(kind, S("blame"))) {
         Pane *p = pane_no ? panes[pane_no - 1] : app->win->active_pane;
         Tab *t = p && p->tabs.len ? p->tabs.items[p->active] : NULL;
         if (!text_point(app, t, arg, !str_eq(kind, S("text")), x, y, spec, arena, error))
             return false;
         // The ▶ is at the left of the gutter, before the line number.
         if (str_eq(kind, S("run"))) *x = t->view.area.x + roundf(12 * app->win->scale);
+        // The blame column is the gutter's last part, after the line numbers.
+        if (str_eq(kind, S("blame"))) {
+            if (t->view.blame_w <= 0) return fail(arena, error, spec, "no blame column is shown");
+            *x = t->view.area.x + t->view.gutter_w - t->view.blame_w * 0.5f;
+        }
         centre = false;
     } else {
         return fail(arena, error, spec, "unknown target");

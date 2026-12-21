@@ -1,0 +1,15 @@
+# A click in the blame column opens the commit of that line as a review; it sets no breakpoint,
+# as a click in the rest of the gutter does.
+project lines
+git
+settings { "git": { "blame_gutter": true } }
+open a.txt
+---
+settle
+expect git.blame-column shown
+click blame 3
+expect-match review.spec \^!$
+expect-match review.files A a.txt \+20 -0
+action close-tab
+expect-no-match debug break:
+quit
