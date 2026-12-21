@@ -1,0 +1,11 @@
+# A file found as typed comes before one found only with a letter forgiven.
+project basic
+open a.txt
+---
+disk-write nodes.md # nodes\n
+key cmd-p
+text notes
+expect picker.items 2
+expect picker.item 1 notes.md
+expect picker.item 2 nodes.md
+quit

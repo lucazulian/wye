@@ -1,6 +1,8 @@
 #include "base/fuzzy.h"
 
+#include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
 enum {
     SCORE_MATCH = 16,
@@ -178,5 +180,96 @@ bool fuzzy_match(Str pattern, Str candidate, i32 *score, u32 *positions) {
     i32 best = optimal(pattern, candidate, basename, cells, positions);
     if (score) *score = best;
     if (cells != stack_cells) free(cells);
+    return true;
+}
+
+// Below any score of a match with every byte found, however long the candidate.
+#define TYPO_COST (1 << 20)
+#define TYPO_WORD_MAX 64 // longer words are not forgiven
+
+// The fewest mistakes (a byte changed, added or left out, two next to each other swapped)
+// that turn word into a stretch of cand, when it is at most `most`; *end is where the
+// stretch ends. A typo is a slip in one place, so the stretch is contiguous, unlike the bytes
+// of a match without one: forgiving scattered bytes would find a short word in every long
+// path.
+//
+// The table is read one byte of cand at a time: col[i] is the fewest mistakes for word[0..i]
+// ending at that byte, prev and before the same at the two bytes before it. Any stretch may
+// start anywhere, so row 0 is 0 in every column. Counts are capped at most + 1, and the rows
+// past the one after prev's last under the cap are not computed (Ukkonen's cut-off): every
+// way to stay under the cap, a swap too, goes through the row above in prev, so they would
+// only hold the cap. That is what makes a long path cheap.
+static bool typo_distance(Str word, Str cand, u32 most, u32 *distance, usize *end) {
+    usize m = word.len;
+    u32 cap = most + 1;
+    u32 rows[3][TYPO_WORD_MAX + 1];
+    for (u32 r = 0; r < 3; r++)
+        for (usize i = 0; i <= m; i++) rows[r][i] = (u32)MIN(i, (usize)cap);
+    u32 *before = rows[0], *prev = rows[1], *col = rows[2];
+    // Per row: its last entry that may be under the cap; the rest hold the cap.
+    usize top_before = m, top_prev = m, top_col = m;
+    u32 best = cap;
+    u8 c_before = 0; // no byte of a word typed is 0, so nothing swaps before the first
+    for (usize j = 0; j < cand.len; j++) {
+        u8 c = (u8)cand.ptr[j];
+        usize top = MIN(m, top_prev + 1), last = 0;
+        for (usize i = 1; i <= top; i++) {
+            u8 w = (u8)word.ptr[i - 1];
+            u32 v = prev[i - 1] + !byte_matches(w, c);
+            v = MIN(v, prev[i] + 1);    // a byte of cand the word does not have
+            v = MIN(v, col[i - 1] + 1); // a byte of the word cand does not have
+            if (i > 1 && byte_matches(w, c_before) && byte_matches((u8)word.ptr[i - 2], c))
+                v = MIN(v, before[i - 2] + 1); // two bytes swapped
+            col[i] = MIN(v, cap);
+            if (col[i] < cap) last = i;
+        }
+        // What this row held two bytes ago, past the new top, goes back to the cap.
+        for (usize i = top + 1; i <= top_col; i++) col[i] = cap;
+        // On a tie the later stretch, nearer the file name.
+        if (top == m && col[m] <= best) {
+            best = col[m];
+            *end = j + 1;
+        }
+        c_before = c;
+        u32 *t = before;
+        before = prev;
+        prev = col;
+        col = t;
+        top_col = top_before;
+        top_before = top_prev;
+        top_prev = last;
+    }
+    *distance = best;
+    return best <= most;
+}
+
+// One word of a query: found as fuzzy_match finds it, or with a typo or two, then scoring
+// TYPO_COST less for each, and among those, better in the file name and in a short path.
+static bool word_found(Str word, Str cand, i32 *score) {
+    if (fuzzy_match(word, cand, score, NULL)) return true;
+    if (word.len < FUZZY_TYPO_MIN || word.len > TYPO_WORD_MAX) return false;
+    u32 most = word.len >= FUZZY_TYPO_TWO ? 2 : 1, distance;
+    usize end, basename = 0; // mutate: ignore (a stretch is 3 bytes or more: end > 1)
+    if (!typo_distance(word, cand, most, &distance, &end)) return false;
+    for (usize j = 0; j < cand.len; j++)
+        if (cand.ptr[j] == '/') basename = j + 1;
+    *score = -(i32)distance * TYPO_COST + (end > basename ? BONUS_BASENAME : 0) -
+             (i32)(cand.len / LENGTH_DIVISOR);
+    return true;
+}
+
+bool fuzzy_find(Str query, Str candidate, i32 *score) {
+    i32 total = 0;
+    usize i = 0;
+    for (;;) {
+        while (i < query.len && query.ptr[i] == ' ') i++;
+        if (i == query.len) break;
+        usize start = i;
+        while (i < query.len && query.ptr[i] != ' ') i++;
+        i32 s;
+        if (!word_found(str_sub(query, start, i), candidate, &s)) return false;
+        total += s;
+    }
+    if (score) *score = total;
     return true;
 }

@@ -12,7 +12,9 @@ elsewhere, so `cmd-shift-p` is Cmd+Shift+P on a Mac and Ctrl+Shift+P on Linux.
 
 Cmd+Shift+P (`command-palette`), or Help > Show All Commands…, opens the command palette: a
 list of every action, and of every command of the installed extensions. Type part of a name to
-narrow the list (the match is fuzzy), then Enter to run the selected one; Up and Down, or
+narrow the list: words in any order, letters in order, a typing mistake forgiven (see
+[How names are matched](projects-and-files.md#how-names-are-matched)), then Enter to run
+the selected one; Up and Down, or
 Ctrl+P and Ctrl+N, move through the list, and Escape closes it.
 
 Actions appear with their name turned into a title: `select-next-occurrence` is listed as

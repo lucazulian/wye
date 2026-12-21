@@ -20,4 +20,15 @@
 // bytes, which get the leftmost one.
 bool fuzzy_match(Str pattern, Str candidate, i32 *score, u32 *positions);
 
+// What a list someone searches by name (files, commands, symbols) matches: the query's words,
+// split at spaces, each found by fuzzy_match anywhere in candidate, in any order. A word of
+// FUZZY_TYPO_MIN bytes or more that is not found that way is still found when one mistake (a
+// byte changed, added or left out, or two next to each other swapped) turns it into a stretch
+// of candidate; from FUZZY_TYPO_TWO bytes, two mistakes. Such a match scores below every match
+// without one, the fewer mistakes the higher. A query with no words matches everything with
+// score 0.
+#define FUZZY_TYPO_MIN 4
+#define FUZZY_TYPO_TWO 8
+bool fuzzy_find(Str query, Str candidate, i32 *score);
+
 #endif

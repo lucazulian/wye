@@ -1,9 +1,10 @@
-# Files the .gitignore names are not offered.
+# Files the .gitignore names are not offered, even when they are on disk.
 project basic
 open a.txt
 ---
+disk-write ignored.txt not offered\n
 key cmd-p
-text ignored
+text ignored.txt
 expect picker.items 0
 key escape
 quit

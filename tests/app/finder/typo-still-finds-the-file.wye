@@ -1,0 +1,19 @@
+# A letter swapped, mistyped or doubled in a word of four or more still finds the file; from
+# eight letters, two such mistakes.
+project basic
+open a.txt
+---
+disk-mkdir src
+disk-write src/agent_context.c int x;\n
+key cmd-p
+text agnet
+expect picker.item 1 src/agent_context.c
+key cmd-a
+text contetx
+expect picker.item 1 src/agent_context.c
+key cmd-a
+text agnet_cotnext
+expect picker.item 1 src/agent_context.c
+key enter
+expect tab agent_context.c
+quit

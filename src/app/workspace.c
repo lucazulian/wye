@@ -2365,7 +2365,7 @@ static void picker_refresh(App *app) {
     if (p->kind == PICK_LIST) {
         for (usize i = 0; i < p->all.len; i++) {
             PickItem item = p->all.items[i];
-            if (fuzzy_match(query, str_from_cstr(item.label), &item.score, NULL))
+            if (fuzzy_find(query, str_from_cstr(item.label), &item.score))
                 array_push(&p->items, item);
         }
     } else if (p->kind == PICK_SYMBOLS) {
@@ -2378,7 +2378,7 @@ static void picker_refresh(App *app) {
         for (usize i = 0; i < outline.len; i++) {
             const OutlineItem *it = &outline.items[i];
             PickItem item = {.ref = it->offset};
-            if (!fuzzy_match(query, it->name, &item.score, NULL)) continue;
+            if (!fuzzy_find(query, it->name, &item.score)) continue;
             // Nesting shows as indentation while the list is in document order.
             snprintf(item.label, sizeof item.label, "%*s%.*s", query.len ? 0 : (int)it->depth * 2,
                      "", STR_ARG(it->name));
@@ -2390,7 +2390,7 @@ static void picker_refresh(App *app) {
         for (u32 i = 0; i < app_action_count(); i++) {
             PickItem item = {.ref = i};
             action_title(app_action_name(i), item.label, sizeof item.label);
-            if (!fuzzy_match(query, str_from_cstr(item.label), &item.score, NULL)) continue;
+            if (!fuzzy_find(query, str_from_cstr(item.label), &item.score)) continue;
             const char *keys = app_binding_for(app, app_action_name(i));
             snprintf(item.detail, sizeof item.detail, "%s", keys ? keys : "");
             array_push(&p->items, item);
@@ -2400,7 +2400,7 @@ static void picker_refresh(App *app) {
         for (u32 i = 0; ext_command_at(app, i, &ext_cmd); i++) {
             PickItem item = {.ref = app_action_count() + i};
             snprintf(item.label, sizeof item.label, "%s: %s", ext_cmd.owner, ext_cmd.title);
-            if (!fuzzy_match(query, str_from_cstr(item.label), &item.score, NULL)) continue;
+            if (!fuzzy_find(query, str_from_cstr(item.label), &item.score)) continue;
             const char *keys = app_binding_for(app, ext_cmd.action);
             snprintf(item.detail, sizeof item.detail, "%s", keys ? keys : "");
             array_push(&p->items, item);
@@ -2413,7 +2413,7 @@ static void picker_refresh(App *app) {
             const ProjectEntry *e = &app->project->entries[i];
             if (e->is_dir || e->path.len >= sizeof(((PickItem *)0)->label)) continue;
             i32 score;
-            if (!fuzzy_match(query, e->path, &score, NULL)) continue;
+            if (!fuzzy_find(query, e->path, &score)) continue;
             if (p->items.len >= KEEP && query.len == 0) break;
             PickItem item = {.score = score, .ref = i};
             memcpy(item.label, e->path.ptr, e->path.len);

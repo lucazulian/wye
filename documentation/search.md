@@ -103,7 +103,7 @@ language server made over several files.
 
 | Action | Default key | Menu | What it does |
 | --- | --- | --- | --- |
-| `go-to-symbol` | Cmd+Shift+O | Go > Go to Symbol in Editor… | Pick a symbol of the file by a fuzzy name |
+| `go-to-symbol` | Cmd+Shift+O | Go > Go to Symbol in Editor… | Pick a symbol of the file by a fuzzy name ([how names are matched](projects-and-files.md#how-names-are-matched)) |
 | `go-to-project-symbol` | Cmd+T | Go > Go to Symbol in Project… | Pick a symbol of the whole project, as the language server finds it |
 | `language-server-symbols` | | | The file's symbols as the language server lists them |
 

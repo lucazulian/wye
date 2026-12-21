@@ -79,8 +79,10 @@ A key the change goes under that holds something else than an object, such as `"
 ## Search
 
 Typing in the search field shows the settings of every group that match, best first: the
-letters are matched in order against the key and the title, and against the description when
-it matches well there. `@modified` shows only the settings `settings.json` sets, and can be
+words are matched against the key and the title as the file finder matches names, in any
+order and with a typing mistake forgiven (see
+[How names are matched](projects-and-files.md#how-names-are-matched)), and against the
+description, without mistakes, when neither matches and it matches well there. `@modified` shows only the settings `settings.json` sets, and can be
 followed by words to search among them (`@modified font`). Escape empties the search.
 
 ## Settings of one language
