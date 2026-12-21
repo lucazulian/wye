@@ -88,7 +88,8 @@ each key with its default and the values it takes. All the keys together are als
 | [Agent threads](agent-threads.md) | Threads kept and watched, worktrees, commands and permission modes, `wye ctl` |
 | [Edit predictions](edit-predictions.md) | Next-edit suggestions from a local model |
 | [Voice input](voice-input.md) | Dictation and spoken commands, through Whisper on your machine |
-| [Extensions](extensions.md) | Languages, themes and commands brought by WebAssembly extensions |
+| [Extensions](extensions.md) | Languages, themes, commands and handlers of events brought by WebAssembly extensions; permissions, `wye-ext`, registries |
+| [Writing an extension](extension-tutorial.md) | A tutorial: a command that asks, a handler of saves, a setting, tests, a signed registry |
 
 ## Keeping this folder right
 

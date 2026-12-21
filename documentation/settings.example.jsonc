@@ -1238,7 +1238,7 @@
 //
 // Written by Wye, not meant to be edited:
 //   extensions/      installed extensions (Extensions panel)
-//   extensions.json  the extensions turned off
+//   extensions.json  the extensions turned off, and the serial of each registry read
 //   threads/         agent threads kept, per project, with pasted pictures
 //   containers/      layout.json: where the Containers graph's cards were put
 //   consoles/        the SQL console of each data source, <source>.sql

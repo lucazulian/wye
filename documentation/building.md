@@ -22,7 +22,7 @@ downloaded at build time.
 
 When SDL3, FreeType, HarfBuzz or OpenGL is missing, the build does not fail: it says
 `building headless only` and builds everything except the editor window. You then get the
-tests, the fuzz targets, `wye-relay` and `wye-host`, but no `wye`. Set `WYE_APP=ON` (see
+tests, the fuzz targets, `wye-relay`, `wye-host` and `wye-ext`, but no `wye`. Set `WYE_APP=ON` (see
 below) to make a missing library an error instead.
 
 On macOS the editor draws with Metal and OpenGL is not needed. The two draw the same pixels.
@@ -179,7 +179,7 @@ machine. Each prints `NAME: ok` at the end when it passes.
 | `make smoke-predict` | Edit predictions from a scripted local model |
 | `make smoke-voice` | Dictation and spoken commands, from a scripted `whisper-server` and a WAV file |
 | `make smoke-record` | Screen recording with the system's encoder: the window with a WAV file as its sound and a pause, then a tab; `record_check` reads both videos (a picture and a sound track each), then encodes 10 minutes with a pause, with the system's encoder and with `ffmpeg` where installed, and requires picture and sound to end within 100 ms of each other |
-| `make smoke-ext` | An extension brings a language, a theme and a command |
+| `make smoke-ext` | An extension brings a language, a theme and commands; another is installed from a signed registry, asks a question and changes a save |
 | `make smoke-db` | The Database panel, a table and a SQL console, against a scripted server |
 | `make smoke-containers` | The Containers tab against a scripted Docker serving 34 containers in 9 projects: the graph, a stop from the context menu, the detail, the logs, a removal declined |
 
@@ -287,6 +287,7 @@ itself a debug build.
 | `wye` | The editor (only with the graphics libraries) |
 | `wye-relay` | The relay server for collaboration; see [Command line](command-line.md) |
 | `wye-host` | Shares a folder without a window; see [Command line](command-line.md) |
+| `wye-ext` | Checks, runs, packs and signs extensions; see [Extensions](extensions.md#tools-wye-ext) |
 | `wye_tests` | The unit tests |
 | `fuzz_*` | One program per fuzz target |
 | `fake_*`, `*_check`, `collab_soak` | Stand-ins and checks used by the targets above |
