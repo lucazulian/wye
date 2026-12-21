@@ -19,7 +19,9 @@
 //                             "host": "api.search.brave.com",
 //                             "key_header": "X-Subscription-Token",
 //                             "key_env": "BRAVE_SEARCH_API_KEY",
-//                             "request": "brave_request", "results": "brave_results" } ] }
+//                             "request": "brave_request", "results": "brave_results" } ],
+//     "events": [ { "on": "will-save", "function": "strip_trailing",
+//                   "languages": ["c"], "paths": ["src/**"] } ] }
 //
 // A grammar and a language server command are native code, asked about at
 // installation; the rest is data, or WebAssembly run by
@@ -82,6 +84,26 @@ typedef struct ExtSearchResult {
 #define EXT_SEARCH_FIELD_MAX 2048 // bytes kept of a title, an address or an extract
 #define EXT_SEARCH_RESULTS_MAX 20 // results kept of an answer
 
+// What happens in the editor that a function of the module can be run at.
+typedef enum ExtEventKind {
+    EXT_ON_PROJECT_OPEN, // the project is ready; no document
+    EXT_ON_OPEN,         // a document was loaded into a tab
+    EXT_ON_CHANGE,       // the person changed it, and paused
+    EXT_ON_WILL_SAVE,    // a save is about to write it: the handler's edits are written too
+    EXT_ON_SAVE,         // it was written
+    EXT_ON_CLOSE,        // its last tab closed
+    EXT_EVENT_KINDS
+} ExtEventKind;
+
+// One entry of "events". The filters are lists: a document passes a list that is empty, or
+// that holds its language, or a glob its path inside the project matches.
+typedef struct ExtEvent {
+    ExtEventKind on;
+    Str function;
+    Str *languages, *paths;
+    u32 language_count, path_count;
+} ExtEvent;
+
 // A setting the extension reads with wye_setting, as "settings" of the manifest declares it:
 //   "settings": { "notes_folder": { "type": "string", "default": "notes",
 //                                   "description": "Where New Note puts its files." } }
@@ -103,8 +125,9 @@ typedef struct Extension {
     ExtCommand *commands;
     ExtSearchProvider *search_providers;
     ExtSetting *settings;
+    ExtEvent *events; // in the manifest's order
     u32 language_count, theme_count, icon_theme_count, command_count, search_provider_count,
-        setting_count;
+        setting_count, event_count;
     bool native; // it brings a grammar or a language server: code that runs unconfined
     WasmModule *module;
 } Extension;
@@ -117,6 +140,12 @@ Extension *extension_parse(Str manifest, char *error, usize error_cap);
 // export every command's function.
 Extension *extension_load(const char *dir, char *error, usize error_cap);
 void extension_free(Extension *ext);
+
+// "will-save" for EXT_ON_WILL_SAVE: the event as a manifest names it.
+const char *ext_event_name(ExtEventKind kind);
+// Whether the event is for a document of this language at this path (relative to the
+// project's folder; empty for a file outside it, which no glob matches).
+bool ext_event_matches(const ExtEvent *event, Str language, Str relative);
 
 // "a-z", digits and "-", starting with a letter or a digit, at most 24 long.
 bool extension_id_ok(Str id);

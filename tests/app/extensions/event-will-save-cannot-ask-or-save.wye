@@ -1,0 +1,13 @@
+# A will-save handler cannot ask the person anything and cannot save: both calls fail, and
+# the save goes on. Its edit is written, and the handler of "save" runs after the write.
+project scripting
+open stamp.txt
+---
+action install-extension:ext/watch
+click text 1:1
+text new 
+action save
+expect file stamp.txt new first\nstamped\n
+expect picker closed
+expect extensions.output Output · Watch:\nwill-save stamp.txt\nsave stamp.txt\n
+quit

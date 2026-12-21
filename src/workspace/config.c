@@ -161,6 +161,7 @@ void settings_default(Settings *s) {
     s->spreadsheet_max_rows = 100000;
     s->hex_bytes_per_row = 16;
     s->autosave_delay_ms = 1000;
+    s->extension_save_timeout_ms = 1500;
     s->editorconfig = true;
     s->auto_close_brackets = true;
     s->paragraph_width = 80;
@@ -961,6 +962,9 @@ bool settings_load(Settings *s, Str json, Arena *arena, Str *error) {
     if (registry && registry->type == JSON_STRING &&
         registry->string.len < sizeof s->extension_registry)
         copy_str(s->extension_registry, sizeof s->extension_registry, registry->string);
+    s->extension_save_timeout_ms = (u32)setting_read(SETTING_extension_save_timeout,
+                                                     json_get(root, "extension_save_timeout_ms"),
+                                                     s->extension_save_timeout_ms);
     read_review(json_get(root, "review"), &s->review);
     read_coverage(json_get(root, "coverage"), &s->coverage);
     read_compare(json_get(root, "compare"), &s->compare);
@@ -1287,6 +1291,7 @@ void settings_write(JsonWriter *w, const Settings *s) {
     key_bool(w, "code_lens", s->code_lens);
     key_bool(w, "format_on_type", s->format_on_type);
     key_str(w, "extension_registry", s->extension_registry);
+    key_u32(w, "extension_save_timeout_ms", s->extension_save_timeout_ms);
     json_key(w, "spell_check");
     json_begin_object(w);
     key_bool(w, "enabled", s->spell.enabled);

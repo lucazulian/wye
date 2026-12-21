@@ -41,6 +41,7 @@ enum {
     EXT_MAX_MESSAGE = 300,         // bytes of a status bar message
     EXT_MAX_LOG = 4096,            // bytes of one log line
     EXT_MAX_FILES = 20000,         // files one wye_files lists
+    EXT_MAX_WAITS = 1000,          // times one run waits for the editor or the person
     EXT_MAX_STATE_KEY = 64,        // bytes of a state key
     EXT_MAX_STATE_VALUE = 64 << 10 // bytes of one state value
 };
@@ -66,11 +67,23 @@ typedef struct ExtStateEntry {
     Str key, value;
 } ExtStateEntry;
 
+// What a run is not allowed, by what started it: the call returns as a failed one does (0, or
+// EXT_CANCELLED for a question) and the run goes on.
+enum {
+    EXT_NO_EDITS = 1 << 0,  // wye_doc_replace, wye_doc_create
+    EXT_NO_ASKING = 1 << 1, // wye_prompt, wye_pick, wye_confirm
+    EXT_NO_SAVES = 1 << 2,  // wye_doc_save
+};
+// What the handler of an event is refused: no edits where the event's table says "no", no
+// question while a save waits, no save from inside one.
+u32 ext_event_refuses(ExtEventKind kind);
+
 typedef struct ExtRunInput {
     const ExtDocInput *docs; // the open documents
     u32 doc_count;
-    u32 active; // index + 1 of the active document and of the event's; 0 for none
-    u32 event;
+    u32 active;  // index + 1 of the active document; 0 for none
+    u32 event;   // index + 1 of the document the event is about; 0 for none, and for a command
+    u32 refuses; // EXT_NO_...
     const ExtStateEntry *state; // what the extension kept for this project
     u32 state_count;
     // The person's values for the extension's settings, a JSON object; NULL for none. Keys the
