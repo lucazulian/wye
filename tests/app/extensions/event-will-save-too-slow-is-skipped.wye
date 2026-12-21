@@ -1,0 +1,31 @@
+# A will-save handler that does not return holds the save for extension_save_timeout_ms and
+# no longer: the file is written as it is, and the status bar names the extension.
+project scripting
+open slow.txt
+settings {"extension_save_timeout_ms": 500}
+---
+action install-extension:ext/watch
+click text 1:1
+text kept 
+# The handler computes for seconds: nothing here waits for it but the last lines.
+nosettle
+action save
+nosettle
+advance 400
+nosettle
+expect file slow.txt slow  \n
+nosettle
+advance 200
+nosettle
+expect file slow.txt kept slow  \n
+nosettle
+expect status saved; Watch was skipped: its will-save handler took too long
+nosettle
+expect dirty false
+# The handler ends when it has used its time. It is in the panel, and the status bar keeps
+# what it said.
+settle
+expect status saved; Watch was skipped: its will-save handler took too long
+expect extensions.failures watch will-save on_slow_save: Watch stopped: it ran for too long
+expect file slow.txt kept slow  \n
+quit

@@ -7,6 +7,7 @@
 #include "platform/os.h"
 #include "workspace/config.h"
 #include "workspace/icon_theme.h"
+#include "workspace/project_search.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -31,6 +32,7 @@ enum {
     MAX_INSTALL_FILES = 2000,
     MAX_INSTALL_DEPTH = 12,
     MAX_SETTINGS = 64,
+    MAX_EVENTS = 64,
 };
 static const u64 k_max_install_bytes = 64ull << 20;
 
@@ -228,6 +230,16 @@ static void parse_icon_theme(Check *c, const JsonValue *v, ExtTheme *theme) {
         bad(c, "icon theme %.*s: its path leaves the extension's folder", STR_ARG(theme->name));
 }
 
+// The name of an export: what C calls an identifier.
+static bool function_ok(Str name) {
+    if (!name.len || name.len > 64) return false;
+    for (usize i = 0; i < name.len; i++) {
+        char ch = name.ptr[i];
+        if (!(in_set(ch, "_") || (ch >= 'A' && ch <= 'Z'))) return false;
+    }
+    return true;
+}
+
 static void parse_command(Check *c, Extension *ext, const JsonValue *v, ExtCommand *cmd) {
     cmd->id = member(c, v, "id", "a command", true);
     cmd->title = member(c, v, "title", "a command", true);
@@ -253,11 +265,8 @@ static void parse_command(Check *c, Extension *ext, const JsonValue *v, ExtComma
             if (*p == '-') *p = '_';
         cmd->function = str_from_cstr(name);
     }
-    for (usize i = 0; i < cmd->function.len; i++) {
-        char ch = cmd->function.ptr[i];
-        if (cmd->function.len > 64 || !(in_set(ch, "_") || (ch >= 'A' && ch <= 'Z')))
-            bad(c, "%s: \"function\" is not the name of a function", where);
-    }
+    if (!function_ok(cmd->function))
+        bad(c, "%s: \"function\" is not the name of a function", where);
     if (cmd->keys.len > 39 || !line_ok(cmd->keys, 39) || str_find_char(cmd->keys, ' ') != STR_NPOS)
         bad(c, "%s: \"keys\" is not a shortcut", where);
     if (cmd->menu.len > 24 || !line_ok(cmd->menu, 24) ||
@@ -268,6 +277,74 @@ static void parse_command(Check *c, Extension *ext, const JsonValue *v, ExtComma
 
 // "settings": { "<key>": { "type": "string" | "number" | "boolean", "default": ...,
 //                           "description": "..." } }
+static const char *const k_event_names[EXT_EVENT_KINDS] = {
+    [EXT_ON_PROJECT_OPEN] = "project-open", [EXT_ON_OPEN] = "open", [EXT_ON_CHANGE] = "change",
+    [EXT_ON_WILL_SAVE] = "will-save",       [EXT_ON_SAVE] = "save", [EXT_ON_CLOSE] = "close",
+};
+
+const char *ext_event_name(ExtEventKind kind) {
+    return kind < EXT_EVENT_KINDS ? k_event_names[kind] : "";
+}
+
+bool ext_event_matches(const ExtEvent *event, Str language, Str relative) {
+    bool language_ok = event->language_count == 0, path_ok = event->path_count == 0;
+    for (u32 i = 0; i < event->language_count && !language_ok; i++)
+        language_ok = str_eq(event->languages[i], language);
+    for (u32 i = 0; i < event->path_count && !path_ok && relative.len; i++)
+        path_ok = psearch_wants(event->paths[i], relative);
+    return language_ok && path_ok;
+}
+
+// A filter of an event: language names, or globs. A glob is one pattern: a comma would make
+// it a list, and "!" an exclusion, which a filter that only takes documents in has no use for.
+static Str *filter(Check *c, Arena *arena, const JsonValue *obj, const char *key, bool globs,
+                   u32 *count) {
+    const JsonValue *v = list(c, obj, key, MAX_WORDS);
+    *count = 0;
+    if (!v) return NULL;
+    Str *out = arena_alloc_n(arena, Str, v->item_count + 1);
+    for (u32 i = 0; i < v->item_count; i++) {
+        Str s = json_str(v->items[i], S(""));
+        bool ok = s.len && s.len <= 200 && line_ok(s, 200);
+        if (ok && globs)
+            ok = str_find_char(s, ',') == STR_NPOS && s.ptr[0] != '!' && s.ptr[0] != '/';
+        else if (ok)
+            ok = word_ok(s, 31, "_");
+        if (!ok) {
+            bad(c, "an event: \"%s\" has an entry that is not a %s", key,
+                globs ? "glob" : "language name");
+            return NULL;
+        }
+        out[(*count)++] = s;
+    }
+    return out;
+}
+
+static void parse_event(Check *c, Extension *ext, const JsonValue *v, ExtEvent *event) {
+    Str on = member(c, v, "on", "an event", true);
+    event->function = member(c, v, "function", "an event", true);
+    if (c->failed) return;
+    event->on = EXT_EVENT_KINDS;
+    for (u32 k = 0; k < EXT_EVENT_KINDS; k++)
+        if (str_eq(on, str_from_cstr(k_event_names[k]))) event->on = (ExtEventKind)k;
+    if (event->on == EXT_EVENT_KINDS) {
+        bad(c,
+            "an event: \"%.*s\" is not an event (project-open, open, change, will-save, "
+            "save, close)",
+            (int)MIN(on.len, 40), on.ptr);
+        return;
+    }
+    if (!function_ok(event->function)) {
+        bad(c, "event %s: \"function\" is not the name of a function", k_event_names[event->on]);
+        return;
+    }
+    event->languages = filter(c, ext->arena, v, "languages", false, &event->language_count);
+    event->paths = filter(c, ext->arena, v, "paths", true, &event->path_count);
+    if (!c->failed && event->on == EXT_ON_PROJECT_OPEN &&
+        (event->language_count || event->path_count))
+        bad(c, "event project-open: it has no document for \"languages\" or \"paths\" to pick");
+}
+
 static void parse_settings(Check *c, Extension *ext, const JsonValue *v) {
     if (!v || c->failed) return;
     if (v->type != JSON_OBJECT || v->member_count > MAX_SETTINGS) {
@@ -393,8 +470,16 @@ Extension *extension_parse(Str manifest, char *error, usize error_cap) {
         ext->command_count = i + 1;
     }
     parse_settings(&c, ext, json_get(root, "settings"));
-    if (!c.failed && ext->command_count && !ext->module_path.len)
-        bad(&c, "commands need a \"module\", the WebAssembly file that implements them");
+    const JsonValue *events = list(&c, root, "events", MAX_EVENTS);
+    ext->events = arena_alloc_n(arena, ExtEvent, (events ? events->item_count : 0) + 1);
+    for (u32 i = 0; events && i < events->item_count && !c.failed; i++) {
+        parse_event(&c, ext, events->items[i], &ext->events[i]);
+        ext->event_count = i + 1;
+    }
+    if (!c.failed && ext->event_count && ext->api < 2) bad(&c, "events need \"api\": 2");
+    if (!c.failed && (ext->command_count || ext->event_count) && !ext->module_path.len)
+        bad(&c, "commands and events need a \"module\", the WebAssembly file that implements "
+                "them");
     if (c.failed) goto failed;
     return ext;
 failed:
@@ -576,6 +661,16 @@ Extension *extension_load(const char *dir, char *error, usize error_cap) {
             else if (params || results)
                 bad(&c, "command %.*s: %.*s must take and return nothing",
                     STR_ARG(ext->commands[i].id), STR_ARG(ext->commands[i].function));
+        }
+        for (u32 i = 0; i < ext->event_count && !c.failed; i++) {
+            u32 params, results;
+            const ExtEvent *event = &ext->events[i];
+            if (!wasm_exports(ext->module, event->function, &params, &results))
+                bad(&c, "event %s: the module does not export %.*s", ext_event_name(event->on),
+                    STR_ARG(event->function));
+            else if (params || results)
+                bad(&c, "event %s: %.*s must take and return nothing", ext_event_name(event->on),
+                    STR_ARG(event->function));
         }
         // Linked once here, so that a missing import shows now and not when a
         // command is first run.

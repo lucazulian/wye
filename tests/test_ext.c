@@ -1789,7 +1789,7 @@ static Extension *script_extension(const Call *calls, u32 count, Str data, const
     u32 log = wb_import(&b, "wye", "log", wb_type(&b, "ii", ""));
     names[import_count] = "log";
     imports[import_count++] = log;
-    u32 index_of[200];
+    u32 index_of[EXT_MAX_WAITS + 100];
     ASSERT(count <= ARRAY_LEN(index_of));
     for (u32 i = 0; i < count; i++) {
         u32 k = 0;
@@ -2728,6 +2728,10 @@ TEST(extension_fixture_copies_are_current) {
          "tests/app/fixtures/scripting/ext/probe/probe.wasm"},
         {"tests/data/probe-extension/extension.json",
          "tests/app/fixtures/scripting/ext/probe/extension.json"},
+        {"tests/data/watch-extension/watch.wasm",
+         "tests/app/fixtures/scripting/ext/watch/watch.wasm"},
+        {"tests/data/watch-extension/extension.json",
+         "tests/app/fixtures/scripting/ext/watch/extension.json"},
     };
     Arena *arena = arena_new(0);
     for (u32 i = 0; i < ARRAY_LEN(pairs); i++) {
@@ -2745,4 +2749,132 @@ TEST(extension_fixture_copies_are_current) {
     CHECK_STR(str_from_cstr(error), S(""));
     extension_free(probe);
     arena_free(arena);
+}
+
+TEST(extension_manifest_events) {
+    char error[300];
+    Extension *ext = extension_parse(
+        S("{\"id\": \"a\", \"api\": 2, \"module\": \"m.wasm\", \"events\": ["
+          "{\"on\": \"will-save\", \"function\": \"strip\", \"languages\": [\"c\", \"markdown\"]},"
+          "{\"on\": \"open\", \"function\": \"on_open\", \"paths\": [\"**/*.todo\", \"notes/**\"]},"
+          "{\"on\": \"project-open\", \"function\": \"ready\"} ] }"),
+        error, sizeof error);
+    CHECK_STR(str_from_cstr(error), S(""));
+    CHECK(ext && ext->event_count == 3);
+    if (ext && ext->event_count == 3) {
+        const ExtEvent *save = &ext->events[0], *open = &ext->events[1];
+        CHECK_EQ(save->on, EXT_ON_WILL_SAVE);
+        CHECK_STR(save->function, S("strip"));
+        CHECK_EQ(ext->events[2].on, EXT_ON_PROJECT_OPEN);
+        // A list of languages takes its languages, wherever the file is.
+        CHECK(ext_event_matches(save, S("c"), S("src/a.c")));
+        CHECK(ext_event_matches(save, S("markdown"), S("")));
+        CHECK(!ext_event_matches(save, S("rust"), S("src/a.rs")));
+        CHECK(!ext_event_matches(save, S(""), S("a")));
+        // A list of globs takes the paths one of them matches, inside the project.
+        CHECK(ext_event_matches(open, S("c"), S("deep/er/x.todo")));
+        CHECK(ext_event_matches(open, S(""), S("notes/a.md")));
+        CHECK(!ext_event_matches(open, S(""), S("src/a.md")));
+        CHECK(!ext_event_matches(open, S(""), S("")));
+        // No filter takes everything.
+        CHECK(ext_event_matches(&ext->events[2], S(""), S("")));
+    }
+    extension_free(ext);
+    // Both filters must pass.
+    ext = extension_parse(S("{\"id\": \"a\", \"api\": 2, \"module\": \"m.wasm\", \"events\": ["
+                            "{\"on\": \"save\", \"function\": \"f\", \"languages\": [\"c\"],"
+                            " \"paths\": [\"src/**\"]} ] }"),
+                          error, sizeof error);
+    CHECK(ext && ext->event_count == 1);
+    if (ext && ext->event_count == 1) {
+        CHECK(ext_event_matches(&ext->events[0], S("c"), S("src/a.c")));
+        CHECK(!ext_event_matches(&ext->events[0], S("c"), S("lib/a.c")));
+        CHECK(!ext_event_matches(&ext->events[0], S("go"), S("src/a.go")));
+    }
+    extension_free(ext);
+#define EVENTS(text) "{\"id\": \"a\", \"api\": 2, \"module\": \"m.wasm\", \"events\": " text "}"
+    const char *refused[] = {
+        EVENTS("{}"),
+        EVENTS("[{\"function\": \"f\"}]"),
+        EVENTS("[{\"on\": \"save\"}]"),
+        EVENTS("[{\"on\": \"saved\", \"function\": \"f\"}]"),
+        EVENTS("[{\"on\": \"save\", \"function\": \"\"}]"),
+        EVENTS("[{\"on\": \"save\", \"function\": \"not a name\"}]"),
+        EVENTS("[{\"on\": \"save\", \"function\": \"f\", \"languages\": \"c\"}]"),
+        EVENTS("[{\"on\": \"save\", \"function\": \"f\", \"languages\": [\"C++\"]}]"),
+        EVENTS("[{\"on\": \"save\", \"function\": \"f\", \"paths\": [\"\"]}]"),
+        EVENTS("[{\"on\": \"save\", \"function\": \"f\", \"paths\": [\"a,b\"]}]"),
+        EVENTS("[{\"on\": \"save\", \"function\": \"f\", \"paths\": [\"!a\"]}]"),
+        EVENTS("[{\"on\": \"save\", \"function\": \"f\", \"paths\": [\"/etc/*\"]}]"),
+        EVENTS("[{\"on\": \"project-open\", \"function\": \"f\", \"paths\": [\"a\"]}]"),
+        EVENTS("[{\"on\": \"project-open\", \"function\": \"f\", \"languages\": [\"c\"]}]"),
+        // Events are part of version 2, and are functions of a module.
+        ("{\"id\": \"a\", \"module\": \"m.wasm\","
+         " \"events\": [{\"on\": \"save\", \"function\": \"f\"}]}"),
+        "{\"id\": \"a\", \"api\": 2, \"events\": [{\"on\": \"save\", \"function\": \"f\"}]}",
+    };
+#undef EVENTS
+    for (u32 i = 0; i < ARRAY_LEN(refused); i++) {
+        ext = extension_parse(str_from_cstr(refused[i]), error, sizeof error);
+        if (ext || !error[0]) test_fail(__FILE__, __LINE__, "accepted: %s", refused[i]);
+        extension_free(ext);
+    }
+    for (u32 k = 0; k < EXT_EVENT_KINDS; k++) CHECK(ext_event_name((ExtEventKind)k)[0] != 0);
+    CHECK_STR(str_from_cstr(ext_event_name(EXT_ON_WILL_SAVE)), S("will-save"));
+    CHECK_STR(str_from_cstr(ext_event_name(EXT_EVENT_KINDS)), S(""));
+}
+
+// What the table of events says a handler may not do comes back as a call that failed.
+TEST(ext_run_refuses_what_its_event_does_not_allow) {
+    CHECK_EQ(ext_event_refuses(EXT_ON_OPEN), 0);
+    CHECK_EQ(ext_event_refuses(EXT_ON_CHANGE), 0);
+    CHECK_EQ(ext_event_refuses(EXT_ON_PROJECT_OPEN), EXT_NO_EDITS | EXT_NO_SAVES);
+    CHECK_EQ(ext_event_refuses(EXT_ON_CLOSE), EXT_NO_EDITS | EXT_NO_SAVES);
+    CHECK_EQ(ext_event_refuses(EXT_ON_WILL_SAVE), EXT_NO_ASKING | EXT_NO_SAVES);
+    CHECK_EQ(ext_event_refuses(EXT_ON_SAVE), EXT_NO_SAVES);
+    const u8 data[] = {'n', '.', 'm', 'd'};
+    struct {
+        u32 refuses;
+        i32 replace, create, save, confirm;
+    } cases[] = {
+        {0, 1, 1, 1, 1},
+        {EXT_NO_EDITS, 0, 0, 1, 1},
+        {EXT_NO_SAVES, 1, 1, 0, 1},
+        {EXT_NO_ASKING, 1, 1, 1, EXT_CANCELLED},
+    };
+    for (u32 i = 0; i < ARRAY_LEN(cases); i++) {
+        ExtDocInput docs[] = {doc_input(7, "one", "a.md", NULL, 0)};
+        ExtRunInput input = {
+            .docs = docs, .doc_count = 1, .active = 1, .event = 1, .refuses = cases[i].refuses};
+        Call calls[] = {
+            ASK("doc_event", 1),
+            ASK("doc_replace", cases[i].replace, 1, 0, 3, DATA_AT, 1),
+            ASK("doc_create", cases[i].create ? 2 : 0, DATA_AT, 4),
+            ASK("doc_save", cases[i].save, 1),
+            ASK("confirm", cases[i].confirm, DATA_AT, 1),
+        };
+        Extension *ext =
+            script_extension(calls, ARRAY_LEN(calls), (Str){(const char *)data, sizeof data}, NULL);
+        Driver d = {.answers = {{.value = 1}, {.value = 1}}, .answer_count = 2};
+        ExtRun *run = script_run(ext, &input, &d, EXT_STEP_DONE);
+        // A question that is refused never reaches the person.
+        if (run) CHECK_EQ(d.asked, (u32)(cases[i].create != 0) + (cases[i].confirm == 1));
+        ext_run_free(run);
+        extension_free(ext);
+    }
+}
+
+// Every wait gives the run its fuel back, so their number has an end: past it a call that
+// would wait fails instead.
+TEST(ext_run_waits_a_bounded_number_of_times) {
+    enum { CALLS = EXT_MAX_WAITS + 5 };
+    Call *calls = calloc(CALLS, sizeof *calls);
+    for (u32 i = 0; i < CALLS; i++) calls[i] = (Call)ASK("files", 0, 16, 1, 1000, 100);
+    Extension *ext = script_extension(calls, CALLS, S("*"), NULL);
+    Driver d = {0};
+    ExtRun *run = script_run(ext, NULL, &d, EXT_STEP_DONE);
+    CHECK_EQ(d.asked, EXT_MAX_WAITS);
+    ext_run_free(run);
+    extension_free(ext);
+    free(calls);
 }

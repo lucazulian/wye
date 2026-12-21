@@ -1,10 +1,14 @@
-// Runs of extension functions: commands and, later, event handlers.
+// Runs of extension functions: commands and event handlers.
 //
 // What a run is, and what it may ask for, is ext/run.h's. Here it is given the project's
 // documents as snapshots, stepped on the thread pool so that a slow module never holds the
 // window, answered when it asks (a file opened, the list of files, a prompt, a picker, a
 // confirmation: one question to the person at a time) and, when its function has returned,
 // applied: edits, then selections, then saves, then documents shown.
+//
+// An event is a turn: the handlers the manifests name for it, one extension after the other
+// in the order of their ids, each started when the one before has been applied. A save waits
+// for the turn of "will-save" (OpenDoc.will_save), up to extension_save_timeout_ms.
 #include "app/app.h"
 
 #include "ext/registry.h"
@@ -18,6 +22,8 @@
 #include <stdlib.h>
 
 enum { MAX_RUN_DOCS = 256 };
+// How long the text must be left alone before "change" is fired.
+#define CHANGE_PAUSE_NS (300ull * 1000000ull)
 
 // A document a run was given, and what tells whether it is still the same one.
 typedef struct RunDoc {
@@ -27,10 +33,24 @@ typedef struct RunDoc {
     bool loaded; // for this run: let go once it ends, unless it got a view or a change
 } RunDoc;
 
+// The handlers of one event, on their way.
+typedef struct Turn {
+    u64 token; // what OpenDoc.will_save holds while the save waits for this turn
+    ExtEventKind kind;
+    OpenDoc *od; // what the event is about; NULL for project-open
+    Document *doc;
+    u32 next_ext, next_event; // where the search for the next handler goes on
+    u64 deadline_ns;          // will-save: when the save stops waiting
+    struct AppRun *run;       // the handler that is running
+} Turn;
+
 typedef struct AppRun {
     App *app;
     ExtRun *run; // NULL once cancelled and let go
     char id[64], name[64];
+    char handler[80]; // "will-save strip_trailing" for an event's; empty for a command
+    Turn *turn;       // the event's turn it is part of, which goes on when it ends
+    bool dropped;     // what it asks to change is no longer wanted
     Array(RunDoc) docs;
     ExtStep step;
     atomic_bool stepped; // the worker is out of the run
@@ -44,8 +64,18 @@ typedef struct Output {
     OpenDoc *od;
 } Output;
 
+// A handler that failed: said once, then kept for the panel.
+typedef struct Failure {
+    char id[64], handler[80], error[240];
+} Failure;
+
 struct ExtRuns {
     Array(AppRun *) runs;
+    Array(Turn *) turns;
+    u64 next_token;
+    bool project_opened; // "project-open" was fired
+    bool stopped;        // the workspace is closing: nothing more is started
+    Array(Failure) failures;
     AppRun *asking; // the run whose question the person is looking at
     AppWindow *asked_in;
     u64 next_doc;
@@ -66,6 +96,14 @@ static bool doc_is_open(const App *app, const OpenDoc *od) {
 // A file's text, or an untitled one's: what a run may read and change.
 static bool is_text(const OpenDoc *od) {
     return od->doc && !od->title && !od->multi && !od->hex && !od->load;
+}
+
+// How many text edits this replica made: what "change" follows, and a collaborator's edits
+// do not move.
+static u32 own_edits(const OpenDoc *od) {
+    const Version *v = buf_edit_version(od->doc->buf);
+    u32 replica = buf_replica(od->doc->buf);
+    return replica < v->len ? v->values[replica] : 0;
 }
 
 static Str relative_path(const App *app, const OpenDoc *od) {
@@ -310,7 +348,13 @@ static void apply(AppRun *r) {
         selected[i] = ranges;
         u32 joined_count;
         Replacement *joined = ext_join_edits(arena, edits, count, &joined_count);
-        if (joined_count) app_edit_doc(app, ods[i], joined, joined_count);
+        if (!joined_count) continue;
+        u32 before = own_edits(ods[i]);
+        app_edit_doc(app, ods[i], joined, joined_count);
+        // A handler's edit is not the person's: it fires no "change", or two handlers
+        // could keep each other running.
+        if (r->handler[0] && ods[i]->ext_seen == before) ods[i]->ext_seen = own_edits(ods[i]);
+        if (r->handler[0] && ods[i]->ext_typed == before) ods[i]->ext_typed = own_edits(ods[i]);
     }
     // Selections, in a tab: one that shows the document, or the one it is about to get. A
     // file made and neither saved nor shown gets a tab too, or its text would be nowhere.
@@ -346,6 +390,10 @@ static void apply(AppRun *r) {
 
 // --- one run --------------------------------------------------------------------------
 
+static void turn_next(App *app, Turn *turn);
+static OpenDoc *turn_doc(App *app, const Turn *turn);
+static void failed(App *app, AppRun *r);
+
 static void run_free(AppRun *r) {
     App *app = r->app;
     struct ExtRuns *x = app->ext_runs;
@@ -363,10 +411,12 @@ static void run_free(AppRun *r) {
     for (usize i = 0; i < x->runs.len; i++)
         if (x->runs.items[i] == r) array_remove(&x->runs, i);
     if (x->asking == r) x->asking = NULL;
+    Turn *turn = r->turn;
     ext_run_free(r->run);
     array_free(&r->docs);
     free(r);
     app->dirty = true;
+    if (turn) turn_next(app, turn);
 }
 
 static void run_stepped(void *arg);
@@ -492,8 +542,11 @@ static void run_stepped(void *arg) {
         return;
     }
     hear(app, r);
-    if (r->step == EXT_STEP_FAILED) app_set_status(app, "%s", ext_run_error(r->run));
-    if (r->step == EXT_STEP_DONE) apply(r);
+    // A save that stopped waiting for its handler is written already: what the handler
+    // changes now would only leave the file modified again.
+    if (r->turn && r->turn->kind == EXT_ON_WILL_SAVE && !turn_doc(app, r->turn)) r->dropped = true;
+    if (r->step == EXT_STEP_FAILED) failed(app, r);
+    if (r->step == EXT_STEP_DONE && !r->dropped) apply(r);
     if (r->step != EXT_STEP_ASKS) {
         run_free(r);
         return;
@@ -519,28 +572,38 @@ static void run_stepped(void *arg) {
     run_go(r);
 }
 
-void ext_runs_start(App *app, const Extension *ext, const char *id, Str function, Str title) {
+// Starts a function of an extension: a command, or (with `event`) the handler of an event
+// about `about`, which may be NULL. NULL, and the reason in the status bar, when it cannot.
+static AppRun *run_start(App *app, const Extension *ext, const char *id, Str function, Str title,
+                         const ExtEvent *event, OpenDoc *about) {
     struct ExtRuns *x = app->ext_runs;
     AppRun *r = calloc(1, sizeof *r);
     ASSERT(r);
     r->app = app;
     snprintf(r->id, sizeof r->id, "%s", id);
     snprintf(r->name, sizeof r->name, "%.*s", STR_ARG(ext->name));
+    if (event)
+        snprintf(r->handler, sizeof r->handler, "%s %.*s", ext_event_name(event->on),
+                 STR_ARG(function));
     ArenaMark scratch = scratch_begin(NULL);
     ExtRange range;
     bool mapped;
     OpenDoc *active = active_doc(app, &range, &mapped);
     ExtDocInput *docs = arena_alloc_n(scratch.arena, ExtDocInput, MAX_RUN_DOCS);
-    ExtRunInput input = {.docs = docs};
-    // The active document first, so that it is among them however many are open.
+    ExtRunInput input = {.docs = docs, .refuses = event ? ext_event_refuses(event->on) : 0};
+    // The active document and the event's first, so that they are among them however many
+    // are open.
     if (active) {
         docs[input.doc_count++] =
             doc_input(r, active, scratch.arena, mapped ? &range : NULL, false);
         input.active = 1;
     }
+    if (about && about != active)
+        docs[input.doc_count++] = doc_input(r, about, scratch.arena, NULL, false);
+    if (about) input.event = input.doc_count;
     for (usize i = 0; i < app->docs.len && input.doc_count < MAX_RUN_DOCS; i++) {
         OpenDoc *od = app->docs.items[i];
-        if (od == active || !is_text(od)) continue;
+        if (od == active || od == about || !is_text(od)) continue;
         docs[input.doc_count++] = doc_input(r, od, scratch.arena, NULL, false);
     }
     Str state_text = {0};
@@ -554,16 +617,246 @@ void ext_runs_start(App *app, const Extension *ext, const char *id, Str function
         app_set_status(app, "%s", error);
         array_free(&r->docs);
         free(r);
-        return;
+        return NULL;
     }
     array_push(&x->runs, r);
     run_go(r);
+    return r;
+}
+
+void ext_runs_start(App *app, const Extension *ext, const char *id, Str function, Str title) {
+    run_start(app, ext, id, function, title, NULL, NULL);
+}
+
+// --- events ---------------------------------------------------------------------------
+
+// The document a turn is about, while it is still the one the event was fired for: for
+// will-save, also while its save still waits for this turn.
+static OpenDoc *turn_doc(App *app, const Turn *turn) {
+    OpenDoc *od = turn->od;
+    if (!od || !doc_is_open(app, od) || od->doc != turn->doc) return NULL;
+    if (turn->kind == EXT_ON_WILL_SAVE && od->will_save != turn->token) return NULL;
+    return od;
+}
+
+static void turn_forget(App *app, Turn *turn) {
+    struct ExtRuns *x = app->ext_runs;
+    for (usize i = 0; i < x->turns.len; i++)
+        if (x->turns.items[i] == turn) array_remove(&x->turns, i);
+    if (turn->run) turn->run->turn = NULL;
+    free(turn);
+}
+
+static bool event_wants(App *app, const ExtEvent *event, ExtEventKind kind, OpenDoc *od) {
+    if (event->on != kind) return false;
+    if (!od) return true;
+    const Language *lang = app_doc_language(app, od);
+    return ext_event_matches(event, lang ? language_name(lang) : S(""), relative_path(app, od));
+}
+
+// The next handler of the turn, or its end: a save that waited for it goes on.
+static void turn_next(App *app, Turn *turn) {
+    struct ExtRuns *x = app->ext_runs;
+    turn->run = NULL;
+    OpenDoc *od = turn_doc(app, turn);
+    bool alive = !x->stopped && (od || turn->kind == EXT_ON_PROJECT_OPEN);
+    while (alive && turn->next_ext < ext_installed_count(app)) {
+        const char *id;
+        const Extension *ext = ext_installed(app, turn->next_ext, &id);
+        if (!ext || turn->next_event >= ext->event_count) {
+            turn->next_ext++;
+            turn->next_event = 0;
+            continue;
+        }
+        const ExtEvent *event = &ext->events[turn->next_event++];
+        if (!event_wants(app, event, turn->kind, od)) continue;
+        AppRun *r = run_start(app, ext, id, event->function, ext->name, event, od);
+        if (!r) continue;
+        r->turn = turn;
+        turn->run = r;
+        return;
+    }
+    bool held = turn->kind == EXT_ON_WILL_SAVE && od;
+    turn_forget(app, turn);
+    if (!held) return;
+    od->will_save = 0;
+    app_save_handled(app, od);
+}
+
+static bool has_handler(App *app, ExtEventKind kind, OpenDoc *od) {
+    for (u32 i = 0; i < ext_installed_count(app); i++) {
+        const char *id;
+        const Extension *ext = ext_installed(app, i, &id);
+        for (u32 k = 0; ext && k < ext->event_count; k++)
+            if (event_wants(app, &ext->events[k], kind, od)) return true;
+    }
+    return false;
+}
+
+static Turn *turn_start(App *app, ExtEventKind kind, OpenDoc *od) {
+    struct ExtRuns *x = app->ext_runs;
+    if (!x || x->stopped || (od && !is_text(od)) || !has_handler(app, kind, od)) return NULL;
+    Turn *turn = calloc(1, sizeof *turn);
+    ASSERT(turn);
+    turn->token = ++x->next_token;
+    turn->kind = kind;
+    turn->od = od;
+    turn->doc = od ? od->doc : NULL;
+    array_push(&x->turns, turn);
+    return turn;
+}
+
+void ext_runs_event(App *app, int kind_, OpenDoc *od) {
+    struct ExtRuns *x = app->ext_runs;
+    ExtEventKind kind = (ExtEventKind)kind_;
+    if (kind != EXT_ON_CLOSE) {
+        Turn *turn = turn_start(app, kind, od);
+        if (turn) turn_next(app, turn);
+        return;
+    }
+    // The document is about to go: its handlers all start now, while it can be read. None
+    // of them may edit, so none needs the one before.
+    if (!x || x->stopped || !is_text(od)) return;
+    for (u32 i = 0; i < ext_installed_count(app); i++) {
+        const char *id;
+        const Extension *ext = ext_installed(app, i, &id);
+        for (u32 k = 0; ext && k < ext->event_count; k++) {
+            const ExtEvent *event = &ext->events[k];
+            if (event_wants(app, event, kind, od))
+                run_start(app, ext, id, event->function, ext->name, event, od);
+        }
+    }
+}
+
+bool ext_runs_will_save(App *app, OpenDoc *od) {
+    Turn *turn = turn_start(app, EXT_ON_WILL_SAVE, od);
+    if (!turn) return false;
+    turn->deadline_ns = app->now_ns + (u64)app->settings.extension_save_timeout_ms * 1000000ull;
+    od->will_save = turn->token;
+    turn_next(app, turn);
+    return true;
+}
+
+// A handler that fails says so once: the next time is one keystroke later.
+static void failed(App *app, AppRun *r) {
+    struct ExtRuns *x = app->ext_runs;
+    const char *error = ext_run_error(r->run);
+    if (!r->handler[0]) {
+        app_set_status(app, "%s", error);
+        return;
+    }
+    for (usize i = 0; i < x->failures.len; i++) {
+        Failure *f = &x->failures.items[i];
+        if (strcmp(f->id, r->id) || strcmp(f->handler, r->handler)) continue;
+        snprintf(f->error, sizeof f->error, "%s", error);
+        return;
+    }
+    Failure f = {0};
+    snprintf(f.id, sizeof f.id, "%s", r->id);
+    snprintf(f.handler, sizeof f.handler, "%s", r->handler);
+    snprintf(f.error, sizeof f.error, "%s", error);
+    array_push(&x->failures, f);
+    // The save that did not wait for it has its own message.
+    if (!r->dropped) app_set_status(app, "%s", error);
+}
+
+Str ext_runs_failures(App *app, const char *id, Arena *arena) {
+    struct ExtRuns *x = app->ext_runs;
+    Str out = S("");
+    for (usize i = 0; x && i < x->failures.len; i++) {
+        const Failure *f = &x->failures.items[i];
+        if (id && strcmp(f->id, id)) continue;
+        out = str_fmt(arena, "%.*s%s%s%s%s: %s", STR_ARG(out), out.len ? "\n" : "", id ? "" : f->id,
+                      id ? "" : " ", f->handler, f->error);
+    }
+    return out;
+}
+
+// A save that waited long enough is written as the file is.
+static void saves_tick(App *app) {
+    struct ExtRuns *x = app->ext_runs;
+    for (usize i = x->turns.len; i-- > 0;) {
+        Turn *turn = x->turns.items[i];
+        if (turn->kind != EXT_ON_WILL_SAVE || app->now_ns <= turn->deadline_ns) continue;
+        OpenDoc *od = turn_doc(app, turn);
+        char name[64];
+        snprintf(name, sizeof name, "%s", turn->run ? turn->run->name : "an extension");
+        if (turn->run) turn->run->dropped = true;
+        turn_forget(app, turn);
+        if (od && app_save_now(app, od))
+            app_set_status(app, "saved; %s was skipped: its will-save handler took too long", name);
+    }
+}
+
+// What the documents did since the last look: one shown for the first time, one the person
+// changed and then left alone.
+static void events_tick(App *app) {
+    struct ExtRuns *x = app->ext_runs;
+    if (x->stopped) return;
+    if (!x->project_opened) {
+        if (!app->project && app->root[0]) return; // the first scan is still on its way
+        x->project_opened = true;
+        ext_runs_event(app, EXT_ON_PROJECT_OPEN, NULL);
+    }
+    // The project's handlers first: a document is opened in a project that is ready.
+    for (usize i = 0; i < x->turns.len; i++)
+        if (x->turns.items[i]->kind == EXT_ON_PROJECT_OPEN) return;
+    for (usize i = 0; i < app->docs.len; i++) {
+        OpenDoc *od = app->docs.items[i];
+        if (!is_text(od)) continue;
+        u32 edits = own_edits(od);
+        if (!od->ext_opened) {
+            if (!od->views) continue;
+            od->ext_opened = true;
+            od->ext_seen = od->ext_typed = edits;
+            ext_runs_event(app, EXT_ON_OPEN, od);
+            continue;
+        }
+        if (edits != od->ext_typed) {
+            od->ext_typed = edits;
+            od->ext_change_due_ns = app->now_ns + CHANGE_PAUSE_NS;
+        }
+        if (edits == od->ext_seen || app->now_ns < od->ext_change_due_ns) continue;
+        // One at a time for a document: what is typed while its handlers run is the next.
+        bool running = false;
+        for (usize k = 0; k < x->turns.len; k++)
+            running |= x->turns.items[k]->od == od && x->turns.items[k]->kind == EXT_ON_CHANGE;
+        if (running) continue;
+        od->ext_seen = edits;
+        ext_runs_event(app, EXT_ON_CHANGE, od);
+    }
+}
+
+u32 ext_runs_wait_ms(App *app, u32 ms) {
+    struct ExtRuns *x = app->ext_runs;
+    u64 next = 0;
+    for (usize i = 0; x && i < x->turns.len; i++) {
+        u64 due = x->turns.items[i]->deadline_ns;
+        if (due && (!next || due < next)) next = due;
+    }
+    for (usize i = 0; x && i < app->docs.len; i++) {
+        const OpenDoc *od = app->docs.items[i];
+        if (!od->ext_opened || !is_text(od) || own_edits(od) == od->ext_seen) continue;
+        if (!next || od->ext_change_due_ns < next) next = od->ext_change_due_ns;
+    }
+    if (!next) return ms;
+    u64 left = next > app->now_ns ? (next - app->now_ns) / 1000000ull + 1 : 1;
+    return (u32)MIN((u64)ms, left);
 }
 
 // --- all of them ----------------------------------------------------------------------
 
 void ext_runs_cancel(App *app, const char *id) {
     struct ExtRuns *x = app->ext_runs;
+    // With every extension going, no turn goes on: a save that waited is written as it is.
+    for (usize i = id ? 0 : x->turns.len; i-- > 0;) {
+        Turn *turn = x->turns.items[i];
+        OpenDoc *od = turn->kind == EXT_ON_WILL_SAVE ? turn_doc(app, turn) : NULL;
+        turn_forget(app, turn);
+        if (od) app_save_now(app, od);
+    }
+    for (usize i = x->failures.len; i-- > 0;)
+        if (!id || !strcmp(x->failures.items[i].id, id)) array_remove(&x->failures, i);
     for (usize i = x->runs.len; i-- > 0;) {
         AppRun *r = x->runs.items[i];
         if (r->cancelled || (id && strcmp(r->id, id))) continue;
@@ -590,8 +883,15 @@ void ext_runs_cancel(App *app, const char *id) {
     }
 }
 
+void ext_runs_stop(App *app) {
+    app->ext_runs->stopped = true;
+    ext_runs_cancel(app, NULL);
+}
+
 void ext_runs_tick(App *app) {
     struct ExtRuns *x = app->ext_runs;
+    saves_tick(app);
+    events_tick(app);
     if (x->asking) {
         // The picker was closed without an answer, or its window was.
         bool open = window_is_open(app, x->asked_in) && x->asked_in->picker.open;
@@ -659,6 +959,8 @@ void ext_runs_shutdown(App *app) {
     if (!x) return;
     ext_runs_cancel(app, NULL);
     array_free(&x->runs);
+    array_free(&x->turns);
+    array_free(&x->failures);
     array_free(&x->outputs);
     if (x->settings_arena) arena_free(x->settings_arena);
     free(x);

@@ -517,7 +517,7 @@ static void close_tabs(App *app, Pane *pane, usize from, usize to, const Tab *ke
     for (usize i = MIN(to, pane->tabs.len); i-- > from;) {
         Tab *t = pane->tabs.items[i];
         if (t == keep || t->pinned) continue;
-        if (t->od->format_deadline_ns) app_save_now(app, t->od);
+        if (app_save_waits(t->od)) app_save_now(app, t->od);
         if (t->od->views == 1 && t->od->refs == 0 && app_is_dirty(t->od) &&
             !(t->od->shared_name && !t->od->path)) {
             kept++;

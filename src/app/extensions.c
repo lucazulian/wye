@@ -228,6 +228,16 @@ void ext_tick(App *app) {
 
 // --- what the rest of the editor asks ---------------------------------------------
 
+u32 ext_installed_count(App *app) {
+    return app->ext ? (u32)app->ext->items.len : 0;
+}
+
+const Extension *ext_installed(App *app, u32 index, const char **id) {
+    const Installed *it = &app->ext->items.items[index];
+    *id = it->id;
+    return active(it);
+}
+
 const JsonValue *ext_lsp_config(App *app, const JsonValue *user, Arena *arena) {
     struct Extensions *x = app->ext;
     u32 count = 0;
@@ -945,6 +955,14 @@ static f32 item_block(App *app, const Installed *it, RectF at, bool draw) {
     if (it->error[0])
         y += (f32)draw_wrapped(app, str_from_cstr(it->error), x, y, w, 5, g_theme.bad, draw) *
              m.line_height;
+    // Its handlers that failed, each once however often it ran.
+    Str failures = ext_runs_failures(app, it->id, scratch.arena);
+    while (failures.len) {
+        usize end = str_find_char(failures, '\n');
+        Str line = end == STR_NPOS ? failures : str_sub(failures, 0, end);
+        failures = end == STR_NPOS ? S("") : str_sub(failures, end + 1, failures.len);
+        y += (f32)draw_wrapped(app, line, x, y, w, 3, g_theme.bad, draw) * m.line_height;
+    }
     scratch_end(scratch);
     return y + px(app, 6) - at.y;
 }

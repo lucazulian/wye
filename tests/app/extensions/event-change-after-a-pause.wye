@@ -1,0 +1,24 @@
+# "change" fires once the text has been left alone for a moment, once for all that was typed;
+# the handler's own edit (a "!" at the end of grow.txt) does not run it again.
+project scripting
+open grow.txt
+---
+action install-extension:ext/watch
+click text 1:1
+text a
+advance 200
+text b
+advance 200
+expect text abgrow
+expect-no-match extensions.output change
+advance 400
+expect text abgrow!
+expect extensions.output Output · Watch:\nchange grow.txt\n
+advance 2000
+expect text abgrow!
+expect extensions.output Output · Watch:\nchange grow.txt\n
+# The person's next edit is a change again.
+text c
+advance 400
+expect text abcgrow!!
+quit

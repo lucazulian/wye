@@ -6,12 +6,33 @@
     "description": "Commands the application tests drive: each shows one thing a run can do.",
     "module": "probe.wasm",
     "commands": [
-        { "id": "spin", "title": "Spin" },
-        { "id": "ask", "title": "Ask" },
-        { "id": "upper-after-asking", "title": "Upper After Asking" },
-        { "id": "count", "title": "Count" },
-        { "id": "report", "title": "Report" },
-        { "id": "mark-all", "title": "Mark All" },
-        { "id": "fail-late", "title": "Fail Late" }
+        {
+            "id": "spin",
+            "title": "Spin"
+        },
+        {
+            "id": "ask",
+            "title": "Ask"
+        },
+        {
+            "id": "upper-after-asking",
+            "title": "Upper After Asking"
+        },
+        {
+            "id": "count",
+            "title": "Count"
+        },
+        {
+            "id": "report",
+            "title": "Report"
+        },
+        {
+            "id": "mark-all",
+            "title": "Mark All"
+        },
+        {
+            "id": "fail-late",
+            "title": "Fail Late"
+        }
     ]
 }

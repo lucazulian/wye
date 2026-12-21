@@ -516,6 +516,12 @@ struct OpenDoc {
     u64 token_request, token_due_ns;
     u64 format_request, format_deadline_ns; // a save waiting for the formatter
     const char *format_note;                // what to say about the formatting once saved
+    // Extensions' events (ext_run.c).
+    u64 will_save;         // a save waiting for the will-save handlers: their turn; 0 for none
+    bool ext_opened;       // "open" was fired for it
+    u32 ext_seen;          // the edits of this replica "change" was fired for
+    u32 ext_typed;         // those there were at the last look
+    u64 ext_change_due_ns; // when the text has been left alone long enough
 
     // Documents that are not files: search results, terminals... They have a
     // title and are never saved.
@@ -1824,6 +1830,13 @@ bool app_tab_open(App *app, const Tab *t, bool docks);
 AppWindow *app_tab_window(App *app, const Tab *t);
 // Writes the file, without formatting it first.
 bool app_save_now(App *app, OpenDoc *od);
+// The rest of a save once the extensions' will-save handlers are done: the formatter, then
+// the write.
+void app_save_handled(App *app, OpenDoc *od);
+// A save that was asked for and waits, for the formatter or for extensions.
+static inline bool app_save_waits(const OpenDoc *od) {
+    return od->format_deadline_ns || od->will_save;
+}
 // Saves it as the Save command does: formatted first where that is set, written then.
 bool app_save_doc(App *app, OpenDoc *od);
 // A document for a file that does not exist yet, with no views: written when it is saved.
@@ -4061,6 +4074,21 @@ bool ext_runs_has_document(App *app);
 Str ext_runs_output(App *app, Arena *arena);
 // A run is computing or about to ask. One that waits for the person's answer is not busy.
 bool ext_runs_busy(App *app);
+// An event, for the extensions whose manifests ask for it: their handlers run one after the
+// other. `od` is the document it is about; NULL for EXT_ON_PROJECT_OPEN. The kind is an
+// ExtEventKind of ext/extension.h.
+void ext_runs_event(App *app, int kind, OpenDoc *od);
+// A save of `od` asked for: true when extensions handle "will-save" for it. The save then
+// waits (od->will_save) and goes on with app_save_handled when they are done.
+bool ext_runs_will_save(App *app, OpenDoc *od);
+// What the handlers that failed said, a line each; of one extension, or of all (NULL).
+Str ext_runs_failures(App *app, const char *id, Arena *arena);
+u32 ext_runs_wait_ms(App *app, u32 ms);
+// The workspace is closing: every run ends and no event starts another.
+void ext_runs_stop(App *app);
+// The installed extensions in the order of their ids; NULL for one that is off or broken.
+u32 ext_installed_count(App *app);
+const struct Extension *ext_installed(App *app, u32 index, const char **id);
 // Runs a function of an extension's module: in the background, applied when it returns.
 void ext_runs_start(App *app, const struct Extension *ext, const char *id, Str function, Str title);
 // Ends the runs of one extension, or of all (NULL), with nothing applied. Before a module

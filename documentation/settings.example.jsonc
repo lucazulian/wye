@@ -219,6 +219,14 @@
     // Check for Updates: https://, file:// or a path (from the project when relative).
     // Default: "" (none).
     "extension_registry": "",
+    // How long a save waits for the extensions' will-save handlers, in milliseconds, 100 to
+    // 10000; past it the file is written as it is. Default: 1500.
+    "extension_save_timeout_ms": 1500,
+    // The settings extensions declare, by extension id; see each extension's entry in
+    // Wye > Extensions. Default: none.
+    "extensions": {
+        "tidy": { "notes_folder": "notes" }
+    },
     // Spelling of comments, strings and text files; true or false is "enabled" alone.
     "spell_check": {
         "enabled": true,                // default: true

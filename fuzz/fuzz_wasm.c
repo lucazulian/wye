@@ -617,6 +617,21 @@ static void check_manifest(Str text) {
     for (u32 i = 0; i < ext->theme_count; i++) ASSERT(extension_path_ok(ext->themes[i].path));
     for (u32 i = 0; i < ext->command_count; i++)
         ASSERT(4 + ext->id.len + 1 + ext->commands[i].id.len <= 47 && ext->commands[i].title.len);
+    ASSERT(ext->api >= 1 && ext->api <= EXT_API_VERSION);
+    for (u32 i = 0; i < ext->setting_count; i++)
+        ASSERT(ext->settings[i].key.len && ext->settings[i].fallback);
+    // Events are functions of a version 2 module, and their filters are usable as they are.
+    if (ext->event_count) ASSERT(ext->api >= 2 && ext->module_path.len);
+    for (u32 i = 0; i < ext->event_count; i++) {
+        const ExtEvent *event = &ext->events[i];
+        ASSERT(event->on < EXT_EVENT_KINDS && event->function.len && event->function.len <= 64);
+        ASSERT(ext_event_name(event->on)[0]);
+        if (event->on == EXT_ON_PROJECT_OPEN) ASSERT(!event->language_count && !event->path_count);
+        for (u32 k = 0; k < event->path_count; k++)
+            ASSERT(event->paths[k].len && str_find_char(event->paths[k], ',') == STR_NPOS);
+        ext_event_matches(event, S("c"), S("src/a.c"));
+        ext_event_matches(event, S(""), S(""));
+    }
     extension_free(ext);
 }
 
@@ -666,6 +681,28 @@ static void manifest_from_tokens(const u8 *data, usize size, ByteBuf *out) {
         "\"commands\":[{\"id\":\"c\",\"title\":\"C\"}]",
         "\"languages\":[{\"name\":\"q\",",
         "\"themes\":[{\"name\":\"t\",\"path\":\"t.json\"}]",
+        // Version 2: settings and events.
+        "\"api\"",
+        "2",
+        "\"api\":2,\"module\":\"m.wasm\",",
+        "\"settings\"",
+        "\"type\"",
+        "\"default\"",
+        "\"description\"",
+        "\"string\"",
+        "\"number\"",
+        "\"boolean\"",
+        "\"settings\":{\"k\":{\"type\":\"string\",\"default\":\"v\"}}",
+        "\"events\"",
+        "\"on\"",
+        "\"paths\"",
+        "\"will-save\"",
+        "\"project-open\"",
+        "\"change\"",
+        "\"**/*.c\"",
+        "\"a,b\"",
+        "\"!x\"",
+        "\"events\":[{\"on\":\"save\",\"function\":\"f\"",
     };
     for (usize i = 0; i < size; i++) {
         const char *token = tokens[data[i] % ARRAY_LEN(tokens)];

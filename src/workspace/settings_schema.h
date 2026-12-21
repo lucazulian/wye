@@ -127,6 +127,7 @@ typedef struct SettingRow {
     X(code_lens, "code_lens", BOOL, 0, "Language servers", 0, 0, NULL, "The server's notes after a line: references, Run test") \
     X(format_on_type, "format_on_type", BOOL, 0, "Language servers", 0, 0, NULL, "The server formats as ; } and the like are typed") \
     X(extension_registry, "extension_registry", STRING, 0, "Extensions", 0, 0, NULL, "The index of a registry of extensions: https://, file:// or a path") \
+    X(extension_save_timeout, "extension_save_timeout_ms", NUMBER, SETTING_INTEGER, "Extensions", EXTENSION_SAVE_TIMEOUT_MIN_MS, EXTENSION_SAVE_TIMEOUT_MAX_MS, NULL, "Milliseconds a save waits for the extensions' will-save handlers") \
     X(spell_enabled, "spell_check.enabled", BOOL, 0, "Spell checking", 0, 0, NULL, "Spelling of comments, strings and text files") \
     X(spell_names, "spell_check.names", BOOL, 0, "Spell checking", 0, 0, NULL, "Also the names of code, split into their words") \
     X(spell_english_endings, "spell_check.english_endings", BOOL, 0, "Spell checking", 0, 0, NULL, "The common English endings tried on every word") \

@@ -400,6 +400,8 @@ typedef enum AutosaveMode {
 #define AUTOSAVE_DELAY_MIN_MS 50u
 #define AUTOSAVE_DELAY_MAX_MS 600000u
 
+enum { EXTENSION_SAVE_TIMEOUT_MIN_MS = 100, EXTENSION_SAVE_TIMEOUT_MAX_MS = 10000 };
+
 typedef struct Settings {
     f32 font_size;  // points
     char font[512]; // the primary font: a family name or a path; empty for the built-in choice
@@ -518,6 +520,9 @@ typedef struct Settings {
     // The index of a registry of extensions: https://, file:// or a path (from the project's
     // folder when relative). Empty: none.
     char extension_registry[1024];
+    // How long a save waits for the extensions that handle "will-save", before the file is
+    // written as it is: EXTENSION_SAVE_TIMEOUT_MIN_MS..EXTENSION_SAVE_TIMEOUT_MAX_MS.
+    u32 extension_save_timeout_ms;
     bool download_language_servers;
     bool file_icons;            // in the file tree and the file finder
     bool file_icon_colors;      // each kind in a color of its own

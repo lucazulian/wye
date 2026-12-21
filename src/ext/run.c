@@ -40,7 +40,7 @@ struct ExtRun {
     WasmInstance *inst;
     WasmLimits limits;
     Array(Doc) docs; // a handle is an index + 1
-    u32 given, active, event, opened, shown;
+    u32 given, active, event, refuses, opened, shown;
     Array(Edit) edits;
     u64 inserted;
     Array(ExtTelling) tellings;
@@ -53,11 +53,25 @@ struct ExtRun {
     ExtRequest request;
     u32 answer_to, answer_cap;
     ExtAnswer answer;
-    u32 asks;
+    u32 asks, waits;
     bool started, over;
     char error[240];
     ExtEffects effects;
 };
+
+u32 ext_event_refuses(ExtEventKind kind) {
+    switch (kind) {
+    case EXT_ON_PROJECT_OPEN:
+    case EXT_ON_CLOSE:
+        return EXT_NO_EDITS | EXT_NO_SAVES;
+    case EXT_ON_WILL_SAVE:
+        return EXT_NO_ASKING | EXT_NO_SAVES;
+    case EXT_ON_SAVE:
+        return EXT_NO_SAVES;
+    default:
+        return 0;
+    }
+}
 
 // --- reading the module's memory -----------------------------------------------------
 
@@ -241,6 +255,7 @@ static WasmTrap host_doc_replace(WasmInstance *inst, void *user, const u64 *args
     bool valid = guest_text(inst, args[3], args[4], UINT32_MAX, &text, &trap);
     if (trap) return trap;
     Doc *d = doc_of(run, args[0]);
+    if (run->refuses & EXT_NO_EDITS) return WASM_OK;
     if (!valid || !d || !range_ok(d, start, end) || run->edits.len >= EXT_MAX_EDITS ||
         run->inserted + text.len > EXT_MAX_INSERTED)
         return WASM_OK;
@@ -288,8 +303,9 @@ static WasmTrap host_doc_show(WasmInstance *inst, void *user, const u64 *args, u
 // A document saves when it has somewhere to be written: a path of its own.
 static WasmTrap host_doc_save(WasmInstance *inst, void *user, const u64 *args, u64 *result) {
     UNUSED(inst);
-    Doc *d = doc_of(user, args[0]);
-    *result = d && (d->path.len || d->relative.len);
+    ExtRun *run = user;
+    Doc *d = doc_of(run, args[0]);
+    *result = d && (d->path.len || d->relative.len) && !(run->refuses & EXT_NO_SAVES);
     if (*result) d->save = true;
     return WASM_OK;
 }
@@ -299,6 +315,10 @@ static WasmTrap host_doc_save(WasmInstance *inst, void *user, const u64 *args, u
 // Parks the run until the caller has answered `kind`. The answer's text, when
 // there is one, goes to (to, cap) of the module's memory.
 static WasmTrap ask(ExtRun *run, ExtAsk kind, Str text, Str detail, u64 to, u64 cap) {
+    // Each wait starts a stretch with its fuel whole: without an end to them a run could
+    // go on for ever. Past it the call fails, as the caller has set its result.
+    if (run->waits >= EXT_MAX_WAITS) return WASM_OK;
+    run->waits++;
     run->request = (ExtRequest){kind, str_dup(run->arena, text), str_dup(run->arena, detail)};
     run->answer_to = (u32)to;
     run->answer_cap = (u32)cap;
@@ -335,7 +355,8 @@ static WasmTrap host_doc_create(WasmInstance *inst, void *user, const u64 *args,
     *result = 0;
     bool valid = guest_path(inst, args, &path, &trap);
     if (trap || !valid) return trap;
-    if (find_relative(run, path) || run->opened >= EXT_MAX_OPENED) return WASM_OK;
+    if (find_relative(run, path) || run->opened >= EXT_MAX_OPENED || (run->refuses & EXT_NO_EDITS))
+        return WASM_OK;
     return ask(run, EXT_ASK_CREATE, path, S(""), 0, 0);
 }
 
@@ -356,7 +377,7 @@ static bool guest_title(WasmInstance *inst, u64 ptr, u64 len, Str *out, WasmTrap
 
 static bool may_ask(ExtRun *run, u64 *result) {
     *result = (u32)EXT_CANCELLED;
-    if (run->asks >= EXT_MAX_ASKS) return false;
+    if (run->asks >= EXT_MAX_ASKS || (run->refuses & EXT_NO_ASKING)) return false;
     run->asks++;
     return true;
 }
@@ -682,6 +703,7 @@ ExtRun *ext_run_new(const Extension *ext, Str function, Str title, const ExtRunI
     run->given = input->doc_count;
     run->active = input->active <= run->given ? input->active : 0;
     run->event = input->event <= run->given ? input->event : 0;
+    run->refuses = input->refuses;
     for (u32 i = 0; i < input->state_count; i++) {
         State s = {str_dup(arena, input->state[i].key), str_dup(arena, input->state[i].value),
                    false};

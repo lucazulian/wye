@@ -975,6 +975,32 @@ TEST(config_settings_extension_registry) {
     arena_free(a);
 }
 
+TEST(config_settings_extension_save_timeout) {
+    Arena *a = arena_new(0);
+    Str err = {0};
+    Settings s;
+    settings_default(&s);
+    CHECK_EQ(s.extension_save_timeout_ms, 1500);
+    struct {
+        const char *json;
+        u32 want;
+    } cases[] = {
+        {"{\"extension_save_timeout_ms\": 400}", 400},
+        {"{\"extension_save_timeout_ms\": 100}", 100},
+        {"{\"extension_save_timeout_ms\": 99}", 100},
+        {"{\"extension_save_timeout_ms\": 0}", 100},
+        {"{\"extension_save_timeout_ms\": 10000}", 10000},
+        {"{\"extension_save_timeout_ms\": 10001}", 10000},
+        {"{\"extension_save_timeout_ms\": \"soon\"}", 10000}, // not a number: kept
+        {"{}", 10000},
+    };
+    for (u32 i = 0; i < ARRAY_LEN(cases); i++) {
+        CHECK(settings_load(&s, str_from_cstr(cases[i].json), a, &err));
+        CHECK_EQ(s.extension_save_timeout_ms, cases[i].want);
+    }
+    arena_free(a);
+}
+
 TEST(config_settings_spell_check) {
     Arena *a = arena_new(0);
     Str err = {0};
@@ -1938,8 +1964,8 @@ TEST(config_settings_write_defaults_put_everything_back) {
 
 // The keys of settings.json that other modules read and write.
 static const char *const k_other_settings[] = {
-    "languages", "theme_overrides",  "lsp",         "collab", "ai",          "inline_completions",
-    "voice",     "edit_predictions", "mcp_servers", "agents", "data_sources"};
+    "languages", "theme_overrides",  "lsp",         "collab", "ai",           "inline_completions",
+    "voice",     "edit_predictions", "mcp_servers", "agents", "data_sources", "extensions"};
 
 static bool other_settings_key(Str key) {
     for (usize i = 0; i < ARRAY_LEN(k_other_settings); i++)

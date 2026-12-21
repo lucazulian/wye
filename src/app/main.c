@@ -2684,6 +2684,7 @@ static int idle_wait_ms(Wye *wye) {
         App *app = wye->apps.items[i];
         u32 idle_ms = app_scrollbar_wait_ms(app, app->peer.buf ? 100 : 265);
         idle_ms = autosave_wait_ms(app, idle_ms);
+        idle_ms = ext_runs_wait_ms(app, idle_ms);
         idle_ms = predict_wait_ms(app, idle_ms);
         idle_ms = record_wait_ms(app, idle_ms);
         idle_ms = voice_wait_ms(app, idle_ms);
