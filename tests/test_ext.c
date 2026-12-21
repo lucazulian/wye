@@ -1764,7 +1764,7 @@ TEST(wasm_counts_have_a_ceiling) {
 typedef struct Call {
     const char *name;
     u32 nargs;
-    i32 args[6];
+    i32 args[9];
     bool checks;
     i32 want;
 } Call;
@@ -1796,7 +1796,7 @@ static Extension *script_extension(const Call *calls, u32 count, Str data, const
         while (k < import_count && strcmp(names[k], calls[i].name)) k++;
         if (k == import_count) {
             ASSERT(import_count < ARRAY_LEN(imports));
-            char params[8] = "";
+            char params[12] = "";
             memset(params, 'i', calls[i].nargs);
             bool returns = call_returns(calls[i].name);
             names[import_count] = calls[i].name;
@@ -2728,6 +2728,10 @@ TEST(extension_fixture_copies_are_current) {
          "tests/app/fixtures/scripting/ext/probe/probe.wasm"},
         {"tests/data/probe-extension/extension.json",
          "tests/app/fixtures/scripting/ext/probe/extension.json"},
+        {"tests/data/reach-extension/reach.wasm",
+         "tests/app/fixtures/scripting/ext/reach/reach.wasm"},
+        {"tests/data/reach-extension/extension.json",
+         "tests/app/fixtures/scripting/ext/reach/extension.json"},
         {"tests/data/watch-extension/watch.wasm",
          "tests/app/fixtures/scripting/ext/watch/watch.wasm"},
         {"tests/data/watch-extension/extension.json",
@@ -2826,12 +2830,12 @@ TEST(extension_manifest_events) {
 
 // What the table of events says a handler may not do comes back as a call that failed.
 TEST(ext_run_refuses_what_its_event_does_not_allow) {
-    CHECK_EQ(ext_event_refuses(EXT_ON_OPEN), 0);
-    CHECK_EQ(ext_event_refuses(EXT_ON_CHANGE), 0);
-    CHECK_EQ(ext_event_refuses(EXT_ON_PROJECT_OPEN), EXT_NO_EDITS | EXT_NO_SAVES);
-    CHECK_EQ(ext_event_refuses(EXT_ON_CLOSE), EXT_NO_EDITS | EXT_NO_SAVES);
-    CHECK_EQ(ext_event_refuses(EXT_ON_WILL_SAVE), EXT_NO_ASKING | EXT_NO_SAVES);
-    CHECK_EQ(ext_event_refuses(EXT_ON_SAVE), EXT_NO_SAVES);
+    CHECK_EQ(ext_event_refuses(EXT_ON_OPEN), EXT_NO_ACTIONS);
+    CHECK_EQ(ext_event_refuses(EXT_ON_CHANGE), EXT_NO_ACTIONS);
+    CHECK_EQ(ext_event_refuses(EXT_ON_PROJECT_OPEN), EXT_NO_EDITS | EXT_NO_SAVES | EXT_NO_ACTIONS);
+    CHECK_EQ(ext_event_refuses(EXT_ON_CLOSE), EXT_NO_EDITS | EXT_NO_SAVES | EXT_NO_ACTIONS);
+    CHECK_EQ(ext_event_refuses(EXT_ON_WILL_SAVE), EXT_NO_ASKING | EXT_NO_SAVES | EXT_NO_ACTIONS);
+    CHECK_EQ(ext_event_refuses(EXT_ON_SAVE), EXT_NO_SAVES | EXT_NO_ACTIONS);
     const u8 data[] = {'n', '.', 'm', 'd'};
     struct {
         u32 refuses;
@@ -2878,3 +2882,276 @@ TEST(ext_run_waits_a_bounded_number_of_times) {
     extension_free(ext);
     free(calls);
 }
+
+#define PERMITS(text) "{\"id\": \"a\", \"api\": 2, \"permissions\": " text "}"
+
+TEST(extension_manifest_permissions) {
+    char error[300];
+    Arena *arena = arena_new(0);
+    Extension *ext = extension_parse(
+        S(PERMITS("{\"exec\": [\"clang-format\", \"python3.12\", \"clang-format\"],"
+                  " \"net\": [\"api.example.com\"],"
+                  " \"actions\": [\"toggle-comment\", \"open-project:*\", \"theme:wye-dark\"]}")),
+        error, sizeof error);
+    CHECK_STR(str_from_cstr(error), S(""));
+    CHECK(ext != NULL);
+    if (ext) {
+        // An entry written twice is there once.
+        CHECK_EQ(ext->permissions.exec_count, 2);
+        CHECK(ext_may_exec(ext, S("clang-format")) && ext_may_exec(ext, S("python3.12")));
+        CHECK(!ext_may_exec(ext, S("clang")) && !ext_may_exec(ext, S("")));
+        CHECK(!ext_may_exec(ext, S("/usr/bin/clang-format")));
+        CHECK(!ext_may_exec(ext, S("clang-format ")) && !ext_may_exec(ext, S("Clang-Format")));
+
+        CHECK(ext_may_reach(ext, S("https://api.example.com")));
+        CHECK(ext_may_reach(ext, S("https://api.example.com/v1/x?y=1#z")));
+        CHECK(ext_may_reach(ext, S("https://API.Example.COM:8443/")));
+        CHECK(ext_may_reach(ext, S("https://api.example.com?q")));
+        // Another scheme, another host, a host that only looks like it.
+        CHECK(!ext_may_reach(ext, S("http://api.example.com/")));
+        CHECK(!ext_may_reach(ext, S("api.example.com")));
+        CHECK(!ext_may_reach(ext, S("https://example.com/")));
+        CHECK(!ext_may_reach(ext, S("https://evil.api.example.com/")));
+        CHECK(!ext_may_reach(ext, S("https://api.example.com.evil.org/")));
+        CHECK(!ext_may_reach(ext, S("https://api.example.com@evil.org/")));
+        CHECK(!ext_may_reach(ext, S("https://user:pw@api.example.com/")));
+        CHECK(!ext_may_reach(ext, S("https://evil.org/api.example.com")));
+        CHECK(!ext_may_reach(ext, S("https://api.example.com:80x/")));
+        CHECK(!ext_may_reach(ext, S("https://")) && !ext_may_reach(ext, S("")));
+
+        CHECK(ext_may_act(ext, S("toggle-comment")));
+        CHECK(ext_may_act(ext, S("open-project:/any/where")));
+        CHECK(ext_may_act(ext, S("open-project:")));
+        CHECK(ext_may_act(ext, S("theme:wye-dark")));
+        // An argument is not listed by its action, nor an action by one of its arguments.
+        CHECK(!ext_may_act(ext, S("theme:wye-light")));
+        CHECK(!ext_may_act(ext, S("theme")));
+        CHECK(!ext_may_act(ext, S("open-project")));
+        CHECK(!ext_may_act(ext, S("toggle-comment:x")));
+        CHECK(!ext_may_act(ext, S("open-projects:x")));
+        CHECK(!ext_may_act(ext, S("save")));
+        CHECK_STR(ext_permissions_text(arena, ext),
+                  S("run clang-format, python3.12; reach api.example.com; run the actions "
+                    "toggle-comment, open-project:*, theme:wye-dark"));
+    }
+    extension_free(ext);
+    ext = extension_parse(S(PERMITS("{\"actions\": [\"save\"]}")), error, sizeof error);
+    CHECK(ext != NULL);
+    if (ext) CHECK_STR(ext_permissions_text(arena, ext), S("run the action save"));
+    extension_free(ext);
+    ext = extension_parse(S("{\"id\": \"a\"}"), error, sizeof error);
+    if (ext) CHECK_STR(ext_permissions_text(arena, ext), S(""));
+    if (ext) CHECK(!ext_may_act(ext, S("save")) && !ext_may_reach(ext, S("https://a.org/")));
+    extension_free(ext);
+
+    const char *refused[] = {
+        PERMITS("[]"),
+        PERMITS("{\"files\": []}"),
+        PERMITS("{\"exec\": \"tr\"}"),
+        PERMITS("{\"exec\": [\"/bin/sh\"]}"),
+        PERMITS("{\"exec\": [\"a b\"]}"),
+        PERMITS("{\"exec\": [\"\"]}"),
+        PERMITS("{\"exec\": [\"-rf\"]}"),
+        PERMITS("{\"exec\": [\"..\"]}"),
+        PERMITS("{\"exec\": [3]}"),
+        PERMITS("{\"net\": [\"https://a.org\"]}"),
+        PERMITS("{\"net\": [\"a.org/path\"]}"),
+        PERMITS("{\"net\": [\"a.org:443\"]}"),
+        PERMITS("{\"net\": [\"*.a.org\"]}"),
+        PERMITS("{\"net\": [\"A.org\"]}"),
+        PERMITS("{\"net\": [\".a.org\"]}"),
+        PERMITS("{\"net\": [\"a..org\"]}"),
+        PERMITS("{\"net\": [\"a.org.\"]}"),
+        PERMITS("{\"actions\": [\"Save\"]}"),
+        PERMITS("{\"actions\": [\"\"]}"),
+        PERMITS("{\"actions\": [\"a\\nb\"]}"),
+        // What no manifest may list.
+        PERMITS("{\"actions\": [\"install-extension\"]}"),
+        PERMITS("{\"actions\": [\"install-extension:/tmp/x\"]}"),
+        PERMITS("{\"actions\": [\"install-extension:*\"]}"),
+        PERMITS("{\"actions\": [\"remove-extension\"]}"),
+        PERMITS("{\"actions\": [\"toggle-extension\"]}"),
+        PERMITS("{\"actions\": [\"update-extension\"]}"),
+        PERMITS("{\"actions\": [\"browse-extensions\"]}"),
+        PERMITS("{\"actions\": [\"trust-folder\"]}"),
+        PERMITS("{\"actions\": [\"agent-trust-folder\"]}"),
+        PERMITS("{\"actions\": [\"agent-permission-mode\"]}"),
+        PERMITS("{\"actions\": [\"ext:other.command\"]}"),
+        // Permissions are part of version 2.
+        "{\"id\": \"a\", \"permissions\": {\"exec\": [\"tr\"]}}",
+    };
+    for (u32 i = 0; i < ARRAY_LEN(refused); i++) {
+        ext = extension_parse(str_from_cstr(refused[i]), error, sizeof error);
+        if (ext || !error[0]) test_fail(__FILE__, __LINE__, "accepted: %s", refused[i]);
+        extension_free(ext);
+    }
+    CHECK(ext_action_forbidden(S("install-extension-dev:/x")));
+    CHECK(ext_action_forbidden(S("ext:a.b")));
+    CHECK(!ext_action_forbidden(S("save")) && !ext_action_forbidden(S("open-project:trust")));
+    // An empty object, and one in a version 1 manifest that asks for nothing, are fine.
+    ext =
+        extension_parse(S("{\"id\": \"a\", \"permissions\": {\"exec\": []}}"), error, sizeof error);
+    CHECK(ext != NULL);
+    extension_free(ext);
+    arena_free(arena);
+}
+
+// An update asks again when it declares something the installed copy does not.
+TEST(extension_update_that_asks_for_more) {
+    char error[300];
+    struct {
+        const char *installed, *update;
+        bool asks;
+    } cases[] = {
+        {NULL, "{\"id\": \"a\"}", false},
+        {NULL, PERMITS("{\"exec\": [\"tr\"]}"), true},
+        {NULL, PERMITS("{\"net\": [\"a.org\"]}"), true},
+        {NULL, PERMITS("{\"actions\": [\"save\"]}"), true},
+        {PERMITS("{\"exec\": [\"tr\"]}"), PERMITS("{\"exec\": [\"tr\"]}"), false},
+        {PERMITS("{\"exec\": [\"tr\", \"wc\"]}"), PERMITS("{\"exec\": [\"wc\"]}"), false},
+        {PERMITS("{\"exec\": [\"tr\"]}"), "{\"id\": \"a\"}", false},
+        {PERMITS("{\"exec\": [\"tr\"]}"), PERMITS("{\"exec\": [\"tr\", \"wc\"]}"), true},
+        {PERMITS("{\"exec\": [\"tr\"]}"), PERMITS("{\"net\": [\"tr\"]}"), true},
+        {PERMITS("{\"net\": [\"a.org\"]}"), PERMITS("{\"net\": [\"b.org\"]}"), true},
+        {PERMITS("{\"actions\": [\"theme:*\"]}"), PERMITS("{\"actions\": [\"theme:x\"]}"), false},
+        {PERMITS("{\"actions\": [\"theme:x\"]}"), PERMITS("{\"actions\": [\"theme:*\"]}"), true},
+        {PERMITS("{\"actions\": [\"save\"]}"), PERMITS("{\"actions\": [\"undo\"]}"), true},
+        {"{\"id\": \"a\"}", PERMITS("{\"actions\": [\"save\"]}"), true},
+        // Native code is asked about every time.
+        {"{\"id\": \"a\", \"languages\": [{\"name\": \"q\", \"grammar\": \"q\"}]}",
+         "{\"id\": \"a\", \"languages\": [{\"name\": \"q\", \"grammar\": \"q\"}]}", true},
+    };
+    for (u32 i = 0; i < ARRAY_LEN(cases); i++) {
+        Extension *old = cases[i].installed ? extension_parse(str_from_cstr(cases[i].installed),
+                                                              error, sizeof error)
+                                            : NULL;
+        Extension *new = extension_parse(str_from_cstr(cases[i].update), error, sizeof error);
+        CHECK(new != NULL && (old != NULL) == (cases[i].installed != NULL));
+        if (new && ext_asks_more(new, old) != cases[i].asks)
+            test_fail(__FILE__, __LINE__, "case %u: %s after %s", i, cases[i].update,
+                      cases[i].installed ? cases[i].installed : "nothing");
+        extension_free(old);
+        extension_free(new);
+    }
+}
+
+// Installing an extension with permissions needs the caller's word, once: the same copy
+// again, or one that asks for less, does not.
+TEST(extension_install_asks_about_permissions) {
+    char home[256], src[256], extensions[300], path[400], id[64], error[300];
+    snprintf(home, sizeof home, "/tmp/wye-test-perm-%d", (int)getpid());
+    snprintf(src, sizeof src, "%s/src", home);
+    snprintf(extensions, sizeof extensions, "%s/extensions", home);
+    remove_all(home);
+    os_make_dir(home);
+    os_make_dir(src);
+    write_at(src, "extension.json", S(PERMITS("{\"exec\": [\"tr\"]}")));
+    bool asks = false;
+    CHECK(!extension_install(src, extensions, false, id, sizeof id, &asks, error, sizeof error));
+    CHECK(asks);
+    CHECK(strstr(error, "permissions") != NULL);
+    snprintf(path, sizeof path, "%s/a", extensions);
+    CHECK(!os_file_info(path).exists);
+    CHECK(extension_install(src, extensions, true, id, sizeof id, &asks, error, sizeof error));
+    CHECK(os_file_info(path).exists);
+    // The same again: nothing to ask; it only is installed already.
+    asks = true;
+    CHECK(!extension_install(src, extensions, false, id, sizeof id, &asks, error, sizeof error));
+    CHECK(!asks);
+    CHECK(strstr(error, "installed already") != NULL);
+    // More than what is installed asks again.
+    write_at(src, "extension.json", S(PERMITS("{\"exec\": [\"tr\"], \"net\": [\"a.org\"]}")));
+    CHECK(!extension_install(src, extensions, false, id, sizeof id, &asks, error, sizeof error));
+    CHECK(asks);
+    remove_all(src);
+    remove_all(home);
+}
+
+// The three functions that leave the project are checked against the manifest before the
+// run asks for anything, and say in the log what they refused.
+TEST(ext_run_checks_permissions) {
+    const char *manifest = "{ \"id\": \"script\", \"api\": 2, \"module\": \"m.wasm\","
+                           " \"commands\": [ {\"id\": \"cmd\", \"title\": \"Cmd\"} ],"
+                           " \"permissions\": { \"exec\": [\"tr\"], \"net\": [\"a.org\"],"
+                           " \"actions\": [\"save\", \"theme:*\"] } }";
+    // 16 "save" 20 "undo" 24 "theme:dusk" 34 "tr\na-z" 40 "ls" 42 "GET" 45 "https://a.org/x"
+    // 60 "https://b.org/" 74 "in" 76 "PUT" 79 "FTP" 82 "t\0r"
+    Str data = S("saveundotheme:dusktr\na-zlsGEThttps://a.org/xhttps://b.org/inPUTFTPt\0r");
+    Call calls[] = {
+        ASK("action", 1, 16, 4),
+        ASK("action", 0, 20, 4),
+        ASK("action", 1, 24, 10),
+        ASK("action", 0, 16, 0),
+        // A program: its status comes back, its output at 1000 and the length at 2000.
+        ASK("exec", 7, 34, 6, 74, 2, 1000, 100, 2000),
+        SAY("output", 1000, 3),
+        SAY("output", 2000, 1),
+        ASK("exec", EXT_DENIED, 40, 2, 74, 0, 1000, 100, 2000),
+        ASK("exec", EXT_FAILED, 34, 0, 74, 0, 1000, 100, 2000),
+        ASK("exec", EXT_FAILED, 82, 3, 74, 0, 1000, 100, 2000),
+        // The host could not start it.
+        ASK("exec", EXT_FAILED, 34, 6, 74, 0, 1000, 100, 2000),
+        ASK("http", 200, 42, 3, 45, 15, 74, 2, 1000, 100, 2000),
+        SAY("output", 1000, 4),
+        ASK("http", EXT_DENIED, 42, 3, 60, 14, 74, 0, 1000, 100, 2000),
+        ASK("http", EXT_FAILED, 79, 3, 45, 15, 74, 0, 1000, 100, 2000),
+        ASK("http", 404, 76, 3, 45, 15, 74, 0, 1000, 100, 2000),
+    };
+    Extension *ext = script_extension(calls, ARRAY_LEN(calls), data, manifest);
+    ExtRunInput input = {.trusted = true};
+    Driver d = {.answers = {{.value = 7, .text = S("OUT")},
+                            {.cancelled = true},
+                            {.value = 200, .text = S("body")},
+                            {.value = 404}},
+                .answer_count = 4};
+    ExtRun *run = script_run(ext, &input, &d, EXT_STEP_DONE);
+    CHECK_EQ(d.asked, 4);
+    CHECK_EQ(d.kinds[0], EXT_ASK_EXEC);
+    CHECK_STR(str_from_cstr(d.texts[0]), S("tr\na-z"));
+    CHECK_STR(str_from_cstr(d.details[0]), S("in"));
+    CHECK_EQ(d.kinds[2], EXT_ASK_HTTP);
+    CHECK_STR(str_from_cstr(d.texts[2]), S("GET https://a.org/x"));
+    CHECK_STR(str_from_cstr(d.texts[3]), S("PUT https://a.org/x"));
+    // The output, its length (the byte 3, which the Output tab shows as a blank), the body.
+    CHECK_STR(str_from_cstr(d.output), S("OUT body"));
+    CHECK(strstr(d.log, "action undo: the manifest's permissions do not list it") != NULL);
+    CHECK(strstr(d.log, "program ls: the manifest's permissions do not list it") != NULL);
+    CHECK(strstr(d.log, "request to https://b.org/: the manifest's permissions") != NULL);
+    if (run) {
+        const ExtEffects *e = ext_run_effects(run);
+        CHECK_EQ(e->action_count, 2);
+        if (e->action_count == 2) {
+            CHECK_STR(e->actions[0], S("save"));
+            CHECK_STR(e->actions[1], S("theme:dusk"));
+        }
+    }
+    ext_run_free(run);
+
+    // In a folder that is not trusted nothing is run or fetched; actions stay.
+    Call untrusted[] = {
+        ASK("exec", EXT_DENIED, 34, 6, 74, 0, 1000, 100, 2000),
+        ASK("http", EXT_DENIED, 42, 3, 45, 15, 74, 0, 1000, 100, 2000),
+        ASK("action", 1, 16, 4),
+    };
+    extension_free(ext);
+    ext = script_extension(untrusted, ARRAY_LEN(untrusted), data, manifest);
+    Driver d2 = {0};
+    run = script_run(ext, NULL, &d2, EXT_STEP_DONE);
+    CHECK_EQ(d2.asked, 0);
+    CHECK(strstr(d2.log, "program tr: the folder is not trusted") != NULL);
+    CHECK(strstr(d2.log, "the folder is not trusted") != NULL);
+    ext_run_free(run);
+
+    // The handler of an event runs no action.
+    Call handler[] = {ASK("action", 0, 16, 4)};
+    extension_free(ext);
+    ext = script_extension(handler, 1, data, manifest);
+    ExtRunInput event = {.refuses = ext_event_refuses(EXT_ON_CHANGE), .trusted = true};
+    Driver d3 = {0};
+    run = script_run(ext, &event, &d3, EXT_STEP_DONE);
+    CHECK(strstr(d3.log, "the handler of an event runs no actions") != NULL);
+    if (run) CHECK_EQ(ext_run_effects(run)->action_count, 0);
+    ext_run_free(run);
+    extension_free(ext);
+}
+#undef PERMITS

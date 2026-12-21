@@ -942,6 +942,8 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
         *out = ext_summary(app, arena);
     } else if (IS("extensions.output")) {
         *out = ext_runs_output(app, arena);
+    } else if (IS("extensions.permissions")) {
+        *out = ext_permissions_summary(app, arena);
     } else if (IS("extensions.failures")) {
         *out = ext_runs_failures(app, NULL, arena);
     } else if (IS("problems")) {

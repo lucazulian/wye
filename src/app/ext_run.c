@@ -11,8 +11,11 @@
 // for the turn of "will-save" (OpenDoc.will_save), up to extension_save_timeout_ms.
 #include "app/app.h"
 
+#include "base/utf8.h"
 #include "ext/registry.h"
 #include "ext/run.h"
+#include "net/http.h"
+#include "platform/command.h"
 #include "platform/os.h"
 #include "workspace/project_search.h"
 
@@ -22,6 +25,8 @@
 #include <stdlib.h>
 
 enum { MAX_RUN_DOCS = 256 };
+// What a program an extension runs gets: time, and the output kept.
+enum { EXEC_TIMEOUT_MS = 10000, HTTP_TIMEOUT_MS = 10000 };
 // How long the text must be left alone before "change" is fired.
 #define CHANGE_PAUSE_NS (300ull * 1000000ull)
 
@@ -57,6 +62,10 @@ typedef struct AppRun {
     bool working;        // a step is on the pool, or its result on its way back
     bool cancelled;
     bool wants_person; // it has a question, and waits for its turn to ask it
+    // What it waits for outside the editor: a program, or a request and what arrived of it.
+    Command *command;
+    HttpCall *call;
+    ByteBuf body;
 } AppRun;
 
 typedef struct Output {
@@ -384,6 +393,12 @@ static void apply(AppRun *r) {
         if (t) app_leave_dock(app), app_reveal_tab(app, t);
     }
     state_save(app, r->id, e->state, e->state_count);
+    // Actions last, on what the run left: each was checked against the manifest.
+    for (u32 i = 0; i < e->action_count; i++) {
+        const char *name = str_cstr(arena, e->actions[i]);
+        if (!app_run_action(app, name))
+            fprintf(stderr, "wye: [%s] action %s: there is no such action\n", r->id, name);
+    }
     scratch_end(scratch);
     app->dirty = true;
 }
@@ -412,6 +427,9 @@ static void run_free(AppRun *r) {
         if (x->runs.items[i] == r) array_remove(&x->runs, i);
     if (x->asking == r) x->asking = NULL;
     Turn *turn = r->turn;
+    command_free(r->command);
+    http_free(r->call);
+    array_free(&r->body);
     ext_run_free(r->run);
     array_free(&r->docs);
     free(r);
@@ -474,6 +492,97 @@ static void answer_files(AppRun *r, Str glob) {
     }
     ext_run_answer(r->run, &(ExtAnswer){.text = {(const char *)list.items, list.len}});
     array_free(&list);
+}
+
+static void wake(void *user) {
+    UNUSED(user);
+    platform_wake();
+}
+
+// A program of the manifest's "exec", confined as an agent's command is: it writes inside
+// the project only, and reaches the network only when the manifest also names hosts.
+static void start_exec(AppRun *r, const ExtRequest *q) {
+    App *app = r->app;
+    ArenaMark scratch = scratch_begin(NULL);
+    const char *argv[EXT_MAX_ARGS + 1];
+    u32 argc = 0;
+    for (Str rest = q->text; argc < EXT_MAX_ARGS;) {
+        usize end = str_find_char(rest, '\n');
+        argv[argc++] = str_cstr(scratch.arena, end == STR_NPOS ? rest : str_sub(rest, 0, end));
+        if (end == STR_NPOS) break;
+        rest = str_sub(rest, end + 1, rest.len);
+    }
+    argv[argc] = NULL;
+    const char *id;
+    const Extension *ext = NULL;
+    for (u32 i = 0; !ext && i < ext_installed_count(app); i++) {
+        const Extension *each = ext_installed(app, i, &id);
+        if (each && !strcmp(id, r->id)) ext = each;
+    }
+    CommandSpec spec = {.argv = argv,
+                        .cwd = app->root,
+                        .input = q->detail,
+                        .confined = true,
+                        .network = ext && ext->permissions.net_count > 0,
+                        .timeout_ms = EXEC_TIMEOUT_MS};
+    spec.writable[spec.writable_count++] = app->root;
+    const char *why = NULL;
+    r->command = command_start(&spec, wake, NULL, &why);
+    scratch_end(scratch);
+    if (r->command) return;
+    fprintf(stderr, "wye: [%s] %s: %s\n", r->id, argv[0], why ? why : "it cannot be started");
+    ext_run_answer(r->run, &(ExtAnswer){.cancelled = true});
+    run_go(r);
+}
+
+static void start_http(AppRun *r, const ExtRequest *q) {
+    usize space = str_find_char(q->text, ' ');
+    ArenaMark scratch = scratch_begin(NULL);
+    HttpRequest req = {.method = str_cstr(scratch.arena, str_sub(q->text, 0, space)),
+                       .url = str_sub(q->text, space + 1, q->text.len),
+                       .body = q->detail,
+                       .body_limit = EXT_MAX_ANSWER,
+                       .idle_timeout_ms = HTTP_TIMEOUT_MS};
+    r->call = http_start(&req, wake, NULL);
+    scratch_end(scratch);
+}
+
+static void body_arrived(void *user, Str bytes) {
+    AppRun *r = user;
+    array_append(&r->body, (const u8 *)bytes.ptr, bytes.len);
+}
+
+// The programs and requests the runs wait for: answered when they are over.
+static void outside_tick(App *app) {
+    struct ExtRuns *x = app->ext_runs;
+    for (usize i = x->runs.len; i-- > 0;) {
+        AppRun *r = x->runs.items[i];
+        int status = 0;
+        if (r->command && command_poll(r->command, &status)) {
+            ArenaMark scratch = scratch_begin(NULL);
+            ExtAnswer answer = {.value = status, .cancelled = status < 0};
+            answer.text = command_output(r->command, scratch.arena, NULL);
+            // What a program wrote need not be text: the module is given what is.
+            answer.text.len = utf8_valid_prefix(answer.text);
+            command_free(r->command);
+            r->command = NULL;
+            ext_run_answer(r->run, &answer);
+            scratch_end(scratch);
+            run_go(r);
+        } else if (r->call && !http_poll(r->call, body_arrived, r)) {
+            ExtAnswer answer = {.value = http_status(r->call)};
+            answer.cancelled = http_error(r->call) != NULL || !answer.value;
+            if (answer.cancelled)
+                fprintf(stderr, "wye: [%s] request: %s\n", r->id,
+                        http_error(r->call) ? http_error(r->call) : "no answer");
+            answer.text = (Str){(const char *)r->body.items, r->body.len};
+            ext_run_answer(r->run, &answer);
+            http_free(r->call);
+            r->call = NULL;
+            array_clear(&r->body);
+            run_go(r);
+        }
+    }
 }
 
 static void person_answered(App *app, const PickItem *item, Str text) {
@@ -568,6 +677,12 @@ static void run_stepped(void *arg) {
         r->wants_person = true; // ext_runs_tick asks when it is its turn
         app->dirty = true;
         return;
+    case EXT_ASK_EXEC:
+        start_exec(r, q); // outside_tick answers
+        return;
+    case EXT_ASK_HTTP:
+        start_http(r, q);
+        return;
     }
     run_go(r);
 }
@@ -590,7 +705,10 @@ static AppRun *run_start(App *app, const Extension *ext, const char *id, Str fun
     bool mapped;
     OpenDoc *active = active_doc(app, &range, &mapped);
     ExtDocInput *docs = arena_alloc_n(scratch.arena, ExtDocInput, MAX_RUN_DOCS);
-    ExtRunInput input = {.docs = docs, .refuses = event ? ext_event_refuses(event->on) : 0};
+    ExtRunInput input = {.docs = docs,
+                         .refuses = event ? ext_event_refuses(event->on) : 0,
+                         .trusted = !app->no_project && app->root[0] &&
+                                    config_is_trusted(str_from_cstr(app->root))};
     // The active document and the event's first, so that they are among them however many
     // are open.
     if (active) {
@@ -891,6 +1009,7 @@ void ext_runs_stop(App *app) {
 void ext_runs_tick(App *app) {
     struct ExtRuns *x = app->ext_runs;
     saves_tick(app);
+    outside_tick(app);
     events_tick(app);
     if (x->asking) {
         // The picker was closed without an answer, or its window was.
@@ -915,7 +1034,7 @@ bool ext_runs_busy(App *app) {
     for (usize i = 0; x && i < x->runs.len; i++) {
         const AppRun *r = x->runs.items[i];
         // One that waits behind a question the person is looking at is not at work.
-        if (r->working || (r->wants_person && !x->asking)) return true;
+        if (r->working || r->command || r->call || (r->wants_person && !x->asking)) return true;
     }
     return false;
 }

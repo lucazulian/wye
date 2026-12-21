@@ -41,6 +41,11 @@ enum {
     EXT_MAX_MESSAGE = 300,         // bytes of a status bar message
     EXT_MAX_LOG = 4096,            // bytes of one log line
     EXT_MAX_FILES = 20000,         // files one wye_files lists
+    EXT_MAX_ACTIONS = 32,          // named actions one run asks for
+    EXT_MAX_EXECS = 16,            // programs one run starts
+    EXT_MAX_REQUESTS = 16,         // HTTP requests of one run
+    EXT_MAX_ARGS = 64,             // arguments of a program, its name among them
+    EXT_MAX_URL = 2048,            // bytes of a URL
     EXT_MAX_WAITS = 1000,          // times one run waits for the editor or the person
     EXT_MAX_STATE_KEY = 64,        // bytes of a state key
     EXT_MAX_STATE_VALUE = 64 << 10 // bytes of one state value
@@ -49,7 +54,10 @@ enum {
 #define EXT_MAX_OUTPUT (1u << 20)      // bytes one run appends to its Output tab
 #define EXT_MAX_ANSWER (1u << 20)      // bytes of a prompt's answer, a list of files or of items
 #define EXT_MAX_STATE (1u << 20)       // bytes of an extension's whole state for a project
+#define EXT_MAX_INPUT (1u << 20)       // bytes of a program's input, or of a request's body
 #define EXT_CANCELLED (-1)             // WYE_CANCELLED: the person closed what was asked
+#define EXT_DENIED (-2)                // WYE_DENIED: not granted, or the folder is not trusted
+#define EXT_FAILED (-3)                // WYE_FAILED: it could not be done, or took too long
 
 // A document as a run gets it. The run takes the snapshot over and frees it.
 typedef struct ExtDocInput {
@@ -70,9 +78,10 @@ typedef struct ExtStateEntry {
 // What a run is not allowed, by what started it: the call returns as a failed one does (0, or
 // EXT_CANCELLED for a question) and the run goes on.
 enum {
-    EXT_NO_EDITS = 1 << 0,  // wye_doc_replace, wye_doc_create
-    EXT_NO_ASKING = 1 << 1, // wye_prompt, wye_pick, wye_confirm
-    EXT_NO_SAVES = 1 << 2,  // wye_doc_save
+    EXT_NO_EDITS = 1 << 0,   // wye_doc_replace, wye_doc_create
+    EXT_NO_ASKING = 1 << 1,  // wye_prompt, wye_pick, wye_confirm
+    EXT_NO_SAVES = 1 << 2,   // wye_doc_save
+    EXT_NO_ACTIONS = 1 << 3, // wye_action
 };
 // What the handler of an event is refused: no edits where the event's table says "no", no
 // question while a save waits, no save from inside one.
@@ -84,6 +93,9 @@ typedef struct ExtRunInput {
     u32 active;  // index + 1 of the active document; 0 for none
     u32 event;   // index + 1 of the document the event is about; 0 for none, and for a command
     u32 refuses; // EXT_NO_...
+    // The project's folder is trusted: without it wye_exec and wye_http are denied whatever
+    // the manifest declares.
+    bool trusted;
     const ExtStateEntry *state; // what the extension kept for this project
     u32 state_count;
     // The person's values for the extension's settings, a JSON object; NULL for none. Keys the
@@ -104,6 +116,10 @@ typedef enum ExtAsk {
     EXT_ASK_PROMPT,  // text: the title, detail: what the field starts with. Answer: text
     EXT_ASK_PICK,    // text: the title, detail: the items, one per line. Answer: value, an index
     EXT_ASK_CONFIRM, // text: the question. Answer: value 1 or 0
+    // What the manifest's permissions were checked for before the run asks:
+    EXT_ASK_EXEC, // text: a program and its arguments, one a line; detail: its standard input.
+                  // Answer: value, its exit status, and text, what it wrote
+    EXT_ASK_HTTP, // text: "METHOD URL"; detail: the body. Answer: value, the status, and text
 } ExtAsk;
 
 typedef struct ExtRequest {
@@ -147,6 +163,8 @@ typedef struct ExtEffects {
     u32 doc_count;
     const ExtStateEntry *state; // keys set, each once with its last value; empty removes
     u32 state_count;
+    const Str *actions; // named actions to run last, in the order asked; each was granted
+    u32 action_count;
 } ExtEffects;
 
 // `title` names the run in errors. `limits` may be NULL. NULL, with the reason in `error`, when

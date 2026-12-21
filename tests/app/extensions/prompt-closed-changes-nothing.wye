@@ -8,5 +8,5 @@ expect picker Tidy: Note title
 key escape
 expect picker closed
 expect tabs *words.txt
-expect tree.rows 8
+expect tree.rows 9
 quit

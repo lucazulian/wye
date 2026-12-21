@@ -342,7 +342,7 @@ bool ext_run_action(App *app, const char *name) {
 
 // --- installing and removing ------------------------------------------------------
 
-static void install_from(App *app, const char *folder, bool allow_native);
+static void install_from(App *app, const char *folder, bool agreed);
 
 // The archive unpacked for an installation from the registry, once it is not needed.
 static void forget_download(struct Extensions *x) {
@@ -361,31 +361,43 @@ static void native_answer(App *app, const PickItem *item, Str text) {
 
 static void mark_updates(App *app);
 
-static void install_from(App *app, const char *folder, bool allow_native) {
+// What the person is asked before an extension that can do more than edit is installed: the
+// native code it brings, and each program, host and action its manifest declares.
+static void ask_to_install(App *app, const char *folder, const char *id) {
+    static const char *const choices[] = {"Install", "Cancel"};
+    ArenaMark scratch = scratch_begin(NULL);
+    char unused[8];
+    Extension *ext = extension_load(folder, unused, sizeof unused);
+    Str may = ext ? ext_permissions_text(scratch.arena, ext) : S("");
+    // A grammar is a shared library and a language server a program: both run as Wye
+    // does, with no sandbox.
+    const char *native = ext && ext->native
+                             ? "brings native code (a grammar or a language server), not sandboxed"
+                             : "";
+    char title[700];
+    snprintf(title, sizeof title, "\"%s\" %s%s%s%.*s. Install it?", id, native,
+             native[0] && may.len ? ", and " : "", may.len ? "asks to " : "", STR_ARG(may));
+    extension_free(ext);
+    scratch_end(scratch);
+    snprintf(app->ext->pending, sizeof app->ext->pending, "%s", folder);
+    app_ask(app, title, choices, 2, native_answer);
+}
+
+static void install_from(App *app, const char *folder, bool agreed) {
     struct Extensions *x = app->ext;
     ArenaMark scratch = scratch_begin(NULL);
     const char *dir = extensions_dir(scratch.arena);
     char id[64], error[300];
-    bool native = false, replaced = false;
+    bool asks = false, replaced = false;
     // The version installed before, to say what changed.
     char before[64] = "";
-    bool ok =
-        extension_install(folder, dir, allow_native, id, sizeof id, &native, error, sizeof error);
+    bool ok = extension_install(folder, dir, agreed, id, sizeof id, &asks, error, sizeof error);
     for (usize i = 0; id[0] && i < x->items.len; i++)
         if (!strcmp(x->items.items[i].id, id) && x->items.items[i].ext)
             snprintf(before, sizeof before, "%.*s", STR_ARG(x->items.items[i].ext->version));
     char *target = str_cstr(scratch.arena, str_fmt(scratch.arena, "%s/%s", dir, id));
-    if (!ok && native && !allow_native) {
-        // A grammar is a shared library and a language server a program: both run
-        // as Wye does, with no sandbox.
-        static const char *const choices[] = {"Install", "Cancel"};
-        char title[200];
-        snprintf(title, sizeof title,
-                 "\"%s\" brings native code (a grammar or a language server), not sandboxed. "
-                 "Install it?",
-                 id);
-        snprintf(x->pending, sizeof x->pending, "%s", folder);
-        app_ask(app, title, choices, 2, native_answer);
+    if (!ok && asks && !agreed) {
+        ask_to_install(app, folder, id);
         scratch_end(scratch);
         return;
     }
@@ -393,8 +405,9 @@ static void install_from(App *app, const char *folder, bool allow_native) {
         // A newer copy of one that is installed: the old one goes to the Trash.
         if (platform_trash(target)) {
             replaced = true;
-            ok = extension_install(folder, dir, allow_native, id, sizeof id, &native, error,
-                                   sizeof error);
+            // What was compared with the copy that just left needs no second question.
+            bool unused;
+            ok = extension_install(folder, dir, true, id, sizeof id, &unused, error, sizeof error);
         }
     }
     forget_download(x);
@@ -838,6 +851,19 @@ static void install_entry(App *app, const RegistryEntry *e) {
     pool_submit_named(app->pool, "Extension download", download_work, j);
 }
 
+Str ext_permissions_summary(App *app, Arena *arena) {
+    struct Extensions *x = app->ext;
+    Str out = S("");
+    for (usize i = 0; x && i < x->items.len; i++) {
+        const Installed *it = &x->items.items[i];
+        Str may = it->ext ? ext_permissions_text(arena, it->ext) : S("");
+        if (may.len)
+            out = str_fmt(arena, "%.*s%s%s may %.*s", STR_ARG(out), out.len ? "\n" : "", it->id,
+                          STR_ARG(may));
+    }
+    return out;
+}
+
 Str ext_summary(App *app, Arena *arena) {
     struct Extensions *x = app->ext;
     Str out = S("");
@@ -955,6 +981,11 @@ static f32 item_block(App *app, const Installed *it, RectF at, bool draw) {
     if (it->error[0])
         y += (f32)draw_wrapped(app, str_from_cstr(it->error), x, y, w, 5, g_theme.bad, draw) *
              m.line_height;
+    Str may = ext ? ext_permissions_text(scratch.arena, ext) : S("");
+    if (may.len) {
+        Str line = str_fmt(scratch.arena, "May %.*s", STR_ARG(may));
+        y += (f32)draw_wrapped(app, line, x, y, w, 4, g_theme.dim, draw) * m.line_height;
+    }
     // Its handlers that failed, each once however often it ran.
     Str failures = ext_runs_failures(app, it->id, scratch.arena);
     while (failures.len) {

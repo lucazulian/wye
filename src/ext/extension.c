@@ -33,6 +33,7 @@ enum {
     MAX_INSTALL_DEPTH = 12,
     MAX_SETTINGS = 64,
     MAX_EVENTS = 64,
+    MAX_PERMISSIONS = 32,
 };
 static const u64 k_max_install_bytes = 64ull << 20;
 
@@ -345,6 +346,152 @@ static void parse_event(Check *c, Extension *ext, const JsonValue *v, ExtEvent *
         bad(c, "event project-open: it has no document for \"languages\" or \"paths\" to pick");
 }
 
+bool ext_action_forbidden(Str action) {
+    usize colon = str_find_char(action, ':');
+    Str name = colon == STR_NPOS ? action : str_sub(action, 0, colon);
+    static const char *const words[] = {"extension", "trust", "permission"};
+    for (u32 i = 0; i < ARRAY_LEN(words); i++)
+        if (str_find(name, str_from_cstr(words[i])) != STR_NPOS) return true;
+    return str_eq(name, S("ext"));
+}
+
+static bool listed(const Str *list, u32 count, Str s) {
+    for (u32 i = 0; i < count; i++)
+        if (str_eq(list[i], s)) return true;
+    return false;
+}
+
+bool ext_may_exec(const Extension *ext, Str program) {
+    return listed(ext->permissions.exec, ext->permissions.exec_count, program);
+}
+
+bool ext_may_reach(const Extension *ext, Str url) {
+    if (!str_starts_with(url, S("https://"))) return false;
+    Str rest = str_sub(url, 8, url.len);
+    usize end = 0;
+    while (end < rest.len && rest.ptr[end] != '/' && rest.ptr[end] != '?' && rest.ptr[end] != '#')
+        end++;
+    Str authority = str_sub(rest, 0, end);
+    // "host@evil.example" is a user name, not a host: nothing of that kind is taken.
+    if (str_find_char(authority, '@') != STR_NPOS) return false;
+    usize colon = str_find_char(authority, ':');
+    Str host = colon == STR_NPOS ? authority : str_sub(authority, 0, colon);
+    for (usize i = colon == STR_NPOS ? authority.len : colon + 1; i < authority.len; i++)
+        if (authority.ptr[i] < '0' || authority.ptr[i] > '9') return false;
+    char lower[254];
+    if (!host.len || host.len >= sizeof lower) return false;
+    for (usize i = 0; i < host.len; i++)
+        lower[i] = host.ptr[i] >= 'A' && host.ptr[i] <= 'Z' ? host.ptr[i] + 32 : host.ptr[i];
+    return listed(ext->permissions.net, ext->permissions.net_count, (Str){lower, host.len});
+}
+
+bool ext_may_act(const Extension *ext, Str action) {
+    if (ext_action_forbidden(action)) return false;
+    const ExtPermissions *p = &ext->permissions;
+    if (listed(p->actions, p->action_count, action)) return true;
+    usize colon = str_find_char(action, ':');
+    if (colon == STR_NPOS) return false;
+    // "open-project:*" is the action with whatever argument.
+    for (u32 i = 0; i < p->action_count; i++) {
+        Str a = p->actions[i];
+        if (a.len == colon + 2 && a.ptr[colon + 1] == '*' &&
+            str_eq(str_sub(a, 0, colon + 1), str_sub(action, 0, colon + 1)))
+            return true;
+    }
+    return false;
+}
+
+// Whether `ext` lists a program, a host or an action that `other` does not allow.
+static bool lists_more(const Extension *ext, const Extension *other) {
+    const ExtPermissions *p = &ext->permissions, *q = &other->permissions;
+    for (u32 i = 0; i < p->exec_count; i++)
+        if (!listed(q->exec, q->exec_count, p->exec[i])) return true;
+    for (u32 i = 0; i < p->net_count; i++)
+        if (!listed(q->net, q->net_count, p->net[i])) return true;
+    for (u32 i = 0; i < p->action_count; i++)
+        if (!ext_may_act(other, p->actions[i]) &&
+            !listed(q->actions, q->action_count, p->actions[i]))
+            return true;
+    return false;
+}
+
+bool ext_asks_more(const Extension *ext, const Extension *installed) {
+    const ExtPermissions *p = &ext->permissions;
+    if (ext->native) return true; // unconfined code is asked about every time
+    if (!installed) return p->exec_count || p->net_count || p->action_count;
+    return lists_more(ext, installed);
+}
+
+static Str joined(Arena *arena, Str out, const char *what, const Str *list, u32 count) {
+    if (!count) return out;
+    out = str_fmt(arena, "%.*s%s%s", STR_ARG(out), out.len ? "; " : "", what);
+    for (u32 i = 0; i < count; i++)
+        out = str_fmt(arena, "%.*s%s%.*s", STR_ARG(out), i ? ", " : " ", STR_ARG(list[i]));
+    return out;
+}
+
+Str ext_permissions_text(Arena *arena, const Extension *ext) {
+    const ExtPermissions *p = &ext->permissions;
+    Str out = joined(arena, S(""), "run", p->exec, p->exec_count);
+    out = joined(arena, out, "reach", p->net, p->net_count);
+    return joined(arena, out, p->action_count == 1 ? "run the action" : "run the actions",
+                  p->actions, p->action_count);
+}
+
+typedef enum PermissionKind { PERMISSION_EXEC, PERMISSION_NET, PERMISSION_ACTION } PermissionKind;
+
+static bool permission_ok(Str s, PermissionKind kind) {
+    if (kind == PERMISSION_EXEC) // a name looked for in PATH: "clang-format", "python3.12"
+        return word_ok(s, 64, "-_.+") && s.ptr[0] != '-' && s.ptr[0] != '.';
+    if (kind == PERMISSION_NET) // a host name, as it is compared: lower case, no port
+        return word_ok(s, 253, "-.") && s.ptr[0] != '-' && s.ptr[0] != '.' &&
+               s.ptr[s.len - 1] != '.' && str_find(s, S("..")) == STR_NPOS;
+    usize colon = str_find_char(s, ':');
+    Str name = colon == STR_NPOS ? s : str_sub(s, 0, colon);
+    return word_ok(name, 60, "-") && s.len <= 200 && line_ok(s, 200) && !ext_action_forbidden(s);
+}
+
+static Str *permission_list(Check *c, Arena *arena, const JsonValue *obj, const char *key,
+                            PermissionKind kind, u32 *count) {
+    const JsonValue *v = list(c, obj, key, MAX_PERMISSIONS);
+    *count = 0;
+    if (!v) return NULL;
+    Str *out = arena_alloc_n(arena, Str, v->item_count + 1);
+    for (u32 i = 0; i < v->item_count; i++) {
+        Str s = json_str(v->items[i], S(""));
+        if (!permission_ok(s, kind)) {
+            static const char *const whats[] = {"the name of a program", "a host name",
+                                                "an action a manifest may list"};
+            bad(c, "permissions: \"%s\" has an entry that is not %s", key, whats[kind]);
+            return NULL;
+        }
+        if (!listed(out, *count, s)) out[(*count)++] = s;
+    }
+    return out;
+}
+
+static void parse_permissions(Check *c, Extension *ext, const JsonValue *v) {
+    if (!v || c->failed) return;
+    if (v->type != JSON_OBJECT) {
+        bad(c, "\"permissions\" must be an object");
+        return;
+    }
+    for (u32 i = 0; i < v->member_count; i++) {
+        Str key = v->members[i].key;
+        if (!str_eq(key, S("exec")) && !str_eq(key, S("net")) && !str_eq(key, S("actions"))) {
+            bad(c, "permissions: \"%.*s\" is not one (exec, net, actions)", (int)MIN(key.len, 40),
+                key.ptr);
+            return;
+        }
+    }
+    ExtPermissions *p = &ext->permissions;
+    p->exec = permission_list(c, ext->arena, v, "exec", PERMISSION_EXEC, &p->exec_count);
+    p->net = permission_list(c, ext->arena, v, "net", PERMISSION_NET, &p->net_count);
+    p->actions = permission_list(c, ext->arena, v, "actions", PERMISSION_ACTION, &p->action_count);
+    if (!c->failed && (p->exec_count || p->net_count || p->action_count) && ext->api < 2)
+        bad(c, "permissions need \"api\": 2");
+}
+
 static void parse_settings(Check *c, Extension *ext, const JsonValue *v) {
     if (!v || c->failed) return;
     if (v->type != JSON_OBJECT || v->member_count > MAX_SETTINGS) {
@@ -476,6 +623,7 @@ Extension *extension_parse(Str manifest, char *error, usize error_cap) {
         parse_event(&c, ext, events->items[i], &ext->events[i]);
         ext->event_count = i + 1;
     }
+    parse_permissions(&c, ext, json_get(root, "permissions"));
     if (!c.failed && ext->event_count && ext->api < 2) bad(&c, "events need \"api\": 2");
     if (!c.failed && (ext->command_count || ext->event_count) && !ext->module_path.len)
         bad(&c, "commands and events need a \"module\", the WebAssembly file that implements "
@@ -798,21 +946,29 @@ static bool make_dirs(const char *path) {
     return os_make_dir(buf);
 }
 
-bool extension_install(const char *from, const char *extensions_dir, bool allow_native, char *id,
-                       usize id_cap, bool *native, char *error, usize error_cap) {
+bool extension_install(const char *from, const char *extensions_dir, bool agreed, char *id,
+                       usize id_cap, bool *asks, char *error, usize error_cap) {
     Check c = {error, error_cap, false};
-    if (native) *native = false;
+    if (asks) *asks = false;
     if (id && id_cap) id[0] = 0;
     Extension *ext = extension_load(from, error, error_cap);
     if (!ext) return false;
     if (id) snprintf(id, id_cap, "%.*s", STR_ARG(ext->id));
-    if (native) *native = ext->native;
     char target[PATH_MAX], staging[PATH_MAX];
     int n = snprintf(target, sizeof target, "%s/%.*s", extensions_dir, STR_ARG(ext->id));
     int n2 =
         snprintf(staging, sizeof staging, "%s/.installing-%.*s", extensions_dir, STR_ARG(ext->id));
-    if (ext->native && !allow_native) {
-        bad(&c, "it brings a grammar or a language server command, which is native code");
+    // What the copy installed now was agreed to is not asked about again.
+    char unused[8];
+    Extension *installed =
+        n < (int)sizeof target ? extension_load(target, unused, sizeof unused) : NULL;
+    bool more = ext_asks_more(ext, installed);
+    extension_free(installed);
+    if (asks) *asks = more;
+    if (more && !agreed) {
+        bad(&c, ext->native
+                    ? "it brings a grammar or a language server command, which is native code"
+                    : "it asks for permissions that were not agreed to");
     } else if (n >= (int)sizeof target || n2 >= (int)sizeof staging || !make_dirs(extensions_dir)) {
         bad(&c, "cannot create %s", extensions_dir);
     } else if (os_file_info(target).exists) {
@@ -830,7 +986,8 @@ bool extension_install(const char *from, const char *extensions_dir, bool allow_
             Extension *copy = extension_load(staging, why, sizeof why);
             if (!copy)
                 bad(&c, "the folder changed while it was copied: %s", why);
-            else if (!str_eq(copy->id, ext->id) || (copy->native && !ext->native))
+            else if (!str_eq(copy->id, ext->id) || (copy->native && !ext->native) ||
+                     lists_more(copy, ext))
                 bad(&c, "the folder changed while it was copied");
             extension_free(copy);
             if (!c.failed && rename(staging, target) != 0)

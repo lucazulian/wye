@@ -632,6 +632,25 @@ static void check_manifest(Str text) {
         ext_event_matches(event, S("c"), S("src/a.c"));
         ext_event_matches(event, S(""), S(""));
     }
+    // What was accepted as a permission is what the checks at run time take, and nothing a
+    // manifest may not list got through.
+    const ExtPermissions *may = &ext->permissions;
+    if (may->exec_count || may->net_count || may->action_count) ASSERT(ext->api >= 2);
+    for (u32 i = 0; i < may->exec_count; i++) {
+        ASSERT(ext_may_exec(ext, may->exec[i]));
+        ASSERT(str_find_char(may->exec[i], '/') == STR_NPOS && may->exec[i].len);
+    }
+    Arena *arena = arena_new(0);
+    for (u32 i = 0; i < may->net_count; i++)
+        ASSERT(ext_may_reach(ext, str_fmt(arena, "https://%.*s/x", STR_ARG(may->net[i]))));
+    for (u32 i = 0; i < may->action_count; i++) {
+        ASSERT(!ext_action_forbidden(may->actions[i]));
+        ASSERT(ext_may_act(ext, may->actions[i]));
+    }
+    ASSERT(!ext_may_act(ext, S("install-extension:/tmp/x")) && !ext_may_act(ext, S("ext:a.b")));
+    ASSERT(!ext_asks_more(ext, ext) || ext->native);
+    ext_permissions_text(arena, ext);
+    arena_free(arena);
     extension_free(ext);
 }
 
@@ -703,6 +722,18 @@ static void manifest_from_tokens(const u8 *data, usize size, ByteBuf *out) {
         "\"a,b\"",
         "\"!x\"",
         "\"events\":[{\"on\":\"save\",\"function\":\"f\"",
+        // Permissions.
+        "\"permissions\"",
+        "\"exec\"",
+        "\"net\"",
+        "\"actions\"",
+        "\"tr\"",
+        "\"a.org\"",
+        "\"save\"",
+        "\"theme:*\"",
+        "\"install-extension:x\"",
+        "\"trust-folder\"",
+        "\"permissions\":{\"exec\":[\"tr\"],\"net\":[\"a.org\"],\"actions\":[\"save\"]}",
     };
     for (usize i = 0; i < size; i++) {
         const char *token = tokens[data[i] % ARRAY_LEN(tokens)];

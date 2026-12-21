@@ -53,7 +53,10 @@ struct ExtRun {
     ExtRequest request;
     u32 answer_to, answer_cap;
     ExtAnswer answer;
-    u32 asks, waits;
+    u32 asks, waits, execs, requests;
+    bool trusted;
+    Array(Str) actions;
+    u32 answer_len_to; // where the length of an answer's text goes; 0 for nowhere
     bool started, over;
     char error[240];
     ExtEffects effects;
@@ -61,15 +64,17 @@ struct ExtRun {
 
 u32 ext_event_refuses(ExtEventKind kind) {
     switch (kind) {
+    // An action is whatever the person could do by hand, a save or an edit among them: from
+    // a handler it could bring the same event back, so no handler runs one.
     case EXT_ON_PROJECT_OPEN:
     case EXT_ON_CLOSE:
-        return EXT_NO_EDITS | EXT_NO_SAVES;
+        return EXT_NO_EDITS | EXT_NO_SAVES | EXT_NO_ACTIONS;
     case EXT_ON_WILL_SAVE:
-        return EXT_NO_ASKING | EXT_NO_SAVES;
+        return EXT_NO_ASKING | EXT_NO_SAVES | EXT_NO_ACTIONS;
     case EXT_ON_SAVE:
-        return EXT_NO_SAVES;
+        return EXT_NO_SAVES | EXT_NO_ACTIONS;
     default:
-        return 0;
+        return EXT_NO_ACTIONS;
     }
 }
 
@@ -320,6 +325,7 @@ static WasmTrap ask(ExtRun *run, ExtAsk kind, Str text, Str detail, u64 to, u64 
     if (run->waits >= EXT_MAX_WAITS) return WASM_OK;
     run->waits++;
     run->request = (ExtRequest){kind, str_dup(run->arena, text), str_dup(run->arena, detail)};
+    run->answer_len_to = 0;
     run->answer_to = (u32)to;
     run->answer_cap = (u32)cap;
     run->asking = true;
@@ -435,6 +441,15 @@ static u64 take_answer(ExtRun *run) {
         run->opened++;
         return run->docs.len;
     }
+    if (kind == EXT_ASK_EXEC || kind == EXT_ASK_HTTP) {
+        if (a->cancelled) return (u32)EXT_FAILED;
+        // Places outside the memory get nothing: the status is the answer all the same.
+        u64 length = 0;
+        copy_out(run->inst, a->text, run->answer_to, run->answer_cap, &length);
+        u8 *len_at = wasm_memory(run->inst, run->answer_len_to, 4);
+        for (u32 i = 0; len_at && i < 4; i++) len_at[i] = (u8)(a->text.len >> (8 * i));
+        return (u32)a->value;
+    }
     if (a->cancelled) return kind == EXT_ASK_FILES ? 0 : (u32)EXT_CANCELLED;
     if (kind == EXT_ASK_PICK || kind == EXT_ASK_CONFIRM) return (u32)a->value;
     u64 length = 0;
@@ -502,6 +517,104 @@ const ExtTelling *ext_run_tellings(ExtRun *run, u32 *count) {
     *count = (u32)run->tellings.len;
     run->tellings.len = 0;
     return run->tellings.items;
+}
+
+// --- what leaves the project: actions, programs, the network ---------------------------
+
+// A call the manifest does not allow fails, and says so in the log.
+static void denied(ExtRun *run, const char *what, Str which, const char *why) {
+    if (run->told_bytes + 200 > EXT_MAX_OUTPUT) return;
+    Str line = str_fmt(run->arena, "%s %.*s: %s", what, (int)MIN(which.len, 100), which.ptr, why);
+    run->told_bytes += (u32)line.len;
+    ExtTelling t = {EXT_TELL_LOG, line};
+    array_push(&run->tellings, t);
+}
+
+// (name, length) -> 1 when the action will be run, once the function has returned.
+static WasmTrap host_action(WasmInstance *inst, void *user, const u64 *args, u64 *result) {
+    ExtRun *run = user;
+    Str name;
+    WasmTrap trap;
+    *result = 0;
+    bool valid = guest_text(inst, args[0], args[1], 200, &name, &trap);
+    if (trap || !valid || !name.len || !one_line(name)) return trap;
+    if (run->refuses & EXT_NO_ACTIONS) {
+        denied(run, "action", name, "the handler of an event runs no actions");
+    } else if (!ext_may_act(run->ext, name)) {
+        denied(run, "action", name, "the manifest's permissions do not list it");
+    } else if (run->actions.len < EXT_MAX_ACTIONS) {
+        array_push(&run->actions, str_dup(run->arena, name));
+        *result = 1;
+    }
+    return WASM_OK;
+}
+
+static bool may_leave(ExtRun *run, const char *what, Str which, bool granted, u64 *result) {
+    *result = (u32)EXT_DENIED;
+    if (!granted)
+        denied(run, what, which, "the manifest's permissions do not list it");
+    else if (!run->trusted)
+        denied(run, what, which, "the folder is not trusted");
+    return granted && run->trusted;
+}
+
+// (arguments, length, input, length, to, capacity, where the output's length goes) -> the
+// exit status, EXT_DENIED or EXT_FAILED. The arguments are lines, the program first.
+static WasmTrap host_exec(WasmInstance *inst, void *user, const u64 *args, u64 *result) {
+    ExtRun *run = user;
+    Str argv, input;
+    WasmTrap trap;
+    *result = (u32)EXT_FAILED;
+    bool valid = guest_text(inst, args[0], args[1], EXT_MAX_LOG, &argv, &trap);
+    if (trap) return trap;
+    const u8 *bytes = wasm_memory(inst, (u32)args[2], (u32)args[3]);
+    if (!bytes) return WASM_TRAP_MEMORY;
+    input = (Str){(const char *)bytes, (u32)args[3]};
+    u32 count = 1;
+    for (usize i = 0; valid && i < argv.len; i++) {
+        count += argv.ptr[i] == '\n';
+        valid = argv.ptr[i] != 0; // an argument ends where the next begins, and nowhere else
+    }
+    if (!valid || !argv.len || count > EXT_MAX_ARGS || input.len > EXT_MAX_INPUT) return WASM_OK;
+    usize end = str_find_char(argv, '\n');
+    Str program = end == STR_NPOS ? argv : str_sub(argv, 0, end);
+    if (!may_leave(run, "program", program, ext_may_exec(run->ext, program), result))
+        return WASM_OK;
+    *result = (u32)EXT_FAILED;
+    if (run->execs >= EXT_MAX_EXECS) return WASM_OK;
+    run->execs++;
+    WasmTrap parked = ask(run, EXT_ASK_EXEC, argv, input, args[4], args[5]);
+    run->answer_len_to = (u32)args[6];
+    return parked;
+}
+
+// (method, length, url, length, body, length, to, capacity, where the response's length
+// goes) -> the HTTP status, EXT_DENIED or EXT_FAILED.
+static WasmTrap host_http(WasmInstance *inst, void *user, const u64 *args, u64 *result) {
+    ExtRun *run = user;
+    Str method, url;
+    WasmTrap trap;
+    *result = (u32)EXT_FAILED;
+    bool valid = guest_text(inst, args[0], args[1], 8, &method, &trap);
+    if (trap) return trap;
+    valid = guest_text(inst, args[2], args[3], EXT_MAX_URL, &url, &trap) && valid;
+    if (trap) return trap;
+    const u8 *bytes = wasm_memory(inst, (u32)args[4], (u32)args[5]);
+    if (!bytes) return WASM_TRAP_MEMORY;
+    Str body = {(const char *)bytes, (u32)args[5]};
+    static const char *const methods[] = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"};
+    bool known = false;
+    for (u32 i = 0; i < ARRAY_LEN(methods); i++) known |= str_eq(method, str_from_cstr(methods[i]));
+    for (usize i = 0; i < url.len; i++) valid = valid && (u8)url.ptr[i] > 0x20;
+    if (!valid || !known || !url.len || body.len > EXT_MAX_INPUT) return WASM_OK;
+    if (!may_leave(run, "request to", url, ext_may_reach(run->ext, url), result)) return WASM_OK;
+    *result = (u32)EXT_FAILED;
+    if (run->requests >= EXT_MAX_REQUESTS) return WASM_OK;
+    run->requests++;
+    Str line = str_fmt(run->arena, "%.*s %.*s", STR_ARG(method), STR_ARG(url));
+    WasmTrap parked = ask(run, EXT_ASK_HTTP, line, body, args[6], args[7]);
+    run->answer_len_to = (u32)args[8];
+    return parked;
 }
 
 // --- state and settings ---------------------------------------------------------------
@@ -640,6 +753,9 @@ static const WasmImport k_api[] = {
     {"wye", "state_get", "iiii:i", host_state_get},
     {"wye", "state_set", "iiii:i", host_state_set},
     {"wye", "setting", "iiii:i", host_setting},
+    {"wye", "action", "ii:i", host_action},
+    {"wye", "exec", "iiiiiii:i", host_exec},
+    {"wye", "http", "iiiiiiiii:i", host_http},
 };
 
 const WasmImport *ext_api(u32 version, u32 *count) {
@@ -704,6 +820,7 @@ ExtRun *ext_run_new(const Extension *ext, Str function, Str title, const ExtRunI
     run->active = input->active <= run->given ? input->active : 0;
     run->event = input->event <= run->given ? input->event : 0;
     run->refuses = input->refuses;
+    run->trusted = input->trusted;
     for (u32 i = 0; i < input->state_count; i++) {
         State s = {str_dup(arena, input->state[i].key), str_dup(arena, input->state[i].value),
                    false};
@@ -722,6 +839,7 @@ void ext_run_free(ExtRun *run) {
     array_free(&run->edits);
     array_free(&run->tellings);
     array_free(&run->state);
+    array_free(&run->actions);
     arena_free(run->arena);
 }
 
@@ -776,7 +894,8 @@ static void collect_effects(ExtRun *run) {
         if (run->state.items[i].changed)
             state[state_count++] =
                 (ExtStateEntry){run->state.items[i].key, run->state.items[i].value};
-    run->effects = (ExtEffects){docs, count, state, state_count};
+    run->effects =
+        (ExtEffects){docs, count, state, state_count, run->actions.items, (u32)run->actions.len};
 }
 
 static ExtStep fail(ExtRun *run, const char *what, const char *why) {

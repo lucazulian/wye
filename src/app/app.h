@@ -4124,6 +4124,8 @@ bool ext_take_folder(App *app, const char *path);
 // The installed extensions, "example 1.0.0, quill 0.1.0 (off) (update 0.2.0)", for the test
 // query "extensions".
 Str ext_summary(App *app, Arena *arena);
+// What each installed extension was granted, a line each: "tidy may run clang-format".
+Str ext_permissions_summary(App *app, Arena *arena);
 // "install-extension:<folder>": the same without a dialog.
 void ext_install_folder(App *app, const char *path);
 // workspace.c: reads settings, keymap and theme again now (extensions add to them).

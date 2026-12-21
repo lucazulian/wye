@@ -145,6 +145,34 @@ uint32_t wye_state_set(const char *key, uint32_t key_len, const char *value, uin
 // settings.json, or the manifest's default. Numbers and booleans as JSON writes them.
 WYE_IMPORT(setting) uint32_t wye_setting(const char *key, uint32_t key_len, char *to, uint32_t cap);
 
+// --- what the manifest's "permissions" allow ----------------------------------------
+
+// What these return besides a status: not granted by the manifest or the folder is not
+// trusted, and it could not be done or took too long.
+#define WYE_DENIED (-2)
+#define WYE_FAILED (-3)
+
+// Runs a named action ("toggle-comment", "open-project:/path") that "actions" lists, once
+// the command has returned and its own changes are made. 1 when it will be run. A command
+// only: the handler of an event runs no actions.
+WYE_IMPORT(action) uint32_t wye_action(const char *name, uint32_t len);
+// Runs a program that "exec" lists, in the project's folder, confined as an agent's command
+// is: it writes inside the project only, and reaches the network only when "net" names a
+// host. `args` are the program and its arguments, one a line, started as they are with no
+// shell; `input` is its standard input. Its output (64 KiB at most, standard error with it)
+// is copied to `to`, and its whole length written to `*len`. Returns its exit status. It
+// has 10 seconds, and a run starts 16 at most.
+WYE_IMPORT(exec)
+int32_t wye_exec(const char *args, uint32_t args_len, const char *input, uint32_t input_len,
+                 char *to, uint32_t cap, uint32_t *len);
+// An HTTPS request to a host that "net" lists: `method` is GET, POST, PUT, PATCH, DELETE or
+// HEAD, `url` starts with https://. The response's body (1 MiB at most) is copied to `to`
+// and its whole length written to `*len`. Returns the status, 200 and the like. A run makes
+// 16 at most.
+WYE_IMPORT(http)
+int32_t wye_http(const char *method, uint32_t method_len, const char *url, uint32_t url_len,
+                 const char *body, uint32_t body_len, char *to, uint32_t cap, uint32_t *len);
+
 // --- helpers -----------------------------------------------------------------------
 
 // Memory that lasts until the command returns. NULL when there is no more

@@ -16,7 +16,9 @@
 //     "commands": [ { "id": "shout", "title": "Shout", "function": "shout",
 //                     "keys": "ctrl-alt-u", "menu": "Edit" } ],
 //     "events": [ { "on": "will-save", "function": "strip_trailing",
-//                   "languages": ["c"], "paths": ["src/**"] } ] }
+//                   "languages": ["c"], "paths": ["src/**"] } ],
+//     "permissions": { "exec": ["clang-format"], "net": ["api.example.com"],
+//                      "actions": ["save", "open-project:*"] } }
 //
 // A grammar and a language server command are native code, asked about at
 // installation; the rest is data, or WebAssembly run by
@@ -78,6 +80,15 @@ typedef struct ExtEvent {
     u32 language_count, path_count;
 } ExtEvent;
 
+// What a module may do that leaves the project's documents, as "permissions" declares it and
+// the person agreed to at installation.
+typedef struct ExtPermissions {
+    Str *exec;    // programs it may run, by name: never a path
+    Str *net;     // hosts it may reach, over https
+    Str *actions; // named actions it may run; "name:*" is the action with any argument
+    u32 exec_count, net_count, action_count;
+} ExtPermissions;
+
 // A setting the extension reads with wye_setting, as "settings" of the manifest declares it:
 //   "settings": { "notes_folder": { "type": "string", "default": "notes",
 //                                   "description": "Where New Note puts its files." } }
@@ -99,6 +110,7 @@ typedef struct Extension {
     ExtCommand *commands;
     ExtSetting *settings;
     ExtEvent *events; // in the manifest's order
+    ExtPermissions permissions;
     u32 language_count, theme_count, icon_theme_count, command_count, setting_count, event_count;
     bool native; // it brings a grammar or a language server: code that runs unconfined
     WasmModule *module;
@@ -119,6 +131,23 @@ const char *ext_event_name(ExtEventKind kind);
 // project's folder; empty for a file outside it, which no glob matches).
 bool ext_event_matches(const ExtEvent *event, Str language, Str relative);
 
+// Whether the manifest lets the module run this program (argv[0] as the module gave it), reach
+// this URL (https://HOST/..., a declared host, no user or password in it) or run this action
+// (listed as it is, or as "name:*" for "name:anything").
+bool ext_may_exec(const Extension *ext, Str program);
+bool ext_may_reach(const Extension *ext, Str url);
+bool ext_may_act(const Extension *ext, Str action);
+// An action no manifest may list: installing or changing extensions, trust, permissions, and
+// the commands of extensions, which would lend one extension the permissions of another.
+bool ext_action_forbidden(Str action);
+// Whether `ext` declares a permission, or native code, that `installed` does not: what an
+// update has to ask the person about again. `installed` may be NULL.
+bool ext_asks_more(const Extension *ext, const Extension *installed);
+// The permissions in words, for the question at installation and the panel:
+// "run clang-format; reach api.example.com; run the actions save, open-project:*". Empty for
+// none.
+Str ext_permissions_text(Arena *arena, const Extension *ext);
+
 // "a-z", digits and "-", starting with a letter or a digit, at most 24 long.
 bool extension_id_ok(Str id);
 // A relative path that cannot leave the folder it starts from.
@@ -135,10 +164,11 @@ Str extension_file(Extension *ext, Str relative, const char *suffix);
 // Copies a valid extension from `from` into <extensions_dir>/<id>, made
 // whole or not at all. Fails when that folder exists (remove it first), when
 // the source holds links or more than an extension should (64 MiB, 2000
-// files), and when it brings native code and allow_native is false: `native`
-// then tells the caller that this is what to ask the person about.
-bool extension_install(const char *from, const char *extensions_dir, bool allow_native, char *id,
-                       usize id_cap, bool *native, char *error, usize error_cap);
+// files), and when it brings native code or permissions the copy installed
+// now does not have and `agreed` is false: `asks` then tells the caller that
+// this is what to ask the person about.
+bool extension_install(const char *from, const char *extensions_dir, bool agreed, char *id,
+                       usize id_cap, bool *asks, char *error, usize error_cap);
 
 // --- commands ---------------------------------------------------------------------
 
