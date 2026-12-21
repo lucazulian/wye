@@ -1016,11 +1016,10 @@ static void draw_side_dock(App *app, SideDock *d) {
             draw_text(r, fonts, open ? S("v") : S(">"), x, baseline, g_theme.dim, rect.x,
                       rect.x + rect.w);
         }
-        Color plain = e->is_dir || open_file ? g_theme.text : g_theme.dim;
         u32 worst = problem_count ? tree_problem(app, e, problems, problem_count) : 0;
         Str abs = project_abs_path(app->project, app->root, scratch.arena, e->path);
         draw_text(r, fonts, tree_row_name(app, row, scratch.arena), x + icon, baseline,
-                  git_tree_color(app, abs, e->is_dir, plain), rect.x,
+                  git_tree_color(app, abs, e->is_dir, g_theme.ui_text), rect.x,
                   names_end - (worst ? dot_room : 0));
         if (worst) {
             Color c = worst == LSP_ERROR ? g_theme.diagnostic_error : g_theme.diagnostic_warning;

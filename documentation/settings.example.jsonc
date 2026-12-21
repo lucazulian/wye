@@ -580,8 +580,9 @@
             "meter_memory": "#c678dd",
             // Derived colors: each follows the color after "<-" until it is named here or in
             // the theme (values shown are what they get in wye-dark).
+            "ui_text": "#dce0e5",                       // <- text; named in wye-dark: tree, tabs
             "tab_bar": "#2f343e",                       // <- tab_inactive
-            "tab_active_text": "#acb2be",               // <- text
+            "tab_active_text": "#dce0e5",               // <- ui_text
             "tab_inactive_text": "#878a98",             // <- dim
             "tab_border": "#363c46",                    // <- gutter_line
             "tab_indicator": "#74ade8",                 // <- accent

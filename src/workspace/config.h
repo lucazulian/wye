@@ -617,6 +617,7 @@ bool keymap_load(Keymap *km, Str json, Arena *arena, Str *error);
 // Colors a theme may leave out: each one then takes the value of the color it is derived
 // from (k_derived in config.c), so a theme written before they existed keeps its look.
 #define THEME_DERIVED_COLORS(X)     \
+    X(ui_text)                      \
     X(tab_bar)                      \
     X(tab_active_text)              \
     X(tab_inactive_text)            \

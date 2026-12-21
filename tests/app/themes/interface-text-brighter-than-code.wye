@@ -1,0 +1,9 @@
+# In wye-dark the tabs and the file tree are in the interface's white, brighter than the code.
+settings { "theme": "wye-dark" }
+project basic
+open a.txt
+---
+expect theme.color ui_text #dce0e5ff
+expect theme.color tab_active_text #dce0e5ff
+expect theme.color text #acb2beff
+quit

@@ -458,8 +458,8 @@ every folder a row of its own.
 
 The tree's rows take the height of `file_tree.font_size` plus `ui.row_padding`. Its colors are
 the theme's `sidebar`, `sidebar_border`, `tree_selection`, `tree_open_file`,
-`tree_indent_guide`, and `git_added` and `git_modified` for changed files (see
-[Themes](themes.md)).
+`tree_indent_guide`, `ui_text` for the names of files and folders alike, and `git_added` and
+`git_modified` for changed files (see [Themes](themes.md)).
 
 Where the file tree's dock goes relative to other panels is `panel_positions.files`, described
 in [Display](display.md). The colors of file icons can be changed by a theme (see
