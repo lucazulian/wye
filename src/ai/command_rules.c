@@ -231,7 +231,8 @@ static ShellToken shell_redirect(ShellReader *r) {
 }
 
 // The next token. A word that only a shell could tell (a variable, a substitution, a pattern,
-// an escape, `~` at its start, a quote left open) is read whole, with *known false.
+// an escape, `~` at its start, a quote left open) is read whole, with *known false; so is one
+// with a control character between its quotes, which no folder's name is taken to hold.
 static ShellToken shell_next(ShellReader *r, Str *word, bool *known) {
     Str c = r->command;
     while (r->at < c.len && is_space(c.ptr[r->at])) r->at++;
@@ -258,7 +259,8 @@ static ShellToken shell_next(ShellReader *r, Str *word, bool *known) {
             }
             for (usize k = r->at + 1; k < end; k++) {
                 char q = c.ptr[k];
-                if (ch == '"' && (q == '$' || q == '`' || q == '\\')) *known = false;
+                if (is_break(q) || (ch == '"' && (q == '$' || q == '`' || q == '\\')))
+                    *known = false;
                 out[len++] = q;
             }
             r->at = end + 1;

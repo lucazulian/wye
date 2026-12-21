@@ -3,6 +3,7 @@
 #include "test.h"
 
 #include "ai/thread_file.h"
+#include "base/base64.h"
 #include "platform/os.h"
 
 #include <limits.h>
@@ -1211,8 +1212,23 @@ TEST(command_rules_folder_a_command_goes_to) {
     for (usize i = 0; i < ARRAY_LEN(cases); i++) {
         CHECK_STR(folder_of(arena, cases[i][0]), str_from_cstr(cases[i][1]));
     }
-    // A root that is not absolute names nothing; one with a slash at its end is the same.
+    // A control character, a NUL above all, is no part of a folder's name, quoted or not.
     Str folder;
+    CHECK(!cmdrules_folder(arena, S("/p/wye"), (Str){"cd 'a\0b'", 8}, &folder));
+    CHECK(!cmdrules_folder(arena, S("/p/wye"), (Str){"cd \"x/\0\0\"", 9}, &folder));
+    CHECK(!cmdrules_folder(arena, S("/p/wye"), S("cd 'a\tb'"), &folder));
+    CHECK(!cmdrules_folder(arena, S("/p/wye"), S("cd 'a\nb'"), &folder));
+    // What the fuzzer found: a folder that ended with a slash, cut at a quoted NUL.
+    Str found =
+        S("Z2l0Y2R0Y2QgLy8+AGNkIL+/v7+/v7+/v7+/vy8vLy8vLy8vLy8vLy8vLy8vLy8vLycvLy8vLy8vLwAAAA"
+          "AvLy8vLy8vLy8vLy8vLy8vLy8vLy8vLy8vLy8vLy8vLy8vLy8vLy8vLy8vLy9vLy8vLb+/v7+/v00vIC8v"
+          "PgBjZCC/v7+/v7+/v7+/v7+/v7+/v7+/v7+/Ly8vLy8vLy8vLy8vLy8vLy8vLy8vJy8vLy8vLy8vAAAAAC"
+          "8vLy8vLy8vLy8vLy8vLy8vLy8vLy8vLy8vLy8vLy8vLy8vLy8vLy8vLy8vL28vLy8tLS0KLS8vLU1NTQ==");
+    Str bytes;
+    CHECK(base64_decode(arena, found, &bytes));
+    if (cmdrules_folder(arena, S("/p/wye"), bytes, &folder))
+        CHECK(folder.len == 1 || folder.ptr[folder.len - 1] != '/');
+    // A root that is not absolute names nothing; one with a slash at its end is the same.
     CHECK(!cmdrules_folder(arena, S("p/wye"), S("cd a"), &folder));
     CHECK(!cmdrules_folder(arena, S(""), S("cd /a"), &folder));
     CHECK(cmdrules_folder(arena, S("/p/wye/"), S("cd a"), &folder));
