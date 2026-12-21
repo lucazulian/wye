@@ -1,0 +1,23 @@
+# A command lists the TODOs of every C file of the project, open or not, and goes to the
+# one chosen: its file in a tab, the word selected.
+project scripting
+open words.txt
+---
+action install-extension:ext/tidy
+action ext:tidy.go-to-todo
+expect picker Tidy: Go to TODO
+expect picker.items 2
+# In the order of the file tree: folders first.
+expect picker.item 1 src/b.c: /* TODO two */
+expect picker.item 2 a.c: int a; // TODO one
+key enter
+expect tab b.c
+expect selection TODO
+expect selections 2:6-2:10
+expect dirty false
+# Closed without a choice: nothing opens. The file it read for the list and nobody looks at
+# is not left open.
+action ext:tidy.go-to-todo
+key escape
+expect tabs words.txt,*b.c
+quit

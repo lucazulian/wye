@@ -612,9 +612,24 @@ void ext_runs_tick(App *app) {
 
 bool ext_runs_busy(App *app) {
     struct ExtRuns *x = app->ext_runs;
-    for (usize i = 0; x && i < x->runs.len; i++)
-        if (x->runs.items[i]->working || x->runs.items[i]->wants_person) return true;
+    for (usize i = 0; x && i < x->runs.len; i++) {
+        const AppRun *r = x->runs.items[i];
+        // One that waits behind a question the person is looking at is not at work.
+        if (r->working || (r->wants_person && !x->asking)) return true;
+    }
     return false;
+}
+
+Str ext_runs_output(App *app, Arena *arena) {
+    struct ExtRuns *x = app->ext_runs;
+    Str out = S("");
+    for (usize i = 0; i < x->outputs.len; i++) {
+        const Output *o = &x->outputs.items[i];
+        if (!doc_is_open(app, o->od)) continue;
+        out = str_fmt(arena, "%.*s%s:\n%.*s", STR_ARG(out), o->od->title,
+                      STR_ARG(rope_to_str(buf_text(o->od->doc->buf), arena)));
+    }
+    return out;
 }
 
 void ext_runs_configure(App *app, const JsonValue *settings) {

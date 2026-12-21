@@ -1,0 +1,13 @@
+# What a command keeps with wye_state_set is there at its next run, and after a restart.
+project scripting
+open words.txt
+---
+action install-extension:ext/probe
+action ext:probe.count
+expect status run 1
+action ext:probe.count
+expect status run 2
+restart
+action ext:probe.count
+expect status run 3
+quit

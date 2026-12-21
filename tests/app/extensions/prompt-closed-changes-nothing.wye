@@ -1,0 +1,12 @@
+# Closing a command's question is an answer too: the command goes on, and here stops.
+project scripting
+open words.txt
+---
+action install-extension:ext/tidy
+action ext:tidy.new-note
+expect picker Tidy: Note title
+key escape
+expect picker closed
+expect tabs *words.txt
+expect tree.rows 4
+quit

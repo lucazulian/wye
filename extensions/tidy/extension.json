@@ -1,0 +1,20 @@
+{
+    "id": "tidy",
+    "name": "Tidy",
+    "version": "1.0.0",
+    "api": 2,
+    "description": "Trailing spaces removed on save; notes; a list of TODOs.",
+    "module": "tidy.wasm",
+    "commands": [
+        { "id": "new-note", "title": "New Note…", "menu": "File" },
+        { "id": "go-to-todo", "title": "Go to TODO…", "keys": "ctrl-alt-t", "menu": "Go" }
+    ],
+    "events": [ { "on": "will-save", "function": "strip_trailing" } ],
+    "settings": {
+        "notes_folder": {
+            "type": "string",
+            "default": "notes",
+            "description": "The folder New Note puts its files in."
+        }
+    }
+}
