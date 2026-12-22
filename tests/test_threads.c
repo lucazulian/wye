@@ -3,6 +3,7 @@
 #include "test.h"
 
 #include "ai/thread_file.h"
+#include "base/base64.h"
 #include "platform/os.h"
 
 #include <limits.h>
@@ -1154,6 +1155,128 @@ TEST(command_rules_edges) {
     CHECK(cmdrules_denies(&r, S("git push")) == NULL);
     CHECK(cmdrules_add(&r, false, S("make test")));
     cmdrules_free(&r);
+    arena_free(arena);
+}
+
+// The folder a command, "" when its words do not tell one. The command is copied to memory of
+// its own length, with no NUL after it, so that a read past its end is a sanitizer's report.
+static Str folder_of(Arena *arena, const char *command) {
+    usize len = strlen(command);
+    char *copy = malloc(len ? len : 1);
+    ASSERT(copy);
+    memcpy(copy, command, len);
+    Str folder;
+    bool ok = cmdrules_folder(arena, S("/p/wye"), (Str){copy, len}, &folder);
+    CHECK_EQ(ok, folder.len > 0);
+    free(copy);
+    return folder;
+}
+
+// Where an agent's command goes: the last folder cd, pushd or git -C names, from the project's
+// folder and from each other; nothing when no folder is named or a shell would have to say.
+TEST(command_rules_folder_a_command_goes_to) {
+    Arena *arena = arena_new(0);
+    static const char *const cases[][2] = {
+        {"cd .claude/worktrees/rec && make test", "/p/wye/.claude/worktrees/rec"},
+        {"cd /tmp/x", "/tmp/x"},
+        {"cd a; cd b", "/p/wye/a/b"},
+        {"cd a/../b/./c//", "/p/wye/b/c"},
+        {"cd ../..", "/"},
+        {"cd ../../../..", "/"},
+        {"cd -P -- 'my dir'", "/p/wye/my dir"},
+        {"cd \"x y\"/z", "/p/wye/x y/z"},
+        {"pushd sub > /dev/null", "/p/wye/sub"},
+        {"cd sub 2>/dev/null || exit 1", "/p/wye/sub"},
+        {"(cd sub && make) && git status", "/p/wye/sub"},
+        {"if cd sub; then make; fi", "/p/wye/sub"},
+        {"FOO=1 cd sub", "/p/wye/sub"},
+        {"git -C ../other log", "/p/other"},
+        {"git -c a.b=c -C wt -C sub diff", "/p/wye/wt/sub"},
+        {"cd wt && git -C sub status", "/p/wye/wt/sub"},
+        {"git -C wt status && cd b", "/p/wye/b"},
+        {"git --no-pager -C wt log", "/p/wye/wt"},
+        {"git -p -C wt log", "/p/wye/wt"},
+        {"git -C $W -C /abs log", "/abs"},
+        {"cd $W && cd /abs", "/abs"},
+        {"(cd sub)", "/p/wye/sub"},
+        {"cd sub>/dev/null", "/p/wye/sub"},
+        {"cd sub</dev/null", "/p/wye/sub"},
+        {"cd >/dev/null sub", "/p/wye/sub"},
+        {"cd >&2 sub", "/p/wye/sub"},
+        {"cd 2>/dev/null sub", "/p/wye/sub"},
+        {"cd 0>/dev/null sub", "/p/wye/sub"},
+        {"cd 9>/dev/null sub", "/p/wye/sub"},
+        {"cd a2>/dev/null", "/p/wye/a2"},
+        {"cd '2'>/dev/null", "/p/wye/2"},
+        {"cd 2", "/p/wye/2"},
+        {"time cd sub", "/p/wye/sub"},
+        {"cd sub >", "/p/wye/sub"},
+        {"make >; cd sub", "/p/wye/sub"},
+        {"echo cd x", ""},
+        {"make test", ""},
+        {"", ""},
+        {"git status -C x", ""},
+        {"cd", ""},
+        {"cd && ls", ""},
+        {"cd -", ""},
+        {"cd ~/x", ""},
+        {"cd $W", ""},
+        {"cd \"$W\"", ""},
+        {"cd a && cd $W", ""},
+        {"cd $W && cd b", ""},
+        {"cd `pwd`", ""},
+        {"cd $(git rev-parse --show-toplevel)", ""},
+        {"cd 'open", ""},
+        {"cd a'open", ""},
+        {"cd \"a`b`\"", ""},
+        {"cd \"a\\b\"", ""},
+        {"cd a\\ b", ""},
+        {"cd a?", ""},
+        {"cd a[b]", ""},
+        {"cd a{b,c}", ""},
+        {"cd a}", ""},
+        {"cd a; cd", ""},
+        {"cd a && cd && cd b", ""},
+        {"popd cd /abs", ""},
+        {"cd x*", ""},
+        {"cd a && popd", ""},
+        {"git -C $W log", ""},
+        {"cd ''", ""},
+    };
+    for (usize i = 0; i < ARRAY_LEN(cases); i++) {
+        CHECK_STR(folder_of(arena, cases[i][0]), str_from_cstr(cases[i][1]));
+    }
+    // A control character, a NUL above all, is no part of a folder's name, quoted or not.
+    Str folder;
+    CHECK(!cmdrules_folder(arena, S("/p/wye"), (Str){"cd 'a\0b'", 8}, &folder));
+    CHECK(!cmdrules_folder(arena, S("/p/wye"), (Str){"cd \"x/\0\0\"", 9}, &folder));
+    CHECK(!cmdrules_folder(arena, S("/p/wye"), S("cd 'a\tb'"), &folder));
+    CHECK(!cmdrules_folder(arena, S("/p/wye"), S("cd 'a\nb'"), &folder));
+    // What the fuzzer found: a folder that ended with a slash, cut at a quoted NUL.
+    Str found =
+        S("Z2l0Y2R0Y2QgLy8+AGNkIL+/v7+/v7+/v7+/vy8vLy8vLy8vLy8vLy8vLy8vLy8vLycvLy8vLy8vLwAAAA"
+          "AvLy8vLy8vLy8vLy8vLy8vLy8vLy8vLy8vLy8vLy8vLy8vLy8vLy8vLy8vLy9vLy8vLb+/v7+/v00vIC8v"
+          "PgBjZCC/v7+/v7+/v7+/v7+/v7+/v7+/v7+/Ly8vLy8vLy8vLy8vLy8vLy8vLy8vJy8vLy8vLy8vAAAAAC"
+          "8vLy8vLy8vLy8vLy8vLy8vLy8vLy8vLy8vLy8vLy8vLy8vLy8vLy8vLy8vL28vLy8tLS0KLS8vLU1NTQ==");
+    Str bytes;
+    CHECK(base64_decode(arena, found, &bytes));
+    if (cmdrules_folder(arena, S("/p/wye"), bytes, &folder))
+        CHECK(folder.len == 1 || folder.ptr[folder.len - 1] != '/');
+    // A folder as long as a path may be, and one a byte longer.
+    char longest[PATH_MAX + 8];
+    usize name = PATH_MAX - 8; // "/p/wye/" and the name: PATH_MAX - 1 bytes
+    memcpy(longest, "cd ", 3);
+    memset(longest + 3, 'a', name);
+    longest[3 + name] = 0;
+    CHECK_EQ(folder_of(arena, longest).len, (usize)PATH_MAX - 1);
+    longest[3 + name] = 'a';
+    longest[4 + name] = 0;
+    CHECK_STR(folder_of(arena, longest), S(""));
+    // A root that is not absolute names nothing; one with a slash at its end is the same.
+    CHECK(!cmdrules_folder(arena, S("p/wye"), S("cd a"), &folder));
+    CHECK(!cmdrules_folder(arena, S(""), S("cd /a"), &folder));
+    CHECK(cmdrules_folder(arena, S("/p/wye/"), S("cd a"), &folder));
+    CHECK_STR(folder, S("/p/wye/a"));
     arena_free(arena);
 }
 

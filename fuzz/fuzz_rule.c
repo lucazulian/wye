@@ -2,7 +2,9 @@
 //  - a rule file parses whatever it holds; its text is a suffix of the contents' first part, at
 //    most RULE_MAX bytes;
 //  - setting `default:` gives it back as set, with the same text and title;
-//  - the input read as the "ai" object of the settings gives profiles within their limits.
+//  - the input read as the "ai" object of the settings gives profiles within their limits;
+//  - the input read as an agent's command names a folder that is absolute and clean, or none.
+#include "ai/command_rules.h"
 #include "ai/profile.h"
 #include "ai/rule_library.h"
 #include "base/json.h"
@@ -29,6 +31,16 @@ int LLVMFuzzerTestOneInput(const u8 *data, usize size) {
     ASSERT(prompt.len <= RULE_DEFAULT_MAX && (prompt.len > 0) == r.is_default);
     (void)rule_block(a, &r);
     (void)rule_name_valid(in);
+
+    Str folder;
+    if (cmdrules_folder(a, S("/p/wye"), in, &folder)) {
+        ASSERT(folder.len && folder.ptr[0] == '/' && !memchr(folder.ptr, 0, folder.len));
+        ASSERT(str_find(folder, S("//")) == STR_NPOS && str_find(folder, S("/./")) == STR_NPOS &&
+               str_find(folder, S("/../")) == STR_NPOS);
+        ASSERT(folder.len == 1 || folder.ptr[folder.len - 1] != '/');
+    } else {
+        ASSERT(!folder.len);
+    }
 
     JsonValue *v = json_parse(a, in, NULL);
     AiProfiles p;

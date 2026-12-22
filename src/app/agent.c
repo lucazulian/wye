@@ -696,13 +696,14 @@ void agent_disk_changed(App *app, OpenDoc *od, const Rope *before) {
 // says which file it changes: what changes there while it works is marked as its doing, now
 // if the file was written already, or when Wye sees it change. When it is followed, the file
 // comes to the front at that line, and what it reads is marked. A file that is not text is
-// left alone.
+// left alone. A folder where it runs a command only says where the thread works.
 static void visit(void *user, const char *abs, u32 line, u32 lines, ToolVisit how) {
     ThreadCtx *ctx = user;
     App *app = ctx->app;
     Agent *a = app->agent;
-    bool follow = followed(a, ctx);
     where_seen(app, ctx->id, abs);
+    if (how == TOOL_VISIT_RUN) return;
+    bool follow = followed(a, ctx);
     abs = own_name(app, abs);
     OpenDoc *od = app_find_doc(app, abs);
     if (how == TOOL_VISIT_WRITE || how == TOOL_VISIT_WROTE) {
@@ -1628,10 +1629,10 @@ static const char *repo_common(App *app) {
     return a->common;
 }
 
-// Where the agent of thread `id` is at a file. A file in another worktree of the repository
-// than the thread's own folder (one the agent made by itself, with git) says the thread works
-// there now, on the branch checked out there; a file of its own folder that it is back. A file
-// in neither, outside the repository, changes nothing.
+// Where the agent of thread `id` is at a file, or at a folder where it runs a command. One in
+// another worktree of the repository than the thread's own folder (one the agent made by
+// itself, with git) says the thread works there now, on the branch checked out there; one of
+// its own folder that it is back. One in neither, outside the repository, changes nothing.
 static void where_seen(App *app, const char *id, const char *abs) {
     ThreadMeta *m = meta_of_id(app->agent, id);
     const char *common = repo_common(app);
@@ -1643,7 +1644,8 @@ static void where_seen(App *app, const char *id, const char *abs) {
     // Git may be looking at a folder added to the project; the agent works in the project's.
     Str repo = str_from_cstr(git_on_project(app) ? app->git.top : app->root);
     Str path = str_from_cstr(abs);
-    bool in_repo = str_starts_with(path, repo) && path.len > repo.len && abs[repo.len] == '/';
+    // The repository's folder itself is where a command that goes back with `cd` is.
+    bool in_repo = str_starts_with(path, repo) && (path.len == repo.len || abs[repo.len] == '/');
     if (worktree_containing(scratch.arena, abs, common, &top, &branch)) {
         if (has_own && str_eq(top, str_from_cstr(own))) {
             m->seen[0] = m->seen_branch[0] = 0;

@@ -342,7 +342,8 @@ void test_results_libtest(Str output, Arena *arena, TestResults *out) {
         for (usize i = 0; i + 1 < name.len; i++)
             if (name.ptr[i] == ':' && name.ptr[i + 1] == ':') colons = i;
         r.suite = colons == STR_NPOS ? S("") : keep(arena, str_sub(name, 0, colons));
-        if (r.status == TEST_SKIPPED && verdict.len > 9)
+        // libtest writes the reason as "ignored, REASON".
+        if (r.status == TEST_SKIPPED && str_starts_with(verdict, S("ignored, ")))
             r.message = keep(arena, str_sub(verdict, 9, verdict.len));
         if (!add(out, r)) return;
     }

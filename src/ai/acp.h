@@ -162,7 +162,8 @@ bool acp_tool_location(const JsonValue *locations, Str *path, u32 *line);
 // The path of the last "diff" of a tool call's content: a file it changes.
 bool acp_tool_diff_path(const JsonValue *content, Str *path);
 // What a tool call of this "kind" does at the files of its locations: "read" reads them,
-// "edit", "delete" and "move" change them, anything else only works there.
+// "edit", "delete" and "move" change them, "execute" runs a command (in the folder its command
+// names: cmdrules_folder), anything else only works there.
 ToolVisit acp_tool_visit(Str kind);
 
 #endif

@@ -3763,7 +3763,8 @@ TEST(acp_tool_visit_by_kind) {
     CHECK_EQ(acp_tool_visit(S("edit")), TOOL_VISIT_WRITE);
     CHECK_EQ(acp_tool_visit(S("delete")), TOOL_VISIT_WRITE);
     CHECK_EQ(acp_tool_visit(S("move")), TOOL_VISIT_WRITE);
-    static const char *const at[] = {"search", "execute", "think", "fetch", "other", "", "Read"};
+    CHECK_EQ(acp_tool_visit(S("execute")), TOOL_VISIT_RUN);
+    static const char *const at[] = {"search", "Execute", "think", "fetch", "other", "", "Read"};
     for (usize i = 0; i < ARRAY_LEN(at); i++)
         CHECK_EQ(acp_tool_visit(str_from_cstr(at[i])), TOOL_VISIT_AT);
 }
@@ -3849,6 +3850,31 @@ TEST(ai_external_agent_writing_on_disk_says_where_it_writes) {
     CHECK_STR(world_visited(w, 2), S("a.txt"));
     CHECK_EQ(w->visit_how[2], TOOL_VISIT_WROTE);
     CHECK_EQ(w->visit_lines[2], 0);
+    acp_stop(a);
+    world_free(w);
+}
+
+// A command it runs by itself is in the folder its words go to: a worktree it made with cd,
+// then the project's folder again. Asked and done, it is said each time.
+TEST(ai_external_agent_running_a_command_says_which_folder) {
+    World *w = world_new(false);
+    char *argv[] = {WYE_FAKE_ACP, NULL};
+    AcpAgent *a = acp_start("fake", argv, NULL, &w->env, NULL, NULL, NULL);
+    CHECK(acp_prompt(a, S("cd into worktree"), S("")));
+    acp_run(a, ACP_WORKING, false);
+    acp_run(a, ACP_READY, false);
+    CHECK_STR(acp_last(a, NOTE_ASSISTANT), S("ran it"));
+    CHECK_EQ(w->visits, 1);
+    CHECK_STR(world_visited(w, 0), S(".claude/worktrees/rec"));
+    CHECK_EQ(w->visit_how[0], TOOL_VISIT_RUN);
+    CHECK_EQ(w->visit_lines[0], 0);
+    CHECK_EQ(w->visit_counts[0], 0);
+    CHECK(acp_prompt(a, S("cd out"), S("")));
+    acp_run(a, ACP_WORKING, false);
+    acp_run(a, ACP_READY, false);
+    CHECK_EQ(w->visits, 2);
+    CHECK_STR(str_from_cstr(w->visited[1]), str_from_cstr(w->root));
+    CHECK_EQ(w->visit_how[1], TOOL_VISIT_RUN);
     acp_stop(a);
     world_free(w);
 }

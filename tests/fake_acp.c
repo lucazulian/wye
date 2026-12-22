@@ -170,8 +170,42 @@ static void read_at(const char *call, const char *rel) {
                             call, rel, g_cwd, rel)));
 }
 
+// A command run by the agent itself, as Claude's adapter does with Bash: only its words say
+// where it goes. Asked, then done.
+static void run_command_at(const char *call, const char *command) {
+    ByteBuf raw = {0};
+    JsonWriter w = json_writer(&raw);
+    json_begin_object(&w);
+    json_key(&w, "command");
+    json_write_str(&w, str_from_cstr(command));
+    json_end_object(&w);
+    update(str_cstr(g_arena,
+                    str_fmt(g_arena,
+                            "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"%s\",\"title\":"
+                            "\"Run a command\",\"kind\":\"execute\",\"status\":\"pending\","
+                            "\"rawInput\":%.*s}",
+                            call, (int)raw.len, (const char *)raw.items)));
+    update(str_cstr(g_arena, str_fmt(g_arena,
+                                     "{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":"
+                                     "\"%s\",\"status\":\"completed\"}",
+                                     call)));
+    array_free(&raw);
+}
+
 static void prompt(const JsonValue *id, Str text) {
     bool cancelled = false;
+    if (str_find(text, S("cd into worktree")) != STR_NPOS ||
+        str_find(text, S("cd out")) != STR_NPOS) {
+        bool there = str_find(text, S("cd into worktree")) != STR_NPOS;
+        run_command_at(there ? "c1" : "c2",
+                       there ? "git worktree add -q .claude/worktrees/rec -b rec main && "
+                               "cd .claude/worktrees/rec && make test"
+                             : "cd .claude/worktrees/rec/.. && cd ../.. && git status");
+        update("{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\","
+               "\"text\":\"ran it\"}}");
+        respond(id, "{\"stopReason\":\"end_turn\"}");
+        return;
+    }
     if (str_find(text, S("go to worktree")) != STR_NPOS ||
         str_find(text, S("come back")) != STR_NPOS) {
         bool there = str_find(text, S("go to worktree")) != STR_NPOS;
