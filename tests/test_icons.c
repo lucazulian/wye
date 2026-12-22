@@ -199,6 +199,7 @@ TEST(icon_theme_builtin_rules) {
         {"README.it", "text"},        {"LICENSE-MIT", "text"}, {".env", "settings"},
         {".whatever", "settings"},    {"notes", "file"},       {"a.tar.gz", "archive"},
         {"types.d.ts", "typescript"}, {"Cargo.lock", "lock"},  {"", "file"},
+        {"default.po", "text"},       {"default.pot", "text"}, {"DEFAULT.PO", "text"},
     };
     for (usize i = 0; i < ARRAY_LEN(cases); i++) {
         IconPick p = icon_theme_pick(NULL, str_from_cstr(cases[i].name), false, false);

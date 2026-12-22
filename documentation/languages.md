@@ -72,6 +72,7 @@ status bar shows. "Indent" is the language's own convention; where it is empty, 
 | `openscad` | `scad` | | 4 spaces | `//`, `/* */` |
 | `pio` | `pio` | | 4 spaces | `;`, `/* */` |
 | `php` | `php phtml php3 php4 php5 php7 phps` | | 4 spaces | `//`, `/* */` |
+| `po` | `po pot` | | | `#` |
 | `perl` | `pl pm t pod psgi PL` | `cpanfile` | 4 spaces | `#` |
 | `prolog` | `pro prolog` | | 4 spaces | `%`, `/* */` |
 | `proto` | `proto` | | 2 spaces | `//`, `/* */` |
@@ -165,6 +166,10 @@ name.
 `dotenv` is a file of `KEY=value` lines, read with Bash's grammar and colored as Bash.
 `ini` colors section names, keys and values, folds a section, and lists the sections in the
 outline. `csv` and `tsv` color numbers, booleans and text; there is no color per column.
+`po` is a catalog of translations for gettext (`.po`) or its template (`.pot`), colored by its
+grammar's own query: the keywords (`msgid`, `msgstr`, `msgid_plural`, `msgctxt`), the strings
+and their escapes, the plural indexes, the comments, and in them the source references
+(`#:`) as strings and the flags (`#,`) as labels.
 `diff` colors the lines a patch adds and removes in the theme's colors for git (`git_added`,
 `git_deleted`); the outline lists each file, by its new name, and its hunks. `gitcommit` is
 the message git asks for (`COMMIT_EDITMSG`): the subject, the trailers, the comments git
@@ -505,6 +510,8 @@ changes the colors (see [Themes](themes.md)).
   name of one part), and after an edit Wye may keep the other reading than a fresh parse would.
   Both are valid trees, so the syntax fuzz target does not require them to be equal for F#.
 - `cfg` files are taken for INI, which most are.
+- A `po` file has no folds, no outline and no language server: a message's placeholders
+  (`%{count}`, `%s`) are part of the string's color.
 - A `.pio` file is PIO assembly: PlatformIO, whose name it recalls, has no such files. PIO
   assembly has no indentation rules of its own in Wye, and no language server is built in.
 - Only the text form of STL is colored. Most `.stl` files are binary, which is not text:

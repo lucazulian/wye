@@ -176,6 +176,7 @@ add_library(wye_grammars STATIC
   third_party/tree-sitter-proto/src/parser.c
   third_party/tree-sitter-ada/src/parser.c
   third_party/tree-sitter-ini/src/parser.c
+  third_party/tree-sitter-po/src/parser.c
   third_party/tree-sitter-diff/src/parser.c
   third_party/tree-sitter-gitcommit/src/parser.c third_party/tree-sitter-gitcommit/src/scanner.c
   third_party/tree-sitter-csv/csv/src/parser.c
@@ -458,6 +459,7 @@ embed_text(${CMAKE_BINARY_DIR}/embedded_queries.c
   k_query_ini_highlights ${Q}/ini/highlights.scm
   k_query_ini_folds ${Q}/ini/folds.scm
   k_query_ini_outline ${Q}/ini/outline.scm
+  k_query_po_highlights ${TP}/tree-sitter-po/queries/highlights.scm
   k_query_diff_highlights ${TP}/tree-sitter-diff/queries/highlights.scm
   k_query_diff_folds ${Q}/diff/folds.scm
   k_query_diff_outline ${Q}/diff/outline.scm

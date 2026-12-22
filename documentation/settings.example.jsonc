@@ -236,7 +236,7 @@
     // Keys: tab_width (1..16), indent_width (1..16), use_tabs, format_on_save.
     // Built-in names: c, cpp, arduino, objc, rust, java, kotlin, scala, csharp, fsharp,
     // fsharp_signature, swift, javascript, typescript, tsx, python, php, bash, json, jsonc, jsonl,
-    // yaml, toml, ini, dotenv, csv, tsv, hcl, terraform, graphql, openscad, stl, pio, elixir,
+    // yaml, toml, ini, dotenv, csv, tsv, po, hcl, terraform, graphql, openscad, stl, pio, elixir,
     // erlang, lua, haskell, ocaml, ocaml_interface, lean, julia, nim, elm, ada, prolog, latex, sql,
     // markdown, clojure, racket, nix, commonlisp, elisp, lisp, gleam, r, roc, ruby, zig, go, gomod,
     // dockerfile, css, scss, less, html, xml, dtd, proto, cmake, awk, asm, diff, gitcommit, query,

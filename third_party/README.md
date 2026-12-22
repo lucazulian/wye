@@ -59,6 +59,7 @@ naming the repository and the exact commit.
 | `tree-sitter-prolog/` | Generated Prolog parser, from Rukiza/tree-sitter-prolog; Wye has its own queries | ISC |
 | `tree-sitter-proto/` | Generated Protocol Buffers parser (0.6.1) and highlight query | MIT |
 | `tree-sitter-ini/` | Generated INI parser and highlight query (Wye's colors added to it) | Apache 2.0 |
+| `tree-sitter-po/` | Generated parser of gettext's PO files and highlight query | MIT |
 | `tree-sitter-diff/` | Generated diff parser (v0.2.0) and highlight query | MIT |
 | `tree-sitter-gitcommit/` | Generated parser of git commit messages, scanner, highlight and injection queries | MIT |
 | `tree-sitter-csv/` | Generated CSV and TSV parsers; Wye has its own queries | MIT |

@@ -138,7 +138,7 @@ static const Builtin k_suffixes[] = {
     {"docker", "dockerfile"},
     {"code", "roc xml dtd ent scm m mm s asm proto vim el lisp lsp cl asd ss sls sld sps fnl hy "
              "lfe sexp v vhd glsl frag vert wgsl scad pio"},
-    {"text", "txt log rst adoc org pdf doc docx rtf"},
+    {"text", "txt log rst adoc org pdf doc docx rtf po pot"},
 };
 
 static char lower(char c) {

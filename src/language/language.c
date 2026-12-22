@@ -358,6 +358,7 @@ GRAMMAR(elm)
 GRAMMAR(proto)
 GRAMMAR(ada)
 GRAMMAR(ini)
+GRAMMAR(po)
 GRAMMAR(diff)
 GRAMMAR(gitcommit)
 GRAMMAR(csv)
@@ -465,6 +466,7 @@ Q(ada, outline)
 Q(ini, highlights)
 Q(ini, folds)
 Q(ini, outline)
+Q(po, highlights)
 Q(diff, highlights)
 Q(diff, folds)
 Q(diff, outline)
@@ -995,6 +997,8 @@ static const Builtin k_builtin[] = {
      ".editorconfig .gitconfig .gitmodules .npmrc .flake8 .pylintrc .coveragerc",
      k_query_ini_upstream_highlights, k_query_ini_highlights, "", k_query_ini_folds, "",
      k_query_ini_outline, UNSET},
+    // Gettext's translations: a template (.pot) and the catalog of each language (.po).
+    {"po", tree_sitter_po, "po pot", "", "", k_query_po_highlights, "", "", "", "", UNSET},
     {"diff", tree_sitter_diff, "diff patch", "", "", k_query_diff_highlights, "",
      k_query_diff_folds, "", k_query_diff_outline, UNSET},
     {"gitcommit", tree_sitter_gitcommit, "", "COMMIT_EDITMSG MERGE_MSG TAG_EDITMSG SQUASH_MSG", "",
@@ -1283,6 +1287,7 @@ static const struct {
     {"proto", "//", "/*", "*/"},
     {"ada", "--", "", ""},
     {"ini", ";", "", ""},
+    {"po", "#", "", ""},
     {"gitcommit", "#", "", ""},
     {"java", "//", "/*", "*/"},
     {"kotlin", "//", "/*", "*/"},

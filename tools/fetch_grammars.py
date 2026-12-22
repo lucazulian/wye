@@ -251,6 +251,11 @@ GRAMMARS = {
         "justinmk/tree-sitter-ini", "e4018b5176132b4f3c5d6e61cea383f42288d0f5",
         ["LICENSE", "src/parser.c", "queries/highlights.scm"] + HEADERS,
     ),
+    # Gettext's PO files.
+    "tree-sitter-po": (
+        "tree-sitter-grammars/tree-sitter-po", "bd860a0f57f697162bf28e576674be9c1500db5e",
+        ["LICENSE", "src/parser.c", "queries/highlights.scm"] + HEADERS,
+    ),
     # v0.2.0.
     "tree-sitter-diff": (
         "the-mikedavis/tree-sitter-diff", "ada384ac7bfc1307f32de474620120add29998fb",

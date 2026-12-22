@@ -179,7 +179,7 @@ Each language has at most one server. The keys are the language names used in th
 | HTML (`html`) | `vscode-html-language-server` | npm | No |
 | JSON (`json`, `jsonc`) | `vscode-json-language-server` | npm | No |
 | JSON Lines (`jsonl`) | None: JSON's server would report every line after the first | | |
-| Julia (`julia`), Protocol Buffers (`proto`), Prolog (`prolog`), INI (`ini`), `.env` (`dotenv`), diff (`diff`), commit messages (`gitcommit`), CSV (`csv`, `tsv`), HCL (`hcl`), STL (`stl`), PIO assembly (`pio`), Common Lisp (`commonlisp`), Emacs Lisp (`elisp`), other Lisps (`lisp`) | None built in; one can be set with `command` | | |
+| Julia (`julia`), Protocol Buffers (`proto`), Prolog (`prolog`), INI (`ini`), `.env` (`dotenv`), diff (`diff`), commit messages (`gitcommit`), CSV (`csv`, `tsv`), gettext's PO files (`po`), HCL (`hcl`), STL (`stl`), PIO assembly (`pio`), Common Lisp (`commonlisp`), Emacs Lisp (`elisp`), other Lisps (`lisp`) | None built in; one can be set with `command` | | |
 | XML (`xml`) | LemMinX | Download from GitHub (a native program, no Java needed) | No |
 
 A language added by an extension can bring its own server (see [extensions.md](extensions.md));

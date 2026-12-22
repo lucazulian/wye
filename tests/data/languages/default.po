@@ -1,0 +1,17 @@
+# Translations of the demo application.
+msgid ""
+msgstr ""
+"Language: it\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#: lib/app/page.ex:12
+#, elixir-format
+msgid "Welcome"
+msgstr "Benvenuto"
+
+#: lib/app/page.ex:20
+#, elixir-format
+msgid "One file"
+msgid_plural "%{count} files"
+msgstr[0] "Un file"
+msgstr[1] "%{count} file"
