@@ -498,6 +498,7 @@ the last frame drawn, so it follows the layout, the font size and the window siz
 | `old-text ROW:COL` | A position in the left column of a split comparison, from 1:1 |
 | `text ROW:COL` | A position in the active view, from 1:1, columns in characters. The click lands on the position, not after it |
 | `gutter N` | The gutter beside line `N` |
+| `blame N` | The blame column's cell beside line `N`, when the column is shown |
 | `run N` | The ▶ at the left of the gutter beside line `N`: a runnable's or a code cell's |
 | `cell N` | Cell `N` of the notebook in front, from 1: its text. Only a cell on screen |
 | `cell-prompt N` | The prompt (`[1]:`) at the left of cell `N`; a click there selects the cell without editing it |
@@ -518,7 +519,7 @@ the last frame drawn, so it follows the layout, the font size and the window siz
 | `record-control NAME` | A control of a screen recording floating at the bottom right when there is no status bar: `mark`, `pause` or `stop`. With a status bar, use `status-item record-stop` and `status-item record-pause` |
 | `conflict BUTTON`, `conflict N:BUTTON` | A button above the first (or `N`-th) merge conflict on screen: `ours`, `theirs`, `both`, `base` or `agent` |
 
-`tab`, `text` and `gutter` take `in pane N` to look in another pane: `click text 2:1 in pane 2`.
+`tab`, `text`, `gutter` and `blame` take `in pane N` to look in another pane: `click text 2:1 in pane 2`.
 A target that is not on screen fails the test with a message saying so: a test scrolls first,
 as a person would. Two tabs of the same name in different panes need `in pane N`. Raw
 coordinates (`click X Y`) remain for tests about geometry.

@@ -833,8 +833,9 @@ bool debug_hover(App *app, const OpenDoc *od, Str expr, DebugEvalFn fn, void *us
 
 bool debug_gutter_click(App *app, Tab *t, f32 x, f32 y) {
     EditorView *view = &t->view;
+    // The blame column, at the gutter's right, opens a commit rather than setting a breakpoint.
     if (!app->debug || t->od->multi || !t->od->path || view->plain ||
-        !rect_contains(view->area, x, y) || x >= view->area.x + view->gutter_w)
+        !rect_contains(view->area, x, y) || x >= view->area.x + view->gutter_w - view->blame_w)
         return false;
     bool in_gap;
     u32 drow = eview_row_at(view, (f64)(y - view->area.y) + view->scroll_y, &in_gap);
