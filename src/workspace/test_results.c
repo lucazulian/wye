@@ -370,10 +370,13 @@ void test_results_libtest(Str output, Arena *arena, TestResults *out) {
                 Str rest = str_trim(str_sub(l, panic + 12, l.len));
                 if (rest.len && rest.ptr[0] == '\'') {
                     // Before Rust 1.73: panicked at 'message', src/lib.rs:10:5
-                    usize end = str_find(rest, S("', "));
+                    // The closing quote is looked for after the opening one.
+                    Str quoted = str_sub(rest, 1, rest.len);
+                    usize end = str_find(quoted, S("', "));
                     if (end != STR_NPOS) {
-                        array_append(&msg, (const u8 *)rest.ptr + 1, end - 1);
-                        split_place(str_trim(str_sub(rest, end + 3, rest.len)), &r->file, &r->line);
+                        array_append(&msg, (const u8 *)quoted.ptr, end);
+                        split_place(str_trim(str_sub(quoted, end + 3, quoted.len)), &r->file,
+                                    &r->line);
                     }
                 } else {
                     // Since: panicked at src/lib.rs:10:5:\nmessage
