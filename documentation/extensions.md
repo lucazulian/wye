@@ -922,11 +922,11 @@ What is not done:
   OpenSSL's verification of the same signature; it was not reviewed by a cryptographer.
 - A property test covers signatures; for the drawing of the Extensions panel no headless test
   exists, so mutants there are not reached by `make mutate`.
-- Mutation runs leave survivors. `src/base/sha512.c` scores 95.3% and `ed25519.c` 91.6%: what
+- Mutation runs leave survivors. `src/base/sha512.c` scores 96.0% and `ed25519.c` 93.8%: what
   is left there is the high half of a length no test can reach, sizes of arrays, and the
   carries and rounding inside `fe_bytes` and `scalar_reduce`, which no vector made by hand
   separates. Of `src/ext`, the changed lines of `registry.c` score 78.4% and of `wasm.c` 78.2%,
-  and samples of 150 to 200 mutants of `extension.c`, `run.c` and `tool.c` 79.3%, 75.0% and
+  and samples of 150 to 200 mutants of `extension.c`, `run.c` and `tool.c` 82.0%, 75.0% and
   73.8%. Most survivors there are the lengths at which a name, a reason or a list is cut,
   which the tests do not meet exactly, memory released, and `ext_registry_pack`, which only
   the tool's tests run.
