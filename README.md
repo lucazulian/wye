@@ -84,10 +84,18 @@ a box per namespace, the links from an Ingress to its Services and from a Servic
 workloads it selects, each card coloured by its health and saying why one fails. The detail
 of the selected card lists its pods and events; logs, `describe` and YAML open in a terminal.
 
+![Browse Registry over the index it reads: two extensions, each with the version offered and its description, one marked as asking for permissions](documentation/screenshots/extensions.png)
+
+[Extensions](documentation/extensions.md) add languages, themes and commands without rebuilding
+Wye: functions of a WebAssembly module, run in a sandbox on snapshots, at a command or at an
+event such as a save. They are installed from a folder or from a registry, whose index may be
+signed, and what an extension asks for (programs, hosts, actions) is said before it is installed.
+
 The pictures of the review are of the stand-in for GitHub that the tests use, those of the
 threads and of the agent followed of the scripted model, that of the notebook of a file whose
 outputs were saved by a real kernel, that of Python of a scripted interpreter, those of
-Docker, Podman and Kubernetes of a scripted Docker, podman and kubectl; the first three are of a copy of Wye's own sources
+Docker, Podman and Kubernetes of a scripted Docker, podman and kubectl, that of the registry
+of an index in a folder of the tests; the first three are of a copy of Wye's own sources
 (`make screenshots` takes them all again on macOS).
 
 ### Agents in worktrees, under control
