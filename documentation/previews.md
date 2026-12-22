@@ -4,7 +4,8 @@ Some files are better seen than read as text. Wye shows Markdown as it reads, im
 viewer, SVG files as the picture their text draws, and PDF files as their pages. The files of
 a printed circuit board are drawn as the board: see [Circuit boards](circuit-boards.md).
 Spreadsheets, and CSV files through Preview, are shown as tables: see
-[Spreadsheets](spreadsheets.md).
+[Spreadsheets](spreadsheets.md). The receipts of the Agenzia delle Entrate (`.rel`) are shown as
+the text they print.
 
 In the tables, "Cmd" is Command on macOS and Control on Linux. "Alt" is the Option key on a Mac.
 
@@ -229,6 +230,32 @@ width of the pane. Pages are shown as the file turns them (`/Rotate`), cropped t
 and for a file the system cannot read or that is locked by a password, the tab says "this PDF
 cannot be shown". Files over 256 MB, or with more than 20000 pages, are not opened.
 
+### Receipts of the Agenzia delle Entrate
+
+A `.rel` file is the receipt the Agenzia delle Entrate sends back for a file filed through
+Entratel or Fisconline, F24 payments among them. It is one record of 2000 characters a line: the
+protocol, the record's type and its fields, then the text the receipt prints, in lines of 80
+columns. As text it is hard to read, so it opens as text, to look at the records, and Preview
+shows what the receipt says.
+
+| Action | Default key | Menu | What it does |
+| --- | --- | --- | --- |
+| `markdown-preview` | Cmd+Shift+V | View > Preview; editor context menu > Preview; Edit Text in the preview's context menu | Switch the tab between the records and the text they print, at the same place |
+| `markdown-preview-to-the-side` | Alt+Cmd+V | View > Preview to the Side | Show the text in the pane to the right, keeping the records where you type |
+
+- Each record's text is a block of its own, in the font of code, so its columns stay aligned.
+  The blank lines a record's text starts and ends with, and the spaces at the end of its
+  lines, are left out. A record with no text has no block.
+- The fields before the text (column 1 to 160) are not shown: the text says the same things,
+  and Wye does not name the fields.
+- The records may end with CR LF or LF, and may be shorter than 2000 characters when the
+  spaces at their end were taken away. Columns are counted in characters, so a receipt with
+  accented letters keeps them aligned in any encoding Wye reads it in.
+- A file that has a line that is not a record (17 digits and a capital letter at its start) is
+  not shown in part: the preview says which line it is.
+- The preview follows the text as you edit it, and keeps the record the editor's cursor is in
+  on screen; its keys, selection and copy are those of the Markdown preview.
+
 ### Context menus
 
 | Where | Items |
@@ -236,6 +263,7 @@ cannot be shown". Files over 256 MB, or with more than 20000 pages, are not open
 | Markdown preview | Edit Markdown, Copy, Select All, Copy Path, Reveal in Finder or File Manager, Open in Terminal, Reveal in File Tree |
 | Image, PDF | Zoom In, Zoom Out, Actual Size, Fit to View, Copy Path, Reveal in Finder or File Manager, Open in Terminal, Reveal in File Tree |
 | SVG picture | Edit SVG, then the same as an image |
+| Receipt (`.rel`) | Edit Text, then the same as a Markdown preview |
 | Circuit board | Edit Text, the zoom commands, then the board's own: see [Circuit boards](circuit-boards.md) |
 
 A tab showing a preview is restored as a preview with the session.
@@ -340,5 +368,11 @@ A tab showing a preview is restored as a preview with the session.
   application tests on macOS, not by property tests, mutation testing or a fuzz target (the
   file is parsed by the system, not by Wye).
 - An SVG is drawn again in full after each change, one drawing at a time.
+- Receipts: only the file's name says it is one, and only the `.rel` ending: a signed receipt
+  (`.rel.p7m`) is not read. The layout of the records was taken from receipts of F24 payments
+  and of their cancellation, not from the Agenzia's specification; the marks before each line
+  of text other than F are passed over. The reader (`src/office/receipt.c`) has unit, property
+  and fuzz tests and was mutation tested; what is drawn is the Markdown preview's, checked by
+  application tests and looked at in a screenshot of real receipts.
 - The preview's fonts are the system's proportional fonts (Helvetica on macOS, DejaVu Sans or
   Liberation Sans on Linux), sized from the editor's font.

@@ -30,9 +30,9 @@ static Str trim_end(Str s) {
     return s;
 }
 
-// The lines a record prints, without the blank ones it starts and ends with.
 typedef Array(Str) Lines;
 
+// The lines a record prints, without the blank ones it starts and ends with.
 static void record_lines(Str record, Lines *lines) {
     array_clear(lines);
     for (usize at = skip_chars(record, 0, TEXT_COLUMN); at < record.len;) {

@@ -736,6 +736,7 @@ commands are about what was clicked.
 | The Settings tab | Search Settings, Reset to Default, Edit in settings.json, Settings of a Language… |
 | A terminal, or a terminal's tab | Copy, Paste, Find, Clear, Inline Assist…; New Terminal, Rename…, Close |
 | A Markdown preview | Edit Markdown; Copy, Select All; Copy Path, Reveal in Finder, Open in Terminal, Reveal in File Tree |
+| A receipt's preview (`.rel`) | Edit Text; Copy, Select All; Copy Path, Reveal in Finder, Open in Terminal, Reveal in File Tree |
 | An SVG picture | Edit SVG; Zoom In, Zoom Out, Actual Size, Fit to View; Copy Path, Reveal in Finder, Open in Terminal, Reveal in File Tree |
 | A circuit board | Edit Text; Zoom In, Zoom Out, Actual Size, Fit to View; Other Side, Whole Board; Copper, Inner Layers, Solder Mask, Silkscreen, Paste, Outline, Holes, Drawings; Copy Path, Reveal in Finder, Reveal in File Tree |
 | An image | Zoom In, Zoom Out, Actual Size, Fit to View; Copy Path, Reveal in Finder, Open in Terminal, Reveal in File Tree |
@@ -1198,7 +1199,7 @@ is where the action is in the menu bar, when it is there.
 | `macro-run` |  | Edit > Macros > Run… | Lists the saved macros, to run one |
 | `macro-save` |  | Edit > Macros > Save… | Asks a name and saves the macro last recorded as `macros/NAME.json` in the configuration folder |
 | `macro-toggle-recording` | `ctrl-q` (`alt-cmd-q` outside macOS) | Edit > Macros > Start or Stop Recording, status bar while recording | Starts recording what keys and menus run and what is typed as a macro, or stops |
-| `markdown-preview` | `cmd-shift-v` | View > Preview | Switches between a Markdown, SVG, CSV or circuit board file and its preview |
+| `markdown-preview` | `cmd-shift-v` | View > Preview | Switches between a Markdown, SVG, CSV, circuit board or receipt (`.rel`) file and its preview |
 | `markdown-preview-to-the-side` | `alt-cmd-v` | View > Preview to the Side | Opens the preview in a split beside the file |
 | `mcp-servers` |  | Agent > MCP Servers… | Lists the MCP servers, their state and tools; choosing one that needs a sign-in starts it |
 | `mcp-sign-out` |  | Agent > Sign Out of MCP Server… | Forgets the tokens of an MCP server at an address |

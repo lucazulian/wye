@@ -159,8 +159,8 @@ containers are built and tested by machine, some not yet with a real counterpart
 - **Project**: file tree (move, copy, duplicate, drag and drop; sizes on disk beside each
   entry, on request), fuzzy file finder, project
   search and replace in one editable tab, image, Markdown (with footnotes, formulas written
-  as Unicode text and Mermaid diagrams of every kind but ZenUML), SVG and PDF previews, spreadsheets (`.xlsx`,
-  `.xls`, `.ods` and CSV) shown as tables, and printed
+  as Unicode text and Mermaid diagrams of every kind but ZenUML), SVG and PDF previews, the receipts of the Agenzia delle Entrate (`.rel`) as the text
+  they print, spreadsheets (`.xlsx`, `.xls`, `.ods` and CSV) shown as tables, and printed
   circuit boards drawn from their Gerber, drill and KiCad files.
 - **Tools**: a terminal (search in the output, lines laid out again on resize, sixel and kitty
   pictures), tasks, tests run from the gutter (Python, Rust, Go, JavaScript and TypeScript with Jest or Vitest) with their results, git (staging by change or line, commits and amend, branches, stashes, the log

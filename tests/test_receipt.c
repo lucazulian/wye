@@ -27,18 +27,17 @@ TEST(receipt_reads_the_text_of_each_record) {
     Str error = S("");
     CHECK(receipt_read(a, text, &r, &error));
     // The blank line the text starts with is left out; those inside it stay, as the columns do.
-    CHECK_STR(r.markdown,
-              S("```\n"
-                "           RICHIESTA DI PAGAMENTO TELEMATICO - ESITO DEL VERSAMENTO\n"
-                "\n"
-                "Situazione dei pagamenti telematici con protocollo 26011523410211165\n"
-                "Pagamenti in ATTESA di esito                            :    11\n"
-                "```\n"
-                "\n"
-                "```\n"
-                "Protocollo del pagamento : 26011523410211165 prog. 000001\n"
-                "Importo versamento       :               0,00\n"
-                "```\n"));
+    CHECK_STR(r.markdown, S("```\n"
+                            "           RICHIESTA DI PAGAMENTO TELEMATICO - ESITO DEL VERSAMENTO\n"
+                            "\n"
+                            "Situazione dei pagamenti telematici con protocollo 26011523410211165\n"
+                            "Pagamenti in ATTESA di esito                            :    11\n"
+                            "```\n"
+                            "\n"
+                            "```\n"
+                            "Protocollo del pagamento : 26011523410211165 prog. 000001\n"
+                            "Importo versamento       :               0,00\n"
+                            "```\n"));
     CHECK_EQ(r.blocks, 2);
     CHECK_EQ(r.file_rows[0], 0);
     CHECK_EQ(r.file_rows[1], 1);
@@ -64,9 +63,10 @@ TEST(receipt_text_ends_at_the_mark_f) {
 TEST(receipt_reads_records_cut_short_and_lines_ending_in_lf) {
     Arena *a = arena_new(0);
     // Some receipts come with the spaces at the end of each record taken away, and LF alone.
-    Str text = str_fmt(a, "%.*s\n%.*s\n",
-                       STR_ARG(receipt_record(a, 'P', ' ', k_summary, ARRAY_LEN(k_summary), false)),
-                       STR_ARG(receipt_record(a, 'Q', 'P', k_payment, ARRAY_LEN(k_payment), false)));
+    Str text =
+        str_fmt(a, "%.*s\n%.*s\n",
+                STR_ARG(receipt_record(a, 'P', ' ', k_summary, ARRAY_LEN(k_summary), false)),
+                STR_ARG(receipt_record(a, 'Q', 'P', k_payment, ARRAY_LEN(k_payment), false)));
     Receipt r;
     Str error = S("");
     CHECK(receipt_read(a, text, &r, &error));
@@ -82,8 +82,9 @@ TEST(receipt_reads_records_cut_short_and_lines_ending_in_lf) {
 
 TEST(receipt_record_without_text_has_no_block) {
     Arena *a = arena_new(0);
-    Str text = str_fmt(a, "%.*s\r\n\r\n%.*s\r\n", STR_ARG(receipt_record(a, 'P', ' ', NULL, 0, true)),
-                       STR_ARG(receipt_record(a, 'Q', 'P', k_payment, ARRAY_LEN(k_payment), true)));
+    Str text =
+        str_fmt(a, "%.*s\r\n\r\n%.*s\r\n", STR_ARG(receipt_record(a, 'P', ' ', NULL, 0, true)),
+                STR_ARG(receipt_record(a, 'Q', 'P', k_payment, ARRAY_LEN(k_payment), true)));
     Receipt r;
     Str error = S("");
     CHECK(receipt_read(a, text, &r, &error));
@@ -117,10 +118,11 @@ TEST(receipt_rejects_what_is_not_one) {
     Arena *a = arena_new(0);
     Receipt r;
     Str error = S("");
-    Str text = str_fmt(a, "%.*s\r\nhello\r\n", STR_ARG(receipt_record(a, 'P', ' ', k_summary, 1, true)));
+    Str text =
+        str_fmt(a, "%.*s\r\nhello\r\n", STR_ARG(receipt_record(a, 'P', ' ', k_summary, 1, true)));
     CHECK(!receipt_read(a, text, &r, &error));
     CHECK(str_starts_with(error, S("line 2 is not a record of a receipt")));
-    CHECK(!receipt_read(a, S("2601152341021116"), &r, &error)); // 16 digits only
+    CHECK(!receipt_read(a, S("2601152341021116"), &r, &error));  // 16 digits only
     CHECK(!receipt_read(a, S("26011523410211165"), &r, &error)); // no type
     CHECK(!receipt_read(a, S("2601152341021116XP"), &r, &error));
     CHECK(!receipt_read(a, S("26011523410211165p"), &r, &error));
