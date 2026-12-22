@@ -165,16 +165,24 @@ changes.
 | ![A sentence dictated into a file, and Dictating in the status bar](documentation/screenshots/voice-input.png) | ![The window being recorded: REC with the time, pause and stop in the status bar](documentation/screenshots/recording.png) |
 | [Voice input](documentation/voice-input.md): dictation and spoken commands, through Whisper on your machine | [Screen recording](documentation/recording.md): the window or a tab as a video, with the microphone |
 
+![Browse Registry over the index it reads: two extensions, each with the version offered and its description, one marked as asking for permissions](documentation/screenshots/extensions.png)
+
+[Extensions](documentation/extensions.md) add languages, themes and commands without rebuilding
+Wye: functions of a WebAssembly module, run in a sandbox on snapshots, at a command or at an
+event such as a save. They are installed from a folder or from a registry, whose index may be
+signed, and what an extension asks for (programs, hosts, actions) is said before it is installed.
+
 The pictures of the review are of the stand-in for GitHub that the tests use, those of the
 threads and of the agent followed of the scripted model, that of the notebook of a file whose
 outputs were saved by a real kernel, that of Python of a scripted interpreter, those of
-Docker, Podman and Kubernetes of a scripted Docker, podman and kubectl, that of the debugger of
-a scripted debug adapter, that of the HTTP client of a server of the tests; those of data
-sources, edit predictions, the board, remote development, voice input and recording are of the
-stand-ins of the tests too (a scripted PostgreSQL, model, gdb, ssh, Whisper and encoder), that
-of language servers of the real `clangd`, that of collaboration of two Wyes and a relay on one
-machine; the first three and those of git, Compare, the hex editor, Project Statistics and the
-terminal are of a copy of Wye's own sources
+Docker, Podman and Kubernetes of a scripted Docker, podman and kubectl, that of the registry of
+an index in a folder of the tests, that of the debugger of a scripted debug adapter, that of the
+HTTP client of a server of the tests; those of data sources, edit predictions, the board, remote
+development, voice input and recording are of the stand-ins of the tests too (a scripted
+PostgreSQL, model, gdb, ssh, Whisper and encoder), that of language servers of the real
+`clangd`, that of collaboration of two Wyes and a relay on one machine; the first three and
+those of git, Compare, the hex editor, Project Statistics and the terminal are of a copy of
+Wye's own sources
 (`make screenshots` takes them all again on macOS).
 
 ### Agents in worktrees, under control

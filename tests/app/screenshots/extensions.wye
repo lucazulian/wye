@@ -1,0 +1,17 @@
+# The picture of a registry's list in the README and in documentation/extensions.md:
+# `make screenshots`. Browse Registry on an index of version 2, open behind the list: each
+# extension with the version offered, its description and whether it asks for permissions.
+project registry
+open v2.json
+tags screenshot
+window 1440 900
+settings {"extension_registry": "v2.json"}
+---
+action browse-extensions
+expect picker.items 2
+expect picker.item 2 Shouter
+expect picker.sub 2 asks for permissions • Runs tr on the selection.
+key down
+shot build/screenshots/extensions.bmp
+key escape
+quit

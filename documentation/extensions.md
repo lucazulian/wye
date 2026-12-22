@@ -86,6 +86,8 @@ A registry is a list of extensions, with their versions and where to download ea
 }
 ```
 
+![Browse Registry over the index it reads: two extensions, each with the version offered and its description, one marked as asking for permissions](screenshots/extensions.png)
+
 Then:
 
 - **Wye > Extensions > Browse Registry…** lists what the registry offers: the name and the
