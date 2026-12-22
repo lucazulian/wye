@@ -1,5 +1,6 @@
 # Up and Down on the debug console's last line bring back what was evaluated, as at a shell's
 # prompt; elsewhere in the console they move the cursor.
+# The adapter answers in its own time: each evaluation is waited for before the next key.
 project debugger
 open prog.c
 window 1100 800
@@ -12,8 +13,11 @@ key enter
 wait-debug mark: prog.c:2
 action debug-console
 text counter\n
+wait-debug counter\n2\n
 text name\n
+wait-debug name\n"wye"\n
 text counter\n
+wait-debug "wye"\ncounter\n2\n
 key up
 expect-match debug \ncounter$
 key up
@@ -29,5 +33,6 @@ key down
 expect-match debug \n$
 key up
 key enter
+wait-debug counter\n2\ncounter\n2\n
 expect-match debug counter\n2\nname\n"wye"\ncounter\n2\ncounter\n2\n$
 quit
