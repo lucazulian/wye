@@ -91,6 +91,7 @@ TEST(receipt_record_without_text_has_no_block) {
     CHECK_EQ(r.blocks, 1);
     CHECK_EQ(r.file_rows[0], 2); // the empty line between is counted
     CHECK_EQ(r.markdown_rows[0], 0);
+    CHECK_EQ(receipt_file_row(&r, 0), 2);
     arena_free(a);
 }
 
@@ -118,10 +119,13 @@ TEST(receipt_rejects_what_is_not_one) {
     Arena *a = arena_new(0);
     Receipt r;
     Str error = S("");
-    Str text =
-        str_fmt(a, "%.*s\r\nhello\r\n", STR_ARG(receipt_record(a, 'P', ' ', k_summary, 1, true)));
+    Str text = str_fmt(a, "%.*s\r\nhello\r\nworld\r\n",
+                       STR_ARG(receipt_record(a, 'P', ' ', k_summary, 1, true)));
     CHECK(!receipt_read(a, text, &r, &error));
+    // The first line that is not a record is the one named.
     CHECK(str_starts_with(error, S("line 2 is not a record of a receipt")));
+    // 17 digits and nothing else: what follows them in memory is not read.
+    CHECK(!receipt_read(a, (Str){"26011523410211165P", 17}, &r, &error));
     CHECK(!receipt_read(a, S("2601152341021116"), &r, &error));  // 16 digits only
     CHECK(!receipt_read(a, S("26011523410211165"), &r, &error)); // no type
     CHECK(!receipt_read(a, S("2601152341021116XP"), &r, &error));
@@ -159,6 +163,8 @@ TEST(receipt_counts_characters_not_bytes) {
     // Bytes that are not UTF-8 are read as U+FFFD, one character each.
     CHECK(receipt_read(a, splice(a, record, 40, "\xff"), &r, &error));
     CHECK_STR(r.markdown, S("```\nIl file X stato trasmesso da: ok\nfine\n```\n"));
+    CHECK(receipt_read(a, splice(a, record, 160 + 1 + 8, "\xff"), &r, &error));
+    CHECK_STR(r.markdown, S("```\nIl file \xef\xbf\xbd stato trasmesso da: ok\nfine\n```\n"));
     arena_free(a);
 }
 

@@ -14,7 +14,9 @@
 // The byte after count characters from at, or the end.
 static usize skip_chars(Str s, usize at, usize count) {
     u32 cp;
-    while (count-- && at < s.len) at += utf8_decode((const u8 *)s.ptr + at, s.len - at, &cp, NULL);
+    // At the end nothing is decoded, and the text is valid UTF-8, so no character runs past it.
+    while (count-- && at < s.len) // mutate: ignore (<= decodes nothing more)
+        at += utf8_decode((const u8 *)s.ptr + at, s.len - at, &cp, NULL); // mutate: ignore (+)
     return at;
 }
 
@@ -51,10 +53,11 @@ bool receipt_read(Arena *arena, Str text, Receipt *out, Str *error) {
     Array(u8) md = {0}, body = {0};
     Array(u32) file_rows = {0}, markdown_rows = {0};
     Lines lines = {0};
-    u32 records = 0, md_row = 0;
+    bool any_record = false;
+    u32 md_row = 0;
     bool ok = true;
     usize at = 0;
-    for (u32 row = 0; at < text.len; row++) {
+    for (u32 row = 0; at < text.len; row++) { // mutate: ignore (<= reads one empty line more)
         usize nl = str_find_char(str_sub(text, at, text.len), '\n');
         usize end = nl == STR_NPOS ? text.len : at + nl;
         Str line = str_sub(text, at, end);
@@ -69,7 +72,7 @@ bool receipt_read(Arena *arena, Str text, Receipt *out, Str *error) {
             ok = false;
             break;
         }
-        records++;
+        any_record = true;
         record_lines(line, &lines);
         if (!lines.len) continue;
         array_clear(&body);
@@ -91,30 +94,33 @@ bool receipt_read(Arena *arena, Str text, Receipt *out, Str *error) {
         array_push(&md, (u8)'\n');
         md_row += (u32)lines.len + 2;
     }
-    if (ok && !records) {
+    if (ok && !any_record) {
         *error = S("there is no record in it");
         ok = false;
     }
     if (ok) {
         out->markdown = str_dup(arena, (Str){(const char *)md.items, md.len});
         out->blocks = (u32)file_rows.len;
-        out->file_rows = arena_alloc_n(arena, u32, MAX(out->blocks, 1));
-        out->markdown_rows = arena_alloc_n(arena, u32, MAX(out->blocks, 1));
+        // At least one, so that the pointers are never null; with no block none is read.
+        out->file_rows = arena_alloc_n(arena, u32, MAX(out->blocks, 1)); // mutate: ignore (as said)
+        out->markdown_rows =
+            arena_alloc_n(arena, u32, MAX(out->blocks, 1)); // mutate: ignore (as said)
         if (out->blocks) {
             memcpy(out->file_rows, file_rows.items, out->blocks * sizeof(u32));
             memcpy(out->markdown_rows, markdown_rows.items, out->blocks * sizeof(u32));
         }
     }
-    array_free(&md);
-    array_free(&body);
-    array_free(&file_rows);
-    array_free(&markdown_rows);
-    array_free(&lines);
+    // Not freeing them is a leak, which LeakSanitizer does not see on macOS.
+    array_free(&md);            // mutate: ignore (a leak)
+    array_free(&body);          // mutate: ignore (a leak)
+    array_free(&file_rows);     // mutate: ignore (a leak)
+    array_free(&markdown_rows); // mutate: ignore (a leak)
+    array_free(&lines);         // mutate: ignore (a leak)
     return ok;
 }
 
 u32 receipt_file_row(const Receipt *r, u32 markdown_row) {
-    u32 row = r->blocks ? r->file_rows[0] : 0;
+    u32 row = 0;
     for (u32 i = 0; i < r->blocks && r->markdown_rows[i] <= markdown_row; i++)
         row = r->file_rows[i];
     return row;

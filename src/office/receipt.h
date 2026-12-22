@@ -28,7 +28,7 @@ typedef struct Receipt {
 // The receipt in text, in arena. False, and why, when a line is not a record or there is none.
 bool receipt_read(Arena *arena, Str text, Receipt *out, Str *error);
 // The line of the file a line of the Markdown comes from: that of the record whose block it is
-// in, the first record's before the first block.
+// in, or of the block before when it is between two; 0 when there is no block.
 u32 receipt_file_row(const Receipt *r, u32 markdown_row);
 
 #endif
