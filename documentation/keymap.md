@@ -339,6 +339,7 @@ context, an earlier row wins over a later one with the same key.
 | `ctrl-enter` | `inline-assist` | In a file; the terminal has its own (below) |
 | `cmd-\` | `split-right` |  |
 | `cmd-shift-\` | `split-down` |  |
+| `shift-escape` | `toggle-zoom` |  |
 | `cmd-k cmd-right` | `focus-next-pane` |  |
 | `cmd-b` | `toggle-sidebar` |  |
 | `cmd-shift-e` | `focus-file-tree` |  |

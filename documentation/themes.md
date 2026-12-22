@@ -300,12 +300,15 @@ theme does not have to name them: each one not named takes the value of the colo
 so a theme written before they existed looks the same as before. Name one in a theme file or
 in `theme_overrides` and it stops following. When a color they follow changes, those that
 follow it change too: a theme that sets `panel_border` also changes `pane_divider`,
-`sidebar_border` and `popup_border`, unless it names them.
+`sidebar_border` and `popup_border`, unless it names them. A theme file starts from `wye-dark`,
+but its derived colors follow its own: one that sets `text` gets it as `ui_text` too, not
+`wye-dark`'s `#dce0e5`.
 
 | Name | Meaning | Follows |
 | --- | --- | --- |
+| `ui_text` | The text of the interface: the names in the file tree, and the title of the active tab through `tab_active_text`. `wye-dark` names it `#dce0e5`, brighter than its code | `text` |
 | `tab_bar` | The tab bar behind the tabs | `tab_inactive` |
-| `tab_active_text` | The title of the active tab | `text` |
+| `tab_active_text` | The title of the active tab | `ui_text` |
 | `tab_inactive_text` | The titles of the other tabs, and the cross that closes a tab | `dim` |
 | `tab_border` | The lines between tabs and under the tab bar | `gutter_line` |
 | `tab_indicator` | The line on the active tab of the focused pane | `accent` |
@@ -498,8 +501,9 @@ color written here, even with the value it already had, no longer follows its co
         "meter_cpu": "#e5c07b",
         "meter_memory": "#c678dd",
         // Derived colors: absent, each follows its color (the values it gets in wye-dark)
+        "ui_text": "#dce0e5",
         "tab_bar": "#2f343e",
-        "tab_active_text": "#acb2be",
+        "tab_active_text": "#dce0e5",
         "tab_inactive_text": "#878a98",
         "tab_border": "#363c46",
         "tab_indicator": "#74ade8",

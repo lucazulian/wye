@@ -361,6 +361,14 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
         for (u32 i = 0; i < n; i++)
             if (all[i] == app->win->active_pane) at = i + 1;
         *out = at ? number(arena, at) : S("dock");
+    } else if (IS("zoomed")) {
+        // The zoomed pane, as `pane` names it; "no" when none is.
+        Pane *all[64];
+        u32 n = 0, at = 0;
+        leaves(app->win->root_pane, all, &n, ARRAY_LEN(all));
+        for (u32 i = 0; i < n; i++)
+            if (all[i] == app->win->zoom.pane) at = i + 1;
+        *out = !app->win->zoom.pane ? S("no") : at ? number(arena, at) : S("dock");
     } else if (IS("scrollbars")) {
         // Whether each pane's tab shows its scroll bars now, in the order of `pane N`.
         Pane *all[64];

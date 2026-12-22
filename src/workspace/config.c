@@ -1589,6 +1589,8 @@ static const u32 k_dark[THEME_COLOR_COUNT] = {
     [THEME_container_stopped] = 0xe06c75ff,
     [THEME_meter_cpu] = 0xe5c07bff,
     [THEME_meter_memory] = 0xc678ddff,
+    // Derived, but named: tabs and the file tree brighter than the code.
+    [THEME_ui_text] = 0xdce0e5ff,
 };
 
 static const u32 k_light[THEME_COLOR_COUNT] = {
@@ -1667,8 +1669,9 @@ static const u32 k_light[THEME_COLOR_COUNT] = {
 static const struct {
     u8 color, from, alpha;
 } k_derived[] = {
+    {THEME_ui_text, THEME_text, 100},
     {THEME_tab_bar, THEME_tab_inactive, 100},
-    {THEME_tab_active_text, THEME_text, 100},
+    {THEME_tab_active_text, THEME_ui_text, 100},
     {THEME_tab_inactive_text, THEME_dim, 100},
     {THEME_tab_border, THEME_gutter_line, 100},
     {THEME_tab_indicator, THEME_accent, 100},
@@ -1799,9 +1802,11 @@ bool theme_builtin(ThemeSpec *t, Str name) {
     memset(t, 0, sizeof *t);
     copy_str(t->name, sizeof t->name, name);
     memcpy(t->colors, colors, sizeof t->colors);
-    // The built-in tables give every color but the derived ones.
+    // The built-in tables give every color but the derived ones, which they leave at zero
+    // unless they name one.
     memset(t->named, 1, sizeof t->named);
-    for (usize i = 0; i < ARRAY_LEN(k_derived); i++) t->named[k_derived[i].color] = false;
+    for (usize i = 0; i < ARRAY_LEN(k_derived); i++)
+        t->named[k_derived[i].color] = colors[k_derived[i].color] != 0;
     theme_resolve(t);
     return true;
 }
@@ -1928,6 +1933,9 @@ bool theme_load(ThemeSpec *t, Str json, Arena *arena, Str *error) {
         return false;
     }
     ThemeSpec next = *t;
+    // What the theme a file starts from names among the derived colors is for that theme's own
+    // colors: the file's derive from what it gives.
+    for (usize i = 0; i < ARRAY_LEN(k_derived); i++) next.named[k_derived[i].color] = false;
     if (!theme_apply_json(&next, root, false, arena, error)) return false;
     JsonValue *name = json_get(root, "name");
     if (name && name->type == JSON_STRING) copy_str(next.name, sizeof next.name, name->string);

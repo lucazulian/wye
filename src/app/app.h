@@ -234,7 +234,7 @@ typedef struct ViewButton {
     u8 act;
 } ViewButton;
 
-#define TAB_BAR_BUTTONS 4
+#define TAB_BAR_BUTTONS 5
 
 // Where an agent is or was in a document, as it is drawn (agent_mark_of): lines first to last
 // of the buffer, tinted by `tint` (0 to 1), with a bar in the gutter, and the label that names
@@ -1217,6 +1217,13 @@ struct AppWindow {
         bool terminal;          // and whether the terminals were
         bool made_full_screen;  // it made the window full screen, and undoes that
     } zen;                      // zen.c
+    // A pane zoomed takes the room of every pane and dock, as long as it is the active pane and
+    // no dock is shown or hidden: panels_layout ends it otherwise.
+    struct {
+        Pane *pane;             // NULL when none is
+        bool docks[SIDE_DOCKS]; // which docks were visible when it began
+        bool terminal;          // and whether the terminals were
+    } zoom;
     // What a question this window asks is about, kept until it is answered: its list of
     // choices only says which was taken.
     struct {

@@ -1164,6 +1164,42 @@ TEST(config_settings_theme_mode) {
     arena_free(a);
 }
 
+// The interface's text is brighter than the code's in wye-dark; elsewhere the same.
+TEST(config_theme_ui_text) {
+    Arena *a = arena_new(0);
+    Str err = {0};
+    ThemeSpec t;
+    CHECK(theme_builtin(&t, S("wye-dark")));
+    CHECK_EQ(t.colors[THEME_ui_text], 0xdce0e5ffu);
+    CHECK_EQ(t.colors[THEME_text], 0xacb2beffu);
+    CHECK_EQ(t.colors[THEME_tab_active_text], 0xdce0e5ffu);
+    CHECK(theme_builtin(&t, S("wye-light")));
+    CHECK_EQ(t.colors[THEME_ui_text], t.colors[THEME_text]);
+    CHECK(theme_builtin(&t, S("gruvbox-dark")));
+    CHECK_EQ(t.colors[THEME_ui_text], t.colors[THEME_text]);
+    CHECK_EQ(t.colors[THEME_tab_active_text], t.colors[THEME_text]);
+    // A theme file starts from wye-dark but derives from its own colors.
+    CHECK(theme_builtin(&t, S("wye-dark")));
+    CHECK(theme_load(&t, S("{\"colors\": {\"text\": \"#101010\"}}"), a, &err));
+    theme_resolve(&t);
+    CHECK_EQ(t.colors[THEME_ui_text], 0x101010ffu);
+    CHECK_EQ(t.colors[THEME_tab_active_text], 0x101010ffu);
+    // Whatever derived color the theme it starts from names.
+    CHECK(theme_builtin(&t, S("wye-dark")));
+    JsonValue *bar = json_parse(a, S("{\"tab_bar\": \"#303030\"}"), NULL);
+    CHECK(theme_apply_overrides(&t, bar, S("wye-dark"), a, &err));
+    CHECK(theme_load(&t, S("{\"colors\": {\"tab_inactive\": \"#404040\"}}"), a, &err));
+    theme_resolve(&t);
+    CHECK_EQ(t.colors[THEME_tab_bar], 0x404040ffu);
+    // An override of text keeps wye-dark's own interface text, which the theme names.
+    CHECK(theme_builtin(&t, S("wye-dark")));
+    JsonValue *over = json_parse(a, S("{\"text\": \"#202020\"}"), NULL);
+    CHECK(theme_apply_overrides(&t, over, S("wye-dark"), a, &err));
+    theme_resolve(&t);
+    CHECK_EQ(t.colors[THEME_ui_text], 0xdce0e5ffu);
+    arena_free(a);
+}
+
 // A derived color follows the color it comes from until the theme names it.
 TEST(config_theme_derived) {
     Arena *a = arena_new(0);

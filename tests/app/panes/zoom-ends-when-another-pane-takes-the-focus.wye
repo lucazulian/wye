@@ -1,0 +1,12 @@
+# Zoom ends when another pane takes the focus.
+project basic
+open a.txt
+---
+key cmd-\
+release
+action toggle-zoom
+expect zoomed 2
+action focus-next-pane
+expect zoomed no
+expect-visible pane 2
+quit

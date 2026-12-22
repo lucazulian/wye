@@ -176,7 +176,7 @@ to files whose extension is that name: `"thrift"` applies to `*.thrift`.
 | `show_tab_bar` | `true`, `false` | `true` | The row of tabs above each pane |
 | `tab_bar.show` | `true`, `false` | `true` | The same; this one wins when both are present |
 | `tab_bar.show_nav_history_buttons` | `true`, `false` | `true` | Back and Forward before the tabs of a pane of files |
-| `tab_bar.show_tab_bar_buttons` | `true`, `false` | `true` | New File and Split Right after them |
+| `tab_bar.show_tab_bar_buttons` | `true`, `false` | `true` | New File, Split Right and Zoom after them |
 | `breadcrumbs` | `true`, `false` | `true` | The file and the symbols around the cursor, under the tab bar |
 | `sticky_scroll` | `true`, `false` | `true` | The first lines of the scopes around the top line stay at the top |
 | `show_status_bar` | `true`, `false` | `true` | The bar at the bottom of the window |

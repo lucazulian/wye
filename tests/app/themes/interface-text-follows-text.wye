@@ -1,0 +1,8 @@
+# A theme that does not name the interface's text gives it its text color.
+settings { "theme": "wye-light" }
+project basic
+open a.txt
+---
+expect theme.color ui_text #24292eff
+expect theme.color tab_active_text #24292eff
+quit

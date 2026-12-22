@@ -189,6 +189,7 @@ in the top left corner, with the theme's background around it, instead of being 
 | --- | --- | --- | --- |
 | `split-right`, `split-down` | Cmd+\, Cmd+Shift+\ | View > Editor Layout; tab context menu | Split the pane; the new half shows a second view of the same file |
 | `focus-next-pane` | Cmd+K Cmd+Right | View > Editor Layout > Focus Next Pane | Move to the next pane (the terminal dock included when visible) |
+| `toggle-zoom` | Shift+Escape | View > Zoom Pane; tab context menu; the tab bar's last button | The active pane, of files or of terminals, takes the room of every pane and dock; again to give it back (see below) |
 | `next-tab`, `previous-tab` | Cmd+Shift+], Cmd+Shift+[ | Go > Next Tab, Previous Tab | Cycle the tabs of the pane |
 | `tab-switcher`, `tab-switcher-previous` | Ctrl+Tab, Ctrl+Shift+Tab | Go > Switch Tab… | The tabs of the editors by when they were last used (see below) |
 | `move-tab-left`, `move-tab-right` | Ctrl+Shift+Page Up, Ctrl+Shift+Page Down | View > Editor Layout; tab context menu | Move the tab within its pane |
@@ -233,10 +234,17 @@ in the top left corner, with the theme's background around it, instead of being 
   `show_tab_bar` (or `tab_bar.show`) hides the bar, and `tab_icons` (on by default)
   puts file icons in the tabs.
 - **Buttons of the tab bar.** A pane of files has Back and Forward (`go-back`, `go-forward`)
-  before its tabs, and New File and Split Right (`new-file`, `split-right`) after them. They act
-  on the pane they are in. `tab_bar.show_nav_history_buttons` and
-  `tab_bar.show_tab_bar_buttons` hide each pair. A pane too narrow to keep 160 points of tabs
+  before its tabs, and New File, Split Right and Zoom (`new-file`, `split-right`, `toggle-zoom`)
+  after them. They act on the pane they are in. `tab_bar.show_nav_history_buttons` and
+  `tab_bar.show_tab_bar_buttons` hide each group. A pane too narrow to keep 160 points of tabs
   beside them leaves them out, and the terminal dock has none.
+- **Zoom.** `toggle-zoom` (Shift+Escape) gives the active pane the room of
+  the other panes, of the terminals and of the side docks, which are put away without being
+  closed. The pane keeps its tab bar and the status bar stays. The Zoom button's four corners
+  turn inward while it is on. It ends with `toggle-zoom` again, or by itself when another pane
+  takes the focus, when the pane is split or closed, or when a dock is shown or hidden: the
+  layout then comes back as it was. The terminals can be zoomed the same way, from their
+  pane.
 - **How tabs look.** The `tabs` setting gives their titles a font and a size of their own
   (the bar takes its height from them), colors titles by git status (`git_status`), shows the
   cross always, only under the pointer or never (`close_button`), on the right or before the
@@ -529,7 +537,7 @@ icons are in [Projects and files](projects-and-files.md); the terminal's font in
     "tab_bar": {
         "show": true,                  // another form of show_tab_bar, and wins; default: true
         "show_nav_history_buttons": true, // Back and Forward before the tabs; default: true
-        "show_tab_bar_buttons": true,  // New File and Split Right after them; default: true
+        "show_tab_bar_buttons": true,  // New File, Split Right and Zoom after them; default: true
     },
     "tab_icons": true,                 // file icons in the tabs; default: true
     "show_status_bar": true,           // default: true
