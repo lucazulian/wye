@@ -32,7 +32,7 @@ static u64 ror(u64 x, u32 n) {
 static void compress(u64 h[8], const u8 *p) {
     u64 w[80];
     for (int i = 0; i < 16; i++) {
-        w[i] = 0;
+        w[i] = 0; // mutate: ignore: eight shifts by 8 push whatever was there out
         for (int k = 0; k < 8; k++) w[i] = w[i] << 8 | p[i * 8 + k];
     }
     for (int i = 16; i < 80; i++) {
