@@ -23,7 +23,7 @@ status bar shows. "Indent" is the language's own convention; where it is empty, 
 | `asm` | `s S asm` | | | `#`, `/* */` |
 | `awk` | `awk gawk mawk nawk` | | 4 spaces | `#` |
 | `bash` | `sh bash zsh` | `.bashrc .bash_profile .zshrc .profile` | | `#` |
-| `c` | `c h` | | | `//`, `/* */` |
+| `c` | `c h inc` | | | `//`, `/* */` |
 | `clojure` | `clj cljs cljc cljd edn bb` | | 2 spaces | `;` |
 | `cmake` | `cmake` | `CMakeLists.txt` | 2 spaces | `#`, `#[[ ]]` |
 | `commonlisp` | `lisp lsp cl asd` | `.sbclrc` | 2 spaces | `;`, `#| |#` |
@@ -489,10 +489,11 @@ changes the colors (see [Themes](themes.md)).
   server (see [Language servers](language-servers.md)) does that work, and is set with
   `command`. The core's functions (`pinMode`, `digitalWrite`, `delay`) are colored as calls,
   like any other function; Wye does not tell them apart.
-- In PHP, `#` comments are colored but Toggle Comment writes `//`. A file named `.inc` is not
-  PHP: choose it with View > Change Language…. The HTML around the code is one document, so a
-  tag opened in one HTML part and closed in another after some PHP is still understood, but
-  HTML written inside a PHP string is a plain string.
+- In PHP, `#` comments are colored but Toggle Comment writes `//`. A file named `.inc` is C
+  (a table or fragment written to be included), not PHP or assembly: choose another language
+  with View > Change Language…. The HTML around the code is one document, so a tag opened in
+  one HTML part and closed in another after some PHP is still understood, but HTML written
+  inside a PHP string is a plain string.
 - A `.h` file is C, even in an Objective-C project; `.m` is Objective-C, not MATLAB, and
   `.mm` (Objective-C++) is read as Objective-C, so its C++ loses colors.
 - `.pl` is Perl, not Prolog, whose files are `.pro` and `.prolog` here: choose `prolog` with

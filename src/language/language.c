@@ -574,7 +574,7 @@ static const char *builtin_highlights_more(const char *name) {
 #define UNSET {.use_tabs = -1}
 
 static const Builtin k_builtin[] = {
-    {"c", tree_sitter_c, "c h", "", "", k_query_c_highlights, "", STD(c), UNSET},
+    {"c", tree_sitter_c, "c h inc", "", "", k_query_c_highlights, "", STD(c), UNSET},
     {"cpp", tree_sitter_cpp,
      "cc cpp cxx c++ hpp hh hxx h++ cppm ixx ccm cxxm c++m mpp ipp tpp txx inl", "",
      k_query_c_highlights, k_query_cpp_highlights, k_query_cpp_injections, STD(cpp), UNSET},

@@ -37,6 +37,8 @@ TEST(language_registry) {
     const LanguageRegistry *r = reg();
     CHECK_STR(language_name(registry_for_path(r, S("src/text/buffer.c"))), S("c"));
     CHECK_STR(language_name(registry_for_path(r, S("a/b.tar/x.h"))), S("c"));
+    // Tables written to be included, such as src/base/case_fold_table.inc.
+    CHECK_STR(language_name(registry_for_path(r, S("src/base/case_fold_table.inc"))), S("c"));
     CHECK_STR(language_name(registry_for_path(r, S("tools/gen.py"))), S("python"));
     CHECK_STR(language_name(registry_for_path(r, S("README.md"))), S("markdown"));
     CHECK_STR(language_name(registry_for_path(r, S("/x/Makefile"))), S("makefile"));
