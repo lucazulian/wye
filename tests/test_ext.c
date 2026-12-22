@@ -2919,6 +2919,9 @@ TEST(extension_manifest_permissions) {
         CHECK(!ext_may_reach(ext, S("https://user:pw@api.example.com/")));
         CHECK(!ext_may_reach(ext, S("https://evil.org/api.example.com")));
         CHECK(!ext_may_reach(ext, S("https://api.example.com:80x/")));
+        // Every digit is a port's, and capitals are the same host.
+        CHECK(ext_may_reach(ext, S("https://api.example.com:9090/")));
+        CHECK(ext_may_reach(ext, S("https://API.EXAMPLE.COM/")));
         CHECK(!ext_may_reach(ext, S("https://")) && !ext_may_reach(ext, S("")));
 
         CHECK(ext_may_act(ext, S("toggle-comment")));
@@ -3351,6 +3354,48 @@ TEST(ext_tool_new_check_and_pack) {
 
 // The registry's side of the tool: the public key of a seed, an index signed, the signature
 // checked. The seed is RFC 8032's TEST 1, which is published.
+// What an update may not do without asking: list a program, a host or an action the installed
+// version does not, at any place of its lists. "name:*" covers the action with an argument.
+TEST(ext_lists_more_finds_what_was_not_agreed_to) {
+    Str exec[] = {S("git"), S("clang-format")}, net[] = {S("a.org"), S("b.org")};
+    Str actions[] = {S("save"), S("open-project:*")};
+    ExtPermissions agreed = {exec, net, actions, 2, 2, 2};
+    ExtPermissions none = {0};
+    CHECK(!ext_lists_more(&agreed, &agreed));
+    CHECK(!ext_lists_more(&none, &agreed));
+    CHECK(ext_lists_more(&agreed, &none));
+
+    Str first_exec[] = {S("curl"), S("git")}, last_exec[] = {S("git"), S("curl")};
+    ExtPermissions asks = agreed;
+    asks.exec = first_exec;
+    CHECK(ext_lists_more(&asks, &agreed));
+    asks.exec = last_exec;
+    CHECK(ext_lists_more(&asks, &agreed));
+    asks.exec_count = 1;
+    CHECK(!ext_lists_more(&asks, &agreed));
+
+    Str first_net[] = {S("c.org"), S("a.org")}, last_net[] = {S("a.org"), S("c.org")};
+    asks = agreed;
+    asks.net = first_net;
+    CHECK(ext_lists_more(&asks, &agreed));
+    asks.net = last_net;
+    CHECK(ext_lists_more(&asks, &agreed));
+
+    Str narrower[] = {S("open-project:/here"), S("save")};
+    Str first_act[] = {S("quit"), S("save")}, last_act[] = {S("save"), S("quit")};
+    Str wider[] = {S("save:*")};
+    asks = agreed;
+    asks.actions = narrower;
+    CHECK(!ext_lists_more(&asks, &agreed));
+    asks.actions = first_act;
+    CHECK(ext_lists_more(&asks, &agreed));
+    asks.actions = last_act;
+    CHECK(ext_lists_more(&asks, &agreed));
+    asks.actions = wider;
+    asks.action_count = 1;
+    CHECK(ext_lists_more(&asks, &agreed));
+}
+
 TEST(ext_tool_signs_an_index) {
     Arena *arena = arena_new(0);
     char home[] = "/tmp/wye-ext-sign-XXXXXX", index[300], sig[300], other[300];

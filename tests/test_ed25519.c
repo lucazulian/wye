@@ -227,3 +227,37 @@ TEST(ed25519_refuses_keys_that_are_not_points) {
     key[31] = 0;
     CHECK(ed25519_verify(key, S("x"), signature));
 }
+
+// The two points of x = 0 are (0, 1) and (0, -1); the second is written with y = p - 1, whose
+// top byte is 0x7f. Its sign bit is clear, so it is a key: twice it is the neutral point, and
+// the neutral signature passes for the messages whose challenge is even.
+TEST(ed25519_reads_the_key_of_order_two) {
+    u8 signature[64] = {0}, key[32];
+    signature[0] = 1;
+    memset(key, 0xff, 32);
+    key[0] = 0xec;
+    key[31] = 0x7f;
+    int passed = 0;
+    for (char c = 'a'; c < 'a' + 16; c++) passed += ed25519_verify(key, (Str){&c, 1}, signature);
+    CHECK(passed > 0);
+    CHECK(passed < 16);
+}
+
+// The neutral key takes its challenge out of the equation: S*B must be R. So the bounds of S
+// can be met exactly: order - 1 is reduced and gives -B, the order itself is not.
+TEST(ed25519_reduced_ends_just_below_the_order) {
+    u8 key[32] = {1}, signature[64];
+    // -B: the base point's bytes with the sign of x set.
+    memset(signature, 0x66, 32);
+    signature[0] = 0x58;
+    signature[31] = 0xe6;
+    memcpy(signature + 32, k_order, 32);
+    signature[32]--;
+    CHECK(ed25519_verify(key, S("x"), signature));
+    // order * B is the neutral point, which is what S = 0 gives: the equation would hold.
+    memset(signature, 0, 64);
+    signature[0] = 1;
+    CHECK(ed25519_verify(key, S("x"), signature));
+    memcpy(signature + 32, k_order, 32);
+    CHECK(!ed25519_verify(key, S("x"), signature));
+}

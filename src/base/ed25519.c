@@ -203,7 +203,8 @@ static void point_multiply_base(Point out, const u8 scalar[32]) {
     fe_copy(base[0], k_base_x);
     fe_copy(base[1], k_base_y);
     fe_copy(base[2], k_one);
-    fe_mul(base[3], k_base_x, k_base_y);
+    // mutate: ignore: bit 255 of a scalar is clear, so the ladder's first step makes it again
+    fe_mul(base[3], k_base_x, k_base_y); // mutate: ignore
     point_multiply(out, base, scalar);
 }
 
@@ -242,7 +243,7 @@ static bool point_negated_from_bytes(Point out, const u8 in[32]) {
     // x = 0 has no odd form: its sign bit must be clear.
     if (fe_equal(out[0], k_zero) && (in[31] >> 7)) return false;
     if (fe_is_odd(out[0]) == (in[31] >> 7)) fe_sub(out[0], k_zero, out[0]);
-    fe_mul(out[3], out[0], out[1]);
+    fe_mul(out[3], out[0], out[1]); // mutate: ignore: as the base point's, made again
     return true;
 }
 
@@ -307,7 +308,7 @@ void ed25519_public(const u8 seed[ED25519_KEY], u8 public_key[ED25519_KEY]) {
     expand(seed, expanded);
     point_multiply_base(a, expanded);
     point_bytes(public_key, a);
-    crypto_wipe(expanded, sizeof expanded);
+    crypto_wipe(expanded, sizeof expanded); // mutate: ignore: no test can read the stack
 }
 
 void ed25519_sign(const u8 seed[ED25519_KEY], Str message, u8 signature[ED25519_SIGNATURE]) {
@@ -331,9 +332,9 @@ void ed25519_sign(const u8 seed[ED25519_KEY], Str message, u8 signature[ED25519_
     for (int i = 0; i < 32; i++)
         for (int k = 0; k < 32; k++) x[i + k] += (i64)challenge[i] * expanded[k];
     scalar_reduce(signature + 32, x);
-    crypto_wipe(expanded, sizeof expanded);
-    crypto_wipe(nonce, sizeof nonce);
-    crypto_wipe(x, sizeof x);
+    crypto_wipe(expanded, sizeof expanded); // mutate: ignore: as in ed25519_public
+    crypto_wipe(nonce, sizeof nonce);       // mutate: ignore
+    crypto_wipe(x, sizeof x);               // mutate: ignore
 }
 
 // Whether the 32 bytes, as a number, are below the order.
