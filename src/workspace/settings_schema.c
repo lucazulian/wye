@@ -25,6 +25,7 @@ static const char *const k_groups[] = {
     "Parts of the window",
     "Theme",
     "Keystrokes",
+    "Modal editing",
     "Language servers",
     "Git",
     "Review",

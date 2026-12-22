@@ -177,6 +177,10 @@ Names are at most 15 characters; a longer one never matches.
 Wye tries these steps in order and stops at the first that handles the key:
 
 1. A context menu is open: only `menu` bindings count. Any other key closes the menu.
+   Otherwise, with `modal_editing` on and the keyboard in a text tab (`editor`, `excerpts`,
+   `console`, `http`, `python-cells`), the mode takes the keys it uses first, before
+   every step below: see [Modal editing](modal-editing.md). In Insert mode it only notes the
+   keys it does not handle, and they go on to the steps below.
 2. The completion menu is open in the editor: `completion` bindings.
 3. An inline completion is shown in the editor: `ghost` bindings. Then, when an Emmet
    abbreviation that is plainly one is before the cursor, `emmet` bindings; then, when a

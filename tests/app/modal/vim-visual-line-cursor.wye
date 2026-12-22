@@ -1,0 +1,12 @@
+# Vim mode: in Visual line mode the cursor, and the position in the status bar, stay in their
+# column on the last line selected, not at the start of the next.
+project basic
+open a.txt
+settings {"modal_editing": "vim"}
+---
+text Vj
+expect modal.mode V-LINE
+expect selection line one\nline two\n
+expect modal.at 2:1
+expect cursor 3:1
+quit

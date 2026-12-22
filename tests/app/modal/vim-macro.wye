@@ -1,0 +1,14 @@
+# Vim mode: q records keys into a register, @ plays them back, a count plays them again.
+project basic
+open a.txt
+settings {"modal_editing": "vim"}
+---
+text qaI- 
+key escape
+text jq
+expect modal.mode NORMAL
+expect line 1 - line one
+text 2@a
+expect line 2 - line two
+expect line 3 - line three
+quit

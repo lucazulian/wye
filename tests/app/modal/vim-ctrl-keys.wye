@@ -1,0 +1,16 @@
+# Vim mode: Ctrl+V starts a block, Ctrl+A adds to a number, Ctrl+R redoes.
+project basic
+open a.txt
+settings {"modal_editing": "vim"}
+---
+key ctrl-v
+expect modal.mode V-BLOCK
+text jjI#
+key escape
+expect line 1 #line one
+expect line 3 #line three
+text u
+expect line 1 line one
+key ctrl-r
+expect line 1 #line one
+quit

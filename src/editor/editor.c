@@ -394,6 +394,9 @@ void editor_set_syntax(Editor *ed, Syntax *syntax) {
     ed->syntax = syntax;
     array_clear(&ed->grow_stack);
 }
+Syntax *editor_syntax(const Editor *ed) {
+    return ed->syntax;
+}
 void editor_set_page_rows(Editor *ed, u32 rows) {
     ed->page_rows = MAX(rows, 1);
 }
@@ -420,6 +423,22 @@ void editor_set_cursor(Editor *ed, u32 offset) {
 void editor_select(Editor *ed, u32 tail, u32 head) {
     SelRange r = range_of(ed, tail, head);
     set_ranges(ed, &r, 1, 0);
+}
+
+void editor_set_selections(Editor *ed, const SelRange *ranges, u32 count, u32 primary) {
+    if (!count) return;
+    array_clear(&ed->sels);
+    for (u32 i = 0; i < count; i++) {
+        SelRange r = ranges[i];
+        u32 tail = r.reversed ? r.end : r.start, head = r.reversed ? r.start : r.end;
+        array_push(&ed->sels, make_sel(ed, range_of(ed, tail, head), -1));
+    }
+    ed->primary = primary < count ? primary : 0;
+    touched(ed);
+}
+
+u32 editor_primary_index(const Editor *ed) {
+    return ed->primary;
 }
 
 void editor_add_selection(Editor *ed, u32 tail, u32 head) {

@@ -1,0 +1,24 @@
+# Vim mode: an operator then a motion or a text object, Insert mode left with Escape, undo.
+project basic
+open a.txt
+settings {"modal_editing": "vim"}
+---
+expect modal.mode NORMAL
+expect modal.cursor block
+text dw
+expect line 1 one
+text jw
+text ciwTWO
+expect modal.mode INSERT
+expect modal.cursor bar
+key escape
+expect modal.mode NORMAL
+expect line 2 line TWO
+expect cursor 2:8
+text u
+expect line 2 line two
+text gg2dd
+expect line 1 line three
+text p
+expect line 2 one
+quit

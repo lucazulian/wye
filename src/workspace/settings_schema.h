@@ -219,6 +219,20 @@ typedef struct SettingRow {
     X(keys_mouse, "keystrokes.mouse_clicks", BOOL, 0, "Keystrokes", 0, 0, NULL, "Mouse clicks too") \
     X(keys_background, "keystrokes.background", COLOR, 0, "Keystrokes", 0, 0, NULL, "The color behind the keys") \
     X(keys_text, "keystrokes.text", COLOR, 0, "Keystrokes", 0, 0, NULL, "The color of the keys") \
+    X(modal_editing, "modal_editing", ENUM, 0, "Modal editing", 0, 0, "off|vim|helix", "Vim's or Helix's modal keys over Wye's own; off for neither") \
+    X(modal_default_mode, "modal.default_mode", ENUM, 0, "Modal editing", 0, 0, "normal|insert", "The mode an editor starts in") \
+    X(modal_system_clipboard, "modal.system_clipboard", ENUM, 0, "Modal editing", 0, 0, "always|never|on_yank", "Whether the unnamed register is the system clipboard: always, never, or for yanks only") \
+    X(modal_smartcase_find, "modal.smartcase_find", BOOL, 0, "Modal editing", 0, 0, NULL, "f, t, F and T ignore case when the character typed is lowercase") \
+    X(modal_search, "modal.search", ENUM, 0, "Modal editing", 0, 0, "regex|literal", "What / and ? look for: a regular expression, or the text as written") \
+    X(modal_substitute_global, "modal.substitute_global", BOOL, 0, "Modal editing", 0, 0, NULL, ":s replaces every match of a line without the g flag") \
+    X(modal_relative_numbers_in_normal, "modal.relative_numbers_in_normal", BOOL, 0, "Modal editing", 0, 0, NULL, "Relative line numbers except in Insert mode") \
+    X(modal_highlight_yank_ms, "modal.highlight_yank_ms", NUMBER, SETTING_INTEGER, "Modal editing", 0, MODAL_YANK_MS_MAX, NULL, "Milliseconds the text yanked stays highlighted; 0 for none") \
+    X(modal_cursor_normal, "modal.cursor.normal", ENUM, 0, "Modal editing", 0, 0, "bar|block|underline|hollow", "The cursor in Normal mode") \
+    X(modal_cursor_insert, "modal.cursor.insert", ENUM, 0, "Modal editing", 0, 0, "bar|block|underline|hollow", "The cursor in Insert mode") \
+    X(modal_cursor_visual, "modal.cursor.visual", ENUM, 0, "Modal editing", 0, 0, "bar|block|underline|hollow", "The cursor in Visual mode (Helix: select mode)") \
+    X(modal_cursor_replace, "modal.cursor.replace", ENUM, 0, "Modal editing", 0, 0, "bar|block|underline|hollow", "The cursor in Replace mode") \
+    X(modal_cursor_operator, "modal.cursor.operator", ENUM, 0, "Modal editing", 0, 0, "bar|block|underline|hollow", "The cursor while an operator waits for its motion") \
+    X(modal_ctrl_keys, "modal.ctrl_keys", BOOL, 0, "Modal editing", 0, 0, NULL, "Outside macOS, where Cmd is Ctrl: Ctrl keys go to modal commands (Ctrl+V, Ctrl+R, Ctrl+D...) rather than Wye's") \
     X(zen_hide_tab_bar, "zen_mode.hide_tab_bar", BOOL, 0, "Zen mode", 0, 0, NULL, "Zen mode hides the tab bar") \
     X(zen_hide_status_bar, "zen_mode.hide_status_bar", BOOL, 0, "Zen mode", 0, 0, NULL, "Zen mode hides the status bar") \
     X(zen_hide_line_numbers, "zen_mode.hide_line_numbers", BOOL, 0, "Zen mode", 0, 0, NULL, "Zen mode hides the line numbers and the gutter's marks") \

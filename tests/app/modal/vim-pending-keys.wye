@@ -1,0 +1,14 @@
+# Vim mode: the keys of a command not yet complete are shown in the status bar.
+project basic
+open a.txt
+settings {"modal_editing": "vim"}
+---
+text "a2d
+expect modal.line "a2d
+expect modal.mode O-PENDING
+expect modal.cursor underline
+key escape
+expect modal.line
+expect modal.mode NORMAL
+expect line 1 line one
+quit

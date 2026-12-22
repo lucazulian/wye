@@ -545,7 +545,8 @@ add_library(wye_display STATIC src/display/display_map.c src/display/indent_guid
 target_link_libraries(wye_display PUBLIC wye_language)
 
 add_library(wye_editor STATIC src/editor/editor.c src/editor/transform.c
-  src/editor/emmet.c src/editor/html_tags.c)
+  src/editor/emmet.c src/editor/html_tags.c src/editor/modal.c src/editor/modal_text.c
+  src/editor/modal_vim.c src/editor/modal_helix.c src/editor/modal_ex.c)
 target_link_libraries(wye_editor PUBLIC wye_display)
 
 # A grammar built as a shared library, to test loading grammars at run time.
@@ -841,7 +842,7 @@ add_executable(wye_tests
   tests/test_tree.c tests/test_rope.c tests/test_buffer.c tests/test_document.c
   tests/test_local_history.c
   tests/test_hot_exit.c
-  tests/test_display.c tests/test_editor.c tests/test_emmet.c tests/test_html_tags.c
+  tests/test_display.c tests/test_editor.c tests/test_modal.c tests/test_emmet.c tests/test_html_tags.c
   tests/test_regex.c tests/test_fuzzy.c tests/test_json.c tests/test_jsonc_edit.c tests/test_settings_schema.c tests/test_diff.c
   tests/test_ignore.c tests/test_term.c tests/test_workspace.c tests/test_windows.c tests/test_language.c tests/test_cells.c tests/test_notebook.c tests/test_jupyter.c
   tests/test_test_results.c
@@ -1053,7 +1054,7 @@ if(WYE_BUILD_APP)
   add_executable(wye src/app/main.c src/app/ui.c src/app/widgets.c src/app/editor_view.c src/app/workspace.c
                  src/app/panels.c src/app/assist.c src/app/lsp_more.c src/app/spell.c src/app/menus.c src/app/files.c src/app/large_files.c
                  src/app/local_history.c
-                 src/app/about.c src/app/defaults.c src/app/preview.c src/app/markdown_view.c src/app/pdf_view.c src/app/pcb_view.c src/app/keycast.c src/app/zen.c src/app/autosave.c src/app/encoding.c src/app/hot_exit.c src/app/macros.c src/app/tab_switcher.c src/app/assistant.c src/app/agent_context.c src/app/tags.c src/app/refactor.c src/app/multi.c
+                 src/app/about.c src/app/defaults.c src/app/preview.c src/app/markdown_view.c src/app/pdf_view.c src/app/pcb_view.c src/app/keycast.c src/app/zen.c src/app/modal_editing.c src/app/autosave.c src/app/encoding.c src/app/hot_exit.c src/app/macros.c src/app/tab_switcher.c src/app/assistant.c src/app/agent_context.c src/app/tags.c src/app/refactor.c src/app/multi.c
                  src/app/terminal.c src/app/tests.c src/app/bookmarks.c src/app/color_picker.c src/app/hex_view.c src/app/python.c src/app/notebook.c src/app/notebook_kernel.c src/app/data_view.c src/app/sheet_view.c src/app/git.c src/app/conflicts.c src/app/merge.c src/app/hosting.c src/app/review.c src/app/review_agent.c src/app/compare.c src/app/hints.c src/app/status_bar.c src/app/telemetry.c
                  src/app/debug.c src/app/device.c
                  src/app/collab.c

@@ -1,0 +1,19 @@
+# The picture of Vim mode in documentation/modal-editing.md: `make screenshots`. The body of a
+# function selected by lines with a text object (`ViB`), the mode in the status bar; then a
+# substitution on those lines from the command line.
+project code
+open main.c
+settings {"modal_editing": "vim"}
+tags screenshot
+window 1440 900
+---
+text 11Gf=
+text ViB
+expect modal.mode V-LINE
+shot build/screenshots/modal-editing.bmp
+text :s/values/numbers/g
+expect modal.mode COMMAND
+expect modal.line :'<,'>s/values/numbers/g
+key enter
+expect line 11     int numbers[3] = {1, 2, 3};
+quit

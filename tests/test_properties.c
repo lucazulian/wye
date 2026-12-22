@@ -43,6 +43,7 @@
 #include "workspace/windows.h"
 #include "workspace/hot_exit.h"
 #include "workspace/macro.h"
+#include "editor/modal.h"
 #include "workspace/python_env.h"
 #include "base/xml.h"
 #include "base/regex.h"
@@ -11645,4 +11646,137 @@ PROP(fuzzy_prop_typos_agree_with_a_slow_model, 400) {
     prop_note(p, "\"%.*s\" in \"%.*s\"", STR_ARG(word), STR_ARG(cand));
     prop_label(p, within ? "found with a typo" : "not found");
     PROP_CHECK_EQ(fuzzy_find(word, cand, NULL), within);
+}
+
+// Modal editing: any sequence of commands, in either flavour, leaves selections inside the
+// text, Escape always gets back to Normal mode, and undoing every change gives back the text.
+static const char *const k_modal_vim_commands[] = {
+    "h",          "j",     "k",        "l",        "w",        "b",      "e",      "W",    "0",
+    "$",          "^",     "gg",       "G",        "2",        "3",      "x",      "X",    "dw",
+    "dd",         "D",     "cwab\x1b", "ciwq\x1b", "ci(z\x1b", "da\"",   "yy",     "yiw",  "p",
+    "P",          "u",     "\x12",     ".",        "oxy\x1b",  "Az\x1b", "Ik\x1b", "rz",   "~",
+    "J",          ">>",    "<<",       "v",        "V",        "\x16",   "d",      "y",    "c-\x1b",
+    "fa",         ";",     "t ",       "%",        "*",        "n",      "N",      "/a\r", "?e\r",
+    ":s/a/b/g\r", ":%d\r", ":2,3j\r",  "qa",       "q",        "@a",     "@@",     "\x01", "\x18",
+    "R12\x1b",    "\"ayy", "\"ap",     "mx",       "`x",       "gv",     "gUiw",   "guu",  "\x1b"};
+static const char *const k_modal_helix_commands[] = {"h",
+                                                     "j",
+                                                     "k",
+                                                     "l",
+                                                     "w",
+                                                     "b",
+                                                     "e",
+                                                     "W",
+                                                     "x",
+                                                     "X",
+                                                     "d",
+                                                     "c-\x1b",
+                                                     "y",
+                                                     "p",
+                                                     "P",
+                                                     "u",
+                                                     "U",
+                                                     "%",
+                                                     "s",
+                                                     "a\r",
+                                                     "S",
+                                                     " \r",
+                                                     "\xEE\x84\xBB" /* Alt-; */,
+                                                     ";",
+                                                     ",",
+                                                     "o",
+                                                     "O",
+                                                     "ia\x1b",
+                                                     "ab\x1b",
+                                                     "Iz\x1b",
+                                                     "Ak\x1b",
+                                                     "rq",
+                                                     "~",
+                                                     "J",
+                                                     ">",
+                                                     "<",
+                                                     "v",
+                                                     "gg",
+                                                     "ge",
+                                                     "gh",
+                                                     "gl",
+                                                     "fa",
+                                                     "t ",
+                                                     "mm",
+                                                     "miw",
+                                                     "maw",
+                                                     "ms(",
+                                                     "md(",
+                                                     "C",
+                                                     "(",
+                                                     ")",
+                                                     "*",
+                                                     "n",
+                                                     "N",
+                                                     "/a\r",
+                                                     "R",
+                                                     "Q",
+                                                     "q",
+                                                     ".",
+                                                     "_",
+                                                     "\x1b"};
+
+static void modal_prop_feed(Modal *m, Editor *ed, const char *keys) {
+    usize len = strlen(keys);
+    for (usize at = 0; at < len;) {
+        u32 key;
+        bool valid;
+        u32 step = utf8_decode((const u8 *)keys + at, len - at, &key, &valid);
+        at += step ? step : 1;
+        if (key >= 0x20 && !(key >= 0xE000 && key < 0xE100)) {
+            u8 enc[4];
+            Str one = {(const char *)enc, utf8_encode(key, enc)};
+            if (!modal_text(m, one)) editor_type(ed, one); // Insert mode: the application types
+        } else if (!modal_key(m, key) && key == MODAL_KEY_ENTER) {
+            editor_newline(ed);
+        }
+    }
+}
+
+static void modal_prop_run(Prop *p, ModalFlavor flavor) {
+    Str text = prop_from(p, S("ab e(\")\n"), 40);
+    const char *const *commands =
+        flavor == MODAL_FLAVOR_VIM ? k_modal_vim_commands : k_modal_helix_commands;
+    u32 command_count = flavor == MODAL_FLAVOR_VIM ? ARRAY_LEN(k_modal_vim_commands)
+                                                   : ARRAY_LEN(k_modal_helix_commands);
+    Buffer *b = buf_new(1, text);
+    Editor *ed = editor_new(b);
+    ModalShared *sh = modal_shared_new();
+    modal_shared_set_options(
+        sh, (ModalOptions){.flavor = (u8)flavor, .clipboard = MODAL_CLIPBOARD_NEVER});
+    Modal *m = modal_new(ed, sh);
+    u32 count = 0;
+    while (prop_more(p, &count, 12, 40)) {
+        const char *keys = commands[prop_pick(p, command_count)];
+        prop_note(p, "keys %s", keys);
+        modal_prop_feed(m, ed, keys);
+        u32 len = buf_len(b);
+        for (u32 i = 0; i < editor_sel_count(ed); i++) {
+            SelRange r = editor_sel(ed, i);
+            PROP_CHECK(r.start <= r.end && r.end <= len);
+        }
+    }
+    modal_prop_feed(m, ed, "\x1b\x1b\x1b");
+    PROP_CHECK_EQ(modal_mode(m), MODAL_NORMAL);
+    for (u32 guard = 0; guard < 10000 && buf_can_undo(b); guard++) editor_undo(ed);
+    ArenaMark scratch = scratch_begin(NULL);
+    PROP_CHECK_STR(rope_to_str(buf_text(b), scratch.arena), text);
+    scratch_end(scratch);
+    modal_free(m);
+    modal_shared_free(sh);
+    editor_free(ed);
+    buf_free(b);
+}
+
+PROP(modal_prop_vim_commands_keep_the_text_undoable, 300) {
+    modal_prop_run(p, MODAL_FLAVOR_VIM);
+}
+
+PROP(modal_prop_helix_commands_keep_the_text_undoable, 300) {
+    modal_prop_run(p, MODAL_FLAVOR_HELIX);
 }

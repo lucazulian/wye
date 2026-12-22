@@ -1209,6 +1209,7 @@ void app_apply_settings(App *app) {
         tree_sizes_refresh(app);
     app_each_editor_tab(app, tab_apply_settings);
     app_each_editor_tab(app, tab_reveal);
+    modal_editing_settings(app);
     app->dirty = true;
 }
 
@@ -1730,6 +1731,8 @@ static void tab_free(App *app, Tab *t) {
     settings_view_tab_free(app, t);
     notebook_tab_free(app, t);
     merge_tab_free(app, t);
+    if (app->modal.tab == t) app->modal.tab = NULL;
+    modal_editing_tab_free(t);
     free(t->view.runs);
     free(t->view.bands);
     editor_free(t->ed);
@@ -4716,6 +4719,11 @@ static const Action k_actions[] = {
     {"toggle-keystrokes", act_toggle_keystrokes, 0, 0},
     {"toggle-shortcut-hints", act_toggle_shortcut_hints, 0, 0},
     {"toggle-zen-mode", act_zen, 0, 0},
+    {"modal-editing-off", act_modal_editing, 0, 0},
+    {"modal-editing-vim", act_modal_editing, 1, 0},
+    {"modal-editing-helix", act_modal_editing, 2, 0},
+    {"modal-normal-mode", act_modal_mode, 0, 0},
+    {"modal-insert-mode", act_modal_mode, 1, 0},
     {"macro-toggle-recording", act_macro, MACRO_TOGGLE_RECORDING, 0},
     {"macro-play", act_macro, MACRO_PLAY, 0},
     {"macro-save", act_macro, MACRO_SAVE, 0},
@@ -5803,6 +5811,12 @@ bool app_key_press(App *app, u32 mods, u32 key, u32 key_char) {
     // type it. Escape, arrows and the like bring none, so nothing is waited for after them.
     bool types = !(mods & (MOD_SUPER | MOD_CTRL)) && key >= 32 && key < 127;
     app->win->chord.eat_text = false;
+    if (!app->win->chord.key && !app->win->ctx.open &&
+        modal_editing_key(app, focus_context(app), mods, key, key_char)) {
+        // Helix's Alt keys type a character on macOS: not into the text.
+        app->win->chord.eat_text = types && (mods & MOD_ALT);
+        return true;
+    }
     if (!app->win->chord.key) {
         bool found = dispatch_key(app, mods, key) ||
                      (key_char && dispatch_key(app, mods & ~MOD_SHIFT, key_char));
@@ -5863,6 +5877,7 @@ void app_type_text(App *app, Str s) {
         return;
     }
     if (review_type(app, s)) return;
+    if (modal_editing_text(app, focus_context(app), s)) return;
     editor_set_time(ed, app->now_ns / 1000000);
     if (app->win->focus == FOCUS_EDITOR && app_text_tab(app)) {
         editor_type(ed, s);
@@ -6109,6 +6124,7 @@ void app_tick(App *app) {
     project_tick(app);
     large_tick(app);
     keycast_tick_app(app);
+    modal_editing_tick(app);
     if (usage_sample(&app->usage, &app->meter, app->now_ns)) {
         // Who used the processor is looked at only while the performance panel shows it.
         if (app->perf_open) {
@@ -6419,6 +6435,7 @@ void app_shutdown_workspace(App *app) {
     kube_shutdown(app);       // after its tabs, which stopped its engine
     stats_shutdown(app);      // after its tab, which stopped its count
     settings_view_shutdown(app);
+    modal_editing_shutdown(app); // after the tabs, whose interpreters use it
     share_stop(app);
     assist_shutdown(app);
     menus_shutdown(app);

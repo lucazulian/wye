@@ -101,16 +101,28 @@ static void add_hit(const Search *s, Str t, usize start, usize end, SearchHits *
     if (!(s->flags & FIND_WORD) || whole_word(t, start, end)) array_push(hits, h);
 }
 
+static void regex_all(const Search *s, Str t, u32 max, bool keep_empty, SearchHits *hits) {
+    RegexMatch m;
+    for (usize from = 0;
+         from <= t.len && hits->len < max && regex_search(s->regex, t, from, &m, 1);) {
+        if (m.end > m.start || keep_empty) add_hit(s, t, m.start, m.end, hits);
+        // Always move forward, by a whole code point after an empty match.
+        from = m.end > m.start ? m.end : m.end + 1;
+        while (from < t.len && !utf8_is_boundary((u8)t.ptr[from])) from++;
+    }
+}
+
+void search_all_with_empty(const Search *s, Str t, u32 max, SearchHits *hits) {
+    if (s->regex) {
+        regex_all(s, t, max, true, hits);
+        return;
+    }
+    search_all(s, t, max, hits);
+}
+
 void search_all(const Search *s, Str t, u32 max, SearchHits *hits) {
     if (s->regex) {
-        RegexMatch m;
-        for (usize from = 0;
-             from <= t.len && hits->len < max && regex_search(s->regex, t, from, &m, 1);) {
-            if (m.end > m.start) add_hit(s, t, m.start, m.end, hits);
-            // Always move forward, by a whole code point after an empty match.
-            from = m.end > m.start ? m.end : m.end + 1;
-            while (from < t.len && !utf8_is_boundary((u8)t.ptr[from])) from++;
-        }
+        regex_all(s, t, max, false, hits);
         return;
     }
     if (!(s->flags & FIND_CASE)) {

@@ -1,0 +1,26 @@
+# Helix mode: a motion selects, an action acts on the selection; s splits it by a pattern.
+project basic
+open a.txt
+settings {"modal_editing": "helix"}
+---
+expect modal.mode NOR
+expect modal.cursor block
+text w
+expect selection line 
+text d
+expect line 1 one
+text %s
+expect modal.line select: 
+text line
+key enter
+expect cursors 2
+text c
+text ROW
+key escape
+expect line 2 ROW two
+expect line 3 ROW three
+text v
+expect modal.mode SEL
+key escape
+expect modal.mode NOR
+quit

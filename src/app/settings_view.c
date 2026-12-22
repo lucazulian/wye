@@ -870,6 +870,13 @@ void settings_view_set_theme(App *app, Str name, bool icons) {
         put_text(app, sv->rows[theme_row(app, sv, icons)], name);
 }
 
+void settings_view_set(App *app, const char *key, Str value) {
+    SettingsView *sv = sv_of(app);
+    refresh(app, sv);
+    const SettingRow *row = row_named(sv, key);
+    if (row) put_text(app, row, value);
+}
+
 // A value of an ENUM row, chosen from its menu ("settings-choose:N").
 void settings_view_choose(App *app, u32 index) {
     SettingsView *sv = sv_of(app);

@@ -239,6 +239,17 @@ void status_bar_draw(App *app) {
         x += px(app, 4);
     }
 
+    // Modal editing: the mode, as a badge, a state rather than a label.
+    Str modal_line;
+    bool modal_command;
+    Str mode = modal_editing_status(app, scratch.arena, &modal_line, &modal_command);
+    if (mode.len) {
+        f32 w = ui_badge_width(app, mode);
+        ui_badge(app, (RectF){x, s.y + px(app, 3), w, s.h - px(app, 5)}, mode, g_theme.accent,
+                 true);
+        x += w + px(app, UI_GAP);
+    }
+
     // Right, from the edge inwards: a recording's controls, always there while one runs; then
     // the meters when the settings ask for them.
     f32 right = edge, top = s.y + px(app, 2);
@@ -318,8 +329,8 @@ void status_bar_draw(App *app) {
                               "Choose Data Source");
         if (tab->view.wrap)
             right = text_item(app, right, min_x, S("wrap"), "toggle-wrap", "Toggle Soft Wrap");
-        TextPoint p =
-            rope_offset_to_point(buf_text(tab->od->doc->buf), sel_head(editor_primary(tab->ed)));
+        TextPoint p = rope_offset_to_point(buf_text(tab->od->doc->buf),
+                                           eview_cursor(&tab->view, editor_primary_index(tab->ed)));
         int n = snprintf(text, sizeof text, "%u:%u", p.row + 1, p.col + 1);
         if (editor_sel_count(tab->ed) > 1)
             snprintf(text + n, sizeof text - (usize)n, " (%u cursors)", editor_sel_count(tab->ed));
@@ -343,6 +354,8 @@ void status_bar_draw(App *app) {
     // In between: the last message, the problem at the cursor, what the
     // server is doing, or just which file this is.
     Str note = str_from_cstr(app->win->status), problem = S("");
+    // A command line being written comes first; the keys of a command, before any message.
+    if (modal_command || modal_line.len) note = modal_line;
     if (!note.len) note = problem = assist_cursor_message(app, scratch.arena);
     Color color = note.len ? g_theme.text : g_theme.dim;
     if (!note.len) note = busy;
@@ -360,8 +373,14 @@ void status_bar_draw(App *app) {
         }
         // A message longer than the room ends in an ellipsis rather than under the next item.
         note = text_fit(scratch.arena, app->win->status_fonts, note, room - 2 * pad);
-        draw_text(r, app->win->status_fonts, note, x + pad, s.y + px(app, 4) + m.baseline, color, x,
-                  x + room);
+        f32 end = draw_text(r, app->win->status_fonts, note, x + pad, s.y + px(app, 4) + m.baseline,
+                            color, x, x + room);
+        // The command line's cursor, at its end.
+        if (modal_command)
+            gfx_rect(r,
+                     (RectF){MIN(end, x + room - px(app, 2)), s.y + px(app, 4),
+                             MAX(1, roundf(app->win->scale)), m.line_height},
+                     g_theme.cursor);
     }
     scratch_end(scratch);
 }

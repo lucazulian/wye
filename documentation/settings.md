@@ -490,6 +490,7 @@ need; you do not have to keep the rest.
 | `remote` | [Remote development](remote-development.md) |
 | `python` | [Python](python.md#settings) |
 | `keystrokes` | [Keystrokes overlay](keystrokes.md) |
+| `modal_editing`, `modal` | [Modal editing](modal-editing.md#settings) |
 | `zen_mode` | [Zen mode](zen-mode.md) |
 | `record` | [Screen recording](recording.md#settings) |
 

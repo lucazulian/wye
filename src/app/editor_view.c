@@ -7,6 +7,7 @@
 #include "workspace/js_test.h"
 #include "display/indent_guides.h"
 #include "display/minimap.h"
+#include "editor/modal.h"
 #include "workspace/spell.h"
 
 #include "base/utf8.h"
@@ -1209,6 +1210,11 @@ static void draw_scrollbar_marks(EditorView *view, Renderer *r, RectF track, f32
     scratch_end(scratch);
 }
 
+u32 eview_cursor(const EditorView *view, u32 index) {
+    return view->modal.m ? modal_cursor(view->modal.m, index)
+                         : sel_head(editor_sel(view->ed, index));
+}
+
 void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 now_ns) {
     Editor *ed = view->ed;
     Buffer *buf = editor_buffer(ed);
@@ -1236,7 +1242,8 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
     Spans spans = {0};
     Carets carets = {0};
     SelRange primary = editor_primary(ed);
-    u32 primary_row = rope_offset_to_point(buf_text(buf), sel_head(primary)).row;
+    u32 primary_row =
+        rope_offset_to_point(buf_text(buf), eview_cursor(view, editor_primary_index(ed))).row;
 
     SelRange matches[512];
     u32 nm = editor_find_in_range(ed, vis_start, vis_end, matches, ARRAY_LEN(matches));
@@ -1294,9 +1301,13 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
             array_push(&spans, sp);
         }
         if (view->focused && blink_on) {
-            Caret c = {sel_head(s), g_theme.cursor};
+            Caret c = {eview_cursor(view, i), g_theme.cursor};
             array_push(&carets, c);
         }
+    }
+    if (view->modal.yank_end > view->modal.yank_start) {
+        Span sp = {view->modal.yank_start, view->modal.yank_end, g_theme.find_current};
+        array_push(&spans, sp);
     }
 
     RowGeometry g = {.x0 = view->text_x - (f32)floor(view->scroll_x),
@@ -1543,7 +1554,8 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
                 r, (RectF){area.x + view->gutter_w - view->blame_w - pad, y, pad, m.line_height});
         // Relative numbers count from the cursor's line, which keeps its own.
         u32 shown = line + 1;
-        if (g_look.relative_line_numbers && od == view->od && row->buffer_row != primary_row)
+        if ((g_look.relative_line_numbers || view->modal.relative) && od == view->od &&
+            row->buffer_row != primary_row)
             shown = row->buffer_row > primary_row ? row->buffer_row - primary_row
                                                   : primary_row - row->buffer_row;
         char number[16];
@@ -1701,7 +1713,8 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
             Color cc = carets.items[i].color;
             bool own = cc.r == g_theme.cursor.r && cc.g == g_theme.cursor.g;
             f32 cell = MAX(g.cell_w, 1);
-            switch (own ? g_look.cursor_shape : CURSOR_BAR) {
+            u8 shape = view->modal.on ? view->modal.cursor_shape : g_look.cursor_shape;
+            switch (own ? shape : CURSOR_BAR) {
             case CURSOR_BLOCK:
                 gfx_rect(r, (RectF){x, y, cell, m.line_height}, color_alpha(cc, 0.55f));
                 break;
@@ -1716,7 +1729,8 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
             default:
                 gfx_rect(r, (RectF){x - caret_w * 0.5f, y, caret_w, m.line_height}, cc);
             }
-            if (offset == sel_head(primary) && carets.items[i].color.r == g_theme.cursor.r) {
+            if (offset == eview_cursor(view, editor_primary_index(ed)) &&
+                carets.items[i].color.r == g_theme.cursor.r) {
                 view->cursor_x = x;
                 view->cursor_y = y;
             }

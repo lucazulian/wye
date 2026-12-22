@@ -254,6 +254,12 @@ values.
 | `large-file` | What the `large_files` settings turn off for the active tab's file: `no`, `plain`, `read-only` or `plain, read-only` |
 | `syntax` | The language the active tab's syntax tree parses, or `none` (plain text, or a large file) |
 | `status` | The status bar's message |
+| `modal.mode` | Modal editing's mode as the status bar shows it (`NORMAL`, `V-LINE`, `INS`...), with `  recording @q` while a macro is recorded; empty when it is off or the keyboard is not in a text tab ([Modal editing](modal-editing.md)) |
+| `modal.line` | The keys of a command being written (`"a2d`), or the command line (`:%s/a/b/`, `select: word`) |
+| `modal.cursor` | The shape the last frame gave the cursor: `bar`, `block`, `underline`, `hollow`; empty when modal editing is off |
+| `modal.yank` | The text the last frame highlighted as just yanked; empty for none |
+| `modal.at` | Where the cursor is drawn, `ROW:COL` from 1, as the status bar shows it: on the last character of a Visual selection rather than after it |
+| `modal.numbers` | `relative` when the last frame counted line numbers from the cursor, else `absolute` |
 | `preview` | What the status bar says about the image, PDF or circuit board of the active tab: `page 2 of 3   792 x 612   1.2 KB   92%`; for a PDF also `loading` or `this PDF cannot be shown`; for a board `20.1 x 10.1 mm   6 layers   top   150%`, or what stopped its file from being read |
 | `compare` | The active comparison: `LAYOUT OLD → NEW +ADDED -REMOVED`, as `unified old.txt → new.txt +3 -2` |
 | `statistics` | The Statistics tab, one line each: `scope:` the folder (`/` for the project), `state:` `counting`, `done` or `none`, `ignored:` `included` or `left out`; once counted `files: N, N binary, N unread, N folders`, `lines: N code, N comment, N blank`, `languages:` name and lines of code of each, `folders:` path (`.` for the files directly in it) and lines, `longest:` path and lines. `closed` with no tab |

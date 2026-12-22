@@ -1,0 +1,14 @@
+# Vim mode: the text yanked is highlighted for "highlight_yank_ms", then no longer.
+project basic
+open a.txt
+settings {"modal_editing": "vim", "modal": {"highlight_yank_ms": 300}}
+---
+text yiw
+expect modal.yank line
+advance 200
+expect modal.yank line
+advance 150
+expect modal.yank
+text P
+expect line 1 lineline one
+quit

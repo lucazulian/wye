@@ -1,0 +1,14 @@
+# Edit > Modal Editing chooses Vim, Helix or neither, and writes it to the settings.
+project basic
+open a.txt
+---
+expect modal.mode
+menu Edit > Modal Editing > Vim
+expect modal.mode NORMAL
+menu Edit > Modal Editing > Helix
+expect modal.mode NOR
+menu Edit > Modal Editing > Insert Mode
+expect modal.mode INS
+menu Edit > Modal Editing > Off
+expect modal.mode
+quit

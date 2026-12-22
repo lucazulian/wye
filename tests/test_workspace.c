@@ -461,6 +461,54 @@ TEST(config_zen_mode_settings) {
     arena_free(a);
 }
 
+TEST(config_modal_settings) {
+    Arena *a = arena_new(0);
+    Settings s;
+    settings_default(&s);
+    Str err = {0};
+    CHECK_EQ(s.modal_editing, MODAL_EDITING_OFF);
+    CHECK(!s.modal.start_in_insert && !s.modal.smartcase_find && !s.modal.literal_search);
+    CHECK(!s.modal.substitute_global && !s.modal.relative_numbers_in_normal);
+    CHECK_EQ(s.modal.system_clipboard, MODAL_CLIPBOARD_SETTING_ALWAYS);
+    CHECK_EQ(s.modal.highlight_yank_ms, 200);
+    CHECK_EQ(s.modal.cursor[MODAL_CURSOR_NORMAL], CURSOR_BLOCK);
+    CHECK_EQ(s.modal.cursor[MODAL_CURSOR_INSERT], CURSOR_BAR);
+    CHECK_EQ(s.modal.cursor[MODAL_CURSOR_VISUAL], CURSOR_BLOCK);
+    CHECK_EQ(s.modal.cursor[MODAL_CURSOR_REPLACE], CURSOR_UNDERLINE);
+    CHECK_EQ(s.modal.cursor[MODAL_CURSOR_OPERATOR], CURSOR_UNDERLINE);
+    CHECK(s.modal.ctrl_keys);
+    CHECK(settings_load(&s,
+                        S("{\"modal_editing\": \"helix\", \"modal\": {\"default_mode\": "
+                          "\"insert\", \"system_clipboard\": \"on_yank\", \"smartcase_find\": "
+                          "true, \"search\": \"literal\", \"substitute_global\": true, "
+                          "\"relative_numbers_in_normal\": true, \"highlight_yank_ms\": 500, "
+                          "\"cursor\": {\"normal\": \"hollow\", \"insert\": \"underline\"}, "
+                          "\"ctrl_keys\": false}}"),
+                        a, &err));
+    CHECK_EQ(s.modal_editing, MODAL_EDITING_HELIX);
+    CHECK(s.modal.start_in_insert && s.modal.smartcase_find && s.modal.literal_search);
+    CHECK(s.modal.substitute_global && s.modal.relative_numbers_in_normal);
+    CHECK_EQ(s.modal.system_clipboard, MODAL_CLIPBOARD_SETTING_ON_YANK);
+    CHECK_EQ(s.modal.highlight_yank_ms, 500);
+    CHECK_EQ(s.modal.cursor[MODAL_CURSOR_NORMAL], CURSOR_HOLLOW);
+    CHECK_EQ(s.modal.cursor[MODAL_CURSOR_INSERT], CURSOR_UNDERLINE);
+    CHECK_EQ(s.modal.cursor[MODAL_CURSOR_VISUAL], CURSOR_BLOCK); // not named: kept
+    CHECK(!s.modal.ctrl_keys);
+    CHECK(settings_load(&s, S("{\"modal\": {\"highlight_yank_ms\": 99999}}"), a, &err));
+    CHECK_EQ(s.modal.highlight_yank_ms, MODAL_YANK_MS_MAX); // clamped
+    CHECK(settings_load(&s,
+                        S("{\"modal_editing\": \"emacs\", \"modal\": {\"default_mode\": "
+                          "\"visual\", \"search\": 3, \"system_clipboard\": \"never\"}}"),
+                        a, &err));
+    CHECK_EQ(s.modal_editing, MODAL_EDITING_HELIX); // an unknown name is ignored
+    CHECK(s.modal.start_in_insert && s.modal.literal_search);
+    CHECK_EQ(s.modal.system_clipboard, MODAL_CLIPBOARD_SETTING_NEVER);
+    CHECK(settings_load(&s, S("{\"modal_editing\": \"vim\", \"modal\": true}"), a, &err));
+    CHECK_EQ(s.modal_editing, MODAL_EDITING_VIM);
+    CHECK(s.modal.start_in_insert); // "modal" not an object: kept
+    arena_free(a);
+}
+
 TEST(config_record_settings) {
     Arena *a = arena_new(0);
     Settings s;

@@ -41,6 +41,7 @@
 //   keycast.c      the keys being pressed, shown on screen as KeyCastr does
 //   hints.c        shortcut hints: the key of each button, over it
 //   zen.c          zen mode: the text alone, in a column in the middle of the window
+//   modal_editing.c  Vim's and Helix's keys (editor/modal.h): routed, and the mode drawn
 //   macros.c       macros: keys, menus and typed text recorded, played back, saved by name
 //   autosave.c     saving files by themselves ("autosave"), and the rules of .editorconfig files
 //   encoding.c     a file's encoding: in the status bar, Reopen and Save with Encoding
@@ -328,8 +329,19 @@ typedef struct EditorView {
     u32 minimap_first;
     f32 minimap_line;
     f32 cursor_x, cursor_y;
+    // What modal editing changes in the drawing, set before each frame (modal_editing.c); all
+    // zero when it is off.
+    struct {
+        bool on;
+        u8 cursor_shape;          // CursorShape of the mode
+        const struct Modal *m;    // where the cursors are drawn (modal_cursor)
+        bool relative;            // relative line numbers, whatever "relative_line_numbers" says
+        u32 yank_start, yank_end; // the text just yanked, highlighted; empty for none
+    } modal;
 } EditorView;
 
+// Where the cursor of selection `index` is drawn: its head, or where modal editing says.
+u32 eview_cursor(const EditorView *view, u32 index);
 // `app`: the project the view is of.
 void eview_init(struct App *app, EditorView *view, Editor *ed);
 // The runnable row whose ▶ is at x, y in the window, or NULL.
@@ -629,9 +641,17 @@ typedef struct Tab {
     bool preview;
     struct MergeView *merge; // the two sides of a file in conflict, beside it; NULL for none
     u64 used;                // App.tab_use_count when it was last the active tab
+    struct Modal *modal;     // modal editing's interpreter of `ed`, once met (modal_editing.c)
+    u64 yank_serial, yank_until_ns; // the yank highlighted, and until when
 } Tab;
 
 typedef Array(Tab *) Tabs;
+
+// An action, or a file to open (`open`), that modal editing asked for.
+typedef struct ModalRequest {
+    bool open;
+    char text[256];
+} ModalRequest;
 typedef Array(RectF) Rects;
 
 // A part of the breadcrumbs under a tab bar: the file, or a symbol around the cursor.
@@ -1398,6 +1418,14 @@ struct App {
     DemoPeer peer;
     LspManager *lsp;
     Assist assist;
+    // Modal editing (modal_editing.c): the registers and the rest the editors share; the tab
+    // whose key is being handled; what it asked for, done once the key has been.
+    struct {
+        struct ModalShared *shared;
+        Tab *tab;
+        ModalRequest queue[8];
+        u32 queued;
+    } modal;
     Array(Image *) images;
     u32 image_revision;       // changes when an image has been loaded
     Array(struct Pdf *) pdfs; // PDF files being shown (pdf_view.c)
@@ -2908,6 +2936,23 @@ Str macro_saved_text(Arena *arena);
 
 // zen.c
 void act_zen(App *app, int a, int b);
+
+// modal_editing.c
+// A key press, or typed text, for the editor with the keyboard in a keymap `context`: true when
+// modal editing took it.
+bool modal_editing_key(App *app, const char *context, u32 mods, u32 key, u32 key_char);
+bool modal_editing_text(App *app, const char *context, Str text);
+void modal_editing_settings(App *app); // the settings changed
+void modal_editing_tick(App *app);
+u32 modal_editing_wait_ms(App *app, u32 ms);
+void modal_editing_view(App *app, Tab *t); // before the tab is drawn
+// The mode for the status bar ("NORMAL", "INS"...), empty when modal editing is off; *line is
+// the command being written, or the command line itself when *command.
+Str modal_editing_status(App *app, Arena *arena, Str *line, bool *command);
+void modal_editing_tab_free(Tab *t);
+void modal_editing_shutdown(App *app);
+void act_modal_editing(App *app, int a, int b);
+void act_modal_mode(App *app, int a, int b);
 // Leaves zen mode, putting the docks and the window back as they were; nothing when it is off.
 void zen_leave(App *app);
 // What the settings say, and what zen mode takes away from it while it is on.
@@ -4328,6 +4373,8 @@ bool settings_view_enabled(App *app, const char *action);
 void act_choose_theme(App *app, int icons, int b);
 // "choose-theme:NAME": that theme written to settings.json, when there is one of that name.
 void settings_view_set_theme(App *app, Str name, bool icons);
+// Writes a value of a setting to settings.json, as typed in its row (`key` dotted).
+void settings_view_set(App *app, const char *key, Str value);
 // Keeps the theme drawn the one selected in an open list of themes; once a frame.
 void settings_view_tick(App *app);
 bool settings_view_is(const Tab *t);
