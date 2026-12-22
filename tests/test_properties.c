@@ -33,6 +33,8 @@
 #include "office/office.h"
 #include "office/office_parts.h"
 #include "office/sheet.h"
+#include "office/receipt.h"
+#include "receipt_writer.h"
 #include "base/inflate.h"
 #include "base/zip.h"
 #include "zip_writer.h"
@@ -9218,6 +9220,65 @@ PROP(office_prop_word_paragraphs_come_back, 200) {
     PROP_CHECK_STR(text, ((Str){(const char *)want.items, want.len}));
     zw_free(&w);
     array_free(&body);
+    array_free(&want);
+}
+
+// Records of lines, written as the Agenzia writes them, padded or not, give back each record's
+// lines without the spaces after them, less the blank ones a record starts and ends with, in
+// blocks that start on the lines they say and come from the lines of the file they say.
+PROP(receipt_prop_records_give_back_their_lines, 200) {
+    Arena *a = prop_arena(p);
+    ByteBuf file = {0}, want = {0};
+    u32 row = 0, records = 0, want_rows[8], want_md[8], blocks = 0, md_row = 0;
+    const char *eol = prop_bool(p) ? "\r\n" : "\n";
+    for (u32 n = 0; prop_more(p, &n, 3, 8);) {
+        const char *lines[12];
+        u32 count = 0;
+        for (u32 k = 0; prop_more(p, &k, 4, 12);)
+            lines[count++] = str_cstr(a, prop_from(p, S("ab :,' "), 79));
+        Str record = receipt_record(a, (char)('A' + prop_pick(p, 26)), prop_bool(p) ? 'P' : ' ',
+                                    lines, count, prop_bool(p));
+        array_append(&file, (const u8 *)record.ptr, record.len);
+        array_append(&file, (const u8 *)eol, strlen(eol));
+        // The model: trimmed lines, from the first that is not blank to the last.
+        u32 first = count, last = 0;
+        for (u32 k = 0; k < count; k++) {
+            if (!str_trim(str_from_cstr(lines[k])).len) continue;
+            first = MIN(first, k);
+            last = k;
+        }
+        if (first < count) {
+            if (want.len) array_append(&want, (const u8 *)"\n", 1), md_row++;
+            want_rows[blocks] = row, want_md[blocks++] = md_row;
+            array_append(&want, (const u8 *)"```\n", 4);
+            for (u32 k = first; k <= last; k++) {
+                Str line = str_from_cstr(lines[k]);
+                while (line.len && line.ptr[line.len - 1] == ' ') line.len--;
+                array_append(&want, (const u8 *)line.ptr, line.len);
+                array_append(&want, (const u8 *)"\n", 1);
+            }
+            array_append(&want, (const u8 *)"```\n", 4);
+            md_row += last - first + 3;
+        }
+        row++, records++;
+        if (prop_chance(p, 20)) {
+            array_append(&file, (const u8 *)eol, strlen(eol)); // an empty line between
+            row++;
+        }
+    }
+    Receipt r;
+    Str error = S("");
+    // No record at all is not a receipt.
+    PROP_CHECK_EQ(receipt_read(a, (Str){(const char *)file.items, file.len}, &r, &error),
+                  records > 0);
+    PROP_CHECK_STR(r.markdown, ((Str){(const char *)want.items, want.len}));
+    PROP_CHECK_EQ(r.blocks, blocks);
+    for (u32 i = 0; i < MIN(blocks, r.blocks); i++) {
+        PROP_CHECK_EQ(r.file_rows[i], want_rows[i]);
+        PROP_CHECK_EQ(r.markdown_rows[i], want_md[i]);
+        PROP_CHECK_EQ(receipt_file_row(&r, want_md[i]), want_rows[i]);
+    }
+    array_free(&file);
     array_free(&want);
 }
 

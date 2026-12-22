@@ -143,10 +143,10 @@ containers are built and tested by machine, some not yet with a real counterpart
   C#, F# (and its signature files), Swift, JavaScript, TypeScript, TSX, Python, PHP, Elixir, Erlang,
   Go, Zig, Ruby, Perl, R, Julia, Nim, Elm, Ada, Prolog, Lua, Clojure, Racket, Common Lisp, Emacs
   Lisp, the other Lisps (Scheme, Fennel, Hy, LFE, Arc), Nix, Gleam, Roc, Haskell, OCaml, Lean, Bash,
-  HTML, XML, DTD, CSS, SCSS, Less, Dockerfile, Makefile, JSON (and JSON Lines), YAML, TOML, INI,
-  `.env` files, CSV and TSV, gettext's PO files, Protocol Buffers, GraphQL, HCL and Terraform,
-  OpenSCAD, STL (text), Raspberry Pi Pico PIO assembly, Markdown (and Livebook's `.livemd`),
-  LaTeX, SQL, diffs and patches, git commit messages, assembly and tree-sitter queries.
+  HTML, XML, DTD, CSS, SCSS, Less, Dockerfile, Caddyfile, Makefile, JSON (and JSON Lines), YAML,
+  TOML, INI, `.env` files, CSV and TSV, gettext's PO files, Protocol Buffers, GraphQL, HCL and
+  Terraform, OpenSCAD, STL (text), Raspberry Pi Pico PIO assembly, Markdown (and Livebook's
+  `.livemd`), LaTeX, SQL, diffs and patches, git commit messages, assembly and tree-sitter queries.
   Completion, diagnostics (and all of the project's in one editable Problems view that
   follows the servers), navigation, call and type hierarchies, rename, formatting, code
   lenses and the uses of a name from language servers, which Wye downloads by itself; several

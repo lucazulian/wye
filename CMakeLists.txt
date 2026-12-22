@@ -152,6 +152,7 @@ add_library(wye_grammars STATIC
   third_party/tree-sitter-go/src/parser.c
   third_party/tree-sitter-go-mod/src/parser.c
   third_party/tree-sitter-dockerfile/src/parser.c third_party/tree-sitter-dockerfile/src/scanner.c
+  third_party/tree-sitter-caddyfile/src/parser.c third_party/tree-sitter-caddyfile/src/scanner.c
   third_party/tree-sitter-make/src/parser.c
   third_party/tree-sitter-cmake/src/parser.c third_party/tree-sitter-cmake/src/scanner.c
   third_party/tree-sitter-awk/src/parser.c third_party/tree-sitter-awk/src/scanner.c
@@ -363,6 +364,10 @@ embed_text(${CMAKE_BINARY_DIR}/embedded_queries.c
   k_query_dockerfile_folds ${Q}/dockerfile/folds.scm
   k_query_dockerfile_indents ${Q}/dockerfile/indents.scm
   k_query_dockerfile_outline ${Q}/dockerfile/outline.scm
+  k_query_caddyfile_highlights ${TP}/tree-sitter-caddyfile/queries/highlights.scm
+  k_query_caddyfile_folds ${Q}/caddyfile/folds.scm
+  k_query_caddyfile_indents ${Q}/caddyfile/indents.scm
+  k_query_caddyfile_outline ${Q}/caddyfile/outline.scm
   k_query_makefile_highlights ${TP}/tree-sitter-make/queries/highlights.scm
   k_query_cmake_highlights ${TP}/tree-sitter-cmake/queries/highlights.scm
   k_query_cmake_folds ${Q}/cmake/folds.scm
@@ -654,7 +659,7 @@ target_link_libraries(wye_net PUBLIC wye_os)
 # spreadsheets and CSV as cells. Over text for the code pages of RTF.
 add_library(wye_office STATIC
   src/office/office.c src/office/office_ooxml.c src/office/office_odf.c src/office/office_legacy.c
-  src/office/sheet.c src/office/html_text.c)
+  src/office/sheet.c src/office/html_text.c src/office/receipt.c)
 target_link_libraries(wye_office PUBLIC wye_text)
 
 # Model providers, tools, MCP, the agent loop and ACP.
@@ -860,7 +865,7 @@ add_executable(wye_tests
   tests/test_net.c
   tests/test_ai.c tests/test_mcp_remote.c tests/test_gemini.c tests/test_threads.c tests/test_proposal.c
   tests/test_checkpoint.c tests/test_rule_library.c tests/test_profile.c tests/test_html_text.c
-  tests/test_zip.c tests/test_office.c tests/test_csv.c
+  tests/test_zip.c tests/test_office.c tests/test_receipt.c tests/test_csv.c
   tests/test_agent_plan.c
   tests/test_ext.c tests/test_registry.c
   tests/test_predict.c
@@ -937,7 +942,7 @@ endif()
 
 foreach(target utf8 rope ops converge editor regex json diff term sixel syntax lsp snippets preview multi
         dap net http wasm pg sql sqlite mysql tds git telemetry docker kube voice icons thread history control http_file testresults bookmarks spell merge3 hosting proposal plan pcb uf2 gdbmi svd code_stats
-        editorconfig emmet html_tags inline_assist html_text rule python_env pip_list python_code notebook zmtp jupyter_msg python_data instance jsonc_edit update encoding hot_exit macro agent_plan zip office import oauth mcp_remote)
+        editorconfig emmet html_tags inline_assist html_text rule python_env pip_list python_code notebook zmtp jupyter_msg python_data instance jsonc_edit update encoding hot_exit macro agent_plan zip office import oauth mcp_remote receipt)
   add_executable(fuzz_${target} fuzz/fuzz_${target}.c)
   target_include_directories(fuzz_${target} PRIVATE fuzz)
   target_link_libraries(fuzz_${target} PRIVATE wye_editor wye_term wye_later)

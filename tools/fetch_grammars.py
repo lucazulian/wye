@@ -136,6 +136,11 @@ GRAMMARS = {
         "camdencheek/tree-sitter-dockerfile", "971acdd908568b4531b0ba28a445bf0bb720aba5",
         ["LICENSE", "src/parser.c", "src/scanner.c", "queries/highlights.scm"] + HEADERS,
     ),
+    # Caddy's configuration file, from the Caddy project's own grammar.
+    "tree-sitter-caddyfile": (
+        "caddyserver/tree-sitter-caddyfile", "2cf2bf529928e4b3dd1f43d80504cf5635eb6a41",
+        ["LICENSE", "src/parser.c", "src/scanner.c", "queries/highlights.scm"] + HEADERS,
+    ),
     "tree-sitter-make": (
         "tree-sitter-grammars/tree-sitter-make", "70613f3d812cbabbd7f38d104d60a409c4008b43",
         ["LICENSE", "src/parser.c", "queries/highlights.scm"] + HEADERS,

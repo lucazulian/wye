@@ -2526,6 +2526,9 @@ TEST(language_all_queries_compile) {
                                      {"go.mod", "gomod"},
                                      {"Dockerfile", "dockerfile"},
                                      {"Dockerfile.dev", "dockerfile"},
+                                     {"Caddyfile", "caddyfile"},
+                                     {"docker/zitadel.Caddyfile", "caddyfile"},
+                                     {"Caddyfile.prod", "caddyfile"},
                                      {"Makefile", "makefile"},
                                      {"a.mk", "makefile"},
                                      {"site.css", "css"},
@@ -2760,6 +2763,12 @@ TEST(syntax_more_languages) {
          {"# note", "FROM", "\"hi\"", "if true", "then"},
          {SYN_comment, SYN_keyword, SYN_string, SYN_keyword, SYN_keyword},
          "base"},
+        {"caddyfile",
+         "# note\n{\n\temail ops@example.com\n}\n\nexample.com {\n\t@api path /api/*\n"
+         "\treverse_proxy @api localhost:8080\n\theader X-Id \"hi\"\n\tencode {$ENC}\n}\n",
+         {"# note", "example.com {", "@api path", "reverse_proxy", "\"hi\"", "{$ENC}"},
+         {SYN_comment, SYN_keyword, SYN_function, SYN_property, SYN_string, SYN_constant},
+         "example.com"},
         {"makefile",
          "# note\nCC := clang\nall: main.o\n	@$(CC) -o app main.o\n\nifeq ($(CC),gcc)\nX = "
          "1\nendif\n",

@@ -1,5 +1,5 @@
 // Tabs that show something instead of text to edit: image files here, SVG files as the
-// picture their text draws, Markdown as it reads in markdown_view.c, PDF files in
+// picture their text draws, Markdown and receipts as they read in markdown_view.c, PDF files in
 // pdf_view.c and circuit boards in pcb_view.c. Also the cache of decoded images.
 #include "app/app.h"
 
@@ -51,6 +51,10 @@ bool preview_is_svg(const OpenDoc *od) {
 
 bool preview_is_pcb(const OpenDoc *od) {
     return od->doc && od->path && !od->multi && pcb_is_board_file(str_from_cstr(od->path));
+}
+
+bool preview_is_receipt(const OpenDoc *od) {
+    return od->doc && od->path && !od->multi && has_extension(od->path, ".rel");
 }
 
 bool preview_is_drawn(const OpenDoc *od) {
@@ -410,7 +414,8 @@ static bool is_markdown(const Tab *t) {
 bool preview_available_for(const Tab *t) {
     if (preview_is_drawn(t->od)) return t->kind == TAB_TEXT || t->kind == TAB_IMAGE;
     if (sheet_is_csv(t->od)) return t->kind == TAB_TEXT || t->kind == TAB_GRID;
-    return t->kind == TAB_MARKDOWN || (t->kind == TAB_TEXT && is_markdown(t));
+    return t->kind == TAB_MARKDOWN ||
+           (t->kind == TAB_TEXT && (is_markdown(t) || preview_is_receipt(t->od)));
 }
 
 // An SVG or a circuit board between its text and its picture, in the same tab.
@@ -437,7 +442,8 @@ void act_preview(App *app, int what, int b) {
     if (!t) return;
     if (what == PREVIEW_OPEN || what == PREVIEW_OPEN_SIDE) {
         if (!preview_available(app))
-            app_set_status(app, "only Markdown, SVG, CSV and circuit board files have a preview");
+            app_set_status(app, "only Markdown, SVG, CSV, circuit board and receipt (.rel) files "
+                                "have a preview");
         else if (what == PREVIEW_OPEN_SIDE && t->kind == TAB_TEXT)
             app_open_preview(app, t);
         else if (preview_is_drawn(t->od))

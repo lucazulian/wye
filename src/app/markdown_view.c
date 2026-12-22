@@ -4,6 +4,7 @@
 
 #include "base/grapheme.h"
 #include "base/utf8.h"
+#include "office/receipt.h"
 #include "platform/os.h"
 #include "text/markdown.h"
 #include "text/mermaid.h"
@@ -491,6 +492,27 @@ static Str folder_of(const OpenDoc *od, const App *app) {
     return str_sub(path, 0, od->path && slash ? slash - 1 : path.len);
 }
 
+// The blocks of the page: of the text itself, or of what a receipt prints, each given the
+// line of the file its record is on, so that the page follows the editor's cursor as well.
+static void parse_page(const OpenDoc *od, Str text, Arena *arena, MdBlocks *blocks) {
+    if (!preview_is_receipt(od)) {
+        markdown_parse(arena, text, blocks);
+        return;
+    }
+    Receipt r;
+    Str error;
+    if (!receipt_read(arena, text, &r, &error)) {
+        markdown_parse(arena,
+                       str_fmt(arena, "This is not a receipt of the Agenzia delle Entrate: %.*s.",
+                               STR_ARG(error)),
+                       blocks);
+        return;
+    }
+    markdown_parse(arena, r.blocks ? r.markdown : S("This receipt has no text to show."), blocks);
+    for (usize i = 0; i < blocks->len; i++)
+        blocks->items[i].row = receipt_file_row(&r, blocks->items[i].row);
+}
+
 static void layout(App *app, Tab *t, f32 width) {
     MarkdownView *v = t->md;
     const Rope *rope = buf_text(t->od->doc->buf);
@@ -509,7 +531,7 @@ static void layout(App *app, Tab *t, f32 width) {
     v->diagrams = 0;
     MdBlocks blocks = {0};
     if (rope_len(rope) <= MAX_TEXT_BYTES)
-        markdown_parse(v->arena, rope_to_str(rope, v->arena), &blocks);
+        parse_page(t->od, rope_to_str(rope, v->arena), v->arena, &blocks);
     f32 margin = px(app, 28), step = px(app, 26);
     Flow f = {.app = app, .v = v, .y = margin, .dir = folder_of(t->od, app)};
     f32 column = MIN(width - 2 * margin, px(app, 860));

@@ -215,6 +215,13 @@ TEST(icon_theme_builtin_rules) {
     CHECK(!icon_theme_name_ok(S(".hidden")));
 }
 
+// Caddy's configuration, by its name, a name with something added, or a name ending in it.
+TEST(icon_theme_caddyfile) {
+    CHECK_STR(icon_theme_pick(NULL, S("Caddyfile"), false, false).kind, S("settings"));
+    CHECK_STR(icon_theme_pick(NULL, S("Caddyfile.prod"), false, false).kind, S("settings"));
+    CHECK_STR(icon_theme_pick(NULL, S("zitadel.Caddyfile"), false, false).kind, S("settings"));
+}
+
 static void write_file(const char *dir, const char *name, const char *text) {
     char path[512];
     snprintf(path, sizeof path, "%s/%s", dir, name);

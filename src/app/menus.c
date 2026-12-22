@@ -972,6 +972,19 @@ static const RowDef k_preview_menu[] = {
     {"Reveal in File Tree", "reveal-in-file-tree"},
 };
 
+// A receipt's text as it prints: the same, with the way back to the records.
+static const RowDef k_receipt_menu[] = {
+    {"Edit Text", "markdown-preview"},
+    {"-", NULL},
+    {"Copy", "copy"},
+    {"Select All", "select-all"},
+    {"-", NULL},
+    {"Copy Path", "copy-path"},
+    {REVEAL, "reveal-in-file-manager"},
+    {"Open in Terminal", "open-in-terminal"},
+    {"Reveal in File Tree", "reveal-in-file-tree"},
+};
+
 // An SVG's picture: the image's commands, and the way back to its text.
 static const RowDef k_svg_menu[] = {
     {"Edit SVG", "markdown-preview"},
@@ -1902,6 +1915,10 @@ void menus_context(App *app, const Event *ev) {
     Tab *t = pane->tabs.items[pane->active];
     if (t->kind == TAB_TERMINAL) {
         ctx_open(app, x, y, k_terminal_menu, ARRAY_LEN(k_terminal_menu));
+        return;
+    }
+    if (t->kind == TAB_MARKDOWN && preview_is_receipt(t->od)) {
+        ctx_open(app, x, y, k_receipt_menu, ARRAY_LEN(k_receipt_menu));
         return;
     }
     if (t->kind == TAB_MARKDOWN) {

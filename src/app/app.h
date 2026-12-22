@@ -20,7 +20,8 @@
 //   data_view.c    a DataFrame, an array or a list of a kernel or of the debugger as a table
 //   sheet_view.c   a spreadsheet (.xlsx, .xls, .ods) or a CSV file as a table, read-only
 //   git.c          change marks, staging, blame, the git panel, stashes, the log and its graph
-//   preview.c      image files; markdown_view.c  Markdown as it reads; pdf_view.c  PDF pages
+//   preview.c      image files; markdown_view.c  Markdown and receipts (.rel) as they read;
+//                  pdf_view.c  PDF pages
 //   pcb_view.c     circuit boards drawn from their Gerber, drill and KiCad files
 //   about.c        the About panel
 //   defaults.c     the default settings and keys, as read-only tabs
@@ -2656,6 +2657,9 @@ bool preview_is_pdf(const char *path);
 bool preview_is_svg(const OpenDoc *od);
 // A circuit board's file (Gerber, drill, KiCad), open as text: its preview is the board.
 bool preview_is_pcb(const OpenDoc *od);
+// A receipt of the Agenzia delle Entrate (.rel), open as text: its preview is the text it
+// prints, in the Markdown view (office/receipt.h).
+bool preview_is_receipt(const OpenDoc *od);
 // Text whose preview is a picture: an SVG or a circuit board.
 bool preview_is_drawn(const OpenDoc *od);
 // The kind of tab that shows a document as it reads: TAB_IMAGE for an SVG or a circuit board,

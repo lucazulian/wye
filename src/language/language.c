@@ -333,6 +333,7 @@ GRAMMAR(zig)
 GRAMMAR(go)
 GRAMMAR(gomod)
 GRAMMAR(dockerfile)
+GRAMMAR(caddyfile)
 GRAMMAR(make)
 GRAMMAR(css)
 GRAMMAR(tsx)
@@ -406,6 +407,7 @@ QUERIES(zig)
 QUERIES(go)
 QUERIES(gomod)
 QUERIES(dockerfile)
+QUERIES(caddyfile)
 QUERIES(sql)
 Q(sql_upstream, highlights)
 Q(dockerfile, injections)
@@ -798,6 +800,16 @@ static const Builtin k_builtin[] = {
      {.use_tabs = 1}},
     {"dockerfile", tree_sitter_dockerfile, "dockerfile docker", "Dockerfile Containerfile", "",
      k_query_dockerfile_highlights, k_query_dockerfile_injections, STD(dockerfile), UNSET},
+    // Caddy's own formatter indents with tabs.
+    {"caddyfile",
+     tree_sitter_caddyfile,
+     "caddyfile caddy",
+     "Caddyfile",
+     "",
+     k_query_caddyfile_highlights,
+     "",
+     STD(caddyfile),
+     {.use_tabs = 1}},
     {"css",
      tree_sitter_css,
      "css",
@@ -1266,6 +1278,7 @@ static const struct {
     {"ruby", "#", "", ""},
     {"nix", "#", "/*", "*/"},
     {"dockerfile", "#", "", ""},
+    {"caddyfile", "#", "", ""},
     {"awk", "#", "", ""},
     {"makefile", "#", "", ""},
     {"cmake", "#", "#[[", "]]"},

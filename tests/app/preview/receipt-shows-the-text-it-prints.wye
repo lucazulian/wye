@@ -1,0 +1,22 @@
+# A receipt of the Agenzia delle Entrate (.rel) is records of 2000 characters. Its preview is
+# the text the receipt prints, each record's in a block of its own with its columns kept,
+# without the fields before it; the same key, or Edit Text in its context menu, goes back to
+# the records.
+project receipts
+open payments.rel
+---
+expect tab payments.rel
+action markdown-preview
+expect tab Preview payments.rel
+expect-match markdown.text ^ {11}RICHIESTA DI PAGAMENTO TELEMATICO - ESITO DEL VERSAMENTO\n\nSituazione
+expect-match markdown.text \nPagamenti in ATTESA di esito                            :     1\n
+expect-match markdown.text \nProtocollo del pagamento : 26011523410211165 prog\. 000001\n
+expect-match markdown.text \nImporto versamento       :             120,00$
+expect-no-match markdown.text 26011523410211165[PQ]
+# Its context menu goes back to the text, not to Markdown.
+rclick pane 1
+expect-match menu ^Edit Text, -, Copy \(off\), Select All,
+key escape
+action markdown-preview
+expect tab payments.rel
+quit

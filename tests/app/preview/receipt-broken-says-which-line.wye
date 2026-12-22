@@ -1,0 +1,10 @@
+# A file named .rel whose lines are not all records of a receipt has a preview that says which
+# line is not one, rather than a page of half the receipt.
+project receipts
+open broken.rel
+---
+action markdown-preview
+expect tab Preview broken.rel
+expect-match markdown.text ^This is not a receipt of the Agenzia delle Entrate: line 2 is not a record
+expect-no-match markdown.text RICHIESTA
+quit

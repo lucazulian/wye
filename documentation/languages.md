@@ -24,6 +24,7 @@ status bar shows. "Indent" is the language's own convention; where it is empty, 
 | `awk` | `awk gawk mawk nawk` | | 4 spaces | `#` |
 | `bash` | `sh bash zsh` | `.bashrc .bash_profile .zshrc .profile` | | `#` |
 | `c` | `c h inc` | | | `//`, `/* */` |
+| `caddyfile` | `caddyfile caddy` | `Caddyfile` | tabs | `#` |
 | `clojure` | `clj cljs cljc cljd edn bb` | | 2 spaces | `;` |
 | `cmake` | `cmake` | `CMakeLists.txt` | 2 spaces | `#`, `#[[ ]]` |
 | `commonlisp` | `lisp lsp cl asd` | `.sbclrc` | 2 spaces | `;`, `#| |#` |
@@ -163,6 +164,14 @@ labels and the code blocks, one after the other: a program's labels are not unde
 `outer loop`, `vertex`...). Each line is read as a command of Bash's grammar: the keywords
 and the numbers are colored, the name of a solid too, and the outline lists the solids by
 name.
+`caddyfile` is the configuration of the Caddy web server: `Caddyfile`, a name with something
+added (`Caddyfile.prod`), or a name that ends in `.Caddyfile` (`zitadel.Caddyfile`). It is
+colored by its grammar's own query: site addresses, directives, matchers (`@api`) and their
+conditions, paths and network addresses, placeholders (`{host}`) and environment variables
+(`{$PORT}`), strings, heredocs, durations and status codes. The global options, a block, a
+matcher's block and a heredoc fold; the outline lists the sites, by their first address, the
+snippets, the named routes and the named matchers. It is indented with tabs, as
+`caddy fmt` writes it.
 `dotenv` is a file of `KEY=value` lines, read with Bash's grammar and colored as Bash.
 `ini` colors section names, keys and values, folds a section, and lists the sections in the
 outline. `csv` and `tsv` color numbers, booleans and text; there is no color per column.
@@ -511,6 +520,11 @@ changes the colors (see [Themes](themes.md)).
   name of one part), and after an edit Wye may keep the other reading than a fresh parse would.
   Both are valid trees, so the syntax fuzz target does not require them to be equal for F#.
 - `cfg` files are taken for INI, which most are.
+- The Caddyfile grammar does not read every Caddyfile: a matcher's condition with `=`
+  (`query id=1`) is a syntax error to it. After such an error its scanner takes the rest of
+  the file for the text of a heredoc, so everything below loses its colors and its folds.
+  Embedded languages are not colored (a CEL expression, the text of a heredoc), and no
+  language server is built in.
 - A `po` file has no folds, no outline and no language server: a message's placeholders
   (`%{count}`, `%s`) are part of the string's color.
 - A `.pio` file is PIO assembly: PlatformIO, whose name it recalls, has no such files. PIO

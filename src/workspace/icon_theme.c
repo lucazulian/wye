@@ -67,7 +67,7 @@ static const Builtin k_names[] = {
     {"ocaml", "dune dune-project"},
     {"haskell", "cabal.project stack.yaml"},
     {"terminal", ".bashrc .zshrc .profile .bash_profile .zprofile .zshenv"},
-    {"settings", ".editorconfig .clang-format .clang-tidy .clangd .env .tool-versions "
+    {"settings", ".editorconfig .clang-format .clang-tidy .clangd .env .tool-versions caddyfile "
                  ".formatter.exs .credo.exs .python-version .nvmrc .node-version"},
     {"text", "license licence copying readme changelog authors notice"},
 };
@@ -125,7 +125,7 @@ static const Builtin k_suffixes[] = {
     {"latex", "tex bib sty cls ltx dtx"},
     {"cmake", "cmake"},
     {"build", "mk ninja"},
-    {"settings", "ini cfg conf config env properties plist editorconfig"},
+    {"settings", "ini cfg conf config env properties plist editorconfig caddyfile"},
     {"lock", "lock pem key crt cer p12 gpg asc"},
     {"image", "png jpg jpeg gif webp bmp tif tiff ico icns heic avif svg psd"},
     {"audio", "mp3 wav flac ogg m4a aac opus"},
