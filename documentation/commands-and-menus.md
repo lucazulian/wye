@@ -22,9 +22,9 @@ Actions appear with their name turned into a title: `select-next-occurrence` is 
 them as "Extension name: Command title".
 
 Other lists open the same way and behave the same: Cmd+P (`find-file`) finds a file of the
-project by name, Cmd+Shift+O (`go-to-symbol`) a symbol of the file, Cmd+T
-(`go-to-project-symbol`) a symbol of the project, Ctrl+G (`go-to-line`) a line, Ctrl+R
-(`open-recent`) a recent folder.
+project by name, and opens it at the place `path:line` or `path:line:col` names, Cmd+Shift+O
+(`go-to-symbol`) a symbol of the file, Cmd+T (`go-to-project-symbol`) a symbol of the project,
+Ctrl+G (`go-to-line`) a line, Ctrl+R (`open-recent`) a recent folder.
 
 ## How actions are named
 
@@ -1021,7 +1021,7 @@ is where the action is in the menu bar, when it is there.
 | `extract-method` | `alt-cmd-m` | Edit > Refactor > Extract Method…; editor context menu | Turns the selected Python statements or expression into a function (asks its name). See [Python refactoring](refactoring.md#extract-method) |
 | `find` | `cmd-f`; `ctrl-shift-f` in a terminal (not macOS) | Edit > Find; terminal menu | Opens the find bar, over a file or a terminal's output |
 | `find-confirm` | `enter` |  | Goes to the next match; in the replace field, replaces the current one |
-| `find-file` | `cmd-p` | Go > Go to File… | Opens a file of the project by name |
+| `find-file` | `cmd-p` | Go > Go to File… | Opens a file of the project by name; `path:line[:col]` opens it there |
 | `find-in-folder` |  |  | Searches in the folder selected in the file tree |
 | `find-in-project` | `cmd-shift-f` | Edit > Find in Project | Searches the whole project |
 | `find-next` | `cmd-g` | Edit > Find Next | Goes to the next match |

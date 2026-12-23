@@ -73,4 +73,10 @@ void project_snapshot_free(ProjectSnapshot *snap);
 // that the file's own folder. Returns an arena string, absolute.
 Str project_find_root(Arena *arena, const char *path);
 
+// A place in a file as compilers and stack traces write it, "path:line" or "path:line:col",
+// split into the path and the numbers, from 1 (0 when absent). A colon still waiting for its
+// number is cut as well, so the path goes on matching while the number is typed. Text with
+// no such end, or with nothing before it, is returned whole, with both numbers 0.
+Str project_split_location(Str text, u32 *line, u32 *col);
+
 #endif

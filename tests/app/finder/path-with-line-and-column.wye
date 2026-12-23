@@ -1,0 +1,25 @@
+# A path followed by ":line" or ":line:col", as compilers and stack traces write it, finds the
+# file and opens it with the cursor there; a file already open goes to the place too, and a line past
+# the end to the end.
+project basic
+open b.txt
+---
+key cmd-p
+text a.txt:2
+expect picker.item 1 a.txt
+key enter
+expect tab a.txt
+expect cursor 2:1
+key cmd-p
+text a.txt:
+expect picker.item 1 a.txt
+text 3:6
+key enter
+expect tab a.txt
+expect cursor 3:6
+key cmd-p
+text b.txt:99
+key enter
+expect tab b.txt
+expect cursor 3:1
+quit

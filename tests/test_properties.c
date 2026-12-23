@@ -13,6 +13,7 @@
 #include "base/json.h"
 #include "base/jsonc_edit.h"
 #include "workspace/settings_schema.h"
+#include "workspace/project.h"
 #include "ai/proposal.h"
 #include "ai/agent.h"
 #include "ai/thread_file.h"
@@ -11562,6 +11563,29 @@ PROP(hex_prop_offsets_read_back, 300) {
 
 // A query of one word without a mistake is found as fuzzy_match finds it, with its score;
 // and a word fuzzy_match does not find is either not found, or found below any exact match.
+// A path written with a line, and maybe a column, splits back into the three.
+PROP(project_prop_split_location_round_trips, 300) {
+    ArenaMark scratch = scratch_begin(NULL);
+    Str path = prop_from(p, S("ab./_-:1"), 20);
+    bool ends_in_number =
+        path.len && path.ptr[path.len - 1] >= '0' && path.ptr[path.len - 1] <= '9';
+    if (!prop_assume(p, path.len > 0 && !ends_in_number && path.ptr[path.len - 1] != ':')) {
+        scratch_end(scratch);
+        return;
+    }
+    u32 line = prop_range_u32(p, 1, 999999999);
+    u32 col = prop_bool(p) ? prop_range_u32(p, 1, 999999999) : 0;
+    Str text = col ? str_fmt(scratch.arena, "%.*s:%u:%u", STR_ARG(path), line, col)
+                   : str_fmt(scratch.arena, "%.*s:%u", STR_ARG(path), line);
+    prop_note(p, "%.*s", STR_ARG(text));
+    u32 got_line, got_col;
+    Str got = project_split_location(text, &got_line, &got_col);
+    PROP_CHECK_STR(got, path);
+    PROP_CHECK_EQ(got_line, line);
+    PROP_CHECK_EQ(got_col, col);
+    scratch_end(scratch);
+}
+
 PROP(fuzzy_prop_one_word_agrees_with_fuzzy_match, 400) {
     Str word = prop_from(p, FUZZY_ALPHABET, 10);
     Str cand = prop_from(p, FUZZY_ALPHABET, 40);

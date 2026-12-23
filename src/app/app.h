@@ -1649,6 +1649,9 @@ u32 app_scrollbar_wait_ms(App *app, u32 ms);
 // The editor that receives typing: a field of the picker or find bar, or the active tab's.
 Editor *app_focused_editor(App *app);
 Tab *app_open_path(App *app, const char *path);
+// The same, with the cursor on a line and a column, from 1, and the editor focused; line 0
+// leaves the cursor where it was. A file still loading gets only the line, once it is in.
+Tab *app_open_path_at(App *app, const char *path, u32 line, u32 col);
 // The same as a preview tab, which takes the place of the pane's other preview, if it has
 // one. A file already open in the pane only comes to the front, and one that is the preview
 // in front already is kept: asked for twice, it stays. As app_open_path without

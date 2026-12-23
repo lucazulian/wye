@@ -4,6 +4,7 @@
 #include "platform/os.h"
 #include "workspace/ignore.h"
 
+#include <ctype.h>
 #include <dirent.h>
 #include <limits.h>
 #include <stdlib.h>
@@ -259,4 +260,34 @@ Str project_find_root(Arena *arena, const char *path) {
         dir = str_sub(dir, 0, slash);
     }
     return str_dup(arena, start);
+}
+
+// The number after the last colon of text, if all that follows it is digits; text loses it.
+static bool cut_number(Str *text, u32 *number) {
+    usize i = text->len;
+    while (i > 0 && isdigit((u8)text->ptr[i - 1])) i--; // mutate: ignore (i > 1: same result)
+    if (i == 0 || text->ptr[i - 1] != ':' || text->len - i > 9) return false;
+    u32 n = 0;
+    for (usize k = i; k < text->len; k++) n = n * 10 + (u32)(text->ptr[k] - '0');
+    *number = n;
+    text->len = i - 1;
+    return true;
+}
+
+Str project_split_location(Str text, u32 *line, u32 *col) {
+    *line = *col = 0;
+    Str path = text;
+    u32 last, first;
+    if (!cut_number(&path, &last)) return text;
+    if (cut_number(&path, &first)) {
+        *line = first;
+        *col = last;
+    } else {
+        *line = last;
+    }
+    if (!path.len) {
+        *line = *col = 0;
+        return text;
+    }
+    return path;
 }

@@ -157,7 +157,7 @@ containers are built and tested by machine, some not yet with a real counterpart
   another window, `wye PATH` reaches the Wye that runs, and the whole set of windows comes
   back at the next start ([Display](documentation/display.md#windows)).
 - **Project**: file tree (move, copy, duplicate, drag and drop; sizes on disk beside each
-  entry, on request), fuzzy file finder, project
+  entry, on request), fuzzy file finder (`path:line` opens at the line), project
   search and replace in one editable tab, image, Markdown (with footnotes, formulas written
   as Unicode text and Mermaid diagrams of every kind but ZenUML), SVG and PDF previews, the receipts of the Agenzia delle Entrate (`.rel`) as the text
   they print, spreadsheets (`.xlsx`, `.xls`, `.ods` and CSV) shown as tables, and printed

@@ -2234,6 +2234,18 @@ bool app_close_view(App *app, Tab *t) {
     return true;
 }
 
+Tab *app_open_path_at(App *app, const char *path, u32 line, u32 col) {
+    Tab *t = app_open_path(app, path);
+    if (!t) return NULL;
+    if (line > 1 && t->od->load) t->load_line = line;
+    if (line > 0 && t->ed) {
+        TextPoint at = {line - 1, col > 0 ? col - 1 : 0};
+        editor_set_cursor(t->ed, rope_point_to_offset(buf_text(t->od->doc->buf), at));
+    }
+    app->win->focus = FOCUS_EDITOR;
+    return t;
+}
+
 // --- demo peer ----------------------------------------------------------------
 // A second replica living in the same process, to exercise collaboration
 // (remote edits and selections) before there is a network.
@@ -2414,6 +2426,8 @@ static void picker_refresh(App *app) {
         // Keep only the best matches: sorting a whole large project on every
         // keystroke would be wasted work.
         enum { KEEP = 200 };
+        u32 line, col;
+        query = project_split_location(str_trim(query), &line, &col);
         for (u32 i = 0; i < app->project->count; i++) {
             const ProjectEntry *e = &app->project->entries[i];
             if (e->is_dir || e->path.len >= sizeof(((PickItem *)0)->label)) continue;
@@ -4375,11 +4389,12 @@ static void command_answer(App *app, const PickItem *item, Str text) {
 static void act_palette(App *app, int a, int b) {
     picker_open(app, PICK_COMMANDS, "Run a command", command_answer);
 }
+// "path:line" and "path:line:col" go to that place in the file chosen.
 static void file_answer(App *app, const PickItem *item, Str text) {
-    UNUSED(text);
+    u32 line, col;
+    project_split_location(str_trim(text), &line, &col);
     assist_push_place(app);
-    app_open_path(app, item->label);
-    app->win->focus = FOCUS_EDITOR;
+    app_open_path_at(app, item->label, line, col);
 }
 // The agent is given a file: the one selected in the tree, or one chosen
 // from the list of the project's files.

@@ -48,11 +48,14 @@ these:
   ([display.md](display.md#panes-and-tabs)).
 - **The file finder** (Cmd+P) matches what you type against every file path of the project
   and lists the best 500 (see [How names are matched](#how-names-are-matched)). Up and Down (or
-  Ctrl+P and Ctrl+N) choose, Enter opens, Escape closes. Text pasted into its field loses the
-  blanks before and after it, so a path copied from a terminal with spaces around it is
-  found; blanks inside it stay. The same holds for the field of every list (the command
-  palette, the questions that ask for a name), not for the find bar or project search, where
-  a blank may be what you look for.
+  Ctrl+P and Ctrl+N) choose, Enter opens, Escape closes. A path followed by `:line` or
+  `:line:column`, as compilers, stack traces and logs write it (`config/runtime.exs:556`,
+  `src/main.c:12:5`), finds the file by the path alone and opens it with the cursor there; a
+  line past the end goes to the end. Text pasted into its field loses the blanks before and
+  after it, so a path copied from a terminal with spaces around it is found; blanks inside it
+  stay. The same holds for the field of every list (the command palette, the questions that
+  ask for a name), not for the find bar or project search, where a blank may be what you look
+  for.
 - Paths in Save As and similar questions are relative to the project folder, or absolute.
 
 ### How names are matched
@@ -490,6 +493,9 @@ Environment variables:
   On a project of about 100,000 files, a query with a mistake in it takes about twice as long
   to match as one without: around 70 ms against 35 ms in an optimised build, measured on the
   matching alone, on the machine Wye is developed on.
+- In the file finder, the column of `path:line:column` counts bytes, as compilers do, not
+  characters; a file large enough to be read in the background gets the line only. A file
+  whose own name ends in `:` and digits is found only by the rest of its name.
 
 - The dots of problems in the file tree show what the running language servers have reported
   so far: a file no server has read has none, and nothing is counted beside the dot.

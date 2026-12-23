@@ -2495,14 +2495,6 @@ static void new_window_size(Wye *wye, int *width, int *height) {
     if (wye->front) window_frame(wye->front->win->window, &x, &y, width, height, NULL);
 }
 
-static void open_file_at(App *app, const char *file, u32 line) {
-    Tab *t = app_open_path(app, file);
-    if (!t) return;
-    if (line > 1 && t->od->load) t->load_line = line;
-    if (line > 1) editor_set_cursor(t->ed, rope_line_start(buf_text(t->od->doc->buf), line - 1));
-    app->win->focus = FOCUS_EDITOR;
-}
-
 App *wye_open_path(Wye *wye, const char *path, bool new_window, u32 line) {
     char resolved[PATH_MAX];
     // A file that is not there yet is one to make: its name is kept as written.
@@ -2526,7 +2518,7 @@ App *wye_open_path(Wye *wye, const char *path, bool new_window, u32 line) {
         app_request_project(app, str_cstr(scratch.arena, r.root));
     } else if (w && r.kind != ROUTE_FOLDER) {
         wye_focus_window(wye, app, w);
-        if (file) open_file_at(app, file, line);
+        if (file) app_open_path_at(app, file, line, 0);
     } else {
         // A new window: on the project that holds the file when one is open, else a project
         // of its own, found from the path as at the start.
@@ -2537,9 +2529,9 @@ App *wye_open_path(Wye *wye, const char *path, bool new_window, u32 line) {
         } else {
             app = wye_open_app(wye, resolved, false, width, height);
             file = NULL; // opened with its project
-            if (app && line > 1 && !is_dir) open_file_at(app, resolved, line);
+            if (app && line > 1 && !is_dir) app_open_path_at(app, resolved, line, 0);
         }
-        if (app && file) open_file_at(app, file, line);
+        if (app && file) app_open_path_at(app, file, line, 0);
     }
     if (app) app->dirty = true;
     scratch_end(scratch);

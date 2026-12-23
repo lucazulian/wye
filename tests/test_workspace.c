@@ -136,6 +136,39 @@ TEST(project_scan_honours_gitignore) {
     arena_free(a);
 }
 
+TEST(project_split_location_takes_line_and_column) {
+    u32 line, col;
+    CHECK_STR(project_split_location(S("config/runtime.exs:556"), &line, &col),
+              S("config/runtime.exs"));
+    CHECK_EQ(line, 556);
+    CHECK_EQ(col, 0);
+    CHECK_STR(project_split_location(S("src/a.c:12:7"), &line, &col), S("src/a.c"));
+    CHECK_EQ(line, 12);
+    CHECK_EQ(col, 7);
+    // While the number is typed the path stays the same.
+    CHECK_STR(project_split_location(S("src/a.c:"), &line, &col), S("src/a.c"));
+    CHECK_EQ(line, 0);
+    CHECK_STR(project_split_location(S("src/a.c:12:"), &line, &col), S("src/a.c"));
+    CHECK_EQ(line, 12);
+    CHECK_EQ(col, 0);
+}
+
+TEST(project_split_location_leaves_other_text_whole) {
+    u32 line, col;
+    CHECK_STR(project_split_location(S("runtime"), &line, &col), S("runtime"));
+    CHECK_EQ(line, 0);
+    CHECK_STR(project_split_location(S("a1.c"), &line, &col), S("a1.c"));
+    CHECK_STR(project_split_location(S(":12"), &line, &col), S(":12"));
+    CHECK_EQ(line, 0);
+    CHECK_STR(project_split_location(S("a:b"), &line, &col), S("a:b"));
+    CHECK_STR(project_split_location(S("a:1234567890"), &line, &col), S("a:1234567890"));
+    CHECK_EQ(line, 0);
+    CHECK_STR(project_split_location(S("a:1:2:3"), &line, &col), S("a:1"));
+    CHECK_EQ(line, 2);
+    CHECK_EQ(col, 3);
+    CHECK_STR(project_split_location(S(""), &line, &col), S(""));
+}
+
 TEST(project_scan_added_folders) {
     Arena *a = arena_new(0);
     const char *tmp = getenv("TMPDIR");
