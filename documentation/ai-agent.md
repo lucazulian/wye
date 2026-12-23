@@ -810,7 +810,14 @@ turns what it writes into proposed changes, with the same confinement to the pro
 An agent that keeps an account of its own, as Claude Agent does, refuses to open a session or
 to answer when nobody is signed in, or when the sign-in has expired. The conversation then
 says "Authentication required", and Wye asks how to sign in, with the ways the agent offers:
-for Claude Agent, Claude Subscription and Anthropic Console.
+for Claude Agent, Claude Subscription and Anthropic Console. Codex (`codex-acp`) does not use
+the protocol's code for this: it answers with an internal error marked "unauthorized", which
+Wye takes as the same refusal, and shows the reason Codex gives, such as "Your access token
+could not be refreshed".
+
+When an agent refuses something else, the conversation says "the agent refused:" followed by
+the agent's reason: the details it attaches to the error when there are any, as Codex does
+behind "Internal error", and otherwise the error's message.
 
 - A way that is a command of the agent's (both of Claude Agent's are) runs in a terminal of
   the dock, where it opens the browser or asks what it needs. When it ends with success the

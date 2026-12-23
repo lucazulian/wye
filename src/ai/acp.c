@@ -1700,13 +1700,30 @@ static void send_queued(AcpAgent *a) {
     }
 }
 
+// Codex answers every failure as "Internal error" and puts what went wrong in data.message.
+static Str refusal_reason(const JsonValue *error) {
+    Str detail = json_str(json_get(json_get(error, "data"), "message"), S(""));
+    if (detail.len) return detail;
+    return json_str(json_get(error, "message"), S("no reason given"));
+}
+
+// Codex does not use the protocol's code when its sign-in has expired: it marks the internal
+// error "unauthorized" instead.
+static bool refused_for_sign_in(const JsonValue *error) {
+    if (!error) return false;
+    if (json_int(json_get(error, "code"), 0) == AUTH_REQUIRED) // mutate: ignore (any default)
+        return true;
+    return str_eq(json_str(json_get(json_get(error, "data"), "codex_error_info"), S("")),
+                  S("unauthorized"));
+}
+
 static void on_response(AcpAgent *a, const JsonValue *msg) {
     i64 id = json_int(json_get(msg, "id"), 0);
     const JsonValue *result = json_get(msg, "result"), *error = json_get(msg, "error");
     char why[240];
-    Str said = json_str(json_get(error, "message"), S("no reason given"));
+    Str said = refusal_reason(error);
     snprintf(why, sizeof why, "the agent refused: %.*s", (int)MIN(said.len, 180), said.ptr);
-    bool unsigned_in = error && json_int(json_get(error, "code"), 0) == AUTH_REQUIRED;
+    bool unsigned_in = refused_for_sign_in(error);
     if (id && id == a->auth_id) {
         a->auth_id = 0;
         if (error) {

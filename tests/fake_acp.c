@@ -10,6 +10,9 @@
 //   "go to worktree" reads a file of the worktree .claude/worktrees/rec, as an agent that made
 //            one with git and works there; "come back" reads a.txt of the project again
 //   "expire" forgets that anybody signed in, and refuses with "authentication required"
+//   "expire as codex" forgets it too, and refuses as Codex does: an internal error whose data
+//            says why and marks it "unauthorized"
+//   "fail"   refuses with an internal error whose data says why
 // A prompt that starts with files (images, audio, resources) gets them described, then its text.
 // It takes images, audio and embedded files; with --images-only, only images.
 // Started with --auth FILE it wants a sign-in before it opens or loads a session: one is
@@ -70,6 +73,31 @@ static void respond_code(const JsonValue *id, int code, const char *message) {
     json_write_int(&w, code);
     json_key(&w, "message");
     json_write_str(&w, str_from_cstr(message));
+    json_end_object(&w);
+    finish(&w, &out);
+}
+
+// An internal error with its reason in data, as Codex sends; info is its codex_error_info.
+static void respond_internal(const JsonValue *id, const char *message, const char *info) {
+    ByteBuf out = {0};
+    JsonWriter w = begin(&out);
+    json_key(&w, "id");
+    json_write_value(&w, id);
+    json_key(&w, "error");
+    json_begin_object(&w);
+    json_key(&w, "code");
+    json_write_int(&w, -32603);
+    json_key(&w, "message");
+    json_write_str(&w, S("Internal error"));
+    json_key(&w, "data");
+    json_begin_object(&w);
+    json_key(&w, "message");
+    json_write_str(&w, str_from_cstr(message));
+    if (info) {
+        json_key(&w, "codex_error_info");
+        json_write_str(&w, str_from_cstr(info));
+    }
+    json_end_object(&w);
     json_end_object(&w);
     finish(&w, &out);
 }
@@ -634,6 +662,16 @@ int main(int argc, char **argv) {
                 g_signed_in = false;
                 if (g_auth_file) remove(g_auth_file);
                 respond_code(id, -32000, "Authentication required");
+                continue;
+            }
+            if (str_eq(json_str(json_get(first, "text"), S("")), S("expire as codex"))) {
+                g_signed_in = false;
+                if (g_auth_file) remove(g_auth_file);
+                respond_internal(id, "Your access token could not be refreshed.", "unauthorized");
+                continue;
+            }
+            if (str_eq(json_str(json_get(first, "text"), S("")), S("fail"))) {
+                respond_internal(id, "The model is overloaded.", NULL);
                 continue;
             }
             if (!signed_in()) { // nobody has signed in again since

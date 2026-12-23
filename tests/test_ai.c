@@ -3596,6 +3596,37 @@ TEST(ai_external_agent_asks_to_sign_in_again_when_a_message_is_refused) {
     world_free(w);
 }
 
+TEST(ai_external_agent_asks_to_sign_in_again_when_codex_says_unauthorized) {
+    World *w = world_new(false);
+    char file[64];
+    AcpAgent *a = acp_unsigned(w, file);
+    acp_answer(a, "fake-login");
+    acp_run(a, ACP_READY, false);
+    CHECK(acp_prompt(a, S("expire as codex"), S("")));
+    acp_run(a, ACP_WORKING, false);
+    acp_run(a, ACP_READY, false);
+    CHECK(acp_needs_auth(a));
+    CHECK_STR(acp_last(a, NOTE_ERROR),
+              S("Authentication required: Your access token could not be refreshed."));
+    CHECK(acp_question(a)->request != 0);
+    acp_stop(a);
+    world_free(w);
+}
+
+TEST(ai_external_agent_says_why_an_internal_error_happened) {
+    World *w = world_new(false);
+    char *argv[] = {WYE_FAKE_ACP, NULL};
+    AcpAgent *a = acp_start("fake", argv, NULL, &w->env, NULL, NULL, NULL);
+    acp_run(a, ACP_READY, true);
+    CHECK(acp_prompt(a, S("fail"), S("")));
+    acp_run(a, ACP_WORKING, false);
+    acp_run(a, ACP_READY, false);
+    CHECK(!acp_needs_auth(a));
+    CHECK_STR(acp_last(a, NOTE_ERROR), S("the agent refused: The model is overloaded."));
+    acp_stop(a);
+    world_free(w);
+}
+
 TEST(ai_external_agent_loads_its_session_once_signed_in) {
     World *w = world_new(false);
     char file[64];
