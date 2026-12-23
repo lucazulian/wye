@@ -36,6 +36,7 @@
 //   control.c      the control socket, and its client `wye ctl`
 //   predict.c      edit predictions: what a local model would change next
 //   extensions.c   extensions: languages, themes and commands added at run time
+//   ext_run.c      an extension's function run on the thread pool, answered and applied
 //   outline.c      the symbols of a file: the Outline panel, breadcrumbs
 //   ui.c           theme, text drawing, frame-time meter
 //   widgets.c      buttons, checkboxes, badges and cards, and the spacings they share
@@ -515,6 +516,12 @@ struct OpenDoc {
     u64 token_request, token_due_ns;
     u64 format_request, format_deadline_ns; // a save waiting for the formatter
     const char *format_note;                // what to say about the formatting once saved
+    // Extensions' events (ext_run.c).
+    u64 will_save;         // a save waiting for the will-save handlers: their turn; 0 for none
+    bool ext_opened;       // "open" was fired for it
+    u32 ext_seen;          // the edits of this replica "change" was fired for
+    u32 ext_typed;         // those there were at the last look
+    u64 ext_change_due_ns; // when the text has been left alone long enough
 
     // Documents that are not files: search results, terminals... They have a
     // title and are never saved.
@@ -911,6 +918,7 @@ typedef struct Picker {
     // when nothing matches ("Create branch"), and a rect to hang under rather than float in
     // the middle of the window.
     bool two_lines;
+    bool search_sub; // a list whose items are also found by their second line
     const char *tabs[4];
     u32 tab_count, tab;
     void (*on_tab)(App *app, u32 tab); // called when another tab is chosen
@@ -1459,6 +1467,7 @@ struct App {
     struct Collab *collab;                  // collab.c
     struct Agent *agent;                    // agent.c
     struct Extensions *ext;                 // extensions.c
+    struct ExtRuns *ext_runs;               // ext_run.c
     struct Predict *predict;                // predict.c
     struct Voice *voice;                    // voice.c
     struct Mic *mic;                        // mic.c: the microphone, for voice.c and record.c
@@ -1822,6 +1831,18 @@ bool app_tab_open(App *app, const Tab *t, bool docks);
 AppWindow *app_tab_window(App *app, const Tab *t);
 // Writes the file, without formatting it first.
 bool app_save_now(App *app, OpenDoc *od);
+// The rest of a save once the extensions' will-save handlers are done: the formatter, then
+// the write.
+void app_save_handled(App *app, OpenDoc *od);
+// A save that was asked for and waits, for the formatter or for extensions.
+static inline bool app_save_waits(const OpenDoc *od) {
+    return od->format_deadline_ns || od->will_save;
+}
+// Saves it as the Save command does: formatted first where that is set, written then.
+bool app_save_doc(App *app, OpenDoc *od);
+// A document for a file that does not exist yet, with no views: written when it is saved.
+// NULL when the file exists or is open.
+OpenDoc *app_new_file_doc(App *app, const char *path);
 // Typing in a field updates what it drives: the matches of the find bar, the list of a
 // picker. Once a frame, and after each step of a macro, whose steps have no frame between them.
 void app_refresh_fields(App *app);
@@ -4029,6 +4050,7 @@ bool ext_enabled(App *app, const char *action);
 enum {
     EXT_PANEL,
     EXT_INSTALL,
+    EXT_INSTALL_DEV, // a folder loaded in place, and again when its files change
     EXT_RELOAD,
     EXT_REMOVE,
     EXT_MOVE,          // the panel's selection, by b
@@ -4038,6 +4060,46 @@ enum {
     EXT_TOGGLE,        // the panel's extension, turned off or on
 };
 void act_ext(App *app, int what, int b);
+// ext_run.c: runs of extension functions.
+struct Extension;
+void ext_runs_init(App *app);
+void ext_runs_shutdown(App *app);
+// "extensions" of the settings: what each extension's wye_setting reads.
+void ext_runs_configure(App *app, const JsonValue *settings);
+// Asks the person what the next run in line wants to know, and notices a question closed.
+void ext_runs_tick(App *app);
+// Whether there is an active document for a command: the file in front, or the file of the
+// excerpt the cursor is in.
+bool ext_runs_has_document(App *app);
+// The Output tabs of the extensions, as text: "Output · Name" and what it holds, one after
+// the other (scripted tests).
+Str ext_runs_output(App *app, Arena *arena);
+// A run is computing or about to ask. One that waits for the person's answer is not busy.
+bool ext_runs_busy(App *app);
+// An event, for the extensions whose manifests ask for it: their handlers run one after the
+// other. `od` is the document it is about; NULL for EXT_ON_PROJECT_OPEN. The kind is an
+// ExtEventKind of ext/extension.h.
+void ext_runs_event(App *app, int kind, OpenDoc *od);
+// A save of `od` asked for: true when extensions handle "will-save" for it. The save then
+// waits (od->will_save) and goes on with app_save_handled when they are done.
+bool ext_runs_will_save(App *app, OpenDoc *od);
+// What the handlers that failed said, a line each; of one extension, or of all (NULL).
+Str ext_runs_failures(App *app, const char *id, Arena *arena);
+u32 ext_runs_wait_ms(App *app, u32 ms);
+// The workspace is closing: every run ends and no event starts another.
+void ext_runs_stop(App *app);
+// The installed extensions in the order of their ids; NULL for one that is off or broken.
+// A number that changes whenever the list of installed extensions is made again.
+u64 ext_generation(App *app);
+u32 ext_installed_count(App *app);
+const struct Extension *ext_installed(App *app, u32 index, const char **id);
+// Runs a function of an extension's module: in the background, applied when it returns.
+void ext_runs_start(App *app, const struct Extension *ext, const char *id, Str function, Str title);
+// Ends the runs of one extension, or of all (NULL), with nothing applied. Before a module
+// is freed: it waits for a run that is computing to leave it.
+void ext_runs_cancel(App *app, const char *id);
+// Removes what an extension kept, for every project: it goes with the extension.
+void ext_runs_forget(App *app, const char *id);
 // An extension's command, "ext:<extension>.<command>" without the prefix.
 bool ext_action_exists(App *app, const char *name);
 bool ext_run_action(App *app, const char *name);
@@ -4066,8 +4128,12 @@ bool ext_take_folder(App *app, const char *path);
 // The installed extensions, "example 1.0.0, quill 0.1.0 (off) (update 0.2.0)", for the test
 // query "extensions".
 Str ext_summary(App *app, Arena *arena);
+// What each installed extension was granted, a line each: "tidy may run clang-format".
+Str ext_permissions_summary(App *app, Arena *arena);
 // "install-extension:<folder>": the same without a dialog.
 void ext_install_folder(App *app, const char *path);
+// "install-extension-dev:<folder>": the folder loaded where it is, for its author.
+void ext_install_dev_folder(App *app, const char *path);
 // workspace.c: reads settings, keymap and theme again now (extensions add to them).
 void app_reload_config(App *app);
 // defaults.c: the default settings, as Open Default Settings shows them.

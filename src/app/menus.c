@@ -43,6 +43,7 @@ static const MenuDef k_bar[] = {
     {1, "Extensions", NULL},
     {2, "Show Extensions", "extensions"},
     {2, "Install Extension from Folder…", "install-extension"},
+    {2, "Install Extension for Development…", "install-extension-dev"},
     {2, "Browse Registry…", "browse-extensions"},
     {2, "Check for Updates", "check-extension-updates"},
     {2, "Update Extension", "update-extension"},

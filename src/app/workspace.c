@@ -6,6 +6,7 @@
 #include "base/json.h"
 #include "base/secret.h"
 #include "base/utf8.h"
+#include "ext/extension.h"
 #include "platform/os.h"
 #include "platform/process.h"
 
@@ -1708,7 +1709,10 @@ void app_drop_doc(App *app, OpenDoc *od) {
 }
 
 static void doc_release(App *app, OpenDoc *od) {
-    if (--od->views == 0 && od->refs == 0) app_drop_doc(app, od);
+    if (--od->views > 0) return;
+    if (od->ext_opened) ext_runs_event(app, EXT_ON_CLOSE, od);
+    od->ext_opened = false; // shown again, it is opened again
+    if (od->refs == 0) app_drop_doc(app, od);
 }
 
 // The tab a question about closing is open on. Tabs move and close while it waits, so it is
@@ -2187,7 +2191,7 @@ void app_close_tab(App *app, Pane *pane, u32 index, bool force) {
     if (index >= pane->tabs.len) return;
     Tab *t = pane->tabs.items[index];
     // A save still waiting for the formatter must not be lost.
-    if (t->od->format_deadline_ns) app_save_now(app, t->od);
+    if (app_save_waits(t->od)) app_save_now(app, t->od);
     u32 lost = !force && t->od->views == 1 ? orphans(t->od) : 0;
     if (lost) {
         static const char *const answers[] = {"Save all and close", "Discard changes", "Cancel"};
@@ -2319,6 +2323,7 @@ void picker_open(App *app, PickerKind kind, const char *title, PickAccept accept
     p->free_text = false;
     p->preselect = 0;
     p->two_lines = false;
+    p->search_sub = false;
     p->tab_count = p->tab = 0;
     p->on_tab = NULL;
     p->header[0] = p->create_hint[0] = 0;
@@ -2370,8 +2375,14 @@ static void picker_refresh(App *app) {
     if (p->kind == PICK_LIST) {
         for (usize i = 0; i < p->all.len; i++) {
             PickItem item = p->all.items[i];
+            // What is found by its second line alone comes after what is found by its name.
+            i32 by_sub = 0;
             if (fuzzy_find(query, str_from_cstr(item.label), &item.score))
                 array_push(&p->items, item);
+            else if (p->search_sub && fuzzy_find(query, str_from_cstr(item.sub), &by_sub)) {
+                item.score = by_sub - 100000;
+                array_push(&p->items, item);
+            }
         }
     } else if (p->kind == PICK_SYMBOLS) {
         Tab *tab = app_active_tab(app);
@@ -3662,6 +3673,7 @@ bool app_save_now(App *app, OpenDoc *od) {
     if (refuse_while_loading(app, od)) return false;
     lsp_cancel(od->lsp, od->format_request);
     od->format_request = od->format_deadline_ns = 0;
+    od->will_save = 0;                  // handlers still at it are too late: this is the write
     bool trim = false, newline = false; // done by whitespace_on_save; here the line endings
     editorconfig_on_save(app, od, &trim, &newline);
     if (app_refuse_unencodable(app, od)) return false;
@@ -3676,6 +3688,7 @@ bool app_save_now(App *app, OpenDoc *od) {
     git_refresh(app);
     config_changed(app, od->path);
     start_scan(app);
+    ext_runs_event(app, EXT_ON_SAVE, od);
     return true;
 }
 
@@ -3701,10 +3714,34 @@ static void whitespace_on_save(App *app, OpenDoc *od) {
 }
 
 // With format on save, the file is written when the formatter has answered.
+void app_save_handled(App *app, OpenDoc *od) {
+    if (!assist_format_then_save(app, od)) app_save_now(app, od);
+}
+
+// One path for every save that is asked for: the whitespace rules, the extensions'
+// will-save handlers, the formatter, the write. The last three may each take a moment.
 static bool save_doc(App *app, OpenDoc *od) {
     if (refuse_while_loading(app, od)) return false;
+    if (od->will_save) return true; // on its way already
     whitespace_on_save(app, od);
+    if (ext_runs_will_save(app, od)) return true;
     return assist_format_then_save(app, od) || app_save_now(app, od);
+}
+
+bool app_save_doc(App *app, OpenDoc *od) {
+    return save_doc(app, od);
+}
+
+OpenDoc *app_new_file_doc(App *app, const char *path) {
+    char *abs = absolute_path(app, path);
+    if (app_find_doc(app, abs) || os_file_info(abs).exists) {
+        free(abs);
+        return NULL;
+    }
+    // The document knows where it goes, as one that was saved there does.
+    Document *doc = doc_new(1);
+    doc->path = dup_cstr(abs);
+    return doc_add(app, doc, abs);
 }
 
 static void save_as_answer(App *app, const PickItem *item, Str text) {
@@ -3871,7 +3908,7 @@ static u32 window_unsaved(App *app) {
     // it shows is asked about.
     bool last = app->windows.len == 1;
     for (usize i = 0; i < app->docs.len; i++)
-        if (app->docs.items[i]->format_deadline_ns) app_save_now(app, app->docs.items[i]);
+        if (app_save_waits(app->docs.items[i])) app_save_now(app, app->docs.items[i]);
     if (last) hot_exit_flush(app);
     for (usize i = 0; i < app->docs.len; i++) {
         OpenDoc *od = app->docs.items[i];
@@ -4567,7 +4604,7 @@ static void act_quit(App *app, int a, int b) {
         App *each = wye->apps.items[k];
         if (each->peer.buf) continue;
         for (usize i = 0; i < each->docs.len; i++)
-            if (each->docs.items[i]->format_deadline_ns) app_save_now(each, each->docs.items[i]);
+            if (app_save_waits(each->docs.items[i])) app_save_now(each, each->docs.items[i]);
         // With hot exit what is unsaved is written down now, and only what could not be is
         // asked about.
         hot_exit_flush(each);
@@ -5204,6 +5241,7 @@ static const Action k_actions[] = {
     {"outline-erase", act_outline, OUTLINE_ERASE, 0},
     {"outline-escape", act_outline, OUTLINE_ESCAPE, 0},
     {"install-extension", act_ext, EXT_INSTALL, 0},
+    {"install-extension-dev", act_ext, EXT_INSTALL_DEV, 0},
     {"reload-extensions", act_ext, EXT_RELOAD, 0},
     {"remove-extension", act_ext, EXT_REMOVE, 0},
     {"extension-next", act_ext, EXT_MOVE, 1},
@@ -5438,11 +5476,11 @@ bool app_action_exists(const char *name) {
            !strncmp(name, "open-project-in-new-window:", 27) ||
            !strncmp(name, "focus-window:", 13) || !strncmp(name, "add-folder-to-project:", 22) ||
            !strncmp(name, "ext:", 4) || !strncmp(name, "install-extension:", 18) ||
-           !strncmp(name, "grid-export:", 12) || !strncmp(name, "grid-import:", 12) ||
-           !strncmp(name, "review-open:", 12) || !strncmp(name, "container-select:", 17) ||
-           !strncmp(name, "open-remote-project:", 20) || !strncmp(name, "compare-files:", 14) ||
-           !strncmp(name, "macro-run:", 10) || !strncmp(name, "kube-select:", 12) ||
-           !strncmp(name, "kube-context:", 13);
+           !strncmp(name, "install-extension-dev:", 22) || !strncmp(name, "grid-export:", 12) ||
+           !strncmp(name, "grid-import:", 12) || !strncmp(name, "review-open:", 12) ||
+           !strncmp(name, "container-select:", 17) || !strncmp(name, "open-remote-project:", 20) ||
+           !strncmp(name, "compare-files:", 14) || !strncmp(name, "macro-run:", 10) ||
+           !strncmp(name, "kube-select:", 12) || !strncmp(name, "kube-context:", 13);
 }
 
 u32 app_action_count(void) {
@@ -5566,6 +5604,11 @@ bool app_run_action(App *app, const char *name) {
     if (!strncmp(name, "kube-context:", 13)) {
         app->dirty = true;
         return kube_use_context(app, name + 13);
+    }
+    if (!strncmp(name, "install-extension-dev:", 22)) {
+        ext_install_dev_folder(app, name + 22);
+        app->dirty = true;
+        return true;
     }
     if (!strncmp(name, "install-extension:", 18)) {
         ext_install_folder(app, name + 18);
@@ -6072,7 +6115,7 @@ static void project_tick(App *app) {
     }
     u32 unsaved = 0;
     for (usize i = 0; i < app->docs.len; i++)
-        if (app->docs.items[i]->format_deadline_ns) app_save_now(app, app->docs.items[i]);
+        if (app_save_waits(app->docs.items[i])) app_save_now(app, app->docs.items[i]);
     hot_exit_flush(app);
     for (usize i = 0; i < app->docs.len; i++) unsaved += lost_on_exit(app, app->docs.items[i]);
     if (unsaved && !confirmed) {
@@ -6396,6 +6439,7 @@ void app_shutdown_workspace(App *app) {
     project_find_shutdown(app); // ends a search that is still running
     git_closing(app);
     tree_sizes_drop(app);
+    ext_runs_stop(app); // what is left of the runs comes back with the pool's work
     pool_wait_idle(app->pool);
     pool_run_main(app->pool); // a scan that just finished hands over its snapshot
     // That scan may have started a walk for the sizes, which is not left to finish later,

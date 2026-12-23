@@ -57,6 +57,7 @@ from `keymap.json`, from a script, or by their menu item.
 | `kube-select:NAME` | Selects the card `Kind/namespace/name`, `namespace/name` or `name` in the Kubernetes tab, brings it into view and shows its detail. See [Kubernetes](kubernetes.md) |
 | `kube-context:NAME` | Opens the Kubernetes tab on kubectl's context `NAME`, or switches the open tab to it. See [Kubernetes](kubernetes.md) |
 | `install-extension:PATH` | Installs the extension in the folder `PATH`. See [Extensions](extensions.md) |
+| `install-extension-dev:PATH` | Loads the extension in the folder `PATH` where it is, and again when its files change. See [Extensions](extensions.md#11-installing-for-development) |
 | `choose-theme:NAME` | Writes the theme `NAME` to `settings.json`, when there is a theme of that name (see [Themes](themes.md#choosing-a-theme)) |
 | `choose-icon-theme:NAME` | The same for an icon theme (see [Icon themes](icon-themes.md)) |
 | `macro-run:NAME` | Runs the saved macro `NAME`, the file `macros/NAME.json` of the configuration folder. See [Macros](macros.md) |
@@ -104,13 +105,10 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Settings > Icon Theme… | `choose-icon-theme` |  |
 | Extensions > Show Extensions | `extensions` |  |
 | Extensions > Install Extension from Folder… | `install-extension` |  |
+| Extensions > Install Extension for Development… | `install-extension-dev` |  |
 | Extensions > Browse Registry… | `browse-extensions` |  |
-| Extensions > Check for Updates | `check-for-updates` |  | Wye > Check for Updates… | Asks whether there is a newer Wye, and says what came of it |
-| `check-extension-updates` |  |
-| Extensions > Update Extension | `update-copy-command` |  | The update card's Copy Update Command | Unstable channel: copies `git pull && make release` |
-| `update-extension` |  |
-| `update-skip` |  | The update card's Skip This Version or Skip These Commits | Takes the newer Wye that was found out of the status bar until the next one |
-| `update-view` |  | The update card's View Release or View Changes | Opens the release's page, or the comparison of the commits, in the browser |
+| Extensions > Check for Updates | `check-extension-updates` |  |
+| Extensions > Update Extension | `update-extension` |  |
 | Extensions > Turn Extension Off or On | `toggle-extension` |  |
 | Extensions > Reload Extensions | `reload-extensions` |  |
 | Extensions > (commands of extensions) | `ext:...` | |
@@ -835,6 +833,7 @@ is where the action is in the menu bar, when it is there.
 | `cancel` | `escape` |  | Closes what is open (menu, picker, find bar, panel focus) or drops extra cursors |
 | `change-signature` | `cmd-f6` | Edit > Refactor > Change Signature…; editor context menu | Changes the parameters of the Python function under the cursor and its calls, shown before they are made. See [Python refactoring](refactoring.md#change-signature) |
 | `check-extension-updates` |  | Wye > Extensions > Check for Updates | Says which installed extensions the registry has newer |
+| `check-for-updates` |  | Wye > Check for Updates… | Asks whether there is a newer Wye, and says what came of it |
 | `choose-icon-theme` |  | View > Icon Theme…; Wye > Settings > Icon Theme… | Chooses the icon theme from the list of those there are, the one selected shown at once. See [Icon themes](icon-themes.md) |
 | `choose-language` |  | View > Change Language… | Chooses the language of the current file |
 | `choose-theme` |  | View > Theme…; Wye > Settings > Theme… | Chooses the theme from the list of those there are, the one selected shown at once. See [Themes](themes.md#choosing-a-theme) |
@@ -1168,6 +1167,7 @@ is where the action is in the menu bar, when it is there.
 | `insert-line-below` | `cmd-enter` | Edit > Lines > Insert Line Below | Inserts a line below |
 | `insert-template` | `cmd-j` | Edit > Templates > Insert Template… | Inserts a template or snippet that fits at the cursor, chosen by name |
 | `install-extension` |  | Wye > Extensions > Install Extension from Folder… | Installs an extension from a folder (asks which) |
+| `install-extension-dev` |  | Wye > Extensions > Install Extension for Development… | Loads an extension from its folder, where it is, and again when its files change (asks which) |
 | `join-lines` | `ctrl-j` | Edit > Lines > Join Lines | Joins the line with the next |
 | `jump-to-bracket` | `cmd-m` | Go > Go to Matching Bracket | Jumps to the matching bracket, or to the other quote of a string |
 | `kube-choose-context` |  | Kubernetes > Choose Context… | Lists kubectl's contexts, to follow another |
@@ -1543,7 +1543,10 @@ is where the action is in the menu bar, when it is there.
 | `trust-folder` |  | Help > Trust This Folder… | Trusts the project folder to run its own programs (asks first) |
 | `undo` | `cmd-z` | Edit > Undo | Undoes your last edit; in the hex editor, the last byte changed |
 | `unique-lines` |  | Edit > Lines > Remove Duplicate Lines | Removes duplicate lines from the selection |
+| `update-copy-command` |  | The update card's Copy Update Command | Unstable channel: copies `git pull && make release` |
 | `update-extension` |  | Wye > Extensions > Update Extension | Installs the registry's newer version of the selected extension |
+| `update-skip` |  | The update card's Skip This Version or Skip These Commits | Takes the newer Wye that was found out of the status bar until the next one |
+| `update-view` |  | The update card's View Release or View Changes | Opens the release's page, or the comparison of the commits, in the browser |
 | `voice-cancel` | `escape` while recording | Edit > Voice > Cancel Recording | Drops the recording, or the transcription under way |
 | `voice-choose-language` |  | Edit > Voice > Choose Language… | Chooses the language voice input transcribes |
 | `voice-choose-microphone` |  | Edit > Voice > Choose Microphone… | Chooses the recording device for voice input |

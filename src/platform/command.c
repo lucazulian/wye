@@ -285,6 +285,25 @@ static void remove_tree(const char *path) {
     }
 }
 
+// The path of a program: itself when it is a path, else the first file of that name in PATH
+// that can be run. NULL for none.
+static const char *find_program(Arena *a, const char *name) {
+    if (!name[0]) return NULL;
+    if (strchr(name, '/')) return access(name, X_OK) == 0 ? name : NULL;
+    const char *path = getenv("PATH");
+    Str rest = str_from_cstr(path && path[0] ? path : "/usr/bin:/bin");
+    while (rest.len) {
+        usize colon = str_find_char(rest, ':');
+        Str dir = colon == STR_NPOS ? rest : str_sub(rest, 0, colon);
+        rest = colon == STR_NPOS ? S("") : str_sub(rest, colon + 1, rest.len);
+        if (!dir.len) continue;
+        char *full = str_cstr(a, str_fmt(a, "%.*s/%s", STR_ARG(dir), name));
+        struct stat st;
+        if (stat(full, &st) == 0 && S_ISREG(st.st_mode) && access(full, X_OK) == 0) return full;
+    }
+    return NULL;
+}
+
 Command *command_start(const CommandSpec *spec, void (*wake)(void *user), void *user,
                        const char **error) {
     *error = NULL;
@@ -348,8 +367,24 @@ Command *command_start(const CommandSpec *spec, void (*wake)(void *user), void *
     UNUSED(nsealed);
     char *tmp_var[] = {str_cstr(a, str_fmt(a, "TMPDIR=%s", c->tmpdir)), NULL};
     char **env = process_environment(a, tmp_var, spec->env);
-    const char *argv[8];
+    u32 given = 0;
+    while (spec->argv && spec->argv[given]) given++;
+    const char **argv = arena_alloc_n(a, const char *, given + 8);
     u32 argc = 0;
+    const char *program = spec->argv ? find_program(a, spec->argv[0]) : NULL;
+    if (spec->argv && !program) {
+        *error = "there is no such program";
+        goto fail;
+    }
+    // Its input waits in its own temporary folder: a pipe would need someone to keep it fed.
+    char *input_path = NULL;
+    if (spec->input.len) {
+        input_path = str_cstr(a, str_fmt(a, "%s/.wye-input", c->tmpdir));
+        if (!os_write_file(input_path, spec->input)) {
+            *error = "its input cannot be written";
+            goto fail;
+        }
+    }
 #ifdef __APPLE__
     char *kept[4];
     u32 nkept = 0;
@@ -371,9 +406,14 @@ Command *command_start(const CommandSpec *spec, void (*wake)(void *user), void *
         argv[argc++] = profile;
     }
 #endif
-    argv[argc++] = "/bin/sh";
-    argv[argc++] = "-c";
-    argv[argc++] = spec->command;
+    if (program) {
+        argv[argc++] = program;
+        for (u32 i = 1; i < given; i++) argv[argc++] = spec->argv[i];
+    } else {
+        argv[argc++] = "/bin/sh";
+        argv[argc++] = "-c";
+        argv[argc++] = spec->command;
+    }
     argv[argc] = NULL;
 #ifdef HAVE_LANDLOCK
     int dir_fds[COMMAND_WRITABLE_MAX + 1 + COMMAND_REOPENED_MAX], file_fds[3];
@@ -412,8 +452,8 @@ Command *command_start(const CommandSpec *spec, void (*wake)(void *user), void *
     pid_t pid = fork();
     if (pid == 0) {
         setpgid(0, 0);
-        int null = open("/dev/null", O_RDONLY);
-        if (null >= 0) dup2(null, 0);
+        int in = open(input_path ? input_path : "/dev/null", O_RDONLY);
+        if (in >= 0) dup2(in, 0);
         dup2(fds[1], 1);
         dup2(fds[1], 2);
         if (spec->cwd && chdir(spec->cwd) != 0) {

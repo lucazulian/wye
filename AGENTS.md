@@ -8,7 +8,8 @@ version: the commands, the layout, the rules and the recipes.
 
 A code editor written from scratch in C11, with real-time collaboration designed in from the
 first line: the text buffer is a CRDT, positions are anchors, every edit is a serializable
-operation. One executable (`wye`), plus three headless ones (`wye-relay`, `wye-host`, `wye-gdb`).
+operation. One executable (`wye`), plus four headless ones (`wye-relay`, `wye-host`, `wye-gdb`,
+`wye-ext`).
 
 - [documentation/](documentation/README.md) has one page per feature: what it does, its keys,
   menus and settings, and under "Limits" what it does not do. Read the page of the area you are
@@ -112,7 +113,7 @@ Everything goes through the Makefile, a thin wrapper around CMake presets.
 | `make check` | `format-check`, `werror`, `test`, `app-test` and every `smoke-*`, in turn, stopping at the first failure. Needs a display |
 | `build/debug/wye_tests [filter]` | Only the tests whose name contains `filter` (fastest loop) |
 | `make app-test` | The application tests `tests/app/<area>/*.wye`, in parallel, under ASan/UBSan; `TESTS="undo find"` filters, `TAGS=slow`, `JOBS=n`, `ALL=1`. Needs a display |
-| `make screenshots` | macOS: the README's pictures of the review, of agent threads, of a plan to review, of delegated threads, of an agent followed, of Mermaid diagrams, of a notebook, of Python, of a value viewed as a table, of a spreadsheet, of the Settings tab, of an update's card, of the list of themes, of the Containers tab, of the Podman tab, of the Kubernetes tab and of Vim mode again, from `tests/app/screenshots/*.wye` (tagged `screenshot`, so `make app-test` skips them) into `documentation/screenshots/review-*.png`, `agent-threads*.png`, `agent-plan.png`, `agent-delegate.png`, `agent-follow.png`, `markdown-preview.png`, `mermaid.png`, `notebook.png`, `python.png`, `data-table.png`, `spreadsheet.png`, `settings-editor.png`, `update.png`, `theme-picker.png`, `containers.png`, `podman.png`, `kubernetes.png` and `modal-editing.png`; then `editor.png`, `search.png` and `preview.png` from `tests/app/readme/*.wye`, on a copy of Wye's sources in `build/readme-shots` |
+| `make screenshots` | macOS: the README's pictures of the review, of agent threads, of a plan to review, of delegated threads, of an agent followed, of Mermaid diagrams, of a notebook, of Python, of a value viewed as a table, of a spreadsheet, of the Settings tab, of an update's card, of the list of themes, of the Containers tab, of the Podman tab, of the Kubernetes tab, of Vim mode and of a registry of extensions again, from `tests/app/screenshots/*.wye` (tagged `screenshot`, so `make app-test` skips them) into `documentation/screenshots/review-*.png`, `agent-threads*.png`, `agent-plan.png`, `agent-delegate.png`, `agent-follow.png`, `markdown-preview.png`, `mermaid.png`, `notebook.png`, `python.png`, `data-table.png`, `spreadsheet.png`, `settings-editor.png`, `update.png`, `theme-picker.png`, `containers.png`, `podman.png`, `kubernetes.png`, `modal-editing.png` and `extensions.png`; then `editor.png`, `search.png` and `preview.png` from `tests/app/readme/*.wye`, on a copy of Wye's sources in `build/readme-shots` |
 | `cmake --build build/debug --target wye_tests` | Build one target |
 | `make fuzz` | Every fuzz target for `FUZZ_SECONDS` (default 30) on `build/sanopt` |
 | `make converge DURATION=3600` | The long CRDT convergence run, 5 replicas |
@@ -154,7 +155,7 @@ Smoke checks, each driving the real editor hidden, with a scripted input file fr
 | `make smoke-predict` | Edit predictions from a scripted local model, started as `llama-server` |
 | `make smoke-voice` | Dictation and spoken commands, against `tests/fake_whisper.c` started as `whisper-server`, with a WAV file for the microphone |
 | `make smoke-record` | Screen recording with the system's encoder: the window with a WAV file as sound and a pause, a tab; both videos read back by `record_check`, and 10 minutes encoded in step |
-| `make smoke-ext` | An extension brings a language, a theme and commands |
+| `make smoke-ext` | An extension brings a language, a theme and commands; another is packed, served by a registry signed for the run, installed from it, asks a question and changes a save, with the real `wye-ext` |
 | `make smoke-db` | Database panel, table grid, SQL console and its safety rules, query plans and their comparison, against `tests/fake_pg.c`; then a source of each other engine: SQLite in the real `sqlite3`, MySQL and SQL Server against `tests/fake_mysql.c` and `tests/fake_mssql.c` |
 | `make smoke-containers` | Containers tab: graph of 34 containers, a stop from the context menu, detail, logs, a removal declined, against `tests/fake_docker.c` |
 | `make smoke-kube` | Kubernetes tab: graph by namespace, a change from a watch, detail and pods, logs and describe in a terminal, another context, against `tests/fake_kube.c` as `kubectl` |
@@ -218,6 +219,10 @@ formatted with it (`brew install clang-format`; `clang-format` on Debian and Ubu
    For `src/kube` or `src/app/kube.c`: `make smoke-kube`, `make app-test TESTS=kubernetes/`
    and `build/sanopt/fuzz_kube --seconds 60`.
    For `src/voice` or `src/app/voice.c`: `make smoke-voice` and `fuzz_voice`.
+   For `src/ext`, `src/app/extensions.c` or `extensions/wye.h`: `fuzz_wasm`,
+   `fuzz_extension` and `fuzz_registry`, `make smoke-ext`, `make app-test TESTS=extensions/`
+   and `WYE_EXT=$PWD/build/debug/wye-ext sh extensions/tidy/test.sh`. For `src/base/ed25519.c` or
+   `sha512.c`: `fuzz_ed25519` and `build/debug/wye_tests ed25519`.
    For `src/record`, `src/platform/record*`, `src/app/record.c` or `src/app/mic.c`:
    `make smoke-record`, `make app-test TESTS=record/`, and `make smoke-voice` (the microphone
    is shared).
@@ -258,7 +263,8 @@ is no display is a fact to state, not to hide.
 
 ```
 src/base       arenas, strings, arrays, hash maps, UTF-8, graphemes, thread pool, regex,
-               fuzzy matching, JSON, SHA-256, PNG, SVG, a small XML reader (xml.c), the colors
+               fuzzy matching, JSON, SHA-256, SHA-512 (sha512.c), Ed25519 signatures
+               (ed25519.c), PNG, SVG, a small XML reader (xml.c), the colors
                written in a stylesheet (css_color.c), DEFLATE (inflate.c), ZIP archives (zip.c),
                CSV records (csv.c)
 src/platform   os.c files/clock, process.c, pty.c, socket.c, watch.c, channel.c, serial.c
@@ -326,7 +332,10 @@ src/office     documents and archives made into Markdown for the agent (office.c
                XML in office_ooxml.c, OpenDocument in office_odf.c, Office 97-2003 and RTF in
                office_legacy.c; HTML as text in html_text.c), and workbooks and CSV files read
                as sheets of cells for the spreadsheet tab (sheet.c)
-src/ext        WebAssembly interpreter, extension loader
+src/ext        WebAssembly interpreter (wasm.c), extension loader and permissions
+               (extension.c), one run of a function on snapshots (run.c), registries: the
+               index, its signature, serials, versions (registry.c), the commands of the
+               extension tool (tool.c; ext_main.c -> wye-ext)
 src/predict    edit predictions: history, prompt, engine, models, llama-server
 src/voice      voice input: settings and models, WAV and the speech listener, transcription
                requests, spoken commands and dictation, whisper-server
@@ -354,7 +363,8 @@ tests/app      application tests (<area>/<name>.wye), their fixtures (fixtures/)
 tests/data     test fixtures
 fuzz           one file per fuzz target, fuzz_main.c is the bundled driver
 queries        Wye's own tree-sitter queries, one folder per language
-extensions     wye.h (the extension API for C compiled to WASM) and an example
+extensions     wye.h (the extension API for C compiled to WASM) and two examples: example
+               (a language, a theme, commands) and tidy (prompts, events, settings, tests)
 icons          Wye's own SVG icons, embedded at build time
 tools          fetch_grammars.py, gen_unicode.py, gen_case_fold.py (generators),
                mutate.py (mutation testing),
@@ -393,7 +403,7 @@ everything <- wye (src/app)
 ```
 
 Everything except `wye_window`, `wye_gfx` and `src/app` is headless and must stay so: it is
-what the tests, the fuzzers, `wye-relay`, `wye-host` and `wye-gdb` link. Never include `gfx/`, `platform/window.h`
+what the tests, the fuzzers, `wye-relay`, `wye-host`, `wye-gdb` and `wye-ext` link. Never include `gfx/`, `platform/window.h`
 or `app/` from a headless module. If a feature needs both, the logic goes in the headless
 module with tests, and only what is drawn goes in `src/app`.
 
@@ -782,6 +792,7 @@ Then `build/debug/wye_tests language` and `syntax` (every query must still compi
   by earlier work. `compile_commands.json` at the root is a symlink into it.
 - `extensions/example/example.wasm` is built from `example.c` by `extensions/example/build.sh`;
   change the source and rebuild, and remember the build copies it into the test extension.
+  `extensions/tidy/tidy.wasm` is built the same way from `tidy.c`.
 
 ## Documentation
 

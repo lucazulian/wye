@@ -1139,6 +1139,27 @@ bool snapshot_anchor_resolve(const BufferSnapshot *snap, Anchor a, u32 *offset) 
     return true;
 }
 
+bool snapshot_next_unseen(const BufferSnapshot *snap, const Version *seen, u32 from, u32 end,
+                          u32 *start, u32 *stop) {
+    end = MIN(end, frags_summary(&snap->fragments)->visible);
+    if (from >= end) return false;
+    VisibleSeek seek = {from, 0, false};
+    TreeCursor c;
+    cursor_init(&c, &snap->fragments);
+    cursor_seek(&c, seek_visible, &seek);
+    u32 pos = seek.pos;
+    bool found = false;
+    for (const Fragment *f; pos < end && (f = cursor_item(&c)) != NULL; cursor_next(&c)) {
+        if (!f->visible) continue;
+        bool unseen = !version_observed(seen, f->ins);
+        if (found && !unseen) break;
+        if (unseen && !found) *start = MAX(pos, from), found = true;
+        pos += f->len;
+        if (found) *stop = MIN(pos, end);
+    }
+    return found;
+}
+
 Anchor buf_anchor_at(const Buffer *b, u32 offset, Bias bias) {
     return snapshot_anchor_at(&b->cur, offset, bias);
 }

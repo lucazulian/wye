@@ -1,0 +1,32 @@
+# Two windows on one project share its documents and its extensions: a file shown in both
+# is opened once, a save runs the handlers once, and "close" waits for the last tab.
+project scripting
+open words.txt
+---
+action install-extension:ext/watch
+action new-window-on-project
+click tree "stamp.txt"
+window 1
+action focus-file-tree
+click tree "stamp.txt"
+expect extensions.output Output · Watch:\nopen stamp.txt\n
+click text 1:1
+text new 
+action save
+expect file stamp.txt new first\nstamped\n
+expect window 2 text new first\nstamped\n
+expect extensions.output Output · Watch:\nopen stamp.txt\nwill-save stamp.txt\nsave stamp.txt\n
+# Typed in one window, seen by both: one change.
+text x
+advance 400
+expect extensions.output Output · Watch:\nopen stamp.txt\nwill-save stamp.txt\nsave stamp.txt\nchange stamp.txt\n
+# Its tab closed in one window, it is still open in the other.
+action save
+action close-tab
+expect-no-match extensions.output close
+window 2
+click text 1:1
+action close-tab
+expect-match extensions.output close stamp.txt\n$
+expect-no-match extensions.output close(.|\n)*close
+quit

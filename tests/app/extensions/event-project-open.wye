@@ -1,0 +1,12 @@
+# "project-open" fires once when the project is ready, with no document, and its handler
+# cannot edit.
+project scripting
+open words.txt
+---
+action install-extension:ext/watch
+restart
+expect-match extensions.output ^Output · Watch:\nproject-open\n
+expect-no-match extensions.output edited at project-open
+expect-no-match extensions.output project-open\n(.|\n)*project-open
+expect-match text ^one two three
+quit

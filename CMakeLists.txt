@@ -63,7 +63,7 @@ find_package(OpenSSL 3 REQUIRED)
 add_library(wye_base STATIC
   src/base/arena.c src/base/array.c src/base/str.c src/base/map.c
   src/base/utf8.c src/base/grapheme.c src/base/pool.c
-  src/base/regex.c src/base/fuzzy.c src/base/json.c src/base/jsonc_edit.c src/base/sha256.c src/base/sha1.c src/base/secret.c
+  src/base/regex.c src/base/fuzzy.c src/base/json.c src/base/jsonc_edit.c src/base/sha256.c src/base/sha512.c src/base/ed25519.c src/base/sha1.c src/base/secret.c
   src/base/keys.c src/base/csv.c
   src/base/md5.c src/base/base64.c
   src/base/inflate.c src/base/zip.c src/base/png.c src/base/svg.c src/base/xml.c src/base/css_color.c)
@@ -671,9 +671,16 @@ add_library(wye_ai STATIC
 target_link_libraries(wye_ai PUBLIC wye_net wye_language wye_workspace wye_office)
 
 # The WebAssembly interpreter and the extension loader.
+# extensions/wye.h goes into the tool, which writes it into a new extension's folder.
+embed_text(${CMAKE_BINARY_DIR}/embedded_ext_sdk.c
+  k_ext_sdk_header ${CMAKE_SOURCE_DIR}/extensions/wye.h)
 add_library(wye_ext STATIC
-  src/ext/wasm.c src/ext/extension.c src/ext/registry.c)
+  src/ext/wasm.c src/ext/extension.c src/ext/run.c src/ext/registry.c src/ext/tool.c
+  ${CMAKE_BINARY_DIR}/embedded_ext_sdk.c)
 target_link_libraries(wye_ext PUBLIC wye_language wye_workspace)
+# The tool of an extension's author, and of a registry's checks. Headless.
+add_executable(wye-ext src/ext/ext_main.c)
+target_link_libraries(wye-ext PRIVATE wye_ext)
 
 # Edit predictions from a local model.
 add_library(wye_predict STATIC
@@ -845,7 +852,7 @@ add_executable(servers_check tests/servers_check.c)
 target_link_libraries(servers_check PRIVATE wye_language)
 
 add_executable(wye_tests
-  tests/test_main.c tests/test_base.c tests/test_utf8.c tests/test_pool.c
+  tests/test_main.c tests/test_base.c tests/test_ed25519.c tests/test_utf8.c tests/test_pool.c
   tests/test_tree.c tests/test_rope.c tests/test_buffer.c tests/test_document.c
   tests/test_local_history.c
   tests/test_hot_exit.c
@@ -942,7 +949,7 @@ endif()
 
 foreach(target utf8 rope ops converge editor regex json diff term sixel syntax lsp snippets preview multi
         dap net http wasm pg sql sqlite mysql tds git telemetry docker kube voice icons thread history control http_file testresults bookmarks spell merge3 hosting proposal plan pcb uf2 gdbmi svd code_stats
-        editorconfig emmet html_tags inline_assist html_text rule python_env pip_list python_code notebook zmtp jupyter_msg python_data instance jsonc_edit update encoding hot_exit macro agent_plan zip office import oauth mcp_remote receipt)
+        editorconfig emmet html_tags inline_assist html_text rule python_env pip_list python_code notebook zmtp jupyter_msg python_data instance jsonc_edit update encoding hot_exit macro agent_plan zip office import oauth mcp_remote receipt ed25519 extension registry)
   add_executable(fuzz_${target} fuzz/fuzz_${target}.c)
   target_include_directories(fuzz_${target} PRIVATE fuzz)
   target_link_libraries(fuzz_${target} PRIVATE wye_editor wye_term wye_later)
@@ -1070,7 +1077,7 @@ if(WYE_BUILD_APP)
                  src/app/predict.c
                  src/app/voice.c src/app/mic.c src/app/record.c
                  src/app/query.c src/app/update.c
-                 src/app/extensions.c
+                 src/app/extensions.c src/app/ext_run.c
                  src/app/outline.c
                  src/app/database.c src/app/grid.c src/app/plan_view.c src/app/console.c
                  src/app/http_client.c

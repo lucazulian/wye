@@ -473,7 +473,7 @@ need; you do not have to keep the rest.
 | `lsp`, `download_language_servers`, `inlay_hints`, `semantic_highlighting`, `format_on_save`, `document_highlights`, `code_lens`, `format_on_type` | [Language servers](language-servers.md) |
 | `inline_blame` | [Git](git.md) |
 | `spell_check` | [Spell checking](spell-checking.md) |
-| `extension_registry` | [Extensions](extensions.md#installing-from-a-registry) |
+| `extension_registry`, `extension_registry_key`, `extension_updates`, `extension_save_timeout_ms`, `extensions` | [Extensions](extensions.md) |
 | `file_scan_exclusions`, `file_scan_inclusions` | [Projects and files](projects-and-files.md#what-the-project-hides) |
 | `review` | [Review](review.md) |
 | `compare` | [Compare](compare.md) |

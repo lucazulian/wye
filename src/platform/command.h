@@ -19,6 +19,10 @@
 
 typedef struct CommandSpec {
     const char *command; // for /bin/sh -c
+    // Instead of `command`: a program and its arguments, ending with NULL, started as they are
+    // with no shell to read them. The program is a path, or a name looked for in PATH.
+    const char *const *argv;
+    Str input; // what it reads on its standard input; empty: nothing
     const char *cwd;
     // Folders it may write in, besides a temporary folder of its own (its TMPDIR). Count 0 with
     // `confined` false: no sandbox at all.
@@ -50,7 +54,8 @@ typedef struct CommandSpec {
 typedef struct Command Command;
 
 // Starts it. NULL, with why in *error, when it cannot be: no sandbox here while one is asked
-// for, a folder the sandbox cannot name, a program that cannot be started. `wake` (may be NULL)
+// for, a folder the sandbox cannot name, a program of `argv` that is not there, a program that
+// cannot be started. `wake` (may be NULL)
 // is called from another thread when it has ended.
 Command *command_start(const CommandSpec *spec, void (*wake)(void *user), void *user,
                        const char **error);

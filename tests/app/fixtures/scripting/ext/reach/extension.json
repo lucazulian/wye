@@ -1,0 +1,22 @@
+{
+    "id": "reach",
+    "name": "Reach",
+    "version": "1.0.0",
+    "api": 2,
+    "description": "Commands that use what a manifest's permissions allow, for the application tests.",
+    "module": "reach.wasm",
+    "commands": [
+        { "id": "shout", "title": "Shout" },
+        { "id": "list", "title": "List" },
+        { "id": "write-outside", "title": "Write Outside" },
+        { "id": "select-everything", "title": "Select Everything" },
+        { "id": "save-it", "title": "Save It" },
+        { "id": "fetch-elsewhere", "title": "Fetch Elsewhere" }
+    ],
+    "events": [ { "on": "change", "function": "on_change", "paths": ["**/act.txt"] } ],
+    "permissions": {
+        "exec": ["tr", "touch"],
+        "net": ["registry.example.invalid"],
+        "actions": ["select-all", "open-project:*"]
+    }
+}

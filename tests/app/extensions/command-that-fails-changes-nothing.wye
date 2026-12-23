@@ -1,0 +1,12 @@
+# A command that fails after asking for an edit and keeping a state leaves neither.
+project scripting
+open words.txt
+---
+action install-extension:ext/probe
+action ext:probe.fail-late
+expect status Fail Late stopped: unreachable code was reached
+expect text one two three\nsecond line\n
+expect dirty false
+action ext:probe.count
+expect status run 1
+quit

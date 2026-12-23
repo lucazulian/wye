@@ -8,6 +8,7 @@
 
 #include "base/array.h"
 #include "base/fuzzy.h"
+#include "base/ed25519.h"
 #include "base/base64.h"
 #include "base/pool.h"
 #include "base/json.h"
@@ -44,6 +45,9 @@
 #include "collab/remote.h"
 #include "workspace/windows.h"
 #include "workspace/hot_exit.h"
+#include "ext/run.h"
+#include "ext/wasm.h"
+#include "wasm_build.h"
 #include "workspace/macro.h"
 #include "editor/modal.h"
 #include "workspace/python_env.h"
@@ -3519,7 +3523,7 @@ PROP(registry_prop_disabled_round_trip, 200) {
         ids[n - 1] = id;
     }
     Str *back;
-    u32 m = ext_disabled_parse(ext_disabled_write(a, ids, n), a, &back);
+    u32 m = ext_disabled_parse(ext_state_write(a, ids, n, NULL, 0), a, &back);
     PROP_CHECK_EQ(m, n);
     for (u32 i = 0; i < MIN(m, n); i++) PROP_CHECK_STR(back[i], ids[i]);
 }
@@ -11840,4 +11844,270 @@ PROP(modal_prop_vim_commands_keep_the_text_undoable, 300) {
 
 PROP(modal_prop_helix_commands_keep_the_text_undoable, 300) {
     modal_prop_run(p, MODAL_FLAVOR_HELIX);
+}
+
+typedef struct WasmAsker {
+    u32 calls, suspend_mask;
+    u64 answer; // what the call that is parked returns
+} WasmAsker;
+
+// Answers from its argument and how many times it was asked; parks the run on
+// the calls the mask names.
+static WasmTrap wasm_asker(WasmInstance *inst, void *user, const u64 *args, u64 *result) {
+    UNUSED(inst);
+    WasmAsker *a = user;
+    u64 answer = (u32)args[0] * 2654435761u + a->calls;
+    bool park = a->suspend_mask >> (a->calls++ % 32) & 1;
+    if (!park) {
+        *result = answer;
+        return WASM_OK;
+    }
+    a->answer = answer;
+    return WASM_SUSPENDED;
+}
+
+// rec(n, acc) = n == 0 ? acc : rec(n - 1, acc * 31 + ask(acc)) + ask(n): it asks at every
+// depth, on the way down and on the way back.
+static u32 wasm_run_asking(u32 n, u32 acc, u32 suspend_mask, u32 *parked) {
+    WasmBuild b = {0};
+    u32 unary = wb_type(&b, "i", "i"), binary = wb_type(&b, "ii", "i");
+    u32 ask = wb_import(&b, "env", "ask", unary), rec = ask + 1;
+    u8 code[] = {0x20, 0x00, 0x45,    0x04, 0x7F, 0x20, 0x01,    0x05, 0x20, 0x00, 0x41,
+                 0x01, 0x6B, 0x20,    0x01, 0x41, 0x1F, 0x6C,    0x20, 0x01, 0x10, (u8)ask,
+                 0x6A, 0x10, (u8)rec, 0x20, 0x00, 0x10, (u8)ask, 0x6A, 0x0B, 0x0B};
+    wb_export(&b, "rec", 0, wb_func(&b, binary, "", code, sizeof code));
+    ByteBuf bytes = wb_finish(&b);
+    WasmModule *m = wasm_parse(bytes.items, bytes.len, NULL, 0);
+    ASSERT(m);
+    WasmAsker asker = {.suspend_mask = suspend_mask};
+    WasmImport imports[] = {{"env", "ask", "i:i", wasm_asker}};
+    WasmInstance *in = wasm_instantiate(m, imports, 1, &asker, NULL, NULL, 0);
+    ASSERT(in);
+    u64 args[2] = {n, acc}, result = 0;
+    WasmTrap trap = wasm_call(in, S("rec"), args, 2, &result, 1);
+    *parked = 0;
+    while (trap == WASM_SUSPENDED) {
+        *parked += 1;
+        trap = wasm_resume(in, asker.answer, &result);
+    }
+    ASSERT(trap == WASM_OK);
+    wasm_instance_free(in);
+    wasm_module_free(m);
+    array_free(&bytes);
+    return (u32)result;
+}
+
+// A run parked at any of its calls to the host and resumed with the answer ends as the run
+// that was never parked.
+PROP(wasm_prop_suspended_runs_give_the_same_result, 200) {
+    u32 n = prop_u32(p, 12), acc = prop_u32(p, UINT32_MAX);
+    u32 mask = prop_u32(p, UINT32_MAX);
+    prop_note(p, "rec(%u, %u), parked on calls %#x", n, acc, mask);
+    u32 parked;
+    u32 straight = wasm_run_asking(n, acc, 0, &parked);
+    PROP_CHECK_EQ(parked, 0);
+    u32 resumed = wasm_run_asking(n, acc, mask, &parked);
+    PROP_CHECK_EQ(resumed, straight);
+    u32 expected = 0;
+    for (u32 call = 0; call < 2 * n; call++) expected += mask >> (call % 32) & 1;
+    PROP_CHECK_EQ(parked, expected);
+}
+
+// Edits as a run may ask for them: sorted, apart, some of them touching.
+static u32 prop_run_edits(Prop *p, u32 len, Replacement *edits, u32 cap) {
+    u32 count = 0, more = 0, at = 0;
+    while (count < cap && prop_more(p, &more, 3, cap)) {
+        u32 start = prop_range_u32(p, at, MIN(len, at + 4));
+        u32 end = prop_range_u32(p, start, MIN(len, start + 4));
+        Str text = prop_from(p, S("XYZ"), 3);
+        if (start == end && !text.len) continue;
+        edits[count++] = (Replacement){start, end, text};
+        at = end;
+    }
+    return count;
+}
+
+// Where every offset of a text goes once the edits are made, found by walking the text a
+// byte at a time: `starts` for the start of a range, `ends` for its end or for a cursor.
+static void ext_model_positions(const Replacement *edits, u32 count, u32 len, u32 *starts,
+                                u32 *ends) {
+    u32 out = 0, next = 0;
+    for (u32 o = 0; o <= len;) {
+        starts[o] = out; // before whatever is inserted here
+        while (next < count && edits[next].start == o && edits[next].end == o)
+            out += (u32)edits[next++].text.len;
+        ends[o] = out; // after it, and before what replaces the text from here on
+        if (next < count && edits[next].start == o) {
+            u32 before = out, stop = edits[next].end;
+            out += (u32)edits[next++].text.len;
+            // Inside a replaced range: a start goes before the new text, an end after it.
+            for (u32 k = o + 1; k < stop; k++) starts[k] = before, ends[k] = out;
+            o = stop;
+        } else {
+            out++, o++; // a byte that stays
+        }
+    }
+}
+
+PROP(ext_prop_mapped_ranges_agree_with_a_walk_of_the_text, 400) {
+    Str text = prop_from(p, S("abcdefgh"), 24);
+    u32 len = (u32)text.len;
+    Replacement edits[8];
+    u32 count = prop_run_edits(p, len, edits, ARRAY_LEN(edits));
+    ExtRange range = {prop_u32(p, len), 0};
+    range.end = prop_range_u32(p, range.start, len);
+    prop_note(p, "\"%.*s\", range %u-%u", STR_ARG(text), range.start, range.end);
+    for (u32 i = 0; i < count; i++)
+        prop_note(p, "edit %u-%u \"%.*s\"", edits[i].start, edits[i].end, STR_ARG(edits[i].text));
+    u32 starts[26], ends[26];
+    ext_model_positions(edits, count, len, starts, ends);
+    bool cursor = range.start == range.end;
+    prop_label(p, cursor ? "a cursor" : "a range");
+    ExtRange got = ext_map_range(edits, count, range);
+    PROP_CHECK_EQ(got.start, cursor ? ends[range.end] : starts[range.start]);
+    PROP_CHECK_EQ(got.end, ends[range.end]);
+    // The mapped range is a range of the text the edits make.
+    Buffer *buf = buf_new(1, text);
+    for (u32 i = count; i-- > 0;) buf_edit(buf, edits[i].start, edits[i].end, edits[i].text);
+    PROP_CHECK(got.start <= got.end && got.end <= buf_len(buf));
+    buf_free(buf);
+}
+
+// Edits that touch are one edit: joined or not, the text they make is the same.
+PROP(ext_prop_joined_edits_make_the_same_text, 300) {
+    Str text = prop_from(p, S("abcdefgh"), 24);
+    Replacement edits[8];
+    u32 count = prop_run_edits(p, (u32)text.len, edits, ARRAY_LEN(edits)), joined_count;
+    Replacement *joined = ext_join_edits(prop_arena(p), edits, count, &joined_count);
+    Buffer *a = buf_new(1, text), *b = buf_new(1, text);
+    for (u32 i = count; i-- > 0;) buf_edit(a, edits[i].start, edits[i].end, edits[i].text);
+    for (u32 i = joined_count; i-- > 0;)
+        buf_edit(b, joined[i].start, joined[i].end, joined[i].text);
+    for (u32 i = 1; i < joined_count; i++) PROP_CHECK(joined[i].start > joined[i - 1].end);
+    PROP_CHECK_STR(rope_to_str(buf_text(a), prop_arena(p)),
+                   rope_to_str(buf_text(b), prop_arena(p)));
+    buf_free(a);
+    buf_free(b);
+}
+
+// A run read the text, the person went on typing, and the run's edits are carried to the
+// text as it is now (ext_rebase). The result is the text two replicas agree on when the
+// second one made the same edits to what the run read, at the same time as the typing.
+PROP(ext_prop_rebased_edits_converge_with_a_second_replica, 400) {
+    Str text = prop_from(p, S("abcdefgh"), 24);
+    u32 len = (u32)text.len;
+    Replacement edits[6];
+    u32 count = prop_run_edits(p, len, edits, ARRAY_LEN(edits));
+    prop_note(p, "\"%.*s\"", STR_ARG(text));
+    for (u32 i = 0; i < count; i++)
+        prop_note(p, "edit %u-%u \"%.*s\"", edits[i].start, edits[i].end, STR_ARG(edits[i].text));
+
+    Buffer *person = buf_new(1, text), *second = buf_new(2, text);
+    BufferSnapshot read = buf_snapshot(person);
+    // The second replica edits what the run read, as an editor does: edits that touch are
+    // one replacement.
+    u32 joined_count;
+    Replacement *joined = ext_join_edits(prop_arena(p), edits, count, &joined_count);
+    for (u32 i = joined_count; i-- > 0;)
+        buf_edit(second, joined[i].start, joined[i].end, joined[i].text);
+    // Meanwhile the person types.
+    u32 typed = 0, more = 0;
+    while (prop_more(p, &more, 2, 5)) {
+        u32 now_len = buf_len(person);
+        u32 start = prop_u32(p, now_len), end = prop_range_u32(p, start, MIN(now_len, start + 3));
+        Str t = prop_from(p, S("._"), 2);
+        prop_note(p, "typed %u-%u \"%.*s\"", start, end, STR_ARG(t));
+        const Operation *op = buf_edit(person, start, end, t);
+        if (op) buf_apply(second, op), typed++;
+    }
+    prop_label(p, typed ? "typed meanwhile" : "nothing typed");
+    BufferSnapshot now = buf_snapshot(person);
+    u32 live_count;
+    Replacement *live = ext_rebase(prop_arena(p), &read, &now, edits, count, &live_count);
+    // Where the new text lands beside text typed meanwhile, which of the two comes first
+    // between replicas is a matter of their ids: left out.
+    bool tie = false;
+    for (u32 i = 0; i < live_count; i++) {
+        u32 at = live[i].start, from, to;
+        tie |= live[i].text.len &&
+               snapshot_next_unseen(&now, &read.version, at ? at - 1 : 0, at + 1, &from, &to);
+    }
+    bool decided = prop_assume(p, !tie);
+    for (u32 i = 1; i < live_count; i++) PROP_CHECK(live[i].start >= live[i - 1].end);
+    for (u32 i = live_count; i-- > 0;) buf_edit(person, live[i].start, live[i].end, live[i].text);
+    Str carried = rope_to_str(buf_text(person), prop_arena(p));
+    Str agreed = rope_to_str(buf_text(second), prop_arena(p));
+    if (decided) PROP_CHECK_STR(carried, agreed);
+    snapshot_free(&read);
+    snapshot_free(&now);
+    buf_free(person);
+    buf_free(second);
+}
+
+// The state file after any changes holds what a list of keys and values kept the slow way
+// holds: the last value of each key, and no key that was emptied.
+PROP(ext_prop_state_file_agrees_with_a_list, 300) {
+    Arena *arena = prop_arena(p);
+    Str file = S("");
+    Str keys[4] = {S("a"), S("b\"q"), S("c d"), S("\xC3\xA9")}, values[4] = {{0}};
+    u32 rounds = 0;
+    while (prop_more(p, &rounds, 3, 8)) {
+        ExtStateEntry changes[4];
+        u32 count = 0, more = 0;
+        bool used[4] = {false};
+        while (count < 4 && prop_more(p, &more, 2, 4)) {
+            u32 k = prop_pick(p, 4);
+            if (used[k]) continue; // a run hands each key once
+            used[k] = true;
+            Str value = prop_utf8(p, 12);
+            for (usize i = 0; i < value.len; i++) // not NUL: a value is text
+                if (!value.ptr[i]) value = str_sub(value, 0, i);
+            changes[count++] = (ExtStateEntry){keys[k], value};
+            values[k] = value;
+        }
+        file = ext_state_apply(arena, file, changes, count);
+    }
+    u32 count, expected = 0;
+    ExtStateEntry *e = ext_state_parse(arena, file, &count);
+    for (u32 k = 0; k < 4; k++) {
+        if (!values[k].len) continue;
+        expected++;
+        bool found = false;
+        for (u32 i = 0; i < count; i++)
+            if (str_eq(e[i].key, keys[k])) found = str_eq(e[i].value, values[k]);
+        PROP_CHECK(found);
+    }
+    PROP_CHECK_EQ(count, expected);
+}
+
+// What a key signed, it verifies; and nothing else: not the message with a byte changed, not
+// the signature with one changed, not under the key of another seed.
+PROP(ed25519_prop_a_signature_holds_for_its_message_alone, 12) {
+    Str seed_bytes = prop_bytes(p, 32);
+    Str message = prop_bytes(p, 300);
+    u8 seed[32] = {0}, key[32], signature[64];
+    memcpy(seed, seed_bytes.ptr, MIN(seed_bytes.len, (usize)32));
+    ed25519_public(seed, key);
+    ed25519_sign(seed, message, signature);
+    PROP_CHECK(ed25519_verify(key, message, signature));
+
+    u32 at = prop_u32(p, 63), bit = prop_u32(p, 7);
+    prop_note(p, "signature byte %u bit %u", at, bit);
+    signature[at] ^= (u8)(1u << bit);
+    PROP_CHECK(!ed25519_verify(key, message, signature));
+    signature[at] ^= (u8)(1u << bit);
+
+    if (message.len) {
+        u32 where = prop_u32(p, (u32)message.len - 1);
+        char *changed = arena_alloc_n(prop_arena(p), char, message.len);
+        memcpy(changed, message.ptr, message.len);
+        changed[where] ^= (char)(1 << bit);
+        PROP_CHECK(!ed25519_verify(key, (Str){changed, message.len}, signature));
+    }
+
+    u8 other_seed[32], other_key[32];
+    memcpy(other_seed, seed, 32);
+    other_seed[at % 32] ^= (u8)(1u << bit);
+    ed25519_public(other_seed, other_key);
+    PROP_CHECK(!ed25519_verify(other_key, message, signature));
 }

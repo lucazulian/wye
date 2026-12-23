@@ -975,6 +975,83 @@ TEST(config_settings_extension_registry) {
     arena_free(a);
 }
 
+#define REGISTRY_KEY "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+
+TEST(config_settings_extension_registry_key_and_updates) {
+    Arena *a = arena_new(0);
+    Settings s;
+    Str err;
+    settings_default(&s);
+    CHECK(!s.extension_registry_key[0]);
+    CHECK_EQ(s.extension_updates, EXTENSION_UPDATES_NOTIFY);
+    CHECK(settings_load(&s, S("{\"extension_registry_key\": \"" REGISTRY_KEY "\"}"), a, &err));
+    CHECK(!strcmp(s.extension_registry_key, REGISTRY_KEY));
+    // What is not a key keeps the one there was: one digit short, one long, a letter that is
+    // no digit, a number.
+    static const char *const bad[] = {
+        "\"d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511\"",
+        "\"" REGISTRY_KEY "0\"",
+        "\"g75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a\"",
+        "\"d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511/\"",
+        "\"d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511:\"",
+        "\"d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511`\"",
+        "\"d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511@\"",
+        "\"d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511G\"",
+        "7"};
+    for (usize i = 0; i < ARRAY_LEN(bad); i++) {
+        CHECK(settings_load(&s, str_fmt(a, "{\"extension_registry_key\": %s}", bad[i]), a, &err));
+        if (strcmp(s.extension_registry_key, REGISTRY_KEY) != 0)
+            test_fail(__FILE__, __LINE__, "%s taken as a key", bad[i]);
+    }
+    // Capitals are digits too, and the empty string takes the key away.
+    CHECK(settings_load(&s,
+                        S("{\"extension_registry_key\": "
+                          "\"0123456789ABCDEFabcdef0000000000000000000000000000000000000000AF\"}"),
+                        a, &err));
+    CHECK(!strcmp(s.extension_registry_key,
+                  "0123456789ABCDEFabcdef0000000000000000000000000000000000000000AF"));
+    CHECK(settings_load(&s, S("{\"extension_registry_key\": \"\"}"), a, &err));
+    CHECK(!s.extension_registry_key[0]);
+
+    CHECK(settings_load(&s, S("{\"extension_updates\": \"install\"}"), a, &err));
+    CHECK_EQ(s.extension_updates, EXTENSION_UPDATES_INSTALL);
+    CHECK(settings_load(&s, S("{\"extension_updates\": \"sometimes\"}"), a, &err));
+    CHECK_EQ(s.extension_updates, EXTENSION_UPDATES_INSTALL); // not one of them: kept
+    CHECK(settings_load(&s, S("{\"extension_updates\": \"off\"}"), a, &err));
+    CHECK_EQ(s.extension_updates, EXTENSION_UPDATES_OFF);
+    CHECK(settings_load(&s, S("{\"extension_updates\": true}"), a, &err));
+    CHECK_EQ(s.extension_updates, EXTENSION_UPDATES_OFF);
+    CHECK(settings_load(&s, S("{\"extension_updates\": \"notify\"}"), a, &err));
+    CHECK_EQ(s.extension_updates, EXTENSION_UPDATES_NOTIFY);
+    arena_free(a);
+}
+
+TEST(config_settings_extension_save_timeout) {
+    Arena *a = arena_new(0);
+    Str err = {0};
+    Settings s;
+    settings_default(&s);
+    CHECK_EQ(s.extension_save_timeout_ms, 1500);
+    struct {
+        const char *json;
+        u32 want;
+    } cases[] = {
+        {"{\"extension_save_timeout_ms\": 400}", 400},
+        {"{\"extension_save_timeout_ms\": 100}", 100},
+        {"{\"extension_save_timeout_ms\": 99}", 100},
+        {"{\"extension_save_timeout_ms\": 0}", 100},
+        {"{\"extension_save_timeout_ms\": 10000}", 10000},
+        {"{\"extension_save_timeout_ms\": 10001}", 10000},
+        {"{\"extension_save_timeout_ms\": \"soon\"}", 10000}, // not a number: kept
+        {"{}", 10000},
+    };
+    for (u32 i = 0; i < ARRAY_LEN(cases); i++) {
+        CHECK(settings_load(&s, str_from_cstr(cases[i].json), a, &err));
+        CHECK_EQ(s.extension_save_timeout_ms, cases[i].want);
+    }
+    arena_free(a);
+}
+
 TEST(config_settings_spell_check) {
     Arena *a = arena_new(0);
     Str err = {0};
@@ -1938,8 +2015,8 @@ TEST(config_settings_write_defaults_put_everything_back) {
 
 // The keys of settings.json that other modules read and write.
 static const char *const k_other_settings[] = {
-    "languages", "theme_overrides",  "lsp",         "collab", "ai",          "inline_completions",
-    "voice",     "edit_predictions", "mcp_servers", "agents", "data_sources"};
+    "languages", "theme_overrides",  "lsp",         "collab", "ai",           "inline_completions",
+    "voice",     "edit_predictions", "mcp_servers", "agents", "data_sources", "extensions"};
 
 static bool other_settings_key(Str key) {
     for (usize i = 0; i < ARRAY_LEN(k_other_settings); i++)

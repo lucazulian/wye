@@ -1,0 +1,19 @@
+{
+    "id": "watch",
+    "name": "Watch",
+    "version": "1.0.0",
+    "api": 2,
+    "description": "Event handlers the application tests drive: each writes what it saw to the Output tab.",
+    "module": "watch.wasm",
+    "events": [
+        { "on": "project-open", "function": "on_project_open" },
+        { "on": "open", "function": "on_open", "paths": ["**/*.txt"] },
+        { "on": "change", "function": "on_change", "paths": ["**/*.txt"] },
+        { "on": "change", "function": "on_trap", "paths": ["**/trap.txt"] },
+        { "on": "will-save", "function": "on_slow_save", "paths": ["**/slow.txt"] },
+        { "on": "will-save", "function": "on_busy_save", "paths": ["**/act.txt"] },
+        { "on": "will-save", "function": "on_will_save", "paths": ["**/*.txt"] },
+        { "on": "save", "function": "on_save", "paths": ["**/*.txt"] },
+        { "on": "close", "function": "on_close", "paths": ["**/*.txt"] }
+    ]
+}

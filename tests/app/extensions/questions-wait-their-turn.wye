@@ -1,0 +1,17 @@
+# Two commands that ask: the second question is shown when the first is answered.
+project scripting
+open words.txt
+---
+action install-extension:ext/probe
+action ext:probe.ask
+action ext:probe.upper-after-asking
+expect picker Probe: Proceed?
+expect picker.items 2
+key enter
+expect status answered yes
+expect picker Probe: Upper case?
+key down
+key enter
+expect picker closed
+expect text one two three\nsecond line\n
+quit

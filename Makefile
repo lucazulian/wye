@@ -10,7 +10,8 @@
 #                   display): TESTS=filter words, TAGS=tag, JOBS=n, ALL=1 for slow ones too
 #   make screenshots  macOS: every picture of the README taken again: the editor, the search and
 #                   a preview on a copy of Wye's sources, the review, the agent, the Markdown preview,
-#                   a notebook, Python, a value as a table, a spreadsheet
+#                   a notebook, Python, a value as a table, a spreadsheet, a registry of
+#                   extensions
 #   make smoke      drive the application with scripted input under ASan/UBSan (needs a display)
 #   make smoke-lsp  the same for language server features, with a scripted server
 #   make smoke-menus  the menu bar, context menus, file commands, switching project
@@ -34,7 +35,8 @@
 #   make smoke-predict  edit predictions from a scripted local model: ghost text, a box, Tab and undo
 #   make smoke-voice    voice input from a scripted whisper-server: dictation and spoken commands
 #   make smoke-record   screen recording: the window with sound, a pause, a tab; the videos checked
-#   make smoke-ext  an extension brings a language and a command
+#   make smoke-ext  an extension brings a language and a command; another comes from a signed
+#                   registry, asks for a title and handles a save
 #   make smoke-db   the Database panel, a table, a SQL console and query plans against a scripted server
 #   make smoke-containers  the Containers tab against a scripted Docker: graph, stop, logs, remove
 #   make smoke-kube        the Kubernetes tab against a scripted kubectl: graph, watch, detail, logs
@@ -99,7 +101,7 @@ test: debug tsan
 
 fuzz: sanopt
 	@for t in utf8 rope ops converge editor regex json diff term sixel syntax lsp snippets preview multi \
-			dap net http wasm pg sql sqlite mysql tds git telemetry docker kube voice icons thread history control http_file testresults bookmarks spell merge3 hosting proposal plan pcb uf2 gdbmi svd code_stats editorconfig emmet html_tags inline_assist html_text rule python_env pip_list python_code notebook zmtp jupyter_msg python_data instance jsonc_edit update encoding hot_exit macro agent_plan zip office import oauth mcp_remote receipt; do \
+			dap net http wasm pg sql sqlite mysql tds git telemetry docker kube voice icons thread history control http_file testresults bookmarks spell merge3 hosting proposal plan pcb uf2 gdbmi svd code_stats editorconfig emmet html_tags inline_assist html_text rule python_env pip_list python_code notebook zmtp jupyter_msg python_data instance jsonc_edit update encoding hot_exit macro agent_plan zip office import oauth mcp_remote receipt ed25519 extension registry; do \
 		echo "== fuzz_$$t ($(FUZZ_SECONDS)s)"; \
 		build/sanopt/fuzz_$$t --seconds $(FUZZ_SECONDS) || exit 1; \
 	done
@@ -146,10 +148,10 @@ screenshots: debug
 		sips -s format png build/screenshots/$$name.bmp \
 			--out documentation/screenshots/review-$$name.png > /dev/null || exit 1; \
 	done
-	@for name in agent-threads agent-threads-overview agent-plan agent-delegate agent-follow markdown-preview mermaid notebook python data-table spreadsheet settings-editor update theme-picker containers podman kubernetes modal-editing; do \
+	@for name in agent-threads agent-threads-overview agent-plan agent-delegate agent-follow markdown-preview mermaid notebook python data-table spreadsheet settings-editor update theme-picker containers podman kubernetes modal-editing extensions; do \
 		sips -s format png build/screenshots/$$name.bmp \
 			--out documentation/screenshots/$$name.png > /dev/null || exit 1; \
-	done; echo "screenshots: documentation/screenshots/review-*.png, agent-threads*.png, agent-plan.png, agent-delegate.png, agent-follow.png, markdown-preview.png, mermaid.png, notebook.png, python.png, data-table.png, spreadsheet.png, settings-editor.png, update.png, theme-picker.png, containers.png, podman.png, kubernetes.png, modal-editing.png"
+	done; echo "screenshots: documentation/screenshots/review-*.png, agent-threads*.png, agent-plan.png, agent-delegate.png, agent-follow.png, markdown-preview.png, mermaid.png, notebook.png, python.png, data-table.png, spreadsheet.png, settings-editor.png, update.png, theme-picker.png, containers.png, podman.png, kubernetes.png, modal-editing.png, extensions.png"
 	@rm -rf $(README_SHOTS) && mkdir -p $(README_SHOTS)/project/queries $(README_SHOTS)/project/tests
 	@cp -R documentation extensions icons src AGENTS.md CMakeLists.txt Makefile README.md $(README_SHOTS)/project/
 	@cp -R queries/c $(README_SHOTS)/project/queries/ && cp tests/*.c tests/*.h $(README_SHOTS)/project/tests/
@@ -698,9 +700,18 @@ predict: debug
 # What it shows: a language Wye does not know, added without recompiling.
 smoke-ext: debug
 	$(eval EXT_RUN := $(CURDIR)/build/smoke-ext/$(shell date +%s))
-	@mkdir -p $(EXT_RUN)/project $(EXT_RUN)/config $(EXT_RUN)/trash
+	@mkdir -p $(EXT_RUN)/project $(EXT_RUN)/config $(EXT_RUN)/trash $(EXT_RUN)/registry
 	@printf '{"b": [1, true, "text"],   \n"a": null}\n' > $(EXT_RUN)/project/notes.quill
-	@printf '{ "theme": "quill-night", "format_on_save": true }\n' > $(EXT_RUN)/config/settings.json
+	@# A registry of one extension, signed with a key made for this run and then forgotten.
+	@build/debug/wye-ext pack extensions/tidy --out $(EXT_RUN)/registry \
+		> $(EXT_RUN)/registry/entry.json 2> /dev/null
+	@{ printf '{ "version": 2, "serial": 1, "extensions": [\n'; cat $(EXT_RUN)/registry/entry.json; \
+		printf '] }\n'; } > $(EXT_RUN)/registry/index.json
+	@seed=$$(od -An -N32 -tx1 /dev/urandom | tr -d '[:space:]'); \
+	key=$$(WYE_EXT_KEY=$$seed build/debug/wye-ext sign $(EXT_RUN)/registry/index.json 2> /dev/null); \
+	test -n "$$key" && build/debug/wye-ext verify $(EXT_RUN)/registry/index.json $$key > /dev/null \
+		&& printf '{ "theme": "quill-night", "format_on_save": true,\n  "extension_registry": "%s",\n  "extension_registry_key": "%s" }\n' \
+			$(EXT_RUN)/registry/index.json $$key > $(EXT_RUN)/config/settings.json
 	@sed "s|@DIR@|$(EXT_RUN)|; s|@EXT@|$(CURDIR)/build/debug/test-extension/quill|" \
 		tests/app/ext.script > $(EXT_RUN)/script
 	WYE_TRASH_DIR=$(EXT_RUN)/trash WYE_CONFIG_DIR=$(EXT_RUN)/config build/debug/wye --hidden \
@@ -710,7 +721,10 @@ smoke-ext: debug
 	@printf 'language quill\nspans 6\nbackground #101a2c\n' | cmp - $(EXT_RUN)/installed.txt
 	@printf '"a": null}\n{"b": [1, true, "text"],\n' | cmp - $(EXT_RUN)/project/notes.quill
 	@cmp $(EXT_RUN)/before.txt $(EXT_RUN)/removed.txt
-	@test ! -e $(EXT_RUN)/config/extensions/quill && test -f $(EXT_RUN)/trash/quill/extension.json \
+	@test ! -e $(EXT_RUN)/config/extensions/quill && test -f $(EXT_RUN)/trash/quill/extension.json
+	@test -f $(EXT_RUN)/config/extensions/tidy/tidy.wasm
+	@grep -q '"serial": *1' $(EXT_RUN)/config/extensions.json
+	@printf '# Smoke\n\nkept\nalso kept' | cmp - $(EXT_RUN)/project/notes/Smoke.md \
 		&& echo "smoke-ext: ok"
 
 # Data sources: the Database panel, a table, a SQL console and its safety questions, against

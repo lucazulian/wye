@@ -1,0 +1,23 @@
+# A command asks for a title, makes notes/<title>.md with a heading, saves it and shows it
+# with the cursor after the heading.
+project scripting
+open words.txt
+---
+action install-extension:ext/tidy
+action ext:tidy.new-note
+expect picker Tidy: Note title
+text Ideas
+key enter
+expect picker closed
+expect tab Ideas.md
+expect text # Ideas\n\n
+expect cursor 3:1
+expect dirty false
+expect tabs words.txt,*Ideas.md
+# The same title again: the file exists, and nothing is made.
+action ext:tidy.new-note
+text Ideas
+key enter
+expect status That note already exists
+expect tabs words.txt,*Ideas.md
+quit

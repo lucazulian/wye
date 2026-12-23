@@ -1,0 +1,21 @@
+# In a trusted folder a program the manifest lists runs with the text it is given, confined
+# to the project; one it does not list is denied.
+project scripting
+open words.txt
+---
+action install-extension:ext/reach
+key enter
+action agent-trust-folder
+expect-match picker Let agents run commands in this folder
+key down
+key enter
+double-click text 1:6
+expect selection two
+action ext:reach.shout
+expect status tr 0
+expect text one TWO three\nsecond line\n
+action ext:reach.list
+expect status ls denied
+action ext:reach.write-outside
+expect status touch refused
+quit

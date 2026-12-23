@@ -1,10 +1,13 @@
 #include "ext/extension.h"
 
+#include "ext/run.h"
+
 #include "base/array.h"
 #include "base/utf8.h"
 #include "platform/os.h"
 #include "workspace/config.h"
 #include "workspace/icon_theme.h"
+#include "workspace/project_search.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -28,12 +31,11 @@ enum {
     MAX_ACTION = 47, // "ext:<id>.<command>" fits where actions are kept
     MAX_INSTALL_FILES = 2000,
     MAX_INSTALL_DEPTH = 12,
-    MAX_EDITS = 100000,
-    MAX_MESSAGE = 300,
-    MAX_LOG = 4096,
+    MAX_SETTINGS = 64,
+    MAX_EVENTS = 64,
+    MAX_PERMISSIONS = 32,
 };
 static const u64 k_max_install_bytes = 64ull << 20;
-static const u64 k_max_inserted = 64ull << 20;
 
 // --- the manifest -----------------------------------------------------------------
 
@@ -229,6 +231,16 @@ static void parse_icon_theme(Check *c, const JsonValue *v, ExtTheme *theme) {
         bad(c, "icon theme %.*s: its path leaves the extension's folder", STR_ARG(theme->name));
 }
 
+// The name of an export: what C calls an identifier.
+static bool function_ok(Str name) {
+    if (!name.len || name.len > 64) return false;
+    for (usize i = 0; i < name.len; i++) {
+        char ch = name.ptr[i];
+        if (!(in_set(ch, "_") || (ch >= 'A' && ch <= 'Z'))) return false;
+    }
+    return true;
+}
+
 static void parse_command(Check *c, Extension *ext, const JsonValue *v, ExtCommand *cmd) {
     cmd->id = member(c, v, "id", "a command", true);
     cmd->title = member(c, v, "title", "a command", true);
@@ -254,17 +266,275 @@ static void parse_command(Check *c, Extension *ext, const JsonValue *v, ExtComma
             if (*p == '-') *p = '_';
         cmd->function = str_from_cstr(name);
     }
-    for (usize i = 0; i < cmd->function.len; i++) {
-        char ch = cmd->function.ptr[i];
-        if (cmd->function.len > 64 || !(in_set(ch, "_") || (ch >= 'A' && ch <= 'Z')))
-            bad(c, "%s: \"function\" is not the name of a function", where);
-    }
+    if (!function_ok(cmd->function))
+        bad(c, "%s: \"function\" is not the name of a function", where);
     if (cmd->keys.len > 39 || !line_ok(cmd->keys, 39) || str_find_char(cmd->keys, ' ') != STR_NPOS)
         bad(c, "%s: \"keys\" is not a shortcut", where);
     if (cmd->menu.len > 24 || !line_ok(cmd->menu, 24) ||
         str_find_char(cmd->menu, '>') != STR_NPOS || str_starts_with(cmd->menu, S("@")) ||
         !str_eq(str_trim(cmd->menu), cmd->menu))
         bad(c, "%s: \"menu\" is not the name of a menu", where);
+}
+
+// "settings": { "<key>": { "type": "string" | "number" | "boolean", "default": ...,
+//                           "description": "..." } }
+static const char *const k_event_names[EXT_EVENT_KINDS] = {
+    [EXT_ON_PROJECT_OPEN] = "project-open", [EXT_ON_OPEN] = "open", [EXT_ON_CHANGE] = "change",
+    [EXT_ON_WILL_SAVE] = "will-save",       [EXT_ON_SAVE] = "save", [EXT_ON_CLOSE] = "close",
+};
+
+const char *ext_event_name(ExtEventKind kind) {
+    return kind < EXT_EVENT_KINDS ? k_event_names[kind] : "";
+}
+
+bool ext_event_matches(const ExtEvent *event, Str language, Str relative) {
+    bool language_ok = event->language_count == 0, path_ok = event->path_count == 0;
+    for (u32 i = 0; i < event->language_count && !language_ok; i++)
+        language_ok = str_eq(event->languages[i], language);
+    for (u32 i = 0; i < event->path_count && !path_ok && relative.len; i++)
+        path_ok = psearch_wants(event->paths[i], relative);
+    return language_ok && path_ok;
+}
+
+// A filter of an event: language names, or globs. A glob is one pattern: a comma would make
+// it a list, and "!" an exclusion, which a filter that only takes documents in has no use for.
+static Str *filter(Check *c, Arena *arena, const JsonValue *obj, const char *key, bool globs,
+                   u32 *count) {
+    const JsonValue *v = list(c, obj, key, MAX_WORDS);
+    *count = 0;
+    if (!v) return NULL;
+    Str *out = arena_alloc_n(arena, Str, v->item_count + 1);
+    for (u32 i = 0; i < v->item_count; i++) {
+        Str s = json_str(v->items[i], S(""));
+        bool ok = s.len && s.len <= 200 && line_ok(s, 200);
+        if (ok && globs)
+            ok = str_find_char(s, ',') == STR_NPOS && s.ptr[0] != '!' && s.ptr[0] != '/';
+        else if (ok)
+            ok = word_ok(s, 31, "_");
+        if (!ok) {
+            bad(c, "an event: \"%s\" has an entry that is not a %s", key,
+                globs ? "glob" : "language name");
+            return NULL;
+        }
+        out[(*count)++] = s;
+    }
+    return out;
+}
+
+static void parse_event(Check *c, Extension *ext, const JsonValue *v, ExtEvent *event) {
+    Str on = member(c, v, "on", "an event", true);
+    event->function = member(c, v, "function", "an event", true);
+    if (c->failed) return;
+    event->on = EXT_EVENT_KINDS;
+    for (u32 k = 0; k < EXT_EVENT_KINDS; k++)
+        if (str_eq(on, str_from_cstr(k_event_names[k]))) event->on = (ExtEventKind)k;
+    if (event->on == EXT_EVENT_KINDS) {
+        bad(c,
+            "an event: \"%.*s\" is not an event (project-open, open, change, will-save, "
+            "save, close)",
+            (int)MIN(on.len, 40), on.ptr);
+        return;
+    }
+    if (!function_ok(event->function)) {
+        bad(c, "event %s: \"function\" is not the name of a function", k_event_names[event->on]);
+        return;
+    }
+    event->languages = filter(c, ext->arena, v, "languages", false, &event->language_count);
+    event->paths = filter(c, ext->arena, v, "paths", true, &event->path_count);
+    if (!c->failed && event->on == EXT_ON_PROJECT_OPEN &&
+        (event->language_count || event->path_count))
+        bad(c, "event project-open: it has no document for \"languages\" or \"paths\" to pick");
+}
+
+bool ext_action_forbidden(Str action) {
+    usize colon = str_find_char(action, ':');
+    Str name = colon == STR_NPOS ? action : str_sub(action, 0, colon);
+    static const char *const words[] = {"extension", "trust", "permission"};
+    for (u32 i = 0; i < ARRAY_LEN(words); i++)
+        if (str_find(name, str_from_cstr(words[i])) != STR_NPOS) return true;
+    return str_eq(name, S("ext"));
+}
+
+static bool listed(const Str *list, u32 count, Str s) {
+    for (u32 i = 0; i < count; i++)
+        if (str_eq(list[i], s)) return true;
+    return false;
+}
+
+bool ext_may_exec(const Extension *ext, Str program) {
+    return listed(ext->permissions.exec, ext->permissions.exec_count, program);
+}
+
+bool ext_may_reach(const Extension *ext, Str url) {
+    if (!str_starts_with(url, S("https://"))) return false;
+    Str rest = str_sub(url, 8, url.len);
+    usize end = 0;
+    while (end < rest.len && rest.ptr[end] != '/' && rest.ptr[end] != '?' && rest.ptr[end] != '#')
+        end++;
+    Str authority = str_sub(rest, 0, end);
+    // "host@evil.example" is a user name, not a host: nothing of that kind is taken.
+    if (str_find_char(authority, '@') != STR_NPOS) return false;
+    usize colon = str_find_char(authority, ':');
+    Str host = colon == STR_NPOS ? authority : str_sub(authority, 0, colon);
+    for (usize i = colon == STR_NPOS ? authority.len : colon + 1; i < authority.len; i++)
+        if (authority.ptr[i] < '0' || authority.ptr[i] > '9') return false;
+    char lower[254];
+    if (!host.len || host.len >= sizeof lower) return false;
+    for (usize i = 0; i < host.len; i++)
+        lower[i] = host.ptr[i] >= 'A' && host.ptr[i] <= 'Z' ? host.ptr[i] + 32 : host.ptr[i];
+    return listed(ext->permissions.net, ext->permissions.net_count, (Str){lower, host.len});
+}
+
+static bool may_act(const ExtPermissions *p, Str action) {
+    if (ext_action_forbidden(action)) return false;
+    if (listed(p->actions, p->action_count, action)) return true;
+    usize colon = str_find_char(action, ':');
+    if (colon == STR_NPOS) return false;
+    // "open-project:*" is the action with whatever argument.
+    for (u32 i = 0; i < p->action_count; i++) {
+        Str a = p->actions[i];
+        if (a.len == colon + 2 && a.ptr[colon + 1] == '*' &&
+            str_eq(str_sub(a, 0, colon + 1), str_sub(action, 0, colon + 1)))
+            return true;
+    }
+    return false;
+}
+
+bool ext_may_act(const Extension *ext, Str action) {
+    return may_act(&ext->permissions, action);
+}
+
+bool ext_lists_more(const ExtPermissions *p, const ExtPermissions *q) {
+    for (u32 i = 0; i < p->exec_count; i++)
+        if (!listed(q->exec, q->exec_count, p->exec[i])) return true;
+    for (u32 i = 0; i < p->net_count; i++)
+        if (!listed(q->net, q->net_count, p->net[i])) return true;
+    for (u32 i = 0; i < p->action_count; i++)
+        if (!may_act(q, p->actions[i]) && !listed(q->actions, q->action_count, p->actions[i]))
+            return true;
+    return false;
+}
+
+bool ext_asks_more(const Extension *ext, const Extension *installed) {
+    const ExtPermissions *p = &ext->permissions;
+    if (ext->native) return true; // unconfined code is asked about every time
+    if (!installed) return p->exec_count || p->net_count || p->action_count;
+    return ext_lists_more(p, &installed->permissions);
+}
+
+static Str joined(Arena *arena, Str out, const char *what, const Str *list, u32 count) {
+    if (!count) return out;
+    out = str_fmt(arena, "%.*s%s%s", STR_ARG(out), out.len ? "; " : "", what);
+    for (u32 i = 0; i < count; i++)
+        out = str_fmt(arena, "%.*s%s%.*s", STR_ARG(out), i ? ", " : " ", STR_ARG(list[i]));
+    return out;
+}
+
+Str ext_permissions_text(Arena *arena, const ExtPermissions *p) {
+    Str out = joined(arena, S(""), "run", p->exec, p->exec_count);
+    out = joined(arena, out, "reach", p->net, p->net_count);
+    return joined(arena, out, p->action_count == 1 ? "run the action" : "run the actions",
+                  p->actions, p->action_count);
+}
+
+typedef enum PermissionKind { PERMISSION_EXEC, PERMISSION_NET, PERMISSION_ACTION } PermissionKind;
+
+static bool permission_ok(Str s, PermissionKind kind) {
+    if (kind == PERMISSION_EXEC) // a name looked for in PATH: "clang-format", "python3.12"
+        return word_ok(s, 64, "-_.+") && s.ptr[0] != '-' && s.ptr[0] != '.';
+    if (kind == PERMISSION_NET) // a host name, as it is compared: lower case, no port
+        return word_ok(s, 253, "-.") && s.ptr[0] != '-' && s.ptr[0] != '.' &&
+               s.ptr[s.len - 1] != '.' && str_find(s, S("..")) == STR_NPOS;
+    usize colon = str_find_char(s, ':');
+    Str name = colon == STR_NPOS ? s : str_sub(s, 0, colon);
+    return word_ok(name, 60, "-") && s.len <= 200 && line_ok(s, 200) && !ext_action_forbidden(s);
+}
+
+static Str *permission_list(Check *c, Arena *arena, const JsonValue *obj, const char *key,
+                            PermissionKind kind, u32 *count) {
+    const JsonValue *v = list(c, obj, key, MAX_PERMISSIONS);
+    *count = 0;
+    if (!v) return NULL;
+    Str *out = arena_alloc_n(arena, Str, v->item_count + 1);
+    for (u32 i = 0; i < v->item_count; i++) {
+        Str s = json_str(v->items[i], S(""));
+        if (!permission_ok(s, kind)) {
+            static const char *const whats[] = {"the name of a program", "a host name",
+                                                "an action a manifest may list"};
+            bad(c, "permissions: \"%s\" has an entry that is not %s", key, whats[kind]);
+            return NULL;
+        }
+        if (!listed(out, *count, s)) out[(*count)++] = s;
+    }
+    return out;
+}
+
+// Fills `p` from the "permissions" of a manifest, or of a registry's entry.
+static void parse_permissions(Check *c, Arena *arena, ExtPermissions *p, const JsonValue *v) {
+    if (!v || c->failed) return;
+    if (v->type != JSON_OBJECT) {
+        bad(c, "\"permissions\" must be an object");
+        return;
+    }
+    for (u32 i = 0; i < v->member_count; i++) {
+        Str key = v->members[i].key;
+        if (!str_eq(key, S("exec")) && !str_eq(key, S("net")) && !str_eq(key, S("actions"))) {
+            bad(c, "permissions: \"%.*s\" is not one (exec, net, actions)", (int)MIN(key.len, 40),
+                key.ptr);
+            return;
+        }
+    }
+    p->exec = permission_list(c, arena, v, "exec", PERMISSION_EXEC, &p->exec_count);
+    p->net = permission_list(c, arena, v, "net", PERMISSION_NET, &p->net_count);
+    p->actions = permission_list(c, arena, v, "actions", PERMISSION_ACTION, &p->action_count);
+}
+
+bool ext_permissions_parse(const JsonValue *v, Arena *arena, ExtPermissions *out) {
+    Check c = {0};
+    *out = (ExtPermissions){0};
+    parse_permissions(&c, arena, out, v);
+    if (c.failed) *out = (ExtPermissions){0};
+    return !c.failed;
+}
+
+static void parse_settings(Check *c, Extension *ext, const JsonValue *v) {
+    if (!v || c->failed) return;
+    if (v->type != JSON_OBJECT || v->member_count > MAX_SETTINGS) {
+        bad(c, "\"settings\" must be an object of at most %d settings", MAX_SETTINGS);
+        return;
+    }
+    ext->settings = arena_alloc_n(ext->arena, ExtSetting, v->member_count + 1);
+    for (u32 i = 0; i < v->member_count && !c->failed; i++) {
+        ExtSetting *s = &ext->settings[i];
+        const JsonValue *spec = v->members[i].value;
+        s->key = v->members[i].key;
+        if (!word_ok(s->key, 40, "_") || !(s->key.ptr[0] >= 'a' && s->key.ptr[0] <= 'z')) {
+            bad(c, "the setting \"%.*s\" must be short and made of a-z, 0-9 and _",
+                (int)MIN(s->key.len, 40), s->key.ptr);
+            return;
+        }
+        for (u32 k = 0; k < i; k++)
+            if (str_eq(ext->settings[k].key, s->key))
+                bad(c, "the setting %.*s is there twice", STR_ARG(s->key));
+        char where[64];
+        snprintf(where, sizeof where, "setting %.*s", STR_ARG(s->key));
+        Str type = member(c, spec, "type", where, true);
+        s->description = member(c, spec, "description", where, false);
+        s->fallback = json_get(spec, "default");
+        JsonType want = str_eq(type, S("string"))    ? JSON_STRING
+                        : str_eq(type, S("number"))  ? JSON_NUMBER
+                        : str_eq(type, S("boolean")) ? JSON_BOOL
+                                                     : JSON_NULL;
+        if (c->failed) return;
+        if (want == JSON_NULL)
+            bad(c, "%s: \"type\" must be \"string\", \"number\" or \"boolean\"", where);
+        else if (!s->fallback || s->fallback->type != want)
+            bad(c, "%s: it needs a \"default\" of its type", where);
+        else if (!line_ok(s->description, 200) ||
+                 (want == JSON_STRING && !line_ok(s->fallback->string, 1000)))
+            bad(c, "%s: its default or description is too long or has more than one line", where);
+        ext->setting_count = i + 1;
+    }
 }
 
 Extension *extension_parse(Str manifest, char *error, usize error_cap) {
@@ -288,6 +558,11 @@ Extension *extension_parse(Str manifest, char *error, usize error_cap) {
     ext->version = member(&c, root, "version", "the manifest", false);
     ext->description = member(&c, root, "description", "the manifest", false);
     ext->module_path = member(&c, root, "module", "the manifest", false);
+    const JsonValue *api = json_get(root, "api");
+    ext->api = api ? (u32)json_num(api, 0) : 1;
+    if (api && (api->type != JSON_NUMBER || api->number != ext->api || !ext->api ||
+                ext->api > EXT_API_VERSION))
+        bad(&c, "\"api\" must be 1 or %d, the versions of the API this Wye has", EXT_API_VERSION);
     if (c.failed) goto failed;
     if (!extension_id_ok(ext->id)) {
         bad(&c, "the id \"%.*s\" must be at most 24 of a-z, 0-9 and -", (int)MIN(ext->id.len, 40),
@@ -346,8 +621,21 @@ Extension *extension_parse(Str manifest, char *error, usize error_cap) {
                 bad(&c, "the command %.*s is there twice", STR_ARG(cmd->id));
         ext->command_count = i + 1;
     }
-    if (!c.failed && ext->command_count && !ext->module_path.len)
-        bad(&c, "commands need a \"module\", the WebAssembly file that implements them");
+    parse_settings(&c, ext, json_get(root, "settings"));
+    const JsonValue *events = list(&c, root, "events", MAX_EVENTS);
+    ext->events = arena_alloc_n(arena, ExtEvent, (events ? events->item_count : 0) + 1);
+    for (u32 i = 0; events && i < events->item_count && !c.failed; i++) {
+        parse_event(&c, ext, events->items[i], &ext->events[i]);
+        ext->event_count = i + 1;
+    }
+    parse_permissions(&c, ext->arena, &ext->permissions, json_get(root, "permissions"));
+    const ExtPermissions *may = &ext->permissions;
+    if (!c.failed && (may->exec_count || may->net_count || may->action_count) && ext->api < 2)
+        bad(&c, "permissions need \"api\": 2");
+    if (!c.failed && ext->event_count && ext->api < 2) bad(&c, "events need \"api\": 2");
+    if (!c.failed && (ext->command_count || ext->event_count) && !ext->module_path.len)
+        bad(&c, "commands and events need a \"module\", the WebAssembly file that implements "
+                "them");
     if (c.failed) goto failed;
     return ext;
 failed:
@@ -380,193 +668,15 @@ static bool read_limited(Arena *arena, const char *path, u64 max, Str *out) {
     return info.exists && !info.is_dir && info.size <= max && os_read_file(arena, path, out);
 }
 
-// --- the command API ----------------------------------------------------------------
+// --- running a command at once ------------------------------------------------------
 
-typedef struct Edit {
-    Replacement r;
-    u32 order;
-} Edit;
-
-// One command being run.
-typedef struct Run {
-    const ExtHost *host;
-    Arena *arena;
-    ExtDocument doc;
-    bool has_doc;
-    Array(Edit) edits;
-    u64 inserted;
-} Run;
-
-static bool guest_text(WasmInstance *inst, u64 ptr, u64 len, u32 max, Str *out, WasmTrap *trap) {
-    *trap = WASM_OK;
-    const u8 *bytes = wasm_memory(inst, (u32)ptr, (u32)len);
-    if (!bytes) {
-        *trap = WASM_TRAP_MEMORY;
-        return false;
+static void tell_host(ExtRun *run, const ExtHost *host) {
+    u32 count;
+    const ExtTelling *told = ext_run_tellings(run, &count);
+    for (u32 i = 0; host && i < count; i++) {
+        void (*fn)(void *, Str) = told[i].kind == EXT_TELL_MESSAGE ? host->message : host->log;
+        if (fn) fn(host->user, told[i].text);
     }
-    *out = (Str){(const char *)bytes, (u32)len};
-    return (u32)len <= max && utf8_valid(*out);
-}
-
-static WasmTrap host_text_len(WasmInstance *inst, void *user, const u64 *args, u64 *result) {
-    UNUSED(inst);
-    UNUSED(args);
-    Run *run = user;
-    *result = run->has_doc ? run->doc.text.len : 0;
-    return WASM_OK;
-}
-
-// (offset, pointer, length) -> bytes copied.
-static WasmTrap host_text_read(WasmInstance *inst, void *user, const u64 *args, u64 *result) {
-    Run *run = user;
-    u32 offset = (u32)args[0], len = (u32)args[2];
-    Str text = run->has_doc ? run->doc.text : S("");
-    u32 n = offset < text.len ? (u32)MIN((usize)len, text.len - offset) : 0;
-    u8 *to = wasm_memory(inst, (u32)args[1], n);
-    if (!to) return WASM_TRAP_MEMORY;
-    if (n) memcpy(to, text.ptr + offset, n);
-    *result = n;
-    return WASM_OK;
-}
-
-// (pointer, capacity) -> the whole length; what fits is copied.
-static WasmTrap copy_out(WasmInstance *inst, Str s, const u64 *args, u64 *result) {
-    u32 n = (u32)MIN(s.len, (usize)(u32)args[1]);
-    u8 *to = wasm_memory(inst, (u32)args[0], n);
-    if (!to) return WASM_TRAP_MEMORY;
-    if (n) memcpy(to, s.ptr, n);
-    *result = s.len;
-    return WASM_OK;
-}
-
-static WasmTrap host_path(WasmInstance *inst, void *user, const u64 *args, u64 *result) {
-    Run *run = user;
-    return copy_out(inst, run->has_doc ? run->doc.path : S(""), args, result);
-}
-
-static WasmTrap host_language(WasmInstance *inst, void *user, const u64 *args, u64 *result) {
-    Run *run = user;
-    return copy_out(inst, run->has_doc ? run->doc.language : S(""), args, result);
-}
-
-static WasmTrap host_selection_count(WasmInstance *inst, void *user, const u64 *args, u64 *result) {
-    UNUSED(inst);
-    UNUSED(args);
-    Run *run = user;
-    *result = run->has_doc ? run->doc.selection_count : 0;
-    return WASM_OK;
-}
-
-static WasmTrap host_selection_start(WasmInstance *inst, void *user, const u64 *args, u64 *result) {
-    UNUSED(inst);
-    Run *run = user;
-    u32 i = (u32)args[0];
-    *result = run->has_doc && i < run->doc.selection_count ? run->doc.selections[i].start : 0;
-    return WASM_OK;
-}
-
-static WasmTrap host_selection_end(WasmInstance *inst, void *user, const u64 *args, u64 *result) {
-    UNUSED(inst);
-    Run *run = user;
-    u32 i = (u32)args[0];
-    *result = run->has_doc && i < run->doc.selection_count ? run->doc.selections[i].end : 0;
-    return WASM_OK;
-}
-
-static bool on_boundary(Str text, u32 offset) {
-    return offset == text.len || utf8_is_boundary((u8)text.ptr[offset]);
-}
-
-// (start, end, pointer, length) -> 1 when the edit was taken.
-static WasmTrap host_replace(WasmInstance *inst, void *user, const u64 *args, u64 *result) {
-    Run *run = user;
-    u32 start = (u32)args[0], end = (u32)args[1];
-    Str text;
-    WasmTrap trap;
-    *result = 0;
-    bool valid = guest_text(inst, args[2], args[3], UINT32_MAX, &text, &trap);
-    if (trap) return trap;
-    if (!valid || !run->has_doc || start > end || end > run->doc.text.len ||
-        !on_boundary(run->doc.text, start) || !on_boundary(run->doc.text, end) ||
-        run->edits.len >= MAX_EDITS || run->inserted + text.len > k_max_inserted)
-        return WASM_OK;
-    *result = 1;
-    if (start == end && !text.len) return WASM_OK; // nothing to do
-    run->inserted += text.len;
-    Edit e = {{start, end, str_dup(run->arena, text)}, (u32)run->edits.len};
-    array_push(&run->edits, e);
-    *result = 1;
-    return WASM_OK;
-}
-
-static WasmTrap say(WasmInstance *inst, Run *run, const u64 *args, u32 max, bool log) {
-    Str text;
-    WasmTrap trap;
-    bool valid = guest_text(inst, args[0], MIN(args[1], (u64)max), max, &text, &trap);
-    if (trap) return trap;
-    // Cut at `max` it may end inside a character: drop the broken end.
-    if (!valid) text.len = utf8_valid_prefix(text), valid = true;
-    if (!run->host || !text.len) return WASM_OK;
-    char *copy = str_cstr(run->arena, text);
-    for (usize i = 0; i < text.len; i++)
-        if ((u8)copy[i] < 0x20 && !(log && (copy[i] == '\n' || copy[i] == '\t'))) copy[i] = ' ';
-    void (*fn)(void *, Str) = log ? run->host->log : run->host->message;
-    if (fn) fn(run->host->user, (Str){copy, text.len});
-    return WASM_OK;
-}
-
-static WasmTrap host_message(WasmInstance *inst, void *user, const u64 *args, u64 *result) {
-    UNUSED(result);
-    return say(inst, user, args, MAX_MESSAGE, false);
-}
-
-static WasmTrap host_log(WasmInstance *inst, void *user, const u64 *args, u64 *result) {
-    UNUSED(result);
-    return say(inst, user, args, MAX_LOG, true);
-}
-
-static const WasmImport k_api[] = {
-    {"wye", "text_len", ":i", host_text_len},
-    {"wye", "text_read", "iii:i", host_text_read},
-    {"wye", "path", "ii:i", host_path},
-    {"wye", "language", "ii:i", host_language},
-    {"wye", "selection_count", ":i", host_selection_count},
-    {"wye", "selection_start", "i:i", host_selection_start},
-    {"wye", "selection_end", "i:i", host_selection_end},
-    {"wye", "replace", "iiii:i", host_replace},
-    {"wye", "message", "ii:", host_message},
-    {"wye", "log", "ii:", host_log},
-};
-
-static int edit_cmp(const void *pa, const void *pb) {
-    const Edit *a = pa, *b = pb;
-    if (a->r.start != b->r.start) return a->r.start < b->r.start ? -1 : 1;
-    if (a->r.end != b->r.end) return a->r.end < b->r.end ? -1 : 1;
-    return a->order < b->order ? -1 : a->order > b->order;
-}
-
-// Sorts the edits and joins the ones that touch, so that what the host gets
-// is a list of separate places. False when two of them overlap.
-static bool settle_edits(Run *run, Replacement **out, u32 *count) {
-    usize n = run->edits.len;
-    *out = arena_alloc_n(run->arena, Replacement, n + 1);
-    *count = 0;
-    if (!n) return true;
-    qsort(run->edits.items, n, sizeof(Edit), edit_cmp);
-    for (usize i = 0; i < n; i++) {
-        Replacement r = run->edits.items[i].r;
-        Replacement *last = *count ? &(*out)[*count - 1] : NULL;
-        if (last && r.start < last->end) return false;
-        // Two replacements of the same range are a conflict too, not a sequence.
-        if (last && r.start == last->start && r.end == last->end && r.end > r.start) return false;
-        if (last && r.start == last->end) {
-            last->end = r.end;
-            last->text = str_concat(run->arena, last->text, r.text);
-        } else {
-            (*out)[(*count)++] = r;
-        }
-    }
-    return true;
 }
 
 bool extension_run(Extension *ext, Str command, const ExtHost *host, const WasmLimits *limits,
@@ -581,37 +691,46 @@ bool extension_run(Extension *ext, Str command, const ExtHost *host, const WasmL
         snprintf(error, error_cap, "no such command");
         return false;
     }
-    Run run = {.host = host, .arena = arena_new(0)};
-    if (host && host->document)
-        run.has_doc = host->document(host->user, run.arena, &run.doc) && utf8_valid(run.doc.text);
+    Arena *arena = arena_new(0);
+    ExtDocument doc = {0};
+    bool has_doc =
+        host && host->document && host->document(host->user, arena, &doc) && utf8_valid(doc.text);
+    ExtDocInput in = {.id = 1, .path = doc.path, .language = doc.language};
+    in.selections = doc.selections;
+    in.selection_count = doc.selection_count;
+    if (has_doc) {
+        Buffer *buf = buf_new(1, doc.text);
+        in.snap = buf_snapshot(buf);
+        buf_free(buf);
+    }
+    ExtRunInput input = {.docs = &in, .doc_count = has_doc, .active = has_doc};
+    ExtRun *run = ext_run_new(ext, cmd->function, cmd->title, &input, limits, error, error_cap);
     bool ok = false;
-    char why[160];
-    WasmInstance *inst =
-        wasm_instantiate(ext->module, k_api, ARRAY_LEN(k_api), &run, limits, why, sizeof why);
-    if (!inst) {
-        snprintf(error, error_cap, "%.*s: %s", STR_ARG(cmd->title), why);
-        goto done;
+    if (!run) goto done;
+    ExtStep step;
+    while ((step = ext_run_step(run)) == EXT_STEP_ASKS) {
+        tell_host(run, host);
+        ext_run_answer(run, &(ExtAnswer){.cancelled = true});
     }
-    WasmTrap trap = wasm_call(inst, cmd->function, NULL, 0, NULL, 0);
-    wasm_instance_free(inst);
-    if (trap) {
-        snprintf(error, error_cap, "%.*s stopped: %s", STR_ARG(cmd->title), wasm_trap_name(trap));
-        goto done;
-    }
-    Replacement *edits;
-    u32 count;
-    if (!settle_edits(&run, &edits, &count)) {
-        snprintf(error, error_cap, "%.*s asked for changes that overlap", STR_ARG(cmd->title));
+    tell_host(run, host);
+    if (step == EXT_STEP_FAILED) {
+        snprintf(error, error_cap, "%s", ext_run_error(run));
         goto done;
     }
     ok = true;
-    if (count && !(host && host->apply && host->apply(host->user, edits, count))) {
+    const ExtEffects *effects = ext_run_effects(run);
+    for (u32 i = 0; i < effects->doc_count; i++) {
+        const ExtDocEffects *d = &effects->docs[i];
+        if (d->id != in.id || !d->edit_count) continue;
+        u32 count;
+        Replacement *edits = ext_join_edits(arena, d->edits, d->edit_count, &count);
+        if (host->apply && host->apply(host->user, edits, count)) continue;
         snprintf(error, error_cap, "%.*s: the text cannot be changed", STR_ARG(cmd->title));
         ok = false;
     }
 done:
-    array_free(&run.edits);
-    arena_free(run.arena);
+    ext_run_free(run);
+    arena_free(arena);
     return ok;
 }
 
@@ -699,17 +818,20 @@ Extension *extension_load(const char *dir, char *error, usize error_cap) {
                 bad(&c, "command %.*s: %.*s must take and return nothing",
                     STR_ARG(ext->commands[i].id), STR_ARG(ext->commands[i].function));
         }
+        for (u32 i = 0; i < ext->event_count && !c.failed; i++) {
+            u32 params, results;
+            const ExtEvent *event = &ext->events[i];
+            if (!wasm_exports(ext->module, event->function, &params, &results))
+                bad(&c, "event %s: the module does not export %.*s", ext_event_name(event->on),
+                    STR_ARG(event->function));
+            else if (params || results)
+                bad(&c, "event %s: %.*s must take and return nothing", ext_event_name(event->on),
+                    STR_ARG(event->function));
+        }
         // Linked once here, so that a missing import shows now and not when a
         // command is first run.
-        Run run = {.arena = scratch};
-        WasmLimits limits = wasm_default_limits();
-        limits.fuel = 10000000;
-        WasmInstance *inst = c.failed ? NULL
-                                      : wasm_instantiate(ext->module, k_api, ARRAY_LEN(k_api), &run,
-                                                         &limits, why, sizeof why);
-        if (!c.failed && !inst) bad(&c, "%.*s: %s", STR_ARG(ext->module_path), why);
-        wasm_instance_free(inst);
-        array_free(&run.edits);
+        bool links = c.failed || ext_module_links(ext, why, sizeof why);
+        if (!links) bad(&c, "%.*s: %s", STR_ARG(ext->module_path), why);
     }
 done:
     arena_free(scratch);
@@ -832,21 +954,29 @@ static bool make_dirs(const char *path) {
     return os_make_dir(buf);
 }
 
-bool extension_install(const char *from, const char *extensions_dir, bool allow_native, char *id,
-                       usize id_cap, bool *native, char *error, usize error_cap) {
+bool extension_install(const char *from, const char *extensions_dir, bool agreed, char *id,
+                       usize id_cap, bool *asks, char *error, usize error_cap) {
     Check c = {error, error_cap, false};
-    if (native) *native = false;
+    if (asks) *asks = false;
     if (id && id_cap) id[0] = 0;
     Extension *ext = extension_load(from, error, error_cap);
     if (!ext) return false;
     if (id) snprintf(id, id_cap, "%.*s", STR_ARG(ext->id));
-    if (native) *native = ext->native;
     char target[PATH_MAX], staging[PATH_MAX];
     int n = snprintf(target, sizeof target, "%s/%.*s", extensions_dir, STR_ARG(ext->id));
     int n2 =
         snprintf(staging, sizeof staging, "%s/.installing-%.*s", extensions_dir, STR_ARG(ext->id));
-    if (ext->native && !allow_native) {
-        bad(&c, "it brings a grammar or a language server command, which is native code");
+    // What the copy installed now was agreed to is not asked about again.
+    char unused[8];
+    Extension *installed =
+        n < (int)sizeof target ? extension_load(target, unused, sizeof unused) : NULL;
+    bool more = ext_asks_more(ext, installed);
+    extension_free(installed);
+    if (asks) *asks = more;
+    if (more && !agreed) {
+        bad(&c, ext->native
+                    ? "it brings a grammar or a language server command, which is native code"
+                    : "it asks for permissions that were not agreed to");
     } else if (n >= (int)sizeof target || n2 >= (int)sizeof staging || !make_dirs(extensions_dir)) {
         bad(&c, "cannot create %s", extensions_dir);
     } else if (os_file_info(target).exists) {
@@ -864,7 +994,8 @@ bool extension_install(const char *from, const char *extensions_dir, bool allow_
             Extension *copy = extension_load(staging, why, sizeof why);
             if (!copy)
                 bad(&c, "the folder changed while it was copied: %s", why);
-            else if (!str_eq(copy->id, ext->id) || (copy->native && !ext->native))
+            else if (!str_eq(copy->id, ext->id) || (copy->native && !ext->native) ||
+                     ext_lists_more(&copy->permissions, &ext->permissions))
                 bad(&c, "the folder changed while it was copied");
             extension_free(copy);
             if (!c.failed && rename(staging, target) != 0)

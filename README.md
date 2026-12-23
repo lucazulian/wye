@@ -84,10 +84,18 @@ a box per namespace, the links from an Ingress to its Services and from a Servic
 workloads it selects, each card coloured by its health and saying why one fails. The detail
 of the selected card lists its pods and events; logs, `describe` and YAML open in a terminal.
 
+![Browse Registry over the index it reads: two extensions, each with the version offered and its description, one marked as asking for permissions](documentation/screenshots/extensions.png)
+
+[Extensions](documentation/extensions.md) add languages, themes and commands without rebuilding
+Wye: functions of a WebAssembly module, run in a sandbox on snapshots, at a command or at an
+event such as a save. They are installed from a folder or from a registry, whose index may be
+signed, and what an extension asks for (programs, hosts, actions) is said before it is installed.
+
 The pictures of the review are of the stand-in for GitHub that the tests use, those of the
 threads and of the agent followed of the scripted model, that of the notebook of a file whose
 outputs were saved by a real kernel, that of Python of a scripted interpreter, those of
-Docker, Podman and Kubernetes of a scripted Docker, podman and kubectl; the first three are of a copy of Wye's own sources
+Docker, Podman and Kubernetes of a scripted Docker, podman and kubectl, that of the registry
+of an index in a folder of the tests; the first three are of a copy of Wye's own sources
 (`make screenshots` takes them all again on macOS).
 
 ### Agents in worktrees, under control
@@ -204,7 +212,9 @@ containers are built and tested by machine, some not yet with a real counterpart
   terminal command from a description,
   edit predictions from a local model, voice
   input (dictation and spoken commands through Whisper on the machine), and extensions in
-  WebAssembly that bring languages, themes, icon themes and commands.
+  WebAssembly that bring languages, themes, icon themes, commands and handlers of events
+  (a file opened, changed, about to be saved), with the permissions each one lists, from a
+  folder or from a registry whose index is signed.
 
 ## State
 
@@ -241,7 +251,7 @@ other side of the protocol, so the outcome is the same on every run.
 | Edit predictions | [Edit predictions](documentation/edit-predictions.md) | built and tested with a scripted model; not yet run with a real one |
 | Screen recording | [Screen recording](documentation/recording.md) | built; checked with application tests against a scripted ffmpeg, and on macOS with AVFoundation and the real ffmpeg 9: files read back, 10 minutes with a pause in step to the millisecond, typing latency measured. Not yet on a Linux desktop, nor with a real microphone |
 | Voice input | [Voice input](documentation/voice-input.md) | built; checked with a scripted whisper-server, with real ones and synthetic speech; not yet with a real microphone |
-| Extensions | [Extensions](documentation/extensions.md) | done |
+| Extensions | [Extensions](documentation/extensions.md) | built; checked with unit, property and application tests, fuzz targets, and a smoke check that installs from a signed registry in a folder. Not yet: a request to a real host from an extension, the daily look for updates, a registry served over https; no public registry exists |
 | Review | [Review](documentation/review.md) | built; checked on a temporary repository, not yet on a real 32-file branch |
 | Review with the agent | [Review with the agent](documentation/review-agent.md) | built; checked with a scripted model, not yet with a real one |
 | Pull requests | [Pull requests](documentation/hosting.md) | built; GitHub, GitLab (merge requests) and Bitbucket Cloud checked with scripted services (GitHub's REST and GraphQL, GitLab's REST v4, Bitbucket's REST 2.0), not yet against the services themselves |
@@ -270,7 +280,7 @@ each with its keys, menus and settings. Start from:
 | Page | What it covers |
 | --- | --- |
 | [Building and running](documentation/building.md) | Dependencies, `make` targets, presets, the macOS app, Nix |
-| [Command line](documentation/command-line.md) | Flags of `wye`, `wye-relay` and `wye-host`, environment variables |
+| [Command line](documentation/command-line.md) | Flags of `wye`, `wye-relay`, `wye-host` and `wye-ext`, environment variables |
 | [Application tests](documentation/testing.md) | `make app-test`, and how to write a test of the editor |
 | [Settings](documentation/settings.md) | Where the files are, how they are read, every general setting |
 | [Settings editor](documentation/settings-editor.md) | The Settings tab: every setting with a control and a search |
@@ -283,7 +293,7 @@ The other pages (editing, display, projects and files, search, previews, languag
 servers, hot exit, local history, terminal and tasks, git, review, pull requests, debugger, Python,
 boards and microcontrollers, data sources, containers, project statistics, telemetry,
 updates, collaboration, AI agent, inline assistant, EditorConfig, HTML tags and Emmet, edit
-predictions, extensions) are listed in
+predictions, extensions and how to write one) are listed in
 [documentation/README.md](documentation/README.md).
 
 ## Building
@@ -334,7 +344,8 @@ make smoke-control   # a shell script drives a running Wye with `wye ctl`: a thr
 make smoke-predict   # edit predictions, with a scripted model in place of llama-server
 make smoke-voice     # dictation and spoken commands, with a scripted whisper-server and a WAV file
 make smoke-record    # the window and a tab recorded as videos, checked; 10 minutes kept in step
-make smoke-ext       # an extension brings a language, a theme and commands
+make smoke-ext       # an extension brings a language, a theme and commands; another is
+                     # installed from a signed registry, asks a question, changes a save
 make smoke-db        # the Database panel, a table, a SQL console and query plans, against a scripted
                      # server; then SQLite (the real sqlite3), MySQL and SQL Server (scripted)
 make smoke-containers  # the Containers tab against a scripted Docker: graph, stop, detail, logs
@@ -372,6 +383,7 @@ build/release/wye --demo-peer file              # a simulated second replica typ
 build/release/wye --host /tmp/s file            # share a file with a second wye (--join /tmp/s)
 build/release/wye-relay --port 4747             # a relay for collaboration over the network
 build/release/wye-host --relay HOST:4747 .      # share a folder without a window; prints an invitation
+build/release/wye-ext check my-extension        # an extension's folder checked, without the editor
 build/release/wye --bench 10 big-file.c         # auto-scroll, print frame statistics
 build/release/wye --bench 10 --bench-containers . # the Containers tab on 200 generated containers
 build/release/wye --bench 10 --bench-type --bench-record file.c # typing while the window is recorded
@@ -463,7 +475,7 @@ moves; Enter writes it to `settings.json`, Escape goes back
 
 [documentation/settings.example.jsonc](documentation/settings.example.jsonc) lists every key with its default and
 its range. Settings of one feature are on its page: language servers (`lsp`,
-`document_highlights`, `code_lens`, `format_on_type`), spell checking (`spell_check`), extensions (`extension_registry`), git
+`document_highlights`, `code_lens`, `format_on_type`), spell checking (`spell_check`), extensions (`extension_registry`, `extension_registry_key`, `extension_updates`, `extension_save_timeout_ms`, `extensions`), git
 (`inline_blame`, `git`: blame column, commit messages, pull, pull requests), large files (`large_files`: read in the background, plain, read-only), the project scan (`file_scan_exclusions`,
 `file_scan_inclusions`), the review (`review`), comparing two files (`compare`), collaboration (`collab`), the agent (`ai`,
 `mcp_servers`, `agents`), edit predictions (`edit_predictions`), voice input (`voice`), screen recording (`record`), data sources
@@ -485,8 +497,8 @@ op run --env-file=.env.tpl -- build/release/wye .
 
 ```
 src/base       arenas, strings, arrays, hash maps, UTF-8, grapheme clusters, thread pool,
-               regular expressions, fuzzy matching, JSON, SHA-256, PNG, SVG, DEFLATE, ZIP,
-               CSV records (csv.c)
+               regular expressions, fuzzy matching, JSON, SHA-256, SHA-512, Ed25519
+               signatures, PNG, SVG, DEFLATE, ZIP, CSV records (csv.c)
 src/platform   headless: clock, files, child processes, pty, sockets, file watching, TLS (tls.c)
                window_sdl.c: window, events, timers, clipboard, dialogs
                cocoa.m: the macOS menu bar and Trash (Objective-C)
@@ -530,7 +542,8 @@ src/predict    edit predictions: history, prompt, engine, models, llama-server
 src/voice      voice input: WAV, speech detection, Whisper requests, spoken commands, whisper-server
 src/record     screen recording: the clock of frames and sound, frames fitted and the pointer drawn,
                the encoder's thread, ffmpeg fed a Matroska stream
-src/ext        WebAssembly interpreter, extension loader
+src/ext        WebAssembly interpreter, extension loader, a run of a function on snapshots,
+               registries and their signed index; wye-ext
 src/db         PostgreSQL protocol, connections, catalog, SQL tokenizer and its dialects, data
                source settings, query plans (plan.c), changes turned into SQL (edit.c), files
                read for import (import.c)
@@ -542,7 +555,7 @@ tests          unit tests (one runner, `wye_tests [filter]`), scripted stand-ins
 tests/app      application tests (<area>/*.wye), their fixtures, and the scripts of the smoke targets
 fuzz           fuzz targets, usable with libFuzzer or the bundled driver
 queries        Wye's own tree-sitter queries (folds, indentation, outline)
-extensions     the extension API (wye.h) and an example
+extensions     the extension API (wye.h) and two examples
 icons          Wye's own SVG icons, embedded at build time
 tools          generators (grammars, Unicode tables)
 third_party    vendored tree-sitter runtime and grammars, at pinned commits
@@ -550,8 +563,8 @@ documentation  the documentation, one page per feature, and settings.example.jso
 ```
 
 Modules only depend on the ones listed before them, and everything except `src/gfx`,
-`window_sdl.c` and `src/app` is headless: it is what the tests, the fuzzers, `wye-relay` and
-`wye-host` link. [AGENTS.md](AGENTS.md) has the exact graph.
+`window_sdl.c` and `src/app` is headless: it is what the tests, the fuzzers, `wye-relay`,
+`wye-host` and `wye-ext` link. [AGENTS.md](AGENTS.md) has the exact graph.
 
 ## Decisions
 

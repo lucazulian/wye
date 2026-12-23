@@ -4,6 +4,8 @@
 // changes goes in settings.json and keymap.json.
 #include "app/app.h"
 
+#include "ext/extension.h"
+
 #include "ai/provider.h"
 #include "ai/tools.h"
 #include "base/json.h"
@@ -113,6 +115,33 @@ static void write_ai(JsonWriter *w) {
     ai_config_free(&c);
 }
 
+// "extensions": what each installed extension's manifest declares, with its defaults.
+static void write_extensions(App *app, JsonWriter *w) {
+    json_key(w, "extensions");
+    json_begin_object(w);
+    for (u32 i = 0; i < ext_installed_count(app); i++) {
+        const char *id;
+        const Extension *ext = ext_installed(app, i, &id);
+        if (!ext || !ext->setting_count) continue;
+        json_key(w, id);
+        json_begin_object(w);
+        for (u32 k = 0; k < ext->setting_count; k++) {
+            const JsonValue *v = ext->settings[k].fallback;
+            ArenaMark scratch = scratch_begin(NULL);
+            json_key(w, str_cstr(scratch.arena, ext->settings[k].key));
+            scratch_end(scratch);
+            if (v->type == JSON_STRING)
+                json_write_str(w, v->string);
+            else if (v->type == JSON_NUMBER)
+                json_write_num(w, v->number);
+            else
+                json_write_bool(w, v->boolean);
+        }
+        json_end_object(w);
+    }
+    json_end_object(w);
+}
+
 Str app_default_settings(App *app, Arena *arena) {
     ByteBuf out = {0};
     const char *head =
@@ -148,6 +177,7 @@ Str app_default_settings(App *app, Arena *arena) {
     json_end_object(&w);
     voice_settings_free(&voice);
     empty_object(&w, "mcp_servers");
+    write_extensions(app, &w);
     empty_object(&w, "agents");
     empty_object(&w, "data_sources");
     json_end_object(&w);

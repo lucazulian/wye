@@ -1,0 +1,19 @@
+# What Browse Registry shows of an extension before installing it can be declined: nothing is
+# downloaded and nothing installed.
+project registry
+settings {"extension_registry": "index.json"}
+---
+action browse-extensions
+key down
+key enter
+expect picker Install Example 1.1.0? It asks for no permissions. License: not said.
+key down
+key enter
+expect picker closed
+expect extensions 
+action browse-extensions
+key down
+key enter
+key escape
+expect extensions 
+quit
