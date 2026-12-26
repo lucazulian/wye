@@ -1,0 +1,8 @@
+# With Shift a drag moves the model, as it moves any picture: the viewer stays where it is.
+project models
+window 480 360
+open house.stl
+---
+drag pane 1 by -40 20 shift
+expect-match preview around 45, above 30
+quit

@@ -5,6 +5,8 @@ actions, formatting, inlay hints, semantic colors, the uses of a name, code lens
 and type hierarchies, and imports updated when files move. Most servers need no setup. The first time
 a file needs a server, Wye finds it on your system or downloads it.
 
+![clangd on Wye's sources: the completions of a name half typed, with where each comes from, and the problem in the status bar](screenshots/language-servers.png)
+
 In this document "Cmd" means Command on macOS and Control on Linux, unless a key is marked as
 different on Linux.
 

@@ -87,6 +87,7 @@ status bar shows. "Indent" is the language's own convention; where it is empty, 
 | `scala` | `scala sc sbt` | | 2 spaces | `//`, `/* */` |
 | `scss` | `scss` | | 2 spaces | `//`, `/* */` |
 | `sql` | `sql psql pgsql` | | | `--`, `/* */` |
+| `step` | `step stp p21 ifc` | | | `/* */` |
 | `stl` | `stl` | | | none |
 | `swift` | `swift` | | 4 spaces | `//`, `/* */` |
 | `terraform` | `tf tfvars` | | 2 spaces | `#`, `/* */` |
@@ -163,7 +164,17 @@ labels and the code blocks, one after the other: a program's labels are not unde
 `stl` is the text form of STL, the 3D models exported for printing (`solid`, `facet normal`,
 `outer loop`, `vertex`...). Each line is read as a command of Bash's grammar: the keywords
 and the numbers are colored, the name of a solid too, and the outline lists the solids by
-name.
+name. Its preview is the model in three dimensions, and a file in the binary form of STL
+opens as the model: see [3D models](3d-models.md).
+`step` is the text of ISO 10303-21, in which CAD programs exchange models (`.step`, `.stp`,
+`.p21`) and buildings are described (`.ifc`): a header, then one instance per line, as
+`#12=CARTESIAN_POINT('',(0.,0.,1.));`. The number of an instance, the numbers that name
+other instances (`#12`), the names of entities, strings, numbers, enumerations (`.T.`), the
+values left out (`$`, `*`), comments and the keywords of the sections are colored. The
+`HEADER` and `DATA` sections fold. The outline lists the two sections, the entries of the
+header, a model's products (`PRODUCT`) by their name, and a building's project, sites,
+buildings and storeys by theirs. The model is not drawn: unlike an STL file, a STEP file is
+text alone here.
 `caddyfile` is the configuration of the Caddy web server: `Caddyfile`, a name with something
 added (`Caddyfile.prod`), or a name that ends in `.Caddyfile` (`zitadel.Caddyfile`). It is
 colored by its grammar's own query: site addresses, directives, matchers (`@api`) and their
@@ -540,6 +551,11 @@ changes the colors (see [Themes](themes.md)).
   not colored as GraphQL. In Scala, a name is colored as a type when it starts with a capital
   letter, wherever it is.
 - `gitcommit` does not tell a message's subject that is too long.
+- `step` is read with a grammar made for IFC files. An instance of several types at once
+  (`#7=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));`), which STEP models use for
+  units, is a syntax error to it: its parts keep their colors and the lines after it are read
+  as usual. Names of entities in lower case are errors too. The model is not drawn, an
+  instance's number does not lead to the instance it names, and there is no language server.
 - In Common Lisp and Emacs Lisp, a macro is known only by name: one of your own is colored
   as a call, and its body is indented as a list. Indentation is one level inside the innermost
   list, not the alignment of arguments Emacs's Lisp modes give; `defstruct` with options

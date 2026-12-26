@@ -114,12 +114,17 @@ static const char *k_bits[] = {"int x;\n",
                                "$#{",
                                "sub f {",
                                "<<EOF\n",
-                               "EOF\n"};
+                               "EOF\n",
+                               "HEADER;\n",
+                               "DATA;\n",
+                               "ENDSEC;\n",
+                               "#1=A('',(1.,$,*,.T.,#2));\n",
+                               "#2=(A()B(#1));\n"};
 static const char *k_languages[] = {
-    "markdown",   "c",         "racket", "nix",    "xml",    "dtd",      "asm",
-    "commonlisp", "elisp",     "lisp",   "php",    "fsharp", "julia",    "nim",
-    "elm",        "gitcommit", "kotlin", "csharp", "swift",  "scala",    "graphql",
-    "hcl",        "openscad",  "stl",    "pio",    "perl",   "caddyfile"};
+    "markdown",   "c",         "racket", "nix",    "xml",    "dtd",       "asm",
+    "commonlisp", "elisp",     "lisp",   "php",    "fsharp", "julia",     "nim",
+    "elm",        "gitcommit", "kotlin", "csharp", "swift",  "scala",     "graphql",
+    "hcl",        "openscad",  "stl",    "pio",    "perl",   "caddyfile", "step"};
 // Signature files, apart: the name is longer than the columns above.
 static const char *k_more_languages[] = {"fsharp_signature"};
 // Grammars with two valid trees for one text: an incremental parse, which reuses nodes, may keep

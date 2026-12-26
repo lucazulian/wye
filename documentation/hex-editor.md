@@ -6,6 +6,8 @@ eight, and the same bytes as characters, where a byte that is not printable ASCI
 dot. It opens in a tab of its own, named after the file with "(hex)", beside any text tab of the
 same file.
 
+![The bytes of a PNG file in the hex editor: offsets, hexadecimal digits and characters](screenshots/hex-editor.png)
+
 ## Using it
 
 File > Open in Hex Editor opens the active tab's file, or the file selected in the file tree

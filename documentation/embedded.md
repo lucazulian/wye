@@ -11,6 +11,8 @@ to reach a board, and Wye has both:
   registers and the registers of the chip's peripherals. This works for any chip that gdb and
   a gdb server reach: OpenOCD, pyOCD, J-Link, ST-LINK, a Black Magic Probe, or QEMU.
 
+![A board stopped at a breakpoint through gdb: the processor's registers and the fields of a peripheral's register in the panel](screenshots/embedded.png)
+
 [An example for the Raspberry Pi Pico](#an-example-the-raspberry-pi-pico-over-usb) is at the
 end of the first part, and its files are in
 [examples/rp2040-blink](examples/rp2040-blink).

@@ -5,6 +5,8 @@ how many files and folders there are, what they weigh, which languages they are 
 many of their lines are code, comments and blank, which folders hold the most lines and which
 files are the longest.
 
+![Project Statistics on Wye's sources: lines of code, files, size, languages, folders and the longest files](screenshots/project-statistics.png)
+
 The page has, from the top:
 
 - The folder counted, as a path: each part is a way back up to that folder.

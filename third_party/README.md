@@ -69,6 +69,7 @@ naming the repository and the exact commit.
 | `tree-sitter-hcl/` | Generated HCL parser and scanner, for HCL and Terraform; Wye has its own queries | Apache 2.0 |
 | `tree-sitter-openscad/` | Generated OpenSCAD parser (after v0.7.1) and highlight query | MIT |
 | `tree-sitter-pio/` | Generated parser of the Raspberry Pi Pico's PIO assembly, scanner, highlight and injection queries | MIT |
+| `tree-sitter-ifc/` | Generated parser of ISO 10303-21 files (0.1.0), from NepomukWolf/tree-sitter-ifc, for STEP models and IFC buildings; Wye has its own queries | MIT |
 | `tree-sitter-asm/` | Generated assembly parser (after v0.24.0, ABI 14), from RubixDev/tree-sitter-asm; Wye has its own queries | MIT |
 | `tree-sitter-nix/` | Generated Nix parser and scanner (after v0.3.0, ABI 15); Wye has its own queries | MIT |
 | `tree-sitter-xml/` | Generated XML and DTD parsers and scanners (after v0.7.0); Wye has its own queries | MIT |

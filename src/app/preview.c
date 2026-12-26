@@ -1,8 +1,10 @@
 // Tabs that show something instead of text to edit: image files here, SVG files as the
 // picture their text draws, Markdown and receipts as they read in markdown_view.c, PDF files in
-// pdf_view.c and circuit boards in pcb_view.c. Also the cache of decoded images.
+// pdf_view.c, circuit boards in pcb_view.c and 3D models in mesh_view.c. Also the cache of
+// decoded images.
 #include "app/app.h"
 
+#include "mesh/mesh.h"
 #include "pcb/pcb.h"
 #include "platform/os.h"
 
@@ -34,8 +36,19 @@ bool preview_is_image(const char *path) {
     return preview_is_pdf(path);
 }
 
+// The two forms of an STL file have one name: its first bytes tell which it is.
+static bool is_binary_stl(const char *path) {
+    if (!has_extension(path, ".stl")) return false;
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    char head[STL_HEADER_BYTES];
+    usize n = fread(head, 1, sizeof head, f);
+    fclose(f);
+    return stl_is_binary((Str){head, n}, os_file_info(path).size);
+}
+
 bool preview_is_binary(const char *path) {
-    return preview_is_image(path) || sheet_is_workbook(path);
+    return preview_is_image(path) || sheet_is_workbook(path) || is_binary_stl(path);
 }
 
 // A PDF file's tab, which shows pages rather than one picture.
@@ -57,12 +70,20 @@ bool preview_is_receipt(const OpenDoc *od) {
     return od->doc && od->path && !od->multi && has_extension(od->path, ".rel");
 }
 
+bool preview_is_mesh(const OpenDoc *od) {
+    return od->doc && od->path && !od->multi && has_extension(od->path, ".stl");
+}
+
 bool preview_is_drawn(const OpenDoc *od) {
-    return preview_is_svg(od) || preview_is_pcb(od);
+    return preview_is_svg(od) || preview_is_pcb(od) || (preview_is_mesh(od) && !od->binary);
 }
 
 static bool is_pcb_tab(const Tab *t) {
     return t->kind == TAB_IMAGE && preview_is_pcb(t->od);
+}
+
+static bool is_mesh_tab(const Tab *t) {
+    return t->kind == TAB_IMAGE && preview_is_mesh(t->od);
 }
 
 TabKind preview_kind(const OpenDoc *od) {
@@ -333,6 +354,10 @@ void preview_status(App *app, Tab *t, char *out, usize cap) {
         pcb_status(app, t, out, cap);
         return;
     }
+    if (is_mesh_tab(t)) {
+        mesh_status(app, t, out, cap);
+        return;
+    }
     const Image *im = tab_image(app, t);
     if (im->state == IMAGE_READY)
         snprintf(out, cap, "%.0f x %.0f   %.1f KB   %.0f%%%s", (f64)points_w(im), (f64)points_h(im),
@@ -353,6 +378,8 @@ void preview_draw(App *app, Tab *t, RectF area) {
         pdf_draw(app, t, area);
     else if (is_pcb_tab(t))
         pcb_draw(app, t, area);
+    else if (is_mesh_tab(t))
+        mesh_draw(app, t, area);
     else if (t->kind == TAB_IMAGE)
         draw_image_tab(app, t, area);
     else
@@ -369,6 +396,8 @@ void preview_scroll(App *app, Tab *t, const Event *ev) {
             pdf_zoom_at(app, t, factor, ev->x, ev->y);
         else if (is_pcb_tab(t))
             pcb_zoom_at(app, t, factor, ev->x, ev->y);
+        else if (is_mesh_tab(t))
+            mesh_zoom_at(app, t, factor, ev->x, ev->y);
         else
             zoom_at(app, t, factor, ev->x, ev->y);
     } else {
@@ -382,6 +411,8 @@ void preview_mouse_down(App *app, Tab *t, const Event *ev) {
         markdown_mouse_down(app, t, ev->x, ev->y, ev->clicks, (ev->mods & MOD_SHIFT) != 0);
         return;
     }
+    // A model is turned by a drag, and moved by one with Shift.
+    if (is_mesh_tab(t)) mesh_drag_start(app, t, !(ev->mods & MOD_SHIFT));
     t->panning = true;
     t->view.drag_x = ev->x;
     t->view.drag_y = ev->y;
@@ -398,8 +429,10 @@ void preview_mouse_drag(Tab *t, f32 x, f32 y) {
         return;
     }
     if (!t->panning) return;
-    t->pan_x += x - t->view.drag_x;
-    t->pan_y += y - t->view.drag_y;
+    if (!is_mesh_tab(t) || !mesh_drag(t, x - t->view.drag_x, y - t->view.drag_y)) {
+        t->pan_x += x - t->view.drag_x;
+        t->pan_y += y - t->view.drag_y;
+    }
     t->view.drag_x = x;
     t->view.drag_y = y;
 }
@@ -418,7 +451,7 @@ bool preview_available_for(const Tab *t) {
            (t->kind == TAB_TEXT && (is_markdown(t) || preview_is_receipt(t->od)));
 }
 
-// An SVG or a circuit board between its text and its picture, in the same tab.
+// An SVG, a circuit board or a model between its text and its picture, in the same tab.
 static void svg_toggle(App *app, Tab *t) {
     if (t->kind == TAB_TEXT) {
         t->kind = TAB_IMAGE;
@@ -442,8 +475,8 @@ void act_preview(App *app, int what, int b) {
     if (!t) return;
     if (what == PREVIEW_OPEN || what == PREVIEW_OPEN_SIDE) {
         if (!preview_available(app))
-            app_set_status(app, "only Markdown, SVG, CSV, circuit board and receipt (.rel) files "
-                                "have a preview");
+            app_set_status(app, "only Markdown, SVG, CSV, STL, circuit board and receipt (.rel) "
+                                "files have a preview");
         else if (what == PREVIEW_OPEN_SIDE && t->kind == TAB_TEXT)
             app_open_preview(app, t);
         else if (preview_is_drawn(t->od))
@@ -469,6 +502,13 @@ void act_preview(App *app, int what, int b) {
         if (what == PREVIEW_ZOOM_OUT) pcb_zoom_at(app, t, 1 / 1.1f, cx, cy);
         if (what == PREVIEW_ZOOM_RESET || what == PREVIEW_ZOOM_FIT)
             pcb_set_zoom(app, t, what == PREVIEW_ZOOM_FIT ? 0 : 1);
+    } else if (is_mesh_tab(t)) {
+        f32 cx = t->view.area.x + t->view.area.w * 0.5f,
+            cy = t->view.area.y + t->view.area.h * 0.5f;
+        if (what == PREVIEW_ZOOM_IN) mesh_zoom_at(app, t, 1.1f, cx, cy);
+        if (what == PREVIEW_ZOOM_OUT) mesh_zoom_at(app, t, 1 / 1.1f, cx, cy);
+        // A model has no size of its own on the screen: 100% is the pane.
+        if (what == PREVIEW_ZOOM_RESET || what == PREVIEW_ZOOM_FIT) mesh_fit(app, t);
     } else if (t->kind == TAB_IMAGE) {
         f32 cx = t->view.area.x + t->view.area.w * 0.5f,
             cy = t->view.area.y + t->view.area.h * 0.5f;

@@ -1,0 +1,43 @@
+# The picture of a board debugged through gdb in the README and documentation/embedded.md:
+# stopped at a breakpoint, with the processor's registers and a peripheral's fields open in
+# the panel. gdb, the probe and the board are tests/fake_gdb.c.
+wait 600
+key cmd-p
+text prog.c
+key enter
+wait 500
+key cmd-up
+key down
+key down
+key f9
+key f5
+wait 300
+key enter
+wait-debug mark: prog.c:3
+wait-debug counter = 3
+action debugger-panel
+key down
+key down
+key down
+key down
+key down
+key down
+key down
+key right
+wait-debug pc = 0x1000000c
+key down
+key down
+key down
+key down
+key down
+key right
+wait-debug TIMER = 0x40000000
+key down
+key right
+wait-debug CTRL = 0x03020100
+key down
+key right
+wait-debug DIV [15:8] = 0x1
+wait 300
+shot @OUT@/embedded.bmp
+quit

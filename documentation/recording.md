@@ -5,6 +5,8 @@ sound. The pictures come from Wye's own renderer, not from a capture of the scre
 recording needs no permission to record the screen, other windows never get into it, and a
 frame is written only when Wye draws one.
 
+![The window being recorded: REC with the time, pause and stop in the status bar](screenshots/recording.png)
+
 ## Using it
 
 | Action | Menu | What it does |

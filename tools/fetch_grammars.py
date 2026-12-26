@@ -336,6 +336,12 @@ GRAMMARS = {
         ["LICENSE", "src/parser.c", "src/scanner.c", "queries/highlights.scm",
          "queries/injections.scm"] + HEADERS,
     ),
+    # 0.1.0: the files of ISO 10303-21, which STEP models (.step, .stp) and IFC buildings
+    # (.ifc) are both written in. Wye's queries are its own, in queries/step/.
+    "tree-sitter-ifc": (
+        "NepomukWolf/tree-sitter-ifc", "168e01eba32896cfbdacea38fdb068343d43073c",
+        ["LICENSE", "src/parser.c"] + HEADERS,
+    ),
     # After v0.3.0, regenerated for ABI 15. The upstream highlight query matches long lists of
     # builtins with #match? and #is-not? local; Wye's queries are its own, in queries/nix/.
     "tree-sitter-nix": (

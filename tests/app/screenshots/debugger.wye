@@ -1,0 +1,18 @@
+# The picture of the debugger in the README and documentation/debugger.md: `make screenshots`.
+# A program stopped at a breakpoint, with the panel of its stack and variables.
+project debugger
+tags screenshot
+window 1440 900
+open prog.c
+---
+key cmd-up
+key down
+key down
+key down
+key f9
+key f5
+key enter
+wait-debug mark: prog.c:4
+action debugger-panel
+shot build/screenshots/debugger.bmp
+quit

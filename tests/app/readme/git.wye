@@ -1,0 +1,38 @@
+# The picture of git in the README and documentation/git.md: `make screenshots`, on the same
+# copy of Wye's sources as editor.wye, and the last of them, since it saves two files: one
+# staged, a commit message written, and the changes since the last commit as a review.
+project basic
+tags screenshot
+window 1440 900
+open src/text/rope.h
+---
+action go-to-line
+text 20
+key enter
+key home
+text // Lengths are in bytes.\n
+action save
+key cmd-p
+text text/rope.c
+key enter
+action go-to-line
+text 86
+key enter
+key home
+text // Never cuts a code point in two.\n
+action go-to-line
+text 77
+key enter
+key home
+text // Bytes, not characters.\n
+action save
+advance 1500
+action git-panel
+action git-toggle-staged
+action git-commit-message
+text Say what a rope counts
+action git-project-diff
+expect-match tab ^Review$
+advance 6000
+shot build/screenshots/git.bmp
+quit

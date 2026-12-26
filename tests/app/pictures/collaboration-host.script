@@ -1,0 +1,18 @@
+# The picture of collaboration in the README and documentation/collaboration.md, the host:
+# shares its folder, opens a file and waits for what the guest types there, then takes the
+# picture and writes @DIR@/done, which lets the guest leave.
+wait 600
+action collab-share-project
+wait 300
+key cmd-p
+text text/rope.c
+key enter
+action go-to-line
+text 69
+key enter
+wait-for A new rope is empty
+wait 1500
+shot @OUT@/collaboration.bmp
+dump @DIR@/done
+wait 1500
+quit

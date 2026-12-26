@@ -375,6 +375,7 @@ GRAMMAR(graphql)
 GRAMMAR(hcl)
 GRAMMAR(openscad)
 GRAMMAR(pio)
+GRAMMAR(ifc)
 GRAMMAR(nix)
 GRAMMAR(xml)
 GRAMMAR(dtd)
@@ -505,6 +506,9 @@ Q(arduino, highlights)
 QUERIES(openscad)
 Q(stl, highlights)
 Q(stl, outline)
+Q(step, highlights)
+Q(step, folds)
+Q(step, outline)
 Q(pio, highlights)
 Q(pio, injections)
 Q(pio, folds)
@@ -1141,6 +1145,10 @@ static const Builtin k_builtin[] = {
     // ASCII STL, a line per command to Bash's grammar: "facet normal 0 0 1", "vertex 1 2 3".
     {"stl", tree_sitter_bash, "stl", "", "", k_query_stl_highlights, "", "", "",
      k_query_stl_outline, UNSET},
+    // A file of ISO 10303-21, which STEP models and IFC buildings are both written in: the
+    // grammar is the one made for IFC.
+    {"step", tree_sitter_ifc, "step stp p21 ifc", "", "", k_query_step_highlights, "",
+     k_query_step_folds, "", k_query_step_outline, UNSET},
     // Terraform's files are HCL; its own colors go over HCL's.
     {"terraform",
      tree_sitter_hcl,
@@ -1314,6 +1322,7 @@ static const struct {
     {"terraform", "#", "/*", "*/"},
     {"openscad", "//", "/*", "*/"},
     {"pio", ";", "/*", "*/"},
+    {"step", "", "/*", "*/"},
     {"dotenv", "#", "", ""},
     {"lua", "--", "--[[", "]]"},
     {"haskell", "--", "{-", "-}"},

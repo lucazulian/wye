@@ -6,6 +6,8 @@ A SQL file bound to a data source becomes a console: Cmd+Enter runs the statemen
 and the results open as grids in the bottom dock. Explain Plan shows how the server would run a
 statement, as a tree with the time and rows of each step, next to the plan it had before.
 
+![The panel of data sources and a table of a PostgreSQL database as a grid](screenshots/data-sources.png)
+
 Wye speaks each server's protocol itself: PostgreSQL's, MySQL's (MariaDB speaks the same) and
 SQL Server's TDS. A SQLite file is opened through the `sqlite3` program. Explain Plan is
 PostgreSQL's alone. Passwords are never written in the settings: they come from 1Password, an

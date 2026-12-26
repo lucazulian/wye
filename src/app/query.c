@@ -465,7 +465,8 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
         *out = IS("markdown.text") ? markdown_page_text(tab, arena)
                                    : number(arena, markdown_diagrams(tab));
     } else if (IS("preview")) {
-        // What the status bar says about an image, a PDF or a circuit board: size, zoom, the page.
+        // What the status bar says about an image, a PDF, a circuit board or a 3D model: size,
+        // zoom, the page.
         NEEDS(tab && tab->kind == TAB_IMAGE, "the active tab shows no picture");
         char line[256];
         preview_status(app, tab, line, sizeof line);

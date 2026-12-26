@@ -5,6 +5,8 @@ commit, lets you stage and revert single changes, and has a panel to stage files
 Branches, stashes, amend, merging and rebasing, the log with its graph and its search, fetch,
 pull, push, blame and file history are in the menus.
 
+![The git panel with a staged file and a commit message, and the changes since the last commit](screenshots/git.png)
+
 Wye runs the `git` command for all of this, so git must be installed. Your hooks, commit signing,
 worktrees and configuration apply as usual. Repositories that use SHA-256 object names work like
 any other, since git itself reads them.
@@ -88,6 +90,8 @@ The same keys work in the excerpts of a review, where the change at the cursor b
 file the excerpt comes from.
 
 ### Merge conflicts
+
+![A merge conflict with each side tinted and the buttons that take one side, both or the base](screenshots/merge-conflict.png)
 
 A merge, rebase, cherry-pick or stash that git cannot finish leaves regions like this in the
 file:

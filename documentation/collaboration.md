@@ -5,6 +5,8 @@ project folder. The others, the guests, join it from their own Wye: they see the
 open them, type in them, see each other's cursors and can follow each other. The files, saving
 and the language servers stay on the host's machine.
 
+![A shared project seen by its host: the invitation, the two people, and the guest's selection in the file](screenshots/collaboration.png)
+
 There are two ways to share:
 
 - **A project over the network**: the normal way, described in most of this page. It goes

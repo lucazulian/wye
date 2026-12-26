@@ -1,0 +1,24 @@
+# View > 3D Model puts the viewer in front of a side of the model, which fits the pane again,
+# and Reset View where it was when the model opened.
+project models
+window 480 360
+open house.stl
+---
+key cmd-=
+menu View > 3D Model > Top
+expect-match preview around 0, above 90   100%$
+expect status the model from the top
+action mesh-view-bottom
+expect-match preview around 0, above -90
+action mesh-view-front
+expect-match preview around 0, above 0
+action mesh-view-right
+expect-match preview around 90, above 0
+action mesh-view-back
+expect-match preview around 180, above 0
+action mesh-view-left
+expect-match preview around 270, above 0
+key cmd-=
+menu View > 3D Model > Reset View
+expect-match preview around 45, above 30   100%$
+quit

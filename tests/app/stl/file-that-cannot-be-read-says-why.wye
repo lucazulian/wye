@@ -1,0 +1,8 @@
+# A file that is not a model says what stopped it, in the status bar.
+project models
+window 480 360
+open broken.stl
+---
+action markdown-preview
+expect preview line 4: a vertex is three numbers
+quit

@@ -2,7 +2,8 @@
 
 Some files are better seen than read as text. Wye shows Markdown as it reads, image files in a
 viewer, SVG files as the picture their text draws, and PDF files as their pages. The files of
-a printed circuit board are drawn as the board: see [Circuit boards](circuit-boards.md).
+a printed circuit board are drawn as the board: see [Circuit boards](circuit-boards.md). STL
+files are drawn as the model in three dimensions: see [3D models](3d-models.md).
 Spreadsheets, and CSV files through Preview, are shown as tables: see
 [Spreadsheets](spreadsheets.md). The receipts of the Agenzia delle Entrate (`.rel`) are shown as
 the text they print.
@@ -265,6 +266,7 @@ shows what the receipt says.
 | SVG picture | Edit SVG, then the same as an image |
 | Receipt (`.rel`) | Edit Text, then the same as a Markdown preview |
 | Circuit board | Edit Text, the zoom commands, then the board's own: see [Circuit boards](circuit-boards.md) |
+| 3D model | Edit Text for a file in the text form, the zoom commands, then the views: see [3D models](3d-models.md) |
 
 A tab showing a preview is restored as a preview with the session.
 

@@ -20,9 +20,17 @@ make screenshots                    # macOS: the tests tagged screenshot, which 
                                     # of the Markdown preview (markdown-preview.png), of
                                     # Mermaid diagrams (mermaid.png) and
                                     # of a notebook (notebook.png), of Python (python.png)
-                                    # and of a value as a table (data-table.png); then
+                                    # and of a value as a table (data-table.png), of a 3D
+                                    # model and a circuit board, of the debugger, of the HTTP
+                                    # client and of a merge conflict; then
                                     # tests/app/readme/*.wye on a copy of Wye's sources, for
-                                    # editor.png, search.png and preview.png
+                                    # editor.png, search.png, preview.png,
+                                    # project-statistics.png, hex-editor.png, compare.png
+                                    # and git.png, and tests/app/pictures.sh for those
+                                    # that need a program beside Wye (language-servers.png,
+                                    # terminal.png, data-sources.png, edit-predictions.png,
+                                    # embedded.png, collaboration.png,
+                                    # remote-development.png, voice-input.png, recording.png)
 ```
 
 `make app-test` builds the debug build (ASan and UBSan on), then runs `build/debug/wye_app_test`.
@@ -260,7 +268,7 @@ values.
 | `modal.yank` | The text the last frame highlighted as just yanked; empty for none |
 | `modal.at` | Where the cursor is drawn, `ROW:COL` from 1, as the status bar shows it: on the last character of a Visual selection rather than after it |
 | `modal.numbers` | `relative` when the last frame counted line numbers from the cursor, else `absolute` |
-| `preview` | What the status bar says about the image, PDF or circuit board of the active tab: `page 2 of 3   792 x 612   1.2 KB   92%`; for a PDF also `loading` or `this PDF cannot be shown`; for a board `20.1 x 10.1 mm   6 layers   top   150%`, or what stopped its file from being read |
+| `preview` | What the status bar says about the image, PDF, circuit board or 3D model of the active tab: `page 2 of 3   792 x 612   1.2 KB   92%`; for a PDF also `loading` or `this PDF cannot be shown`; for a board `20.1 x 10.1 mm   6 layers   top   150%`, or what stopped its file from being read; for a model `12 triangles   20 x 10 x 5   around 45, above 30   100%`, or what stopped its file |
 | `compare` | The active comparison: `LAYOUT OLD → NEW +ADDED -REMOVED`, as `unified old.txt → new.txt +3 -2` |
 | `statistics` | The Statistics tab, one line each: `scope:` the folder (`/` for the project), `state:` `counting`, `done` or `none`, `ignored:` `included` or `left out`; once counted `files: N, N binary, N unread, N folders`, `lines: N code, N comment, N blank`, `languages:` name and lines of code of each, `folders:` path (`.` for the files directly in it) and lines, `longest:` path and lines. `closed` with no tab |
 | `settings-editor` | The Settings tab: `group:`, `search:`, `language:` (`all` or a language's name), `error:` (why settings.json does not parse, or `none`), `editing:` (the key whose field is open, or `none`), then one line per setting shown, `KEY = VALUE`, lists with commas, ` (modified)` after those settings.json sets. `closed` with no tab |

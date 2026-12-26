@@ -1,0 +1,19 @@
+# The picture of the terminal in the README and documentation/terminal-and-tasks.md: a shell
+# in the dock on a copy of Wye's sources. The prompt is set here, so that it names no machine.
+wait 500
+key cmd-p
+text text/rope.c
+key enter
+action new-terminal
+wait 800
+text PS1='$ '; clear\n
+wait 300
+text ls\n
+wait-for README.md
+text wc -l src/text/rope.c src/text/buffer.c src/text/tree.c\n
+wait-for total
+text git --no-pager log --oneline\n
+wait-for Sources
+wait 300
+shot @OUT@/terminal.bmp
+quit

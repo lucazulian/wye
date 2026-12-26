@@ -192,6 +192,7 @@ add_library(wye_grammars STATIC
   third_party/tree-sitter-graphql/src/parser.c
   third_party/tree-sitter-openscad/src/parser.c
   third_party/tree-sitter-pio/src/parser.c third_party/tree-sitter-pio/src/scanner.c
+  third_party/tree-sitter-ifc/src/parser.c
   third_party/tree-sitter-hcl/src/parser.c third_party/tree-sitter-hcl/src/scanner.c
   third_party/tree-sitter-nix/src/parser.c third_party/tree-sitter-nix/src/scanner.c
   third_party/tree-sitter-xml/xml/src/parser.c third_party/tree-sitter-xml/xml/src/scanner.c
@@ -516,6 +517,9 @@ embed_text(${CMAKE_BINARY_DIR}/embedded_queries.c
   k_query_openscad_outline ${Q}/openscad/outline.scm
   k_query_stl_highlights ${Q}/stl/highlights.scm
   k_query_stl_outline ${Q}/stl/outline.scm
+  k_query_step_highlights ${Q}/step/highlights.scm
+  k_query_step_folds ${Q}/step/folds.scm
+  k_query_step_outline ${Q}/step/outline.scm
   k_query_pio_highlights ${TP}/tree-sitter-pio/queries/highlights.scm
   k_query_pio_injections ${TP}/tree-sitter-pio/queries/injections.scm
   k_query_pio_folds ${Q}/pio/folds.scm
@@ -716,6 +720,11 @@ add_library(wye_pcb STATIC
   src/pcb/pcb.c src/pcb/gerber.c src/pcb/excellon.c src/pcb/kicad.c src/pcb/render.c)
 target_link_libraries(wye_pcb PUBLIC wye_base)
 
+# 3D models: the STL reader and the renderer that draws a model into pixels on the processor.
+# Over base only.
+add_library(wye_mesh STATIC src/mesh/mesh.c src/mesh/stl.c src/mesh/render.c)
+target_link_libraries(wye_mesh PUBLIC wye_base)
+
 # Screen recording without the screen: its clock, the part of the frame it takes, the file's
 # name, and the thread that hands frames to the encoder (the system's, or ffmpeg's through a
 # Matroska stream). Over base and platform only.
@@ -726,7 +735,7 @@ target_link_libraries(wye_record PUBLIC wye_os)
 # The debugger, collaboration, the agent and the later features, without a window.
 add_library(wye_later INTERFACE)
 target_link_libraries(wye_later INTERFACE wye_collab wye_debug wye_ai wye_ext wye_predict wye_db
-  wye_docker wye_kube wye_voice wye_pcb wye_device wye_record)
+  wye_docker wye_kube wye_voice wye_pcb wye_mesh wye_device wye_record)
 
 add_library(wye_term STATIC src/term/term.c src/term/sixel.c src/term/keys.c)
 target_link_libraries(wye_term PUBLIC wye_base)
@@ -880,6 +889,7 @@ add_executable(wye_tests
   tests/test_docker.c
   tests/test_kube.c
   tests/test_pcb.c
+  tests/test_mesh.c
   tests/test_voice.c
   tests/test_record.c
   tests/test_icons.c
@@ -942,7 +952,7 @@ endif()
 
 foreach(target utf8 rope ops converge editor regex json diff term sixel syntax lsp snippets preview multi
         dap net http wasm pg sql sqlite mysql tds git telemetry docker kube voice icons thread history control http_file testresults bookmarks spell merge3 hosting proposal plan pcb uf2 gdbmi svd code_stats
-        editorconfig emmet html_tags inline_assist html_text rule python_env pip_list python_code notebook zmtp jupyter_msg python_data instance jsonc_edit update encoding hot_exit macro agent_plan zip office import oauth mcp_remote receipt)
+        editorconfig emmet html_tags inline_assist html_text rule python_env pip_list python_code notebook zmtp jupyter_msg python_data instance jsonc_edit update encoding hot_exit macro agent_plan zip office import oauth mcp_remote receipt mesh)
   add_executable(fuzz_${target} fuzz/fuzz_${target}.c)
   target_include_directories(fuzz_${target} PRIVATE fuzz)
   target_link_libraries(fuzz_${target} PRIVATE wye_editor wye_term wye_later)
@@ -1061,7 +1071,7 @@ if(WYE_BUILD_APP)
   add_executable(wye src/app/main.c src/app/ui.c src/app/widgets.c src/app/editor_view.c src/app/workspace.c
                  src/app/panels.c src/app/assist.c src/app/lsp_more.c src/app/spell.c src/app/menus.c src/app/files.c src/app/large_files.c
                  src/app/local_history.c
-                 src/app/about.c src/app/defaults.c src/app/preview.c src/app/markdown_view.c src/app/pdf_view.c src/app/pcb_view.c src/app/keycast.c src/app/zen.c src/app/modal_editing.c src/app/autosave.c src/app/encoding.c src/app/hot_exit.c src/app/macros.c src/app/tab_switcher.c src/app/assistant.c src/app/agent_context.c src/app/tags.c src/app/refactor.c src/app/multi.c
+                 src/app/about.c src/app/defaults.c src/app/preview.c src/app/markdown_view.c src/app/pdf_view.c src/app/pcb_view.c src/app/mesh_view.c src/app/keycast.c src/app/zen.c src/app/modal_editing.c src/app/autosave.c src/app/encoding.c src/app/hot_exit.c src/app/macros.c src/app/tab_switcher.c src/app/assistant.c src/app/agent_context.c src/app/tags.c src/app/refactor.c src/app/multi.c
                  src/app/terminal.c src/app/tests.c src/app/bookmarks.c src/app/color_picker.c src/app/hex_view.c src/app/python.c src/app/notebook.c src/app/notebook_kernel.c src/app/data_view.c src/app/sheet_view.c src/app/git.c src/app/conflicts.c src/app/merge.c src/app/hosting.c src/app/review.c src/app/review_agent.c src/app/compare.c src/app/hints.c src/app/status_bar.c src/app/telemetry.c
                  src/app/debug.c src/app/device.c
                  src/app/collab.c

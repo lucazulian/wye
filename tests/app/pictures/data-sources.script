@@ -1,0 +1,18 @@
+# The picture of data sources in the README and documentation/data-sources.md: the panel of
+# sources and a table as a grid, against tests/fake_pg.c.
+action database-panel
+wait-db source dev [idle]
+action db-panel-activate
+wait-db source dev [connected]
+wait-db functions
+action db-panel-down
+action db-panel-down
+action db-panel-down
+action db-panel-expand
+wait-db users
+action db-panel-down
+action db-panel-activate
+wait-db grid public.users rows=500
+wait 300
+shot @OUT@/data-sources.bmp
+quit

@@ -1,0 +1,12 @@
+# An STL file in its text form opens as text; its preview is the model, seen from the front
+# right and a little above, fitted to the pane.
+project models
+window 480 360
+open box.stl
+---
+expect-match text ^solid box
+action markdown-preview
+expect preview 12 triangles   20 x 10 x 5   around 45, above 30   100%
+action markdown-preview
+expect-match text ^solid box
+quit

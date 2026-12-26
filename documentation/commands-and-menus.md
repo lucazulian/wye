@@ -311,6 +311,13 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Circuit Board > Outline | `pcb-toggle-outline` |  |
 | Circuit Board > Holes | `pcb-toggle-holes` |  |
 | Circuit Board > Drawings | `pcb-toggle-drawings` |  |
+| 3D Model > Reset View | `mesh-reset-view` |  |
+| 3D Model > Front | `mesh-view-front` |  |
+| 3D Model > Back | `mesh-view-back` |  |
+| 3D Model > Left | `mesh-view-left` |  |
+| 3D Model > Right | `mesh-view-right` |  |
+| 3D Model > Top | `mesh-view-top` |  |
+| 3D Model > Bottom | `mesh-view-bottom` |  |
 | Toggle Soft Wrap | `toggle-update` |  | A click on the status bar's Update item | Shows or hides the card of the newer Wye that was found |
 | `toggle-wrap` | `alt-z` |
 | Toggle Fold | `toggle-fold` | `alt-cmd-[` |
@@ -739,6 +746,7 @@ commands are about what was clicked.
 | A receipt's preview (`.rel`) | Edit Text; Copy, Select All; Copy Path, Reveal in Finder, Open in Terminal, Reveal in File Tree |
 | An SVG picture | Edit SVG; Zoom In, Zoom Out, Actual Size, Fit to View; Copy Path, Reveal in Finder, Open in Terminal, Reveal in File Tree |
 | A circuit board | Edit Text; Zoom In, Zoom Out, Actual Size, Fit to View; Other Side, Whole Board; Copper, Inner Layers, Solder Mask, Silkscreen, Paste, Outline, Holes, Drawings; Copy Path, Reveal in Finder, Reveal in File Tree |
+| A 3D model | Edit Text (a file in the text form); Zoom In, Zoom Out, Fit to View; Reset View, Front, Back, Left, Right, Top, Bottom; Copy Path, Reveal in Finder, Reveal in File Tree |
 | An image | Zoom In, Zoom Out, Actual Size, Fit to View; Copy Path, Reveal in Finder, Open in Terminal, Reveal in File Tree |
 | A tab | Close, Close Others, Close to the Right, Close All; Copy Path, Copy Relative Path; Reveal in Finder, Open in Terminal, Reveal in File Tree, Show Local History…, Open in Hex Editor; Compare with Saved, Compare with Clipboard, Compare with…, Select for Compare, Compare with Selected; Pin or Unpin Tab, Move Tab Left, Move Tab Right, Move Tab to Next Pane, Move Tab to New Window; Split Right, Split Down, Zoom Pane; Record Tab |
 | The file tree | New File…, New Folder…; Find in Folder…, Folder Statistics, Reveal in Finder, Open in Terminal, Add to Agent Thread, Open in Hex Editor; Copy Path, Copy Relative Path; Restore File, Add to .gitignore, View History, Show Local History…, Restore Deleted File…; Select for Compare, Compare with Selected, Compare Selected Files; Add Folder to Project…, Remove Folder from Project; Cut, Copy, Paste, Duplicate; Rename…, Move to Trash |
@@ -1157,10 +1165,10 @@ is where the action is in the menu bar, when it is there.
 | `http-cancel-request` | `cmd-.` | Run > Stop HTTP Request | Stops the HTTP request on its way |
 | `http-choose-environment` |  | Run > HTTP Environment… | Chooses the environment of `http-client.env.json` for the session |
 | `http-send-request` | `cmd-enter`, `ctrl-enter` | Run > Send HTTP Request | Sends the request under the cursor of a `.http` or `.rest` file |
-| `image-actual-size` | `cmd-0`, `cmd-1` |  | Shows the image, PDF or circuit board at its actual size |
-| `image-fit` | `cmd-shift-0` |  | Fits the image or the circuit board to the view, or a PDF to its width |
-| `image-zoom-in` | `cmd-=`, `cmd-shift-=` |  | Zooms in on the image, PDF or circuit board |
-| `image-zoom-out` | `cmd--` |  | Zooms out of the image, PDF or circuit board |
+| `image-actual-size` | `cmd-0`, `cmd-1` |  | Shows the image, PDF or circuit board at its actual size; fits a 3D model to the view |
+| `image-fit` | `cmd-shift-0` |  | Fits the image, the circuit board or the 3D model to the view, or a PDF to its width |
+| `image-zoom-in` | `cmd-=`, `cmd-shift-=` |  | Zooms in on the image, PDF, circuit board or 3D model |
+| `image-zoom-out` | `cmd--` |  | Zooms out of the image, PDF, circuit board or 3D model |
 | `indent` | `tab` |  | Indents (Tab) |
 | `inline-assist` | `ctrl-enter` | Edit > Inline Assist… | Rewrites the selection as you describe it, or writes a command in a terminal |
 | `inline-assist-cancel` |  |  | Stops the inline assistant's request under way |
@@ -1199,11 +1207,18 @@ is where the action is in the menu bar, when it is there.
 | `macro-run` |  | Edit > Macros > Run… | Lists the saved macros, to run one |
 | `macro-save` |  | Edit > Macros > Save… | Asks a name and saves the macro last recorded as `macros/NAME.json` in the configuration folder |
 | `macro-toggle-recording` | `ctrl-q` (`alt-cmd-q` outside macOS) | Edit > Macros > Start or Stop Recording, status bar while recording | Starts recording what keys and menus run and what is typed as a macro, or stops |
-| `markdown-preview` | `cmd-shift-v` | View > Preview | Switches between a Markdown, SVG, CSV, circuit board or receipt (`.rel`) file and its preview |
+| `markdown-preview` | `cmd-shift-v` | View > Preview | Switches between a Markdown, SVG, CSV, STL, circuit board or receipt (`.rel`) file and its preview |
 | `markdown-preview-to-the-side` | `alt-cmd-v` | View > Preview to the Side | Opens the preview in a split beside the file |
 | `mcp-servers` |  | Agent > MCP Servers… | Lists the MCP servers, their state and tools; choosing one that needs a sign-in starts it |
 | `mcp-sign-out` |  | Agent > Sign Out of MCP Server… | Forgets the tokens of an MCP server at an address |
 | `menu-confirm` | `enter` |  | Chooses the selected item of the context menu |
+| `mesh-reset-view` |  | View > 3D Model > Reset View | Shows the 3D model as it opened: from its front right, a little above, fitted to the view |
+| `mesh-view-back` |  | View > 3D Model > Back | Shows the 3D model from the back |
+| `mesh-view-bottom` |  | View > 3D Model > Bottom | Shows the 3D model from below |
+| `mesh-view-front` |  | View > 3D Model > Front | Shows the 3D model from the front |
+| `mesh-view-left` |  | View > 3D Model > Left | Shows the 3D model from the left |
+| `mesh-view-right` |  | View > 3D Model > Right | Shows the 3D model from the right |
+| `mesh-view-top` |  | View > 3D Model > Top | Shows the 3D model from above |
 | `menu-next` | `down`, `ctrl-n` |  | Selects the next item of the context menu |
 | `menu-previous` | `up`, `ctrl-p` |  | Selects the previous item of the context menu |
 | `merge-reset-result` |  | Git > Reset Result to Conflicts | Puts the conflict markers back in the file of the merge editor |

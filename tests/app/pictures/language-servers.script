@@ -1,0 +1,16 @@
+# The picture of language servers in the README and documentation/language-servers.md:
+# clangd on Wye's own sources, a function half typed, the completions and the problem.
+wait 500
+key cmd-p
+text text/rope.c
+key enter
+wait 6000
+action go-to-line
+text 47
+key enter
+key end
+text \n\nu32 rope_chars(const Rope *rope) {\nreturn rope_sum
+action complete
+wait 3000
+shot @OUT@/language-servers.bmp
+quit

@@ -1,0 +1,14 @@
+# Text being typed is often not a model for a moment: the last picture stays, and the status
+# bar says so.
+project models
+window 480 360
+open box.stl
+---
+action markdown-preview
+expect-not preview earlier picture
+action markdown-preview
+key cmd-down
+text vertex 1 2\n
+action markdown-preview
+expect-match preview ^12 triangles .* the text has an error: an earlier picture$
+quit

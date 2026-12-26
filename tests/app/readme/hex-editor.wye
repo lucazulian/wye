@@ -1,0 +1,15 @@
+# The picture of the hex editor in the README and documentation/hex-editor.md:
+# `make screenshots`, on the same copy of Wye's sources as editor.wye. The bytes of a PNG file.
+project basic
+tags screenshot
+window 1440 900
+open documentation/screenshots/update.png
+---
+action open-in-hex-editor
+key down
+key down
+key right
+key right
+advance 6000
+shot build/screenshots/hex-editor.bmp
+quit

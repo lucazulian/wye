@@ -1,0 +1,12 @@
+# The picture of screen recording in the README and documentation/recording.md: the window
+# being recorded, with the controls in the status bar.
+wait 500
+key cmd-p
+text text/rope.c
+key enter
+wait 500
+action record-window
+wait-record recording
+wait 2500
+shot @OUT@/recording.bmp
+quit

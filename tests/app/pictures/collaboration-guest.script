@@ -1,0 +1,25 @@
+# The picture of collaboration, the guest: joins with the invitation the host wrote, opens the
+# host's file, writes a comment in it and selects a function, then waits for the host's
+# picture.
+wait 600
+action collab-join
+text-file @DIR@/invitation
+key enter
+wait 2500
+key cmd-p
+text rope.c
+key enter
+wait-for rope_new
+action go-to-line
+text 61
+key enter
+key home
+text // A new rope is empty.\n
+action go-to-line
+text 66
+key enter
+key shift-down
+key shift-down
+key shift-down
+wait-file @DIR@/done
+quit

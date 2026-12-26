@@ -1,0 +1,12 @@
+# The views act on a tab that shows a model: on the text of the file, or on another file, they
+# say so.
+project models
+window 480 360
+open box.stl
+---
+action mesh-view-top
+expect status no 3D model is shown
+action markdown-preview
+action mesh-view-top
+expect-match preview around 0, above 90
+quit

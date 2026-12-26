@@ -1,0 +1,17 @@
+# The picture of edit predictions in the README and documentation/edit-predictions.md: a
+# field typed into a struct, and the change to the function below offered as ghost text, from
+# tests/fake_model.c started as llama-server.
+wait 600
+key cmd-p
+text shapes.c
+key enter
+wait 1500
+key down
+key down
+key down
+key down
+key end
+text \nint depth;
+wait 1500
+shot @OUT@/edit-predictions.bmp
+quit

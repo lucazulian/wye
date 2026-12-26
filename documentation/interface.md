@@ -68,8 +68,8 @@ one column.
 
 - The spacings and the corners cannot be set, by a setting or by a theme. A theme changes the
   colors only.
-- The Containers graph, the Mermaid diagrams of the Markdown preview and the circuit boards
-  draw shapes of their own, which follow their zoom and not these constants.
+- The Containers graph, the Mermaid diagrams of the Markdown preview, the circuit boards and
+  the 3D models draw shapes of their own, which follow their zoom and not these constants.
 - Pills that are a shape and not a control keep their round ends: the dot of an unsaved tab,
   the bars of the statistics, scroll bars.
 - A comment in the review is at most 760 points wide, so that its lines stay readable; the

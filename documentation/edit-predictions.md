@@ -5,6 +5,8 @@ anywhere near the cursor. The proposed change is shown without moving the cursor
 text only when you accept it. Nothing is sent over the network: the model runs locally, in a
 `llama-server` that Wye downloads and starts for you.
 
+![A field added to a struct, and the change it calls for in the function below offered as ghost text](screenshots/edit-predictions.png)
+
 Edit predictions are **off by default**. They are separate from the inline completions of the AI
 provider (see [ai-agent.md](ai-agent.md)): while predictions are on, those completions are not
 asked for.

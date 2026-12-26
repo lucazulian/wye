@@ -1,0 +1,24 @@
+# The picture of Compare in the README and documentation/compare.md: `make screenshots`, on the
+# same copy of Wye's sources as editor.wye. A file with two changes not saved yet, beside the
+# file on disk; nothing is saved.
+project basic
+tags screenshot
+window 1440 900
+open src/text/rope.c
+---
+action toggle-sidebar
+action go-to-line
+text 86
+key enter
+key home
+text // Never cuts a code point in two.\n
+action go-to-line
+text 77
+key enter
+key home
+text // Bytes, not characters.\n
+action compare-with-saved
+action compare-toggle-layout
+advance 4000
+shot build/screenshots/compare.bmp
+quit

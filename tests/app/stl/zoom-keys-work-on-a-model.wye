@@ -1,0 +1,16 @@
+# The image viewer's zoom keys work on a model: 100% is the model fitted to the pane.
+project models
+window 480 360
+open house.stl
+---
+key cmd-=
+expect-match preview   110%$
+key cmd--
+key cmd--
+expect-match preview   91%$
+key cmd-0
+expect-match preview   100%$
+key cmd-=
+key cmd-shift-0
+expect-match preview   100%$
+quit

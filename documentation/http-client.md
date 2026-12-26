@@ -5,6 +5,8 @@ It holds one or more requests in plain text, so it can be kept in the project an
 code. The request goes through Wye's own HTTP client (`https://` through the system's `curl`,
 which only does the TLS), and the answer opens in a tab of the dock.
 
+![A request file, and the answer to one of its requests in the dock](screenshots/http-client.png)
+
 ## Sending a request
 
 | Where | What |

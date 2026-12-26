@@ -1,0 +1,8 @@
+# The bytes of a binary file are the hex editor's to show, as those of any file.
+project models
+window 480 360
+open house.stl
+---
+action open-in-hex-editor
+expect tab house.stl (hex)
+quit

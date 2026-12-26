@@ -1,0 +1,13 @@
+# A model shown when the window closes is shown again when it opens, in either form.
+project models
+window 480 360
+open box.stl
+---
+action markdown-preview
+click tree "house.stl"
+expect-match preview ^14 triangles
+restart
+expect-match preview ^14 triangles
+action previous-tab
+expect-match preview ^12 triangles
+quit

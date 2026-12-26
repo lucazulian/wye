@@ -1,0 +1,18 @@
+ISO-10303-21;
+HEADER;
+/* A plate with one corner. */
+FILE_DESCRIPTION(('A plate'),'2;1');
+FILE_NAME('part.step','2026-01-01T00:00:00',('someone'),(''),'','','');
+FILE_SCHEMA(('AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }'));
+ENDSEC;
+DATA;
+#1=APPLICATION_CONTEXT('core data for automotive mechanical design processes');
+#2=PRODUCT_CONTEXT('',#1,'mechanical');
+#3=PRODUCT('Plate','Plate','it''s flat',(#2));
+#4=CARTESIAN_POINT('',(0.,-2.5,1.E-05));
+#5=DIRECTION('',(0.,0.,1.));
+#6=AXIS2_PLACEMENT_3D('',#4,#5,$);
+#7=ORIENTED_EDGE('',*,*,#6,.T.);
+#8=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#1);
+ENDSEC;
+END-ISO-10303-21;

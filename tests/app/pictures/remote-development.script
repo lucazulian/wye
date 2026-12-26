@@ -1,0 +1,18 @@
+# The picture of remote development in the README and documentation/remote-development.md: a
+# folder of "devbox" opened over ssh, a file of it and a terminal there.
+action open-remote-project:ssh://dev@devbox@DIR@/srv/app
+wait 3000
+expect-match status opened devbox:
+key cmd-p
+text rope.c
+key enter
+wait-for rope_new
+action new-terminal
+wait 1000
+text PS1='devbox$ '; clear\n
+wait 300
+text wc -l text/rope.c text/tree.c text/buffer.c\n
+wait-for total
+wait 300
+shot @OUT@/remote-development.bmp
+quit

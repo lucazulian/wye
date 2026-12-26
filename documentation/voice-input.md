@@ -5,6 +5,8 @@ Wye can take what you say as text to type (dictation) or as a command ("go to li
 running on your own machine, so the audio never leaves it. A service that speaks OpenAI's
 transcription API can be used instead.
 
+![A sentence dictated into a file, and Dictating in the status bar](screenshots/voice-input.png)
+
 Voice input is **off by default**. Keys are written for macOS. On Linux, Cmd is Control.
 
 ## Turning it on

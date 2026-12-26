@@ -1,0 +1,11 @@
+# A binary file is read again when it changes on disk: another model written over it is the
+# one shown, within a second.
+project models
+window 480 360
+open house.stl
+---
+expect-match preview ^14 triangles   20 x 10 x 12
+disk-rename roof.stl house.stl
+advance 1100
+expect-match preview ^4 triangles   6 x 6 x 9
+quit

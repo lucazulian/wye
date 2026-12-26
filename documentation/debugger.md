@@ -7,6 +7,8 @@ instruction, the call stack, variables you can change, values under the pointer,
 disassembly, child sessions and a console with a history. What to run is described in a
 `debug.json` file.
 
+![A program stopped at a breakpoint: threads, call stack, variables and breakpoints in the panel, the console in the dock](screenshots/debugger.png)
+
 A program on a microcontroller, behind a debug probe or in an emulator, is debugged with Wye's
 own `gdb-mi` adapter, which also shows the processor's registers and the chip's peripherals:
 see [Boards and microcontrollers](embedded.md).

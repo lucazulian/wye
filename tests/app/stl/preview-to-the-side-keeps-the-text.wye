@@ -1,0 +1,11 @@
+# Preview to the Side shows the model in the pane to the right, and the text stays.
+project models
+window 640 360
+open box.stl
+---
+action markdown-preview-to-the-side
+expect panes 2
+expect-match text ^solid box
+action focus-next-pane
+expect-match preview ^12 triangles   20 x 10 x 5
+quit

@@ -4,6 +4,8 @@ Wye has a terminal in a panel, below the editors by default. You can open severa
 side by side as tabs. Tasks are commands you name in a `tasks.json` file and run in a terminal
 with a key.
 
+![A shell in the dock under a file: ls, wc and git log](screenshots/terminal.png)
+
 In this document "Cmd" means Command on macOS and Control on Linux. The terminal's own keys
 differ more between the two, because on Linux Control belongs to the program running in the
 terminal.

@@ -1,0 +1,14 @@
+# The model is drawn from the text as it is, saved or not: a triangle added above the box
+# makes it taller.
+project models
+window 480 360
+open box.stl
+---
+action markdown-preview
+expect-match preview ^12 triangles   20 x 10 x 5
+action markdown-preview
+key cmd-down
+text facet normal 0 0 1\nouter loop\nvertex 0 0 5\nvertex 20 0 5\nvertex 10 5 9\nendloop\nendfacet\n
+action markdown-preview
+expect-match preview ^13 triangles   20 x 10 x 9
+quit

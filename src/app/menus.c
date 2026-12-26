@@ -267,6 +267,15 @@ static const MenuDef k_bar[] = {
     {2, "Outline", "pcb-toggle-outline"},
     {2, "Holes", "pcb-toggle-holes"},
     {2, "Drawings", "pcb-toggle-drawings"},
+    {1, "3D Model", NULL},
+    {2, "Reset View", "mesh-reset-view"},
+    {2, "-", NULL},
+    {2, "Front", "mesh-view-front"},
+    {2, "Back", "mesh-view-back"},
+    {2, "Left", "mesh-view-left"},
+    {2, "Right", "mesh-view-right"},
+    {2, "Top", "mesh-view-top"},
+    {2, "Bottom", "mesh-view-bottom"},
     {1, "-", NULL},
     {1, "Toggle Soft Wrap", "toggle-wrap"},
     {1, "Toggle Fold", "toggle-fold"},
@@ -1026,6 +1035,22 @@ static const RowDef k_pcb_menu[] = {
     {"Reveal in File Tree", "reveal-in-file-tree"},
 };
 
+// A model's views and the image's commands, for an STL file in its binary form: there is no
+// text to go back to.
+#define MESH_ROWS                                                                                  \
+    {"Zoom In", "image-zoom-in"}, {"Zoom Out", "image-zoom-out"}, {"Fit to View", "image-fit"},    \
+        {"-", NULL}, {"Reset View", "mesh-reset-view"}, {"Front", "mesh-view-front"},              \
+        {"Back", "mesh-view-back"}, {"Left", "mesh-view-left"}, {"Right", "mesh-view-right"},      \
+        {"Top", "mesh-view-top"}, {"Bottom", "mesh-view-bottom"}, {"-", NULL},                     \
+        {"Copy Path", "copy-path"}, {REVEAL, "reveal-in-file-manager"},                            \
+        {"Reveal in File Tree", "reveal-in-file-tree"}
+
+static const RowDef k_mesh_menu[] = {MESH_ROWS};
+
+// The same for one in its text form, with the way back to the text.
+static const RowDef k_mesh_text_menu[] = {
+    {"Edit Text", "markdown-preview"}, {"-", NULL}, MESH_ROWS};
+
 static const RowDef k_image_menu[] = {
     {"Zoom In", "image-zoom-in"},
     {"Zoom Out", "image-zoom-out"},
@@ -1310,6 +1335,7 @@ bool menus_enabled(App *app, const char *action) {
             return tab && lsp_doc_can(tab->od->lsp, lsp[i].capability);
     if (!strncmp(action, "markdown-preview", 16)) return preview_available(app);
     if (!strncmp(action, "pcb-", 4)) return pcb_enabled(app);
+    if (!strncmp(action, "mesh-", 5)) return mesh_enabled(app);
     // A terminal's output can be searched.
     static const char *const in_terminal[] = {"find", "find-next", "find-previous"};
     if (tab && tab->kind == TAB_TERMINAL && one_of(action, in_terminal, ARRAY_LEN(in_terminal)))
@@ -1931,6 +1957,13 @@ void menus_context(App *app, const Event *ev) {
     }
     if (t->kind == TAB_IMAGE && preview_is_pcb(t->od)) {
         ctx_open(app, x, y, k_pcb_menu, ARRAY_LEN(k_pcb_menu));
+        return;
+    }
+    if (t->kind == TAB_IMAGE && preview_is_mesh(t->od)) {
+        if (t->od->binary)
+            ctx_open(app, x, y, k_mesh_menu, ARRAY_LEN(k_mesh_menu));
+        else
+            ctx_open(app, x, y, k_mesh_text_menu, ARRAY_LEN(k_mesh_text_menu));
         return;
     }
     if (t->kind == TAB_IMAGE) {

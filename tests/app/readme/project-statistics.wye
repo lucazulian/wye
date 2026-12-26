@@ -1,0 +1,12 @@
+# The picture of Project Statistics in the README and documentation/project-statistics.md:
+# `make screenshots`, on the same copy of Wye's sources as editor.wye.
+project basic
+tags screenshot
+window 1440 900
+open src/text/rope.c
+---
+action project-statistics
+expect-match tab ^Statistics$
+advance 4000
+shot build/screenshots/project-statistics.bmp
+quit

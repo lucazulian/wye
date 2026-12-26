@@ -1,0 +1,19 @@
+# A drag turns the model with the pointer: to the left the viewer goes around it counter-
+# clockwise, half a degree a point, and upwards the viewer goes down. Past the top or the
+# bottom it stops.
+project models
+window 480 360
+open house.stl
+---
+drag pane 1 by -40 0
+expect-match preview around 65, above 30
+drag pane 1 by 0 -20
+expect-match preview around 65, above 20
+drag pane 1 by 150 0
+expect-match preview around 350, above 20
+drag pane 1 by 0 200
+expect-match preview around 350, above 90
+drag pane 1 by 0 -200
+drag pane 1 by 0 -200
+expect-match preview around 350, above -90
+quit

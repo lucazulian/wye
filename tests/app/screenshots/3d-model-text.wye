@@ -1,0 +1,15 @@
+# The picture of an STL file in its text form in documentation/3d-models.md and the README:
+# `make screenshots`. The text, colored, and its model in the pane to the right.
+project models
+tags screenshot
+window 1440 900
+open gear-text.stl
+---
+action toggle-sidebar
+action markdown-preview-to-the-side
+expect panes 2
+action focus-next-pane
+expect-match preview ^576 triangles
+drag pane 2 by 30 20
+shot build/screenshots/3d-model-text.bmp
+quit

@@ -1,0 +1,8 @@
+# The picture of a merge conflict in the README and documentation/git.md: `make screenshots`.
+project merge
+tags screenshot
+window 1440 900
+open ledger.ex
+---
+shot build/screenshots/merge-conflict.bmp
+quit

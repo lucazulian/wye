@@ -5,6 +5,8 @@ can be anywhere: in the project or outside it, tracked by git or not. A file can
 compared with its saved version, with the text on the clipboard, or with a revision of the
 [local history](local-history.md).
 
+![A file compared with its saved version, split: the old text at the left, the new at the right](screenshots/compare.png)
+
 The diff has two layouts. **Unified** puts the removed lines above the added ones, in one
 column. **Split** puts the old file at the left and the new one at the right, with blank rows
 where one side has fewer lines, so that the two sides line up. In both, the words that changed

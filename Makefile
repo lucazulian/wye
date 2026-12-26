@@ -99,7 +99,7 @@ test: debug tsan
 
 fuzz: sanopt
 	@for t in utf8 rope ops converge editor regex json diff term sixel syntax lsp snippets preview multi \
-			dap net http wasm pg sql sqlite mysql tds git telemetry docker kube voice icons thread history control http_file testresults bookmarks spell merge3 hosting proposal plan pcb uf2 gdbmi svd code_stats editorconfig emmet html_tags inline_assist html_text rule python_env pip_list python_code notebook zmtp jupyter_msg python_data instance jsonc_edit update encoding hot_exit macro agent_plan zip office import oauth mcp_remote receipt; do \
+			dap net http wasm pg sql sqlite mysql tds git telemetry docker kube voice icons thread history control http_file testresults bookmarks spell merge3 hosting proposal plan pcb uf2 gdbmi svd code_stats editorconfig emmet html_tags inline_assist html_text rule python_env pip_list python_code notebook zmtp jupyter_msg python_data instance jsonc_edit update encoding hot_exit macro agent_plan zip office import oauth mcp_remote receipt mesh; do \
 		echo "== fuzz_$$t ($(FUZZ_SECONDS)s)"; \
 		build/sanopt/fuzz_$$t --seconds $(FUZZ_SECONDS) || exit 1; \
 	done
@@ -135,8 +135,11 @@ app-test: debug
 # GitHub and the scripted model of the tests
 # (tests/app/screenshots/*.wye, each with a hidden window of 1440 by 900 points). macOS: sips
 # turns the BMP files into PNG.
-# The first three pictures of the README are taken on a copy of Wye's own sources, a
-# repository of its own so that the bar says "main" and no change.
+# The first three pictures of the README, and those of Project Statistics, the hex editor,
+# Compare and git, are taken on a copy of Wye's own sources, a repository of its own so that
+# the bar says "main" and no change. The one of git saves two files of the copy, so it is last.
+# tests/app/pictures.sh takes those that need a program beside Wye (a language server, a
+# shell, a database, a relay and a guest...), each in a folder of /tmp.
 README_SHOTS := build/readme-shots
 screenshots: debug
 	@mkdir -p build/screenshots
@@ -146,23 +149,29 @@ screenshots: debug
 		sips -s format png build/screenshots/$$name.bmp \
 			--out documentation/screenshots/review-$$name.png > /dev/null || exit 1; \
 	done
-	@for name in agent-threads agent-threads-overview agent-plan agent-delegate agent-follow markdown-preview mermaid notebook python data-table spreadsheet settings-editor update theme-picker containers podman kubernetes modal-editing; do \
+	@for name in agent-threads agent-threads-overview agent-plan agent-delegate agent-follow markdown-preview mermaid notebook python data-table spreadsheet settings-editor update theme-picker containers podman kubernetes modal-editing 3d-model 3d-model-text circuit-board circuit-board-text debugger http-client merge-conflict; do \
 		sips -s format png build/screenshots/$$name.bmp \
 			--out documentation/screenshots/$$name.png > /dev/null || exit 1; \
-	done; echo "screenshots: documentation/screenshots/review-*.png, agent-threads*.png, agent-plan.png, agent-delegate.png, agent-follow.png, markdown-preview.png, mermaid.png, notebook.png, python.png, data-table.png, spreadsheet.png, settings-editor.png, update.png, theme-picker.png, containers.png, podman.png, kubernetes.png, modal-editing.png"
+	done; echo "screenshots: documentation/screenshots/review-*.png, agent-threads*.png, agent-plan.png, agent-delegate.png, agent-follow.png, markdown-preview.png, mermaid.png, notebook.png, python.png, data-table.png, spreadsheet.png, settings-editor.png, update.png, theme-picker.png, containers.png, podman.png, kubernetes.png, modal-editing.png, 3d-model.png, 3d-model-text.png, circuit-board.png, circuit-board-text.png, debugger.png, http-client.png, merge-conflict.png"
 	@rm -rf $(README_SHOTS) && mkdir -p $(README_SHOTS)/project/queries $(README_SHOTS)/project/tests
 	@cp -R documentation extensions icons src AGENTS.md CMakeLists.txt Makefile README.md $(README_SHOTS)/project/
 	@cp -R queries/c $(README_SHOTS)/project/queries/ && cp tests/*.c tests/*.h $(README_SHOTS)/project/tests/
 	@git -C $(README_SHOTS)/project init -q -b main && git -C $(README_SHOTS)/project add -A \
 		&& git -C $(README_SHOTS)/project -c user.name=wye -c user.email=wye@example.com \
 			-c commit.gpgsign=false commit -q -m "Sources"
-	@for name in editor search preview; do \
+	@sh tests/app/pictures.sh build/debug build/screenshots $(README_SHOTS)/project
+	@for name in language-servers terminal data-sources edit-predictions embedded collaboration remote-development voice-input recording; do \
+		test -f build/screenshots/$$name.bmp || continue; \
+		sips -s format png build/screenshots/$$name.bmp \
+			--out documentation/screenshots/$$name.png > /dev/null || exit 1; \
+	done; echo "screenshots: documentation/screenshots/language-servers.png, terminal.png, data-sources.png, edit-predictions.png, embedded.png, collaboration.png, remote-development.png, voice-input.png, recording.png"
+	@for name in editor search preview project-statistics hex-editor compare git; do \
 		rm -rf $(README_SHOTS)/config && mkdir -p $(README_SHOTS)/config; \
 		WYE_CONFIG_DIR=$(CURDIR)/$(README_SHOTS)/config build/debug/wye --test tests/app/readme/$$name.wye \
 			--no-lsp $(README_SHOTS)/project || exit 1; \
 		sips -s format png build/screenshots/$$name.bmp \
 			--out documentation/screenshots/$$name.png > /dev/null || exit 1; \
-	done; echo "screenshots: documentation/screenshots/editor.png, search.png, preview.png"
+	done; echo "screenshots: documentation/screenshots/editor.png, search.png, preview.png, project-statistics.png, hex-editor.png, compare.png, git.png"
 
 # A throwaway project and configuration folder, so nothing of the user's is touched.
 smoke: debug

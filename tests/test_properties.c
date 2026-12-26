@@ -74,6 +74,7 @@
 #include "net/zmtp.h"
 #include "workspace/python_data.h"
 #include "pcb/pcb.h"
+#include "mesh/mesh.h"
 #include "docker/model.h"
 #include "kube/model.h"
 #include "platform/os.h"
@@ -11864,4 +11865,287 @@ PROP(modal_prop_vim_commands_keep_the_text_undoable, 300) {
 
 PROP(modal_prop_helix_commands_keep_the_text_undoable, 300) {
     modal_prop_run(p, MODAL_FLAVOR_HELIX);
+}
+
+// --- 3D models -------------------------------------------------------------------------------
+
+// A coordinate on a grid of a quarter: a float holds it, and a decimal writes it exactly.
+static f32 meshp_coord(Prop *p, i64 reach) {
+    return (f32)prop_i64(p, -reach * 4, reach * 4) / 4;
+}
+
+static MeshVec meshp_vec(Prop *p, i64 reach) {
+    f32 x = meshp_coord(p, reach), y = meshp_coord(p, reach), z = meshp_coord(p, reach);
+    return (MeshVec){x, y, z};
+}
+
+typedef Array(MeshTriangle) MeshpTriangles;
+
+static void meshp_triangles(Prop *p, MeshpTriangles *out, u32 average, i64 reach) {
+    u32 n = 0;
+    while (prop_more(p, &n, average, 24)) {
+        MeshTriangle t = {meshp_vec(p, reach), meshp_vec(p, reach), meshp_vec(p, reach)};
+        array_push(out, t);
+    }
+}
+
+static bool meshp_same(MeshVec a, MeshVec b) {
+    return a.x == b.x && a.y == b.y && a.z == b.z;
+}
+
+static void meshp_put_le32(char *at, u32 v) {
+    for (int i = 0; i < 4; i++) at[i] = (char)(v >> (8 * i));
+}
+
+// The model as a file of each form reads back as the triangles written, in their order, and
+// its box is the smallest around their corners.
+PROP(mesh_prop_stl_reads_back_what_was_written, 200) {
+    Arena *arena = arena_new(0);
+    MeshpTriangles want = {0};
+    meshp_triangles(p, &want, 4, 1000);
+    // As text, each number written one of the ways programs write them.
+    static const char *const formats[] = {"%g", "%.2f", "%e", "%E", "%+.3f"};
+    bool capitals = prop_bool(p);
+    const char *eol = prop_bool(p) ? "\r\n" : "\n", *indent = prop_bool(p) ? "\t " : "";
+    Str text = str_fmt(arena, "%s part%s", capitals ? "SOLID" : "solid", eol);
+    for (usize i = 0; i < want.len; i++) {
+        const MeshVec *corners = &want.items[i].a;
+        text = str_fmt(arena, "%.*s%sfacet normal 0 0 0%s%souter loop%s", STR_ARG(text), indent,
+                       eol, indent, eol);
+        for (int k = 0; k < 3; k++) {
+            f32 v[3] = {corners[k].x, corners[k].y, corners[k].z};
+            text =
+                str_fmt(arena, "%.*s%s%s", STR_ARG(text), indent, capitals ? "VERTEX" : "vertex");
+            for (int j = 0; j < 3; j++) {
+                char number[48];
+                snprintf(number, sizeof number, formats[prop_u32(p, 4)], (f64)v[j]);
+                text = str_fmt(arena, "%.*s %s", STR_ARG(text), number);
+            }
+            text = str_concat(arena, text, str_from_cstr(eol));
+        }
+        text =
+            str_fmt(arena, "%.*s%sendloop%s%sendfacet%s", STR_ARG(text), indent, eol, indent, eol);
+    }
+    text = str_fmt(arena, "%.*sendsolid part%s", STR_ARG(text), eol);
+    // In binary, with a header that may start as the text form does.
+    usize size = STL_HEADER_BYTES + want.len * STL_TRIANGLE_BYTES;
+    char *bytes = arena_push_zero(arena, size, 1);
+    if (prop_bool(p)) memcpy(bytes, "solid part", 10);
+    meshp_put_le32(bytes + 80, (u32)want.len);
+    for (usize i = 0; i < want.len; i++) {
+        const MeshVec *corners = &want.items[i].a;
+        char *at = bytes + STL_HEADER_BYTES + i * STL_TRIANGLE_BYTES + 12;
+        for (int k = 0; k < 3; k++) {
+            f32 v[3] = {corners[k].x, corners[k].y, corners[k].z};
+            for (int j = 0; j < 3; j++) {
+                u32 bits;
+                memcpy(&bits, &v[j], 4);
+                meshp_put_le32(at + k * 12 + j * 4, bits);
+            }
+        }
+    }
+    Str files[2] = {text, {bytes, size}};
+    for (int form = 0; form < 2; form++) {
+        prop_note(p, "%s form", form ? "binary" : "text");
+        PROP_CHECK(stl_is_binary(str_sub(files[form], 0, STL_HEADER_BYTES), files[form].len) ==
+                   (form == 1));
+        Mesh *mesh = mesh_new();
+        Str error = {0};
+        PROP_CHECK(stl_read(mesh, files[form], arena, &error));
+        PROP_CHECK_EQ(mesh->triangles.len, want.len);
+        MeshVec lo = {0, 0, 0}, hi = {0, 0, 0};
+        for (usize i = 0; i < want.len && i < mesh->triangles.len; i++) {
+            const MeshVec *got = &mesh->triangles.items[i].a, *corners = &want.items[i].a;
+            for (int k = 0; k < 3; k++) {
+                PROP_CHECK(meshp_same(got[k], corners[k]));
+                if (i == 0 && k == 0) lo = hi = corners[k];
+                lo = (MeshVec){MIN(lo.x, corners[k].x), MIN(lo.y, corners[k].y),
+                               MIN(lo.z, corners[k].z)};
+                hi = (MeshVec){MAX(hi.x, corners[k].x), MAX(hi.y, corners[k].y),
+                               MAX(hi.z, corners[k].z)};
+            }
+        }
+        if (want.len) PROP_CHECK(meshp_same(mesh->min, lo) && meshp_same(mesh->max, hi));
+        mesh_free(mesh);
+    }
+    array_free(&want);
+    arena_free(arena);
+}
+
+static Mesh *meshp_mesh(const MeshTriangle *triangles, usize count, MeshVec by) {
+    Mesh *mesh = mesh_new();
+    for (usize i = 0; i < count; i++) {
+        const MeshTriangle *t = &triangles[i];
+        mesh_add(mesh, (MeshVec){t->a.x + by.x, t->a.y + by.y, t->a.z + by.z},
+                 (MeshVec){t->b.x + by.x, t->b.y + by.y, t->b.z + by.z},
+                 (MeshVec){t->c.x + by.x, t->c.y + by.y, t->c.z + by.z});
+    }
+    return mesh;
+}
+
+// A view from anywhere, of a picture of a few pixels.
+static MeshView meshp_view(Prop *p) {
+    MeshView view = {.yaw = (f64)prop_i64(p, -360, 360),
+                     .pitch = (f64)prop_i64(p, -90, 90),
+                     .scale = (f64)prop_range_u32(p, 1, 40) / 8,
+                     .width = (int)prop_range_u32(p, 1, 48),
+                     .height = (int)prop_range_u32(p, 1, 48),
+                     .color = {200, 150, 100}};
+    view.cx = (f64)prop_i64(p, -8, 56);
+    view.cy = (f64)prop_i64(p, -8, 56);
+    return view;
+}
+
+// The model is drawn around the middle of its box and inside the ball mesh_radius gives,
+// from wherever it is looked at; and where the model is in space changes nothing.
+PROP(mesh_prop_picture_is_inside_the_models_ball_wherever_the_model_is, 200) {
+    MeshpTriangles triangles = {0};
+    meshp_triangles(p, &triangles, 4, 20);
+    MeshView view = meshp_view(p);
+    prop_note(p, "yaw %g pitch %g scale %g at %g %g in %d x %d", view.yaw, view.pitch, view.scale,
+              view.cx, view.cy, view.width, view.height);
+    Mesh *mesh = meshp_mesh(triangles.items, triangles.len, (MeshVec){0, 0, 0});
+    // Moved by whole units, which floats of this size add exactly.
+    MeshVec by = {(f32)prop_i64(p, -5000, 5000), (f32)prop_i64(p, -5000, 5000),
+                  (f32)prop_i64(p, -5000, 5000)};
+    Mesh *moved = meshp_mesh(triangles.items, triangles.len, by);
+    usize count = (usize)view.width * (usize)view.height;
+    u8 *rgba = malloc(count * 4), *other = malloc(count * 4);
+    PROP_CHECK(mesh_render(mesh, &view, rgba));
+    PROP_CHECK(mesh_render(moved, &view, other));
+    PROP_CHECK(memcmp(rgba, other, count * 4) == 0);
+    f64 reach = mesh_radius(mesh) * view.scale + 1;
+    for (int y = 0; y < view.height; y++) {
+        for (int x = 0; x < view.width; x++) {
+            const u8 *pixel = rgba + ((usize)y * (usize)view.width + (usize)x) * 4;
+            PROP_CHECK(pixel[0] <= pixel[3] && pixel[1] <= pixel[3] && pixel[2] <= pixel[3]);
+            if (!pixel[3]) continue;
+            // The nearest point of the pixel to the middle.
+            f64 dx = MAX(MAX(x - view.cx, view.cx - (x + 1)), 0);
+            f64 dy = MAX(MAX(y - view.cy, view.cy - (y + 1)), 0);
+            if (dx * dx + dy * dy > reach * reach)
+                prop_fail(p, __FILE__, __LINE__, "pixel %d %d is outside the ball", x, y);
+        }
+    }
+    free(rgba);
+    free(other);
+    mesh_free(mesh);
+    mesh_free(moved);
+    array_free(&triangles);
+}
+
+// A triangle in front of others shows over them where it is, in whatever order the file has
+// them and whichever way their corners turn.
+PROP(mesh_prop_nearer_triangle_shows_whatever_the_order, 200) {
+    // Seen from the front, where y is the depth: the near one before y = 0, the others after.
+    MeshTriangle near_one = {
+        {meshp_coord(p, 20), -(f32)prop_range_u32(p, 1, 9), meshp_coord(p, 20)},
+        {meshp_coord(p, 20), -(f32)prop_range_u32(p, 1, 9), meshp_coord(p, 20)},
+        {meshp_coord(p, 20), -(f32)prop_range_u32(p, 1, 9), meshp_coord(p, 20)}};
+    MeshpTriangles all = {0};
+    u32 n = 0;
+    while (prop_more(p, &n, 4, 12)) {
+        MeshTriangle t;
+        MeshVec *corners = &t.a;
+        for (int k = 0; k < 3; k++)
+            corners[k] =
+                (MeshVec){meshp_coord(p, 20), (f32)prop_range_u32(p, 0, 9), meshp_coord(p, 20)};
+        array_push(&all, t);
+    }
+    // The box of the model must be the same with and without the others, for the two pictures
+    // to be of one view: two triangles that draw nothing hold its corners.
+    MeshTriangle corners[2] = {{{-20, -9, -20}, {-20, -9, -20}, {-20, -9, -20}},
+                               {{20, 9, 20}, {20, 9, 20}, {20, 9, 20}}};
+    MeshView view = meshp_view(p);
+    view.yaw = view.pitch = 0;
+    usize count = (usize)view.width * (usize)view.height;
+    u8 *alone = malloc(count * 4), *among = malloc(count * 4);
+    Mesh *mesh = meshp_mesh(corners, 2, (MeshVec){0, 0, 0});
+    mesh_add(mesh, near_one.a, near_one.b, near_one.c);
+    PROP_CHECK(mesh_render(mesh, &view, alone));
+    mesh_free(mesh);
+    mesh = meshp_mesh(corners, 2, (MeshVec){0, 0, 0});
+    u32 at = prop_u32(p, (u32)all.len);
+    bool turned = prop_bool(p);
+    for (usize i = 0; i <= all.len; i++) {
+        if (i == at)
+            mesh_add(mesh, near_one.a, turned ? near_one.c : near_one.b,
+                     turned ? near_one.b : near_one.c);
+        if (i < all.len) mesh_add(mesh, all.items[i].a, all.items[i].b, all.items[i].c);
+    }
+    PROP_CHECK(mesh_render(mesh, &view, among));
+    for (usize i = 0; i < count; i++) {
+        // Where the near one fills the pixel, the pixel is its own.
+        if (alone[i * 4 + 3] == 255 && memcmp(alone + i * 4, among + i * 4, 4) != 0)
+            prop_fail(p, __FILE__, __LINE__, "pixel %zu shows what is behind", i);
+        // And nowhere is there less of the model than with the near one alone.
+        PROP_CHECK(among[i * 4 + 3] >= alone[i * 4 + 3]);
+    }
+    free(alone);
+    free(among);
+    mesh_free(mesh);
+    array_free(&all);
+}
+
+// Triangles that share their sides leave no hole between them: a flat shape cut into a fan of
+// triangles fills every pixel that is wholly inside it, from wherever it is looked at.
+PROP(mesh_prop_faces_that_share_a_side_leave_no_hole, 200) {
+    // The corners of the shape on a circle, in order, so that it has no dent.
+    u32 sides = prop_range_u32(p, 3, 9);
+    u32 angles[9];
+    for (u32 i = 0; i < sides; i++) angles[i] = prop_u32(p, 359);
+    for (u32 i = 1; i < sides; i++) {
+        u32 v = angles[i], j = i;
+        for (; j > 0 && angles[j - 1] > v; j--) angles[j] = angles[j - 1];
+        angles[j] = v;
+    }
+    // In a plane through the origin, spanned by two directions that are not along each other.
+    f64 ux = 1, uy = (f64)prop_i64(p, -4, 4) / 4, uz = (f64)prop_i64(p, -4, 4) / 4;
+    f64 vx = (f64)prop_i64(p, -4, 4) / 4, vy = 1, vz = (f64)prop_i64(p, -4, 4) / 4;
+    f64 radius = (f64)prop_range_u32(p, 4, 40);
+    MeshVec corner[9];
+    for (u32 i = 0; i < sides; i++) {
+        f64 a = angles[i] * M_PI / 180, c = cos(a) * radius, s = sin(a) * radius;
+        corner[i] =
+            (MeshVec){(f32)(c * ux + s * vx), (f32)(c * uy + s * vy), (f32)(c * uz + s * vz)};
+    }
+    Mesh *mesh = mesh_new();
+    for (u32 i = 1; i + 1 < sides; i++) mesh_add(mesh, corner[0], corner[i], corner[i + 1]);
+    MeshView view = meshp_view(p);
+    prop_note(p, "%u sides, yaw %g pitch %g scale %g at %g %g in %d x %d", sides, view.yaw,
+              view.pitch, view.scale, view.cx, view.cy, view.width, view.height);
+    usize count = (usize)view.width * (usize)view.height;
+    u8 *rgba = malloc(count * 4);
+    PROP_CHECK(mesh_render(mesh, &view, rgba));
+    MeshPoint at[9];
+    MeshVec center = mesh_center(mesh);
+    for (u32 i = 0; i < sides; i++) at[i] = mesh_project(&view, center, corner[i]);
+    // Which way the corners turn in the picture: the same for every side, in a shape without
+    // a dent.
+    f64 turn = 0;
+    for (u32 i = 0; i < sides; i++) {
+        const MeshPoint *a = &at[i], *b = &at[(i + 1) % sides];
+        turn += a->x * b->y - b->x * a->y;
+    }
+    for (int y = 0; y < view.height && turn != 0; y++) {
+        for (int x = 0; x < view.width; x++) {
+            // Inside by a hundredth of a pixel at its four corners: not on the shape's edge.
+            bool inside = true;
+            for (u32 i = 0; i < sides && inside; i++) {
+                const MeshPoint *a = &at[i], *b = &at[(i + 1) % sides];
+                f64 len = hypot(b->x - a->x, b->y - a->y);
+                for (int k = 0; k < 4 && inside; k++) {
+                    f64 px = x + (k & 1), py = y + (k >> 1);
+                    f64 side = ((b->x - a->x) * (py - a->y) - (b->y - a->y) * (px - a->x)) *
+                               (turn < 0 ? -1 : 1);
+                    inside = side > 0.01 * len;
+                }
+            }
+            if (inside && rgba[((usize)y * (usize)view.width + (usize)x) * 4 + 3] != 255)
+                prop_fail(p, __FILE__, __LINE__, "pixel %d %d inside the shape has alpha %d", x, y,
+                          rgba[((usize)y * (usize)view.width + (usize)x) * 4 + 3]);
+        }
+    }
+    free(rgba);
+    mesh_free(mesh);
 }

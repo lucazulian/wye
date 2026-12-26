@@ -16,6 +16,21 @@ highlighted by tree-sitter.
 | ![Project search](documentation/screenshots/search.png) | ![Markdown preview](documentation/screenshots/preview.png) |
 | Project search: every match in one editable tab | A Markdown file and its preview |
 
+| | |
+| --- | --- |
+| ![The git panel with a staged file and a commit message, and the changes since the last commit](documentation/screenshots/git.png) | ![A file compared with its saved version, split: the old text at the left, the new at the right](documentation/screenshots/compare.png) |
+| [Git](documentation/git.md): the panel to stage files and commit, and the changes since the last commit, each one reverted or marked as reviewed on its own | [Compare](documentation/compare.md): two files, or a file and its saved version, the clipboard or a revision, unified or split |
+
+| | |
+| --- | --- |
+| ![A program stopped at a breakpoint: threads, call stack, variables and breakpoints in the panel, the console in the dock](documentation/screenshots/debugger.png) | ![A merge conflict with each side tinted and the buttons that take one side, both or the base](documentation/screenshots/merge-conflict.png) |
+| [The debugger](documentation/debugger.md), through the Debug Adapter Protocol: breakpoints, stepping, the call stack, variables, watches and a console | [A merge conflict](documentation/git.md#merge-conflicts): each side tinted and named, taken with a button, or resolved by the agent |
+
+| | |
+| --- | --- |
+| ![Vim mode: the body of a function selected by lines with ViB, V-LINE in the status bar](documentation/screenshots/modal-editing.png) | ![A request file, and the answer to one of its requests in the dock](documentation/screenshots/http-client.png) |
+| [Vim's or Helix's keys](documentation/modal-editing.md) over Wye's own: modes, operators and motions, text objects, registers, the command line | [The HTTP client](documentation/http-client.md): requests kept in a `.http` file, sent from the editor, the answer in the dock |
+
 ![The changes of a pull request: its header, the sections, the files and the changes with their marks](documentation/screenshots/review-pull-request.png)
 
 A pull request in the [review](documentation/review.md), from GitHub, GitLab or Bitbucket Cloud:
@@ -52,11 +67,18 @@ follows as you type: footnotes numbered and gathered at the end, formulas in LaT
 with the characters Unicode has for them, and diagrams written in Mermaid, drawn: flowcharts,
 sequence, class, state and entity diagrams, Gantt, pie and other charts, mind maps and the rest.
 
+![A sequence diagram with numbered messages and a note, and a pie chart with its legend](documentation/screenshots/mermaid.png)
+
 ![A Jupyter notebook as its cells: Markdown, code with its run counts, printed text, a table and a chart](documentation/screenshots/notebook.png)
 
 [A notebook](documentation/notebooks.md) as its cells, with the outputs kept in the file: what
 was printed, a value and a picture. Cells run in a kernel started with the project's
 interpreter.
+
+| | |
+| --- | --- |
+| ![A DataFrame of a notebook's kernel as a table in the dock, under the notebook](documentation/screenshots/data-table.png) | ![An Excel workbook as a table: its first sheet, a date written as a date, its sheets below](documentation/screenshots/spreadsheet.png) |
+| [A value viewed as a table](documentation/notebooks.md): a DataFrame of the kernel, or of a program stopped in the debugger, a page at a time | [A spreadsheet](documentation/spreadsheets.md): Excel and OpenDocument workbooks and CSV files as tables, read-only |
 
 ![A Python file cut into cells, the packages of the project's environment in the dock and the interpreter in the status bar](documentation/screenshots/python.png)
 
@@ -84,10 +106,63 @@ a box per namespace, the links from an Ingress to its Services and from a Servic
 workloads it selects, each card coloured by its health and saying why one fails. The detail
 of the selected card lists its pods and events; logs, `describe` and YAML open in a terminal.
 
+| | |
+| --- | --- |
+| ![A gear drawn from a binary STL file](documentation/screenshots/3d-model.png) | ![An STL file in its text form, colored, and its model in the pane to the right](documentation/screenshots/3d-model-text.png) |
+
+[3D models](documentation/3d-models.md) drawn from their STL files, binary or text: turned
+with the pointer, zoomed, seen from each side. A file in the text form is text first, and the
+model is its preview, drawn again as the text changes.
+
+| | |
+| --- | --- |
+| ![A KiCad board with a microcontroller, three pin headers and their tracks](documentation/screenshots/circuit-board.png) | ![The text of a KiCad board, and the board in the pane to the right](documentation/screenshots/circuit-board-text.png) |
+
+[Circuit boards](documentation/circuit-boards.md) drawn from their Gerber, drill and KiCad
+files: one layer or the whole board, from above or from below, with kinds of layer hidden and
+shown. A board's file is text first, and the board is its preview, drawn again as the text
+changes.
+
+| | |
+| --- | --- |
+| ![The bytes of a PNG file in the hex editor: offsets, hexadecimal digits and characters](documentation/screenshots/hex-editor.png) | ![Project Statistics on Wye's sources: lines of code, files, size, languages, folders and the longest files](documentation/screenshots/project-statistics.png) |
+| [The hex editor](documentation/hex-editor.md): a file's bytes changed one at a time, saved and undone | [Project statistics](documentation/project-statistics.md): what the project, or one folder, is made of |
+
+| | |
+| --- | --- |
+| ![clangd on Wye's sources: the completions of a name half typed, with where each comes from, and the problem in the status bar](documentation/screenshots/language-servers.png) | ![A shell in the dock under a file: ls, wc and git log](documentation/screenshots/terminal.png) |
+| [Language servers](documentation/language-servers.md): completion, diagnostics, navigation, rename and formatting, here from `clangd` | [The terminal](documentation/terminal-and-tasks.md) in the dock, with tasks and the ▶ that runs a test from the gutter |
+
+| | |
+| --- | --- |
+| ![The panel of data sources and a table of a PostgreSQL database as a grid](documentation/screenshots/data-sources.png) | ![A field added to a struct, and the change it calls for in the function below offered as ghost text](documentation/screenshots/edit-predictions.png) |
+| [Data sources](documentation/data-sources.md): PostgreSQL, MySQL, SQL Server and SQLite, tables as grids, a SQL console and query plans | [Edit predictions](documentation/edit-predictions.md): the next edit, from a model on your machine, taken with Tab |
+
+| | |
+| --- | --- |
+| ![A shared project seen by its host: the invitation, the two people, and the guest's selection in the file](documentation/screenshots/collaboration.png) | ![A folder of another machine opened over ssh: a file of it and a terminal there](documentation/screenshots/remote-development.png) |
+| [Collaboration](documentation/collaboration.md): a project shared through a relay that sees no text, each person's cursor and selection in the file | [Remote development](documentation/remote-development.md): a folder over ssh or in a container, its files and its shell |
+
+| | |
+| --- | --- |
+| ![A board stopped at a breakpoint through gdb: the processor's registers and the fields of a peripheral's register in the panel](documentation/screenshots/embedded.png) | ![The card of an update: the new version and what changed](documentation/screenshots/update.png) |
+| [Boards and microcontrollers](documentation/embedded.md): a program debugged through gdb and a probe, with registers and peripherals | [Updates](documentation/updates.md): told of a newer release, or of new commits |
+
+| | |
+| --- | --- |
+| ![A sentence dictated into a file, and Dictating in the status bar](documentation/screenshots/voice-input.png) | ![The window being recorded: REC with the time, pause and stop in the status bar](documentation/screenshots/recording.png) |
+| [Voice input](documentation/voice-input.md): dictation and spoken commands, through Whisper on your machine | [Screen recording](documentation/recording.md): the window or a tab as a video, with the microphone |
+
 The pictures of the review are of the stand-in for GitHub that the tests use, those of the
 threads and of the agent followed of the scripted model, that of the notebook of a file whose
 outputs were saved by a real kernel, that of Python of a scripted interpreter, those of
-Docker, Podman and Kubernetes of a scripted Docker, podman and kubectl; the first three are of a copy of Wye's own sources
+Docker, Podman and Kubernetes of a scripted Docker, podman and kubectl, that of the debugger of
+a scripted debug adapter, that of the HTTP client of a server of the tests; those of data
+sources, edit predictions, the board, remote development, voice input and recording are of the
+stand-ins of the tests too (a scripted PostgreSQL, model, gdb, ssh, Whisper and encoder), that
+of language servers of the real `clangd`, that of collaboration of two Wyes and a relay on one
+machine; the first three and those of git, Compare, the hex editor, Project Statistics and the
+terminal are of a copy of Wye's own sources
 (`make screenshots` takes them all again on macOS).
 
 ### Agents in worktrees, under control
@@ -145,8 +220,9 @@ containers are built and tested by machine, some not yet with a real counterpart
   Lisp, the other Lisps (Scheme, Fennel, Hy, LFE, Arc), Nix, Gleam, Roc, Haskell, OCaml, Lean, Bash,
   HTML, XML, DTD, CSS, SCSS, Less, Dockerfile, Caddyfile, Makefile, JSON (and JSON Lines), YAML,
   TOML, INI, `.env` files, CSV and TSV, gettext's PO files, Protocol Buffers, GraphQL, HCL and
-  Terraform, OpenSCAD, STL (text), Raspberry Pi Pico PIO assembly, Markdown (and Livebook's
-  `.livemd`), LaTeX, SQL, diffs and patches, git commit messages, assembly and tree-sitter queries.
+  Terraform, OpenSCAD, STL (text), STEP and IFC (text), Raspberry Pi Pico PIO assembly, Markdown
+  (and Livebook's `.livemd`), LaTeX, SQL, diffs and patches, git commit messages, assembly and
+  tree-sitter queries.
   Completion, diagnostics (and all of the project's in one editable Problems view that
   follows the servers), navigation, call and type hierarchies, rename, formatting, code
   lenses and the uses of a name from language servers, which Wye downloads by itself; several
@@ -160,8 +236,9 @@ containers are built and tested by machine, some not yet with a real counterpart
   entry, on request), fuzzy file finder (`path:line` opens at the line), project
   search and replace in one editable tab, image, Markdown (with footnotes, formulas written
   as Unicode text and Mermaid diagrams of every kind but ZenUML), SVG and PDF previews, the receipts of the Agenzia delle Entrate (`.rel`) as the text
-  they print, spreadsheets (`.xlsx`, `.xls`, `.ods` and CSV) shown as tables, and printed
-  circuit boards drawn from their Gerber, drill and KiCad files.
+  they print, spreadsheets (`.xlsx`, `.xls`, `.ods` and CSV) shown as tables, printed
+  circuit boards drawn from their Gerber, drill and KiCad files, and 3D models drawn from
+  their STL files, turned with the pointer.
 - **Tools**: a terminal (search in the output, lines laid out again on resize, sixel and kitty
   pictures), tasks, tests run from the gutter (Python, Rust, Go, JavaScript and TypeScript with Jest or Vitest) with their results, git (staging by change or line, commits and amend, branches, stashes, the log
   with its graph, conflicts solved in the file, blame; with folders added to the project, the
@@ -257,6 +334,7 @@ other side of the protocol, so the outcome is the same on every run.
 | Settings editor | [Settings editor](documentation/settings-editor.md) | built; the file editing checked with unit and property tests and a fuzz target, the tab with application tests and a screenshot on macOS (Metal); no mutation run yet; not yet drawn under OpenGL or on Linux, nor in daily use |
 | Project statistics | [Project statistics](documentation/project-statistics.md) | built; checked with unit, property and application tests, a fuzz target and screenshots on macOS (Metal and OpenGL), not yet on Linux |
 | Circuit boards | [Circuit boards](documentation/circuit-boards.md) | built; checked with unit, property and application tests and a fuzz target on small hand-written boards, not yet on boards from real projects |
+| 3D models | [3D models](documentation/3d-models.md) | built; the STL reader and the renderer checked with unit, property and mutation tests and a fuzz target, the tab with application tests on two small hand-written models on macOS (Metal); not yet on models from real projects, nor on Linux |
 | Updates | [Updates](documentation/updates.md) | built; the answers read checked with unit, property and mutation tests and a fuzz target, Check for Updates, the status bar's item and the card with application tests against a scripted GitHub; the check made by itself at start and a request to the real GitHub not yet seen by a person |
 | Application tests | [Application tests](documentation/testing.md) | assertions, named targets, runner, fixtures and controlled clock built; no golden images, no events through SDL, no record and replay |
 
@@ -308,7 +386,7 @@ make release         # optimised build without sanitizers -> build/release
 make run FILE=path   # optimised build, open a file or folder -> build/release/wye
 make app             # macOS: build/Wye.app, with its icon, for the Dock or /Applications
 make app-test        # the application tests, tests/app/<area>/*.wye, in parallel (needs a display)
-make screenshots     # macOS: every picture at the top taken again: the editor, the search, the previews, the review, the agent, a notebook and Python
+make screenshots     # macOS: every picture at the top taken again: the editor, the search, the previews, git, the debugger, the review, the agent, a notebook, Python and the rest
 make smoke           # drive the app with scripted input under ASan + UBSan (needs a display)
 make smoke-lsp       # the same for language server features, with a scripted server
 make smoke-menus     # menu bar, context menus, file commands, switching project
@@ -536,6 +614,7 @@ src/db         PostgreSQL protocol, connections, catalog, SQL tokenizer and its 
                read for import (import.c)
 src/docker     Docker: endpoint, Engine API engine, decoders, Compose topology, graph layout
 src/pcb        circuit boards: Gerber, Excellon and KiCad readers, a renderer on the processor
+src/mesh       3D models: the STL reader, a renderer on the processor
 src/gfx        renderer (Metal on macOS, OpenGL elsewhere), fonts, shaping, glyph atlas
 src/app        the executable
 tests          unit tests (one runner, `wye_tests [filter]`), scripted stand-ins (fake_*.c)

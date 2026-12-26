@@ -6,6 +6,8 @@ side, and its language servers answer for them. Terminals open there too, in the
 does not wait for the network, since each file is the same shared buffer that
 [collaboration](collaboration.md) uses.
 
+![A folder of another machine opened over ssh: a file of it and a terminal there](screenshots/remote-development.png)
+
 The far side runs `wye-host --stdio FOLDER`, started by `ssh` or by `docker exec -i`. Its
 standard input and output are the connection: no port is opened on either machine, and nothing
 listens on the network. This window starts a relay of its own on `127.0.0.1` and joins it as a

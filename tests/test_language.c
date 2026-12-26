@@ -1309,6 +1309,19 @@ static const LanguageCase k_language_cases[] = {
       {"-2.5E-1", SYN_number}},
      "tri,second part",
      ""},
+    {"part.step",
+     "models/part.step",
+     "step",
+     {{"ISO-10303-21", SYN_keyword},
+      {"/* A plate", SYN_comment},
+      {"FILE_NAME", SYN_type},
+      {"#3=", SYN_label},
+      {"#2));", SYN_variable},
+      {"'it''s flat'", SYN_string},
+      {"1.E-05", SYN_number},
+      {".T.", SYN_constant}},
+     "HEADER,FILE_DESCRIPTION,FILE_NAME,FILE_SCHEMA,DATA,Plate",
+     ""},
     {"Shapes.scala",
      "src/Shapes.scala",
      "scala",
@@ -1495,6 +1508,78 @@ TEST(syntax_perl_colors) {
     CHECK_EQ(style_of(syn, b, "area"), SYN_function);
     CHECK_EQ(style_of(syn, b, "lvalue"), SYN_attribute);
     CHECK_EQ(style_of(syn, b, "next"), SYN_keyword);
+    syntax_free(syn);
+    buf_free(b);
+}
+
+// The two sections of a STEP file fold, and its block comment is the one Toggle Comment uses.
+TEST(syntax_step_folds_and_comments) {
+    Buffer *b = buf_new(1, S("ISO-10303-21;\n"
+                             "HEADER;\n"
+                             "FILE_SCHEMA(('CONFIG_CONTROL_DESIGN'));\n"
+                             "ENDSEC;\n"
+                             "DATA;\n"
+                             "#1=CARTESIAN_POINT('',(0.,0.,0.));\n"
+                             "#2=VERTEX_POINT('',#1);\n"
+                             "ENDSEC;\n"
+                             "END-ISO-10303-21;\n"));
+    const Language *lang = registry_for_path(reg(), S("part.stp"));
+    CHECK(lang != NULL);
+    if (!lang) {
+        buf_free(b);
+        return;
+    }
+    CHECK_STR(language_name(lang), S("step"));
+    Syntax *syn = syntax_new(b, reg(), lang, NULL);
+    u32 end = 0;
+    CHECK(syntax_fold_at(syn, 1, &end) && end == 3); // the header, with its ENDSEC
+    CHECK(syntax_fold_at(syn, 4, &end) && end == 7); // the data
+    CHECK(!syntax_fold_at(syn, 0, &end));
+    CHECK(!syntax_fold_at(syn, 5, &end));
+    LanguageSettings set = language_settings(lang);
+    CHECK_STR(str_from_cstr(set.line_comment), S(""));
+    CHECK_STR(str_from_cstr(set.block_comment[0]), S("/*"));
+    CHECK_STR(str_from_cstr(set.block_comment[1]), S("*/"));
+    syntax_free(syn);
+    buf_free(b);
+}
+
+// What the grammar, made for IFC, does not read of STEP: an instance of several types at once.
+// The lines after it keep their colors, and a product after it is still in the outline.
+TEST(syntax_step_recovers_after_a_complex_instance) {
+    Buffer *b = buf_new(1, S("ISO-10303-21;\n"
+                             "DATA;\n"
+                             "#1=CARTESIAN_POINT('before',(0.,0.,0.));\n"
+                             "#2=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));\n"
+                             "#3=PRODUCT('after','','',(#1));\n"
+                             "#4=DIRECTION('a /* b',(1.,0.,0.));\n"
+                             "ENDSEC;\n"
+                             "END-ISO-10303-21;\n"));
+    const Language *lang = registry_find(reg(), S("step"));
+    CHECK(lang != NULL);
+    if (!lang) {
+        buf_free(b);
+        return;
+    }
+    Syntax *syn = syntax_new(b, reg(), lang, NULL);
+    CHECK_EQ(style_of(syn, b, "'before'"), SYN_string);
+    CHECK_EQ(style_of(syn, b, "SI_UNIT"), SYN_type);
+    CHECK_EQ(style_of(syn, b, ".METRE."), SYN_constant);
+    CHECK_EQ(style_of(syn, b, "#3="), SYN_label);
+    CHECK_EQ(style_of(syn, b, "PRODUCT"), SYN_type);
+    CHECK_EQ(style_of(syn, b, "'after'"), SYN_string);
+    CHECK_EQ(style_of(syn, b, "'a /* b'"), SYN_string);
+    CHECK_EQ(style_of(syn, b, "DIRECTION"), SYN_type);
+    CHECK_EQ(style_of(syn, b, "1.,0.,0.)"), SYN_number);
+    Arena *a = arena_new(0);
+    Outline outline = {0};
+    syntax_outline(syn, a, &outline);
+    Str got = {0};
+    for (usize i = 0; i < outline.len; i++)
+        got = str_fmt(a, "%.*s%s%.*s", STR_ARG(got), i ? "," : "", STR_ARG(outline.items[i].name));
+    CHECK_STR(got, S("DATA,after"));
+    array_free(&outline);
+    arena_free(a);
     syntax_free(syn);
     buf_free(b);
 }
@@ -2586,6 +2671,10 @@ TEST(language_all_queries_compile) {
                                      {"a.scala", "scala"},
                                      {"a.scad", "openscad"},
                                      {"a.stl", "stl"},
+                                     {"a.step", "step"},
+                                     {"PART.STP", "step"},
+                                     {"a.p21", "step"},
+                                     {"house.ifc", "step"},
                                      {"ws2812.pio", "pio"},
                                      {"build.sbt", "scala"},
                                      {"a.graphql", "graphql"},

@@ -1,0 +1,10 @@
+# A binary file has no text to save: Save says so and the file stays as it was.
+project models
+window 480 360
+open house.stl
+---
+key cmd-s
+expect status binary STL files cannot be edited
+restart
+expect-match preview ^14 triangles
+quit

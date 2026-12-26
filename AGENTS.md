@@ -112,7 +112,7 @@ Everything goes through the Makefile, a thin wrapper around CMake presets.
 | `make check` | `format-check`, `werror`, `test`, `app-test` and every `smoke-*`, in turn, stopping at the first failure. Needs a display |
 | `build/debug/wye_tests [filter]` | Only the tests whose name contains `filter` (fastest loop) |
 | `make app-test` | The application tests `tests/app/<area>/*.wye`, in parallel, under ASan/UBSan; `TESTS="undo find"` filters, `TAGS=slow`, `JOBS=n`, `ALL=1`. Needs a display |
-| `make screenshots` | macOS: the README's pictures of the review, of agent threads, of a plan to review, of delegated threads, of an agent followed, of Mermaid diagrams, of a notebook, of Python, of a value viewed as a table, of a spreadsheet, of the Settings tab, of an update's card, of the list of themes, of the Containers tab, of the Podman tab, of the Kubernetes tab and of Vim mode again, from `tests/app/screenshots/*.wye` (tagged `screenshot`, so `make app-test` skips them) into `documentation/screenshots/review-*.png`, `agent-threads*.png`, `agent-plan.png`, `agent-delegate.png`, `agent-follow.png`, `markdown-preview.png`, `mermaid.png`, `notebook.png`, `python.png`, `data-table.png`, `spreadsheet.png`, `settings-editor.png`, `update.png`, `theme-picker.png`, `containers.png`, `podman.png`, `kubernetes.png` and `modal-editing.png`; then `editor.png`, `search.png` and `preview.png` from `tests/app/readme/*.wye`, on a copy of Wye's sources in `build/readme-shots` |
+| `make screenshots` | macOS: the README's pictures of the review, of agent threads, of a plan to review, of delegated threads, of an agent followed, of Mermaid diagrams, of a notebook, of Python, of a value viewed as a table, of a spreadsheet, of the Settings tab, of an update's card, of the list of themes, of the Containers tab, of the Podman tab, of the Kubernetes tab, of Vim mode, of a 3D model, of a circuit board, of the debugger, of the HTTP client and of a merge conflict again, from `tests/app/screenshots/*.wye` (tagged `screenshot`, so `make app-test` skips them) into `documentation/screenshots/review-*.png`, `agent-threads*.png`, `agent-plan.png`, `agent-delegate.png`, `agent-follow.png`, `markdown-preview.png`, `mermaid.png`, `notebook.png`, `python.png`, `data-table.png`, `spreadsheet.png`, `settings-editor.png`, `update.png`, `theme-picker.png`, `containers.png`, `podman.png`, `kubernetes.png`, `modal-editing.png`, `3d-model.png`, `3d-model-text.png`, `circuit-board.png`, `circuit-board-text.png`, `debugger.png`, `http-client.png` and `merge-conflict.png`; then `editor.png`, `search.png`, `preview.png`, `project-statistics.png`, `hex-editor.png`, `compare.png` and `git.png` from `tests/app/readme/*.wye`, on a copy of Wye's sources in `build/readme-shots`, and from `tests/app/pictures.sh` those that need a program beside Wye: `language-servers.png`, `terminal.png`, `data-sources.png`, `edit-predictions.png`, `embedded.png`, `collaboration.png`, `remote-development.png`, `voice-input.png`, `recording.png` |
 | `cmake --build build/debug --target wye_tests` | Build one target |
 | `make fuzz` | Every fuzz target for `FUZZ_SECONDS` (default 30) on `build/sanopt` |
 | `make converge DURATION=3600` | The long CRDT convergence run, 5 replicas |
@@ -225,6 +225,8 @@ formatted with it (`brew install clang-format`; `clang-format` on Debian and Ubu
    `build/sanopt/fuzz_encoding --seconds 60` and `make app-test TESTS=encodings/`.
    For `src/pcb` or `src/app/pcb_view.c`: `build/sanopt/fuzz_pcb --seconds 60` and
    `make app-test TESTS=pcb/`.
+   For `src/mesh` or `src/app/mesh_view.c`: `build/sanopt/fuzz_mesh --seconds 60` and
+   `make app-test TESTS=stl/`.
    For `src/device`, `src/platform/serial.c` or `src/app/device.c`: `make smoke-device` and
    `fuzz_uf2`. For the gdb adapter, `src/debug/gdbmi.c` or `svd.c`: `make smoke-gdb`,
    `fuzz_gdbmi` and `fuzz_svd`.
@@ -345,6 +347,8 @@ src/kube       Kubernetes, read only: objects and their decoders, the cluster as
                Unix socket and the lists and watches through it (engine.c)
 src/pcb        circuit boards: the board as layers of shapes (pcb.c), the Gerber, Excellon and
                KiCad readers, the renderer that draws a board into pixels (render.c)
+src/mesh       3D models: the model as triangles (mesh.c), the STL reader, text and binary
+               (stl.c), the renderer that draws a model into pixels (render.c)
 src/gfx        gfx.h and its two backends: renderer_metal.m (Metal, macOS) and renderer.c
                (OpenGL 3.3), with batch.c shared by both; fonts, shaping, glyph atlas
 src/app        the executable; the map of its files is the comment at the top of app.h
@@ -384,6 +388,7 @@ wye_ai <- wye_predict <- wye_voice (which reuses predict_fetch for its downloads
 wye_net <- wye_docker
 wye_net <- wye_kube
 wye_base <- wye_pcb
+wye_base <- wye_mesh
 wye_os <- wye_device
 wye_os <- wye_record (the system's encoder is in wye_os: src/platform/record_avf.m)
 wye_language <- wye_debug

@@ -1723,6 +1723,7 @@ static void tab_free(App *app, Tab *t) {
     assist_tab_closed(app, t);
     markdown_view_free(t);
     pcb_tab_free(app, t);
+    mesh_tab_free(app, t);
     terminal_free(t);
     grid_free(app, t);
     containers_tab_free(app, t);
@@ -1747,6 +1748,7 @@ static Tab *tab_new(App *app, OpenDoc *od) {
     od->views++;
     if (od->light) app_wake_doc(app, od);
     if (od->path && preview_is_image(od->path)) t->kind = TAB_IMAGE;
+    if (od->binary && preview_is_mesh(od)) t->kind = TAB_IMAGE; // the model is all there is
     if (od->path && notebook_is_path(od->path) && !od->multi) t->kind = TAB_NOTEBOOK;
     t->ed = editor_new(od->doc->buf);
     eview_init(app, &t->view, t->ed);
@@ -2042,12 +2044,13 @@ Tab *app_open_path(App *app, const char *path) {
             free(abs);
             return NULL;
         }
-        // An image or a workbook is never read as text: its document stays empty, and has no
-        // path, so nothing can be saved over the file. A large file is read on the thread
-        // pool while its tab shows how far it got.
+        // An image, a workbook or a binary model is never read as text: its document stays
+        // empty, and has no path, so nothing can be saved over the file. A large file is read
+        // on the thread pool while its tab shows how far it got.
         DocLoad *load = NULL;
         Document *doc;
-        if (info.exists && preview_is_binary(abs))
+        bool binary = info.exists && preview_is_binary(abs);
+        if (binary)
             doc = doc_new(1);
         else if (!info.exists || !(doc = large_doc_new(app, abs, info, &load)))
             doc = app_doc_open(app, abs);
@@ -2067,6 +2070,7 @@ Tab *app_open_path(App *app, const char *path) {
         bool unsaved = !load && hot_exit_doc_opened(app, doc, abs);
         if (!load && !unsaved) localhist_restore_undo(app, doc);
         od = doc_add_file(app, doc, abs, load ? info.size : buf_len(doc->buf), load);
+        od->binary = binary;
         if (unsaved) hot_exit_adopted(od);
         localhist_record(app, od, "Opened");
     } else {
@@ -3670,7 +3674,9 @@ bool app_save_now(App *app, OpenDoc *od) {
     if (od->hex) return hex_view_save(app, od);
     if (od->path && preview_is_binary(od->path)) {
         app_set_status(app, "%s cannot be edited",
-                       preview_is_image(od->path) ? "images" : "spreadsheets");
+                       preview_is_image(od->path)    ? "images"
+                       : sheet_is_workbook(od->path) ? "spreadsheets"
+                                                     : "binary STL files");
         return false;
     }
     if (refuse_while_loading(app, od)) return false;
@@ -5053,6 +5059,13 @@ static const Action k_actions[] = {
     {"pcb-toggle-holes", act_pcb, PCB_TOGGLE, 5},
     {"pcb-toggle-drawings", act_pcb, PCB_TOGGLE, 6},
     {"pcb-toggle-inner-layers", act_pcb, PCB_TOGGLE, 7},
+    {"mesh-reset-view", act_mesh, 0, 0},
+    {"mesh-view-front", act_mesh, 1, 0},
+    {"mesh-view-back", act_mesh, 2, 0},
+    {"mesh-view-left", act_mesh, 3, 0},
+    {"mesh-view-right", act_mesh, 4, 0},
+    {"mesh-view-top", act_mesh, 5, 0},
+    {"mesh-view-bottom", act_mesh, 6, 0},
     {"menu-next", act_menu, 1, 0},
     {"menu-previous", act_menu, -1, 0},
     {"menu-confirm", act_menu, 0, 0},
@@ -6459,6 +6472,7 @@ void app_shutdown_workspace(App *app) {
     review_agent_shutdown(app);
     images_shutdown(app);
     pcbs_shutdown(app);
+    meshes_shutdown(app);
     localhist_shutdown(app); // the documents are let go: their undo is kept
     array_free(&app->docs);
     project_snapshot_free(app->project);

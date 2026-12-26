@@ -1,0 +1,16 @@
+# The picture of voice input in the README and documentation/voice-input.md: a sentence
+# dictated into a file, and a second recording under way.
+wait 600
+key cmd-p
+text notes.md
+key enter
+wait 500
+voice-audio @DIR@/speech.wav
+action move-document-end
+action voice-dictate
+wait-voice heard 1
+wait-for encrypted operations
+action voice-dictate
+wait 400
+shot @OUT@/voice-input.bmp
+quit

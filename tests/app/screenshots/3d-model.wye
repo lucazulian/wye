@@ -1,0 +1,11 @@
+# The picture of a 3D model in documentation/3d-models.md: `make screenshots`. A gear of 576
+# triangles from a binary STL file, turned a little from the view it opens with.
+project models
+tags screenshot
+window 1440 900
+open gear.stl
+---
+expect-match preview ^576 triangles   47.88 x 48 x 8
+drag pane 1 by 30 20
+shot build/screenshots/3d-model.bmp
+quit

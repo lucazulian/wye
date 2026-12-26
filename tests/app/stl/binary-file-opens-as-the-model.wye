@@ -1,0 +1,11 @@
+# An STL file in its binary form has no text: it opens as the model, and has no text to go
+# back to.
+project models
+window 480 360
+open house.stl
+---
+expect preview 14 triangles   20 x 10 x 12   around 45, above 30   100%
+action markdown-preview
+expect preview 14 triangles   20 x 10 x 12   around 45, above 30   100%
+expect-match status have a preview$
+quit

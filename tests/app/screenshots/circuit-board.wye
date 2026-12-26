@@ -1,0 +1,11 @@
+# The picture of a circuit board in documentation/circuit-boards.md and the README:
+# `make screenshots`. A KiCad board with a microcontroller, three pin headers and their tracks.
+project board
+tags screenshot
+window 1440 900
+open sensor.kicad_pcb
+---
+action markdown-preview
+expect-match preview ^60\.1 x 40\.1 mm   8 layers   top
+shot build/screenshots/circuit-board.bmp
+quit

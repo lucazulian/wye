@@ -4,6 +4,8 @@ Wye draws a printed circuit board from the files that describe it: the Gerber fi
 drill file a fabricator receives, or a KiCad board. It is a viewer, to look at a board next to
 the code that runs on it and to check what will be sent to fabrication. It does not edit boards.
 
+![A KiCad board with a microcontroller, three pin headers and their tracks](screenshots/circuit-board.png)
+
 In the tables, "Cmd" is Command on macOS and Control on Linux. "Alt" is the Option key on a Mac.
 
 ## Using it
@@ -14,6 +16,8 @@ A board's file is text, and opens as text. Its preview is the board:
 | --- | --- | --- | --- |
 | `markdown-preview` | Cmd+Shift+V | View > Preview; the eye button of the tab bar | Switch the tab between the text and the board |
 | `markdown-preview-to-the-side` | Alt+Cmd+V | View > Preview to the Side | Show the board in the pane to the right, keeping the text |
+
+![The text of a KiCad board, and the board in the pane to the right](screenshots/circuit-board-text.png)
 
 The files that have this preview, by their extension:
 

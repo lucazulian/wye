@@ -23,6 +23,7 @@
 //   preview.c      image files; markdown_view.c  Markdown and receipts (.rel) as they read;
 //                  pdf_view.c  PDF pages
 //   pcb_view.c     circuit boards drawn from their Gerber, drill and KiCad files
+//   mesh_view.c    3D models drawn from their STL files, turned with the pointer
 //   about.c        the About panel
 //   defaults.c     the default settings and keys, as read-only tabs
 //   assist.c       what language servers offer: completion (with user snippets), hover...
@@ -497,6 +498,8 @@ struct OpenDoc {
     struct HexView *hex; // a hex tab's bytes and file (hex_view.c); its document is virtual
     bool conflict;   // changed on disk while it had unsaved changes
     bool missing;    // deleted on disk
+    // Shown, never read as text (preview_is_binary when it opened): the document is empty.
+    bool binary;
 
     bool language_chosen;     // by the person, not by the name of the file
     const Language *language; // then this one; NULL for plain text
@@ -611,11 +614,13 @@ typedef struct ContainerDetail ContainerDetail;
 typedef struct MergeView MergeView;
 
 typedef struct Pcb Pcb;
+typedef struct MeshTab MeshTab;
 
 typedef struct Tab {
     TabKind kind;
     MarkdownView *md;
-    Pcb *pcb; // the circuit board this tab draws (pcb_view.c)
+    Pcb *pcb;      // the circuit board this tab draws (pcb_view.c)
+    MeshTab *mesh; // the 3D model this tab draws (mesh_view.c)
     TermView *term;
     Grid *grid;
     NotebookView *notebook;
@@ -1432,6 +1437,8 @@ struct App {
     Array(struct Pdf *) pdfs; // PDF files being shown (pdf_view.c)
     Array(Pcb *) pcbs;        // circuit boards being shown (pcb_view.c)
     u64 pcb_serial;
+    Array(MeshTab *) meshes; // 3D models being shown (mesh_view.c)
+    u64 mesh_serial;
     Share *share; // a buffer shared with another Wye on this machine
     OpenDoc *share_od;
     ShareState share_state;
@@ -2652,8 +2659,9 @@ void preview_icon_draw(App *app, bool editing, RectF box, Color color);
 // preview.c
 // A file shown as a picture, never read as text: an image or a PDF.
 bool preview_is_image(const char *path);
-// A file shown, never read as text: an image, a PDF or a spreadsheet's workbook. Its document
-// stays empty, and nothing saves over the file.
+// A file shown, never read as text: an image, a PDF, a spreadsheet's workbook or an STL file
+// in its binary form, which its first bytes tell from the text one. Its document stays empty,
+// and nothing saves over the file.
 bool preview_is_binary(const char *path);
 bool preview_is_pdf(const char *path);
 // An SVG file, open as text: its preview is the picture the text draws.
@@ -2663,10 +2671,13 @@ bool preview_is_pcb(const OpenDoc *od);
 // A receipt of the Agenzia delle Entrate (.rel), open as text: its preview is the text it
 // prints, in the Markdown view (office/receipt.h).
 bool preview_is_receipt(const OpenDoc *od);
-// Text whose preview is a picture: an SVG or a circuit board.
+// An STL file, in either form: its picture is the model in 3D. In the text form it is open as
+// text and the model is its preview; in the binary one (od->binary) the model is all there is.
+bool preview_is_mesh(const OpenDoc *od);
+// Text whose preview is a picture: an SVG, a circuit board or an STL file in its text form.
 bool preview_is_drawn(const OpenDoc *od);
-// The kind of tab that shows a document as it reads: TAB_IMAGE for an SVG or a circuit board,
-// TAB_GRID for a CSV file, else TAB_MARKDOWN.
+// The kind of tab that shows a document as it reads: TAB_IMAGE for text that is drawn
+// (preview_is_drawn), TAB_GRID for a CSV file, else TAB_MARKDOWN.
 TabKind preview_kind(const OpenDoc *od);
 // Turns a tab into the preview of its document (preview_kind).
 void preview_turn_on(App *app, Tab *t);
@@ -2724,6 +2735,25 @@ enum {
                 // 4 outline, 5 holes, 6 drawings, 7 inner layers
 };
 void act_pcb(App *app, int what, int kind);
+
+// mesh_view.c: an STL file's model drawn on the thread pool, as large as its pane, from
+// where the tab's viewer stands. The tab's zoom 0 fits the model to the pane and is 100%;
+// pan_x and pan_y are how far the model's middle is from the pane's, in pixels.
+void mesh_draw(App *app, Tab *t, RectF area);
+void mesh_zoom_at(App *app, Tab *t, f32 factor, f32 x, f32 y);
+void mesh_fit(App *app, Tab *t);
+// A drag starts: it turns the model, or moves it as any picture is moved.
+void mesh_drag_start(App *app, Tab *t, bool turn);
+// The pointer moved by (dx, dy) pixels in a drag. False when the drag does not turn the model.
+bool mesh_drag(Tab *t, f32 dx, f32 dy);
+void mesh_status(App *app, Tab *t, char *out, usize cap);
+void mesh_tab_free(App *app, Tab *t);
+void meshes_shutdown(App *app);
+// Whether the active tab shows a model, which is what the mesh- actions need.
+bool mesh_enabled(App *app);
+// Puts the viewer at one of the views: 0 where it is when a model opens, then the front, the
+// back, the left, the right, the top, the bottom. The model fits the pane again.
+void act_mesh(App *app, int view, int b);
 
 // pdf_view.c: a PDF file as its pages, one under the other, drawn by the system on the
 // thread pool. The tab's zoom 0 fits the widest page to the pane; pan_y is how far the pages

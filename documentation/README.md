@@ -45,6 +45,7 @@ each key with its default and the values it takes. All the keys together are als
 | [Previews](previews.md) | Markdown preview, images, SVG and PDF |
 | [Spreadsheets](spreadsheets.md) | Excel and OpenDocument workbooks and CSV files as tables, read-only: sheets, what is shown, the limit of rows |
 | [Circuit boards](circuit-boards.md) | Gerber, drill and KiCad files drawn as the board: one layer or the whole board, both sides |
+| [3D models](3d-models.md) | STL files, text or binary, drawn as the model: turned with the pointer, zoomed, seen from each side |
 | [Encodings](encodings.md) | Files that are not UTF-8 (Latin-1, Windows 1252, UTF-16 and others) read and written as they are; Reopen with Encoding, Save with Encoding, the fallback |
 | [EditorConfig](editorconfig.md) | The `.editorconfig` files of a project: indentation, line endings, white space on save, a wrap guide |
 | [HTML tags and Emmet](html-tags-and-emmet.md) | Closing tags as they are typed, renaming both tags of an element, Emmet abbreviations |
