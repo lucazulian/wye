@@ -2077,6 +2077,8 @@ typedef enum UiIcon {
     UI_STOP,
     // A pinned tab's.
     UI_PIN,
+    // Voice input's, in the status bar.
+    UI_MIC,
 } UiIcon;
 void ui_icon_draw(App *app, UiIcon icon, RectF box, Color color);
 // The same icon drawn size pixels wide with its top left corner at x, y. Sizes are kept in a

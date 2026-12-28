@@ -1,0 +1,12 @@
+# While voice input is on and waits, the status bar shows a microphone, named Voice Input, whose
+# menu starts a dictation.
+project basic
+open notes.md
+window 1200 600
+settings {"voice": {"enabled": true}, "accessibility": {"screen_reader": "on"}}
+---
+expect-match a11y.tree \n    Voice Input, button\n
+click status-item voice-menu
+expect-match menu ^Dictate
+key escape
+quit

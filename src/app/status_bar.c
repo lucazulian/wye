@@ -75,12 +75,20 @@ static f32 predict_item(App *app, f32 right, f32 min_x) {
     return right;
 }
 
-// Voice input: what it is doing, red while it records. Nothing when it is off.
+// Voice input: a microphone while it waits, what it is doing otherwise, red while it records.
+// Nothing when it is off.
 static f32 voice_item(App *app, f32 right, f32 min_x) {
     int tone = 0;
-    Str text = str_from_cstr(voice_status_text(app, &tone));
-    if (!text.len) return right;
+    bool ready;
+    Str text = str_from_cstr(voice_status_text(app, &tone, &ready));
     Color color = tone == 2 ? g_theme.bad : tone == 1 ? g_theme.dim : g_theme.status_bar_text;
+    if (ready) {
+        if (right - px(app, 28) <= min_x) return right;
+        right -= px(app, 28);
+        icon_item(app, right, UI_MIC, color, "voice-menu", "Voice Input");
+        return right;
+    }
+    if (!text.len) return right;
     return colored_item(app, right, min_x, text, color, "voice-menu", "Voice Input");
 }
 

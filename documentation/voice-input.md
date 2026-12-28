@@ -226,10 +226,10 @@ with the words typed in it, so you can pick.
 
 ### The status bar
 
-While voice input is on, a segment on the right of the status bar says what it is doing: `Voice`
-(dimmed) when idle, `Dictating 0:04` or `Listening 0:04` in red while recording,
-`Transcribing...`, `Voice: downloading 42%`, `Voice: starting`, and `Voice: failed` in red,
-with the reason in the status line. Clicking it opens a menu: Dictate (or Stop and Transcribe),
+While voice input is on, a segment on the right of the status bar says what it is doing: a
+microphone icon when idle (its tooltip is Voice Input), `Dictating 0:04` or `Listening 0:04` in
+red while recording, `Transcribing...`, `Voice: downloading 42%`, `Voice: starting`, and
+`Voice: failed` in red, with the reason in the status line. Clicking it opens a menu: Dictate (or Stop and Transcribe),
 Voice Command, Cancel Recording, Microphone: (the device in use)…, Language: (the language
 in use)…, Restart the Voice Server,
 Delete Downloaded Voice Models….

@@ -49,6 +49,7 @@ typedef struct Voice {
     char text[512], result[256];
     char status[96];
     int tone;
+    bool ready; // on and waiting for the person: the status bar shows a microphone
     // The microphone and the language chosen from a list, kept in the data folder.
     Choice mic_choice, lang_choice;
     char devices[16][WINDOW_DEVICE_NAME]; // as last offered
@@ -547,6 +548,7 @@ static void update_status(App *app) {
     Voice *v = app->voice;
     char s[96] = "";
     int tone = 0;
+    bool ready = false;
     if (!v->settings.enabled && !v->settings.error[0]) {
         // Nothing to show.
     } else if (v->settings.error[0]) {
@@ -572,12 +574,12 @@ static void update_status(App *app) {
         snprintf(s, sizeof s, "Voice: failed");
         tone = 2;
     } else {
-        snprintf(s, sizeof s, "Voice");
-        tone = 1;
+        ready = true; // plain, as the bar's other icons
     }
-    if (strcmp(s, v->status) != 0 || tone != v->tone) app->dirty = true;
+    if (strcmp(s, v->status) != 0 || tone != v->tone || ready != v->ready) app->dirty = true;
     snprintf(v->status, sizeof v->status, "%s", s);
     v->tone = tone;
+    v->ready = ready;
 }
 
 // --- the application's calls -------------------------------------------------------------
@@ -676,8 +678,9 @@ void voice_key_up(App *app, u32 key) {
         v->key = 0;
 }
 
-const char *voice_status_text(App *app, int *tone) {
+const char *voice_status_text(App *app, int *tone, bool *ready) {
     Voice *v = app->voice;
+    *ready = v && v->ready;
     if (!v) return "";
     *tone = v->tone;
     return v->status;

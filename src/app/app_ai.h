@@ -411,8 +411,9 @@ bool voice_listening(App *app);
 bool voice_key_down(App *app, u32 key, bool repeat);
 void voice_key_dispatched(App *app);
 void voice_key_up(App *app, u32 key);
-// The status bar's segment; empty when voice input is off. tone: 0 plain, 1 dim, 2 bad.
-const char *voice_status_text(App *app, int *tone);
+// The status bar's segment; empty when voice input is off, and when it waits for the person,
+// which `ready` says (the bar shows a microphone). tone: 0 plain, 1 dim, 2 bad.
+const char *voice_status_text(App *app, int *tone, bool *ready);
 // Scripts: a WAV file played instead of the microphone; the state, as text.
 bool voice_set_script_audio(App *app, const char *path);
 Str voice_state_text(App *app, Arena *arena);

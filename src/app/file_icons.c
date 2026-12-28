@@ -271,7 +271,9 @@ static const char *const k_ui_icons[] = {
     // Screen recording's, in the status bar.
     "ui_record", "ui_pause", "ui_play", "ui_stop",
     // A pinned tab's.
-    "ui_pin"};
+    "ui_pin",
+    // Voice input's, in the status bar.
+    "ui_mic"};
 
 void ui_icon_draw(App *app, UiIcon icon, RectF box, Color color) {
     if ((u32)icon >= ARRAY_LEN(k_ui_icons)) return;
