@@ -1,4 +1,5 @@
-// app/workspace: what workspace.c, file_tree.c and session.c share, and nothing else includes.
+// app/workspace: what workspace.c, settings.c, file_tree.c and session.c
+// share, and nothing else includes.
 #ifndef WYE_APP_WORKSPACE_H
 #define WYE_APP_WORKSPACE_H
 
@@ -28,6 +29,15 @@ void app_on_root_change(void *user, const char *const *paths, u32 count);
 const ProjectEntry *app_tree_entry(App *app, u32 row);
 void app_tree_set_expanded(App *app, const ProjectEntry *e, bool expanded);
 void app_tree_sizes_drop(App *app);
+
+// settings.c
+bool app_binding_starts_with(const Binding *b, u32 mods, u32 key);
+i64 app_file_mtime(const char *path);
+void app_load_icon_theme(App *app);
+void app_load_keymap(App *app);
+void app_load_settings(App *app);
+void app_load_theme(App *app);
+const char *app_theme_in_use(const App *app);
 
 // session.c
 bool app_restore_session(App *app);

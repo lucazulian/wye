@@ -750,7 +750,7 @@ the comment at the top), its name in the macOS job of `ci.yml`, a line in the RE
 
 **An action.** Write `static void act_x(App *app, int a, int b)` and add a row to `k_actions`
 in `src/app/workspace.c`; names are `kebab-case`. Add a default key to `k_default_keymap` in
-the same file if it deserves one, and an entry to `k_bar` or a context menu in
+`src/app/settings.c` if it deserves one, and an entry to `k_bar` or a context menu in
 `src/app/menus.c` if a user should find it. Actions with an argument (`open-project:PATH`) are
 handled at the top of `app_run_action`. Document the key in the feature's file in
 `documentation/` (and in `documentation/keymap.md` and `commands-and-menus.md`).

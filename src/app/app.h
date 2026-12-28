@@ -2,10 +2,12 @@
 //
 //   main.c         start-up, event loop, input routing, scripted input
 //   workspace.c    documents, panes and tabs, project, settings, actions
+//   settings.c     the default keys, key presses parsed, themes and settings.json read
 //   save.c         Save, Save As and Save All, their questions, and the write itself
 //   file_tree.c    the file tree: rows, added folders, sizes, a selection of several entries
 //   session.c      what a window keeps between two starts: tabs, panes, docks, folders
-//                  (workspace.h is what workspace.c, file_tree.c and session.c share)
+//                  (workspace.h is what workspace.c, settings.c, file_tree.c and session.c
+//                  share)
 //   panels.c       tab bars, file tree, picker, find bar, status bar
 //   editor_view.c  the text view
 //   menus.c        the menu bar and the context menus
