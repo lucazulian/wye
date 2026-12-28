@@ -1,0 +1,12 @@
+# Closing the Containers tab stops asking Docker; opening it again asks it once more.
+project basic
+docker demo
+---
+action containers-show
+expect-match docker ^state ready$
+action close-tab
+expect-match docker ^containers closed$
+action containers-show
+expect-match docker ^state ready$
+expect-match docker ^card shop web shop-web-1 running
+quit

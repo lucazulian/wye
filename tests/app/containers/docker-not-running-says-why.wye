@@ -1,0 +1,10 @@
+# With no Docker at the address the settings give, the tab says so instead of a graph.
+project basic
+settings {"containers": {"host": "unix:///nonexistent/wye-test/docker.sock"}}
+---
+action containers-show
+expect tab Containers
+expect-match docker nonexistent/wye-test/docker\.sock
+expect-no-match docker ^state ready$
+expect-no-match docker ^card 
+quit

@@ -1,0 +1,10 @@
+# A key given to an action in keymap.json is the one its badge shows.
+project lines
+git
+open a.txt
+keymap [{"bindings": {"f7": "toggle-sidebar"}}]
+---
+action toggle-shortcut-hints
+expect hints on
+expect-match hints.shown (^|\n)toggle-sidebar F7(\n|$)
+quit

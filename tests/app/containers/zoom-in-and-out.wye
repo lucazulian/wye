@@ -1,0 +1,15 @@
+# The graph opens fitted to the tab; Zoom In makes it larger and Zoom Out smaller, and Fit
+# brings it back.
+project basic
+docker demo
+---
+action containers-show
+expect-match docker ^zoom 0\.43$
+action containers-zoom-in
+expect-match docker ^zoom 0\.54$
+action containers-zoom-out
+action containers-zoom-out
+expect-match docker ^zoom 0\.(2|3)
+action containers-fit
+expect-match docker ^zoom 0\.43$
+quit

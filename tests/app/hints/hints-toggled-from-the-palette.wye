@@ -1,0 +1,14 @@
+# The command palette runs Toggle Shortcut Hints like the menu does.
+project lines
+git
+open a.txt
+---
+key cmd-shift-p
+text shortcut hints
+key enter
+expect hints on
+key cmd-shift-p
+text shortcut hints
+key enter
+expect hints off
+quit
