@@ -1,0 +1,12 @@
+# A tab whose file was deleted, with nothing unsaved, does not come back after a restart.
+project basic
+open a.txt
+---
+key cmd-p
+text b.txt
+key enter
+expect tabs a.txt,*b.txt
+disk-delete b.txt
+restart
+expect tabs *a.txt
+quit

@@ -1,0 +1,12 @@
+# The file tree put away stays away after a restart, and comes back when asked.
+project basic
+open a.txt
+---
+expect-visible sidebar-edge
+action toggle-sidebar
+expect-hidden sidebar-edge
+restart
+expect-hidden sidebar-edge
+action toggle-sidebar
+expect-visible sidebar-edge
+quit

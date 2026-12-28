@@ -1,0 +1,14 @@
+# Panes split side by side come back after a restart, each with its own tabs.
+project basic
+open a.txt
+---
+action split-right
+key cmd-p
+text b.txt
+key enter
+expect layout row(tabs:1, tabs:2)
+restart
+expect layout row(tabs:1, tabs:2)
+expect tabs a.txt,*b.txt
+expect pane 2
+quit
