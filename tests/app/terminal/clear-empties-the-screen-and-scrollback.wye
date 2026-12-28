@@ -1,0 +1,13 @@
+# Clear empties the terminal's screen and its scrollback; the shell goes on.
+project basic
+open a.txt
+---
+action new-terminal
+text echo before-clear\n
+wait-for \nbefore-clear
+action terminal-clear
+expect-no-match text before-clear
+text echo after-clear\n
+wait-for \nafter-clear
+expect-no-match text before-clear
+quit

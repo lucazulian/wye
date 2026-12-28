@@ -1,0 +1,12 @@
+# Find in a terminal searches its output and counts the matches (the command typed spells the
+# word apart, so only what it printed matches).
+project basic
+open a.txt
+---
+action new-terminal
+text for i in 1 2 3; do echo "nee""dle-$i"; done; echo all-printed\n
+wait-for \nall-printed
+key cmd-f
+text needle-
+expect find.count 3
+quit
