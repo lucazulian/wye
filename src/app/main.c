@@ -1365,7 +1365,7 @@ static bool query_takes_arg(Str name) {
         "tree.row",      "tree.size",  "tree.name",   "folded",        "file",
         "exists",        "setting",    "binding",     "theme.color",   "lens",
         "conflict.note", "review.row", "git.blame",   "review.thread", "file.hex",
-        "file.sha256"};
+        "file.sha256",   "file.link"};
     for (usize i = 0; i < ARRAY_LEN(k_with_arg); i++)
         if (str_eq(name, str_from_cstr(k_with_arg[i]))) return true;
     return false;

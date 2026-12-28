@@ -1,5 +1,6 @@
 // os_write_file: the file is replaced whole or not at all, its permissions are kept, and every
-// failure says why and leaves nothing behind. The failures a test cannot cause on a real disk
+// failure says why and leaves nothing behind. Symbolic links are followed and stay; a file
+// with hard links is written into and keeps them. The failures a test cannot cause on a real disk
 // (a full disk, a write that makes no progress, fsync or close failing) are made by replacing
 // one call of the write (OsWriteCalls).
 #include "test.h"
@@ -109,8 +110,16 @@ static int fault_rename(const char *from, const char *to) {
     return os_write_calls.rename(from, to);
 }
 
-static const OsWriteCalls k_faulty = {fault_create, fault_write, fault_fchmod,
-                                      fault_fsync,  fault_close, fault_rename};
+static int fault_open(const char *path) {
+    if (fails_now("open")) {
+        errno = g_fault.error;
+        return -1;
+    }
+    return os_write_calls.open(path);
+}
+
+static const OsWriteCalls k_faulty = {fault_create, fault_write,  fault_fchmod, fault_fsync,
+                                      fault_close,  fault_rename, fault_open};
 
 static bool write_with(const char *path, Str data, Fault fault) {
     g_fault = fault;
@@ -436,4 +445,318 @@ TEST(os_write_error_survives_a_close_that_sets_errno) {
     CHECK_EQ(entries(dir), 1);
     remove_tree(dir);
     arena_free(a);
+}
+
+// --- symbolic links --------------------------------------------------------------------------
+
+static bool is_link(const char *path) {
+    struct stat st;
+    return lstat(path, &st) == 0 && S_ISLNK(st.st_mode);
+}
+
+TEST(os_write_through_a_symbolic_link_keeps_the_link) {
+    Arena *a = arena_new(0);
+    char *dir = fresh_dir(a);
+    char *target = str_cstr(a, str_fmt(a, "%s/real.json", dir));
+    char *link = str_cstr(a, str_fmt(a, "%s/settings.json", dir));
+    CHECK(os_write_file(target, S("old\n")));
+    CHECK_EQ(chmod(target, 0640), 0);
+    CHECK_EQ(symlink(target, link), 0);
+    CHECK(os_write_file(link, S("new\n")));
+    CHECK(is_link(link));
+    CHECK_STR(contents(a, target), S("new\n"));
+    CHECK_EQ(mode_of(target), 0640);
+    CHECK_EQ(entries(dir), 2);
+    remove_tree(dir);
+    arena_free(a);
+}
+
+// A relative target is read from the link's folder, and links to links are followed.
+TEST(os_write_follows_relative_links_and_chains) {
+    Arena *a = arena_new(0);
+    char *dir = fresh_dir(a);
+    char *sub = str_cstr(a, str_fmt(a, "%s/dotfiles", dir));
+    CHECK_EQ(mkdir(sub, 0700), 0);
+    char *target = str_cstr(a, str_fmt(a, "%s/real", sub));
+    char *middle = str_cstr(a, str_fmt(a, "%s/middle", sub));
+    char *first = str_cstr(a, str_fmt(a, "%s/first", dir));
+    CHECK(os_write_file(target, S("old\n")));
+    CHECK_EQ(symlink("real", middle), 0);
+    CHECK_EQ(symlink("dotfiles/middle", first), 0);
+    CHECK(os_write_file(first, S("new\n")));
+    CHECK(is_link(first));
+    CHECK(is_link(middle));
+    CHECK_STR(contents(a, target), S("new\n"));
+    CHECK_EQ(entries(dir), 2);
+    CHECK_EQ(entries(sub), 2);
+    remove_tree(dir);
+    arena_free(a);
+}
+
+// A link to a file not made yet makes it, and the link then names it.
+TEST(os_write_through_a_dangling_link_makes_its_file) {
+    Arena *a = arena_new(0);
+    char *dir = fresh_dir(a);
+    char *target = str_cstr(a, str_fmt(a, "%s/later", dir));
+    char *link = str_cstr(a, str_fmt(a, "%s/link", dir));
+    CHECK_EQ(symlink("later", link), 0);
+    CHECK(os_write_file(link, S("made\n")));
+    CHECK(is_link(link));
+    CHECK_STR(contents(a, target), S("made\n"));
+    remove_tree(dir);
+    arena_free(a);
+}
+
+TEST(os_write_through_a_loop_of_links_fails_and_makes_nothing) {
+    Arena *a = arena_new(0);
+    char *dir = fresh_dir(a);
+    char *one = str_cstr(a, str_fmt(a, "%s/one", dir));
+    char *two = str_cstr(a, str_fmt(a, "%s/two", dir));
+    CHECK_EQ(symlink("two", one), 0);
+    CHECK_EQ(symlink("one", two), 0);
+    errno = 0;
+    CHECK(!os_write_file(one, S("x")));
+    CHECK_EQ(errno, ELOOP);
+    CHECK(is_link(one));
+    CHECK(is_link(two));
+    CHECK_EQ(entries(dir), 2);
+    remove_tree(dir);
+    arena_free(a);
+}
+
+TEST(os_write_through_a_link_to_a_folder_fails) {
+    Arena *a = arena_new(0);
+    char *dir = fresh_dir(a);
+    char *sub = str_cstr(a, str_fmt(a, "%s/sub", dir));
+    char *link = str_cstr(a, str_fmt(a, "%s/link", dir));
+    CHECK_EQ(mkdir(sub, 0700), 0);
+    CHECK_EQ(symlink("sub", link), 0);
+    errno = 0;
+    CHECK(!os_write_file(link, S("x")));
+    CHECK_EQ(errno, EISDIR);
+    CHECK(is_link(link));
+    CHECK_EQ(entries(sub), 0);
+    remove_tree(dir);
+    arena_free(a);
+}
+
+// A failure behind a link leaves the target as it was, and the link.
+TEST(os_write_failure_through_a_link_keeps_both) {
+    Arena *a = arena_new(0);
+    char *dir = fresh_dir(a);
+    char *target = str_cstr(a, str_fmt(a, "%s/real", dir));
+    char *link = str_cstr(a, str_fmt(a, "%s/link", dir));
+    CHECK(os_write_file(target, S("old\n")));
+    CHECK_EQ(symlink("real", link), 0);
+    CHECK(!write_with(link, S("new\n"), (Fault){.call = "rename", .error = EIO}));
+    CHECK_EQ(errno, EIO);
+    CHECK(is_link(link));
+    CHECK_STR(contents(a, target), S("old\n"));
+    CHECK_EQ(entries(dir), 2);
+    remove_tree(dir);
+    arena_free(a);
+}
+
+// --- hard links ------------------------------------------------------------------------------
+
+static ino_t inode_of(const char *path) {
+    struct stat st;
+    return stat(path, &st) == 0 ? st.st_ino : 0;
+}
+
+typedef struct Linked {
+    char *dir, *path, *other;
+} Linked;
+
+// A file "file" with the text "old" and a second name "other".
+static Linked linked_file(Arena *a, int mode) {
+    Linked l = {.dir = fresh_dir(a)};
+    l.path = str_cstr(a, str_fmt(a, "%s/file", l.dir));
+    l.other = str_cstr(a, str_fmt(a, "%s/other", l.dir));
+    ASSERT(os_write_file(l.path, S("old, with more bytes than the new\n")));
+    ASSERT(chmod(l.path, (mode_t)mode) == 0);
+    ASSERT(link(l.path, l.other) == 0);
+    return l;
+}
+
+TEST(os_write_of_a_hard_linked_file_writes_both_names) {
+    Arena *a = arena_new(0);
+    Linked l = linked_file(a, 0754);
+    ino_t inode = inode_of(l.path);
+    CHECK(os_write_file(l.path, S("new\n")));
+    CHECK_EQ(inode_of(l.path), inode);
+    CHECK_STR(contents(a, l.path), S("new\n"));
+    CHECK_STR(contents(a, l.other), S("new\n"));
+    CHECK_EQ(mode_of(l.path), 0754);
+    CHECK_EQ(entries(l.dir), 2);
+    remove_tree(l.dir);
+    arena_free(a);
+}
+
+// The old bytes are kept beside the file, privately, while the new ones are written.
+static int g_copy_mode = -1;
+static char g_copy_text[128];
+static int open_after_looking(const char *path) {
+    char dir[256];
+    snprintf(dir, sizeof dir, "%.*s", (int)(strrchr(path, '/') - path), path);
+    DIR *d = opendir(dir);
+    for (struct dirent *e; d && (e = readdir(d)) != NULL;) {
+        if (!strstr(e->d_name, ".wye-")) continue;
+        char copy[512];
+        snprintf(copy, sizeof copy, "%s/%s", dir, e->d_name);
+        g_copy_mode = mode_of(copy);
+        FILE *f = fopen(copy, "rb");
+        usize n = f ? fread(g_copy_text, 1, sizeof g_copy_text - 1, f) : 0;
+        g_copy_text[n] = 0;
+        if (f) fclose(f);
+    }
+    if (d) closedir(d);
+    return os_write_calls.open(path);
+}
+
+TEST(os_write_of_a_hard_linked_file_keeps_a_private_copy_meanwhile) {
+    Arena *a = arena_new(0);
+    Linked l = linked_file(a, 0644);
+    g_copy_mode = -1;
+    g_copy_text[0] = 0;
+    OsWriteCalls calls = os_write_calls;
+    calls.open = open_after_looking;
+    CHECK(os_write_file_with(l.path, S("new\n"), &calls));
+    CHECK_EQ(g_copy_mode, 0600);
+    CHECK_STR(str_from_cstr(g_copy_text), S("old, with more bytes than the new\n"));
+    CHECK_EQ(entries(l.dir), 2);
+    remove_tree(l.dir);
+    arena_free(a);
+}
+
+// A write into the file that fails once: the old bytes are written back, under both names,
+// and the copy is gone.
+static void check_rewrite_failure(const char *call, int after) {
+    Arena *a = arena_new(0);
+    Linked l = linked_file(a, 0644);
+    errno = 0;
+    CHECK(!write_with(l.path, S("new, cut short by a failure\n"),
+                      (Fault){.call = call, .error = ENOSPC, .after = after, .times = 1}));
+    CHECK_EQ(errno, ENOSPC);
+    CHECK_STR(contents(a, l.path), S("old, with more bytes than the new\n"));
+    CHECK_STR(contents(a, l.other), S("old, with more bytes than the new\n"));
+    CHECK_EQ(entries(l.dir), 2);
+    remove_tree(l.dir);
+    arena_free(a);
+}
+
+TEST(os_write_into_a_file_that_fails_puts_the_old_bytes_back) {
+    check_rewrite_failure("open", 0);
+    check_rewrite_failure("write", 1); // the first write is the copy's
+    check_rewrite_failure("fsync", 1);
+    check_rewrite_failure("close", 1);
+}
+
+// The copy cannot be made: the file is not touched.
+TEST(os_write_into_a_file_without_room_for_its_copy_changes_nothing) {
+    Arena *a = arena_new(0);
+    Linked l = linked_file(a, 0644);
+    CHECK(!write_with(l.path, S("new\n"), (Fault){.call = "create", .error = ENOSPC}));
+    CHECK_EQ(errno, ENOSPC);
+    CHECK_STR(contents(a, l.path), S("old, with more bytes than the new\n"));
+    CHECK_EQ(entries(l.dir), 2);
+    CHECK(!write_with(l.path, S("new\n"), (Fault){.call = "write", .error = EIO}));
+    CHECK_EQ(errno, EIO);
+    CHECK_STR(contents(a, l.path), S("old, with more bytes than the new\n"));
+    CHECK_EQ(entries(l.dir), 2);
+    remove_tree(l.dir);
+    arena_free(a);
+}
+
+// The old bytes cannot be written back either: the copy stays beside the file, with them.
+TEST(os_write_into_a_file_that_cannot_be_restored_leaves_the_copy) {
+    Arena *a = arena_new(0);
+    Linked l = linked_file(a, 0644);
+    CHECK(!write_with(l.path, S("new\n"), (Fault){.call = "open", .error = EACCES}));
+    CHECK_EQ(errno, EACCES);
+    CHECK_EQ(entries(l.dir), 3);
+    DIR *d = opendir(l.dir);
+    Str copy = S("(none)");
+    for (struct dirent *e; d && (e = readdir(d)) != NULL;)
+        if (strstr(e->d_name, ".wye-"))
+            copy = contents(a, str_cstr(a, str_fmt(a, "%s/%s", l.dir, e->d_name)));
+    if (d) closedir(d);
+    CHECK_STR(copy, S("old, with more bytes than the new\n"));
+    remove_tree(l.dir);
+    arena_free(a);
+}
+
+// "f" and links "l1" -> "f", "l2" -> "l1"... up to "lN"; the name of the last.
+static char *chain_of_links(Arena *a, const char *dir, int n) {
+    CHECK(os_write_file(str_cstr(a, str_fmt(a, "%s/f", dir)), S("old\n")));
+    for (int i = 1; i <= n; i++) {
+        char *to = i == 1 ? "f" : str_cstr(a, str_fmt(a, "l%d", i - 1));
+        CHECK_EQ(symlink(to, str_cstr(a, str_fmt(a, "%s/l%d", dir, i))), 0);
+    }
+    return str_cstr(a, str_fmt(a, "%s/l%d", dir, n));
+}
+
+// As many links as the system follows, and not one more.
+TEST(os_write_follows_forty_links_and_no_more) {
+    Arena *a = arena_new(0);
+    char *dir = fresh_dir(a);
+    CHECK(os_write_file(chain_of_links(a, dir, 40), S("new\n")));
+    CHECK_STR(contents(a, str_cstr(a, str_fmt(a, "%s/f", dir))), S("new\n"));
+    remove_tree(dir);
+    dir = fresh_dir(a);
+    char *last = chain_of_links(a, dir, 41);
+    errno = 0;
+    CHECK(!os_write_file(last, S("new\n")));
+    CHECK_EQ(errno, ELOOP);
+    CHECK_STR(contents(a, str_cstr(a, str_fmt(a, "%s/f", dir))), S("old\n"));
+    CHECK_EQ(entries(dir), 42);
+    remove_tree(dir);
+    arena_free(a);
+}
+
+// A link named without a folder, from the current one, to a file of one letter.
+TEST(os_write_through_a_link_named_in_the_current_folder) {
+    Arena *a = arena_new(0);
+    char *dir = fresh_dir(a);
+    CHECK(os_write_file(str_cstr(a, str_fmt(a, "%s/r", dir)), S("old\n")));
+    CHECK_EQ(symlink("r", str_cstr(a, str_fmt(a, "%s/link", dir))), 0);
+    pid_t pid = fork(); // the current folder of this process is left alone
+    if (pid == 0) _exit(chdir(dir) == 0 && os_write_file("link", S("new\n")) ? 0 : 1);
+    int status = 0;
+    waitpid(pid, &status, 0);
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    CHECK_STR(contents(a, str_cstr(a, str_fmt(a, "%s/r", dir))), S("new\n"));
+    CHECK(is_link(str_cstr(a, str_fmt(a, "%s/link", dir))));
+    remove_tree(dir);
+    arena_free(a);
+}
+
+// The error said is the failure's, also when a close that works changes errno: for the copy,
+// and for the file written into.
+static int g_fsyncs, g_fsync_fails;
+static int nth_fsync_fails(int fd) {
+    if (++g_fsyncs == g_fsync_fails) {
+        errno = EIO;
+        return -1;
+    }
+    return os_write_calls.fsync(fd);
+}
+
+TEST(os_write_into_a_file_says_the_failure_not_what_close_left) {
+    for (int fails = 1; fails <= 2; fails++) { // the copy's fsync, then the file's
+        Arena *a = arena_new(0);
+        Linked l = linked_file(a, 0644);
+        g_fsyncs = 0;
+        g_fsync_fails = fails;
+        OsWriteCalls calls = os_write_calls;
+        calls.fsync = nth_fsync_fails;
+        calls.close = close_sets_errno;
+        errno = 0;
+        CHECK(!os_write_file_with(l.path, S("new\n"), &calls));
+        CHECK_EQ(errno, EIO);
+        CHECK_STR(contents(a, l.path), S("old, with more bytes than the new\n"));
+        CHECK_EQ(entries(l.dir), 2);
+        remove_tree(l.dir);
+        arena_free(a);
+    }
 }

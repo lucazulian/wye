@@ -401,6 +401,7 @@ An `agent.` query is about the thread shown; `agent.last:2` asks the same of the
 | `folded N` | `true` when line `N` starts a fold |
 | `file PATH` | Contents of a file of the project on disk; `(missing)` when there is none |
 | `file.hex PATH` | The bytes of a file of the project, in hexadecimal with a blank between them (`63 61 66 e9 0a`), for files that are not UTF-8; `(missing)` when there is none |
+| `file.link PATH` | What a symbolic link of the project names, as written in the link; `(not a link)` for anything else |
 | `file.sha256 PATH` | The SHA-256 of a file of the project, in hexadecimal, to tell that a file a test must not change, such as a workbook, kept every byte; `(missing)` when there is none |
 | `exists PATH` | `true` or `false` |
 | `git ARGS` | What git prints, trimmed, run in the repository git looks at (the project's, or that of a folder added to it) with `ARGS` split at spaces: `git log -1 --format=%s`, `git show :a.txt`, `git stash list`. Its error when it fails |

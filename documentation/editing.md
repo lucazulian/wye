@@ -260,6 +260,14 @@ To search every file of the project, see [Search](search.md).
   permission, a permission that cannot be kept), the original file is left as it was, the
   temporary file is removed, and the status bar says `cannot save: REASON`; the tab keeps its
   unsaved changes.
+- A symbolic link is followed: the file it names is written (made, when it does not exist yet)
+  and the link stays a link, also through a chain of links. A link to a folder, or links that
+  make a loop, fail the save.
+- A file with other names (hard links), or owned by another user, is written into rather than
+  replaced, so that every name sees the new text and the file keeps its owner, group and
+  extended attributes. Its old bytes are first copied to a private file beside it
+  (`NAME.wye-` and 12 digits); when the write fails, they are written back and the copy is
+  removed. Only when writing them back fails too does the copy stay, with the old text.
 - A file that is not UTF-8 is written in the encoding it was read in. When that encoding has
   no byte for a character of the text, the save is refused and the status bar says which
   character and where; see [Encodings](encodings.md).
@@ -380,10 +388,16 @@ Closing and renaming HTML tags and Emmet are in [HTML tags and Emmet](html-tags-
   and they are not kept when the tab closes.
 - Folds are not part of undo: undoing a line move restores the text, and a fold it carried opens.
 - Case mapping is one character to one character: no "ß" to "SS", no Turkish dotted i.
-- Saving renames a new file over the old one. A symbolic link saved through is replaced by a
-  regular file (the file it pointed to is left as it was), a file with several hard links loses
-  the link to the others, and the owner, group and extended attributes of the old file are not
-  copied; only its permissions are.
+- Saving renames a new file over the old one, except for a file with hard links or another
+  owner: the extended attributes and ACLs of a file of your own with one name are not copied,
+  only its permissions.
+- A file written into (hard links, another owner) can be seen half written by another program
+  while the save runs, and a power loss in the middle leaves it half written, with the copy of
+  its old bytes beside it. When writing the old bytes back fails, the status bar says why the
+  save failed but not that the copy was left.
+- Writing into a file of another owner is checked by hand only: the tests make files with hard
+  links, which take the same path, since a test cannot make a file of another user without
+  being root.
 - Autosave is checked by application tests with the test's clock (after a delay, on another tab
   chosen, on the window losing the keyboard as a test says it does); the window really losing
   the focus to another program was tried by hand only.

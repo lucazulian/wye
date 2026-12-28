@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static const char *const k_focus_names[] = {
     [FOCUS_EDITOR] = "editor",   [FOCUS_FIND] = "find",
@@ -793,6 +794,13 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
             for (usize i = 0; i < raw.len; i++)
                 *out = str_fmt(arena, "%.*s%s%02x", STR_ARG(*out), i ? " " : "", (u8)raw.ptr[i]);
         }
+    } else if (IS("file.link")) {
+        // What a symbolic link of the project names, to tell that a save kept it a link.
+        NEEDS(arg.len, "give a path in the project");
+        char target[4096];
+        ssize_t n = readlink(str_cstr(arena, project_path(app, arg, arena)), target, sizeof target);
+        *out = n < 0 || n == (ssize_t)sizeof target ? S("(not a link)")
+                                                    : str_dup(arena, (Str){target, (usize)n});
     } else if (IS("file.sha256")) {
         // A file's bytes as their SHA-256, to tell that a binary file was left as it was.
         NEEDS(arg.len, "give a path in the project");

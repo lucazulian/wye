@@ -13266,6 +13266,10 @@ static int save_fault_rename(const char *from, const char *to) {
     if (save_fault_now()) return errno = g_save_fault.error, -1;
     return os_write_calls.rename(from, to);
 }
+static int save_fault_open(const char *path) {
+    if (save_fault_now()) return errno = g_save_fault.error, -1;
+    return os_write_calls.open(path);
+}
 
 PROP(os_prop_failed_write_keeps_the_file, 200) {
     static const int errors[] = {ENOSPC, EIO, EACCES, EPERM, EXDEV, EDQUOT};
@@ -13275,14 +13279,22 @@ PROP(os_prop_failed_write_keeps_the_file, 200) {
     Str before = prop_bytes(p, 60), after = prop_bytes(p, 60);
     PROP_CHECK(os_write_file(path, before));
     chmod(path, 0600); // so that the mode is given too, and fchmod is among the calls
-    // The calls a write makes: create, fchmod, one write per 7 bytes, fsync, close, rename.
-    u32 calls = 5 + (u32)(after.len + 6) / 7;
+    // A file with a second name is written into, after a copy of its bytes is kept.
+    bool linked = prop_bool(p);
+    char *other = str_cstr(a, str_fmt(a, "%s/other", dir));
+    if (linked) PROP_CHECK_EQ(link(path, other), 0);
+    prop_note(p, linked ? "a file with two names" : "a file with one name");
+    // Replaced: create, fchmod, one write per 7 bytes, fsync, close, rename. Written into:
+    // create, writes of the old bytes, fsync, close, then open, writes of the new, fsync, close.
+    u32 calls = linked ? 6 + (u32)(before.len + 6) / 7 + (u32)(after.len + 6) / 7
+                       : 5 + (u32)(after.len + 6) / 7;
     g_save_fault = (SaveFault){.fail_at = prop_u32(p, calls - 1),
                                .error = errors[prop_pick(p, ARRAY_LEN(errors))]};
     prop_note(p, "call %u of %u fails with %s", g_save_fault.fail_at + 1, calls,
               strerror(g_save_fault.error));
     static const OsWriteCalls faulty = {save_fault_create, save_fault_write, save_fault_fchmod,
-                                        save_fault_fsync,  save_fault_close, save_fault_rename};
+                                        save_fault_fsync,  save_fault_close, save_fault_rename,
+                                        save_fault_open};
     errno = 0;
     bool ok = os_write_file_with(path, after, &faulty);
     int error = errno;
@@ -13291,7 +13303,11 @@ PROP(os_prop_failed_write_keeps_the_file, 200) {
     Str now;
     PROP_CHECK(os_read_file(a, path, &now));
     PROP_CHECK_STR(now, before);
-    PROP_CHECK_EQ(save_prop_entries(dir), 1);
+    PROP_CHECK_EQ(save_prop_entries(dir), linked ? 2 : 1);
+    if (linked) {
+        PROP_CHECK(os_read_file(a, other, &now));
+        PROP_CHECK_STR(now, before);
+    }
     g_save_fault = (SaveFault){0};
     save_prop_dir_free(dir);
 }
