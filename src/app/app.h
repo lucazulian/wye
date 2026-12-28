@@ -36,7 +36,11 @@
 //   device.c       a board on USB: flashing a UF2 file, choosing a serial monitor's port
 //   collab.c       sharing a project with other people, and joining one; remote projects
 //                  over ssh and in containers (collab/remote.h)
-//   agent.c        inline completions and the agent panel
+//   agent.c        inline completions and the agent's threads: models, agents, worktrees,
+//                  the changes they propose (agent.h is what the agent files share)
+//   agent_panel.c  the agent panel drawn, and the pointer, keys and text it takes
+//   agent_api.c    what the rest asks of agent threads: queries, control socket, plans,
+//                  delegation, checkpoints, browsers
 //   control.c      the control socket, and its client `wye ctl`
 //   control_mcp.c  `wye ctl mcp`: the browser's tools as an MCP server for an external agent
 //   predict.c      edit predictions: what a local model would change next
@@ -3183,7 +3187,7 @@ void act_agent_profile(App *app, int a, int b);
 void act_agent_reasoning(App *app, int a, int b);
 void act_mcp_servers(App *app, int sign_out, int b);
 void act_agent_restore_checkpoint(App *app, int a, int b);
-// The profile chosen and the person's default rules, into a thread's tools (agent.c env_apply).
+// The profile chosen and the person's default rules, into a thread's tools (agent.c agent_env_apply).
 struct ToolEnv;
 void agent_profile_apply(App *app, struct ToolEnv *env);
 const char *agent_profile_name(App *app);

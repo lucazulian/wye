@@ -1102,7 +1102,7 @@ if(WYE_BUILD_APP)
                  src/app/terminal.c src/app/tests.c src/app/bookmarks.c src/app/coverage.c src/app/color_picker.c src/app/hex_view.c src/app/python.c src/app/notebook.c src/app/notebook_kernel.c src/app/data_view.c src/app/sheet_view.c src/app/git.c src/app/conflicts.c src/app/merge.c src/app/hosting.c src/app/review.c src/app/review_agent.c src/app/compare.c src/app/hints.c src/app/status_bar.c src/app/telemetry.c
                  src/app/debug.c src/app/device.c
                  src/app/collab.c
-                 src/app/agent.c
+                 src/app/agent.c src/app/agent_panel.c src/app/agent_api.c
                  src/app/control.c src/app/control_mcp.c
                  ${CMAKE_BINARY_DIR}/embedded_skill.c
                  src/app/predict.c
