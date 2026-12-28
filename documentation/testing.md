@@ -192,7 +192,7 @@ A test has every command of a [script](command-line.md#scripts---script), and th
 | `drag TARGET to TARGET [MODS]` | Press, move, release |
 | `drag TARGET by DX DY [MODS]` | The same, by a distance in points |
 | `scroll TARGET by DX DY` | Scrolls at a target. A positive `DY` moves the text up, as in `scroll X Y DY` |
-| `disk-write PATH TEXT` | Writes a file of the project (`TEXT` or `<<` block), then tells the editor as its watcher would |
+| `disk-write PATH TEXT` | Writes a file of the project (`TEXT` or `<<` block), then tells the editor as its watcher would, and the language servers that watch such files |
 | `disk-append PATH TEXT` | Adds to the end of a file |
 | `disk-delete PATH` | Deletes a file, or an empty folder |
 | `disk-mkdir PATH` | Makes a folder |
@@ -200,6 +200,7 @@ A test has every command of a [script](command-line.md#scripts---script), and th
 | `disk-touch PATH` | Gives a file a new modification time, with the same text |
 | `clipboard-image PATH` | Puts the bytes of a picture of the project on the test's clipboard, as if it had been copied |
 | `hold-loads on`, `hold-loads off` | Files large enough to be read in the background wait to start while on, so the test sees their tab loading; settling does not wait for them. Off starts them, and settling waits until they are in. Kept across `restart` |
+| `hold-hot-exit on`, `hold-hot-exit off` | While on, the unsaved texts [hot exit](hot-exit.md) keeps wait to be written, so a test decides when the writes under way end. Off writes those waiting, newest first, then finishes them oldest first, as writes ending out of order would |
 | `restart` | Shuts the workspace down and starts it again on the same project and configuration, as quitting and starting would |
 | `release` | Every modifier key let go: a `key` press leaves its modifiers held until this (Ctrl+Tab's list opens the tab chosen when Ctrl is let go) |
 | `window-focus on`, `window-focus off` | The window gains or loses the keyboard, as switching to another program does (autosave's `"on_window_change"`) |

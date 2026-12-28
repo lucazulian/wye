@@ -247,7 +247,7 @@ To search every file of the project, see [Search](search.md).
 | --- | --- | --- | --- |
 | `save` | Cmd+S | File > Save | Save the file. An untitled file asks for a name |
 | `save-as` | Cmd+Shift+S | File > Save As… | Save under another path, relative to the project or absolute |
-| `save-all` | Alt+Cmd+S | File > Save All | Save every changed file |
+| `save-all` | Alt+Cmd+S | File > Save All | Save every changed file that needs no question |
 | `reopen-with-encoding` | | File > Reopen with Encoding…; the encoding in the status bar | Read the file's bytes again as another encoding (see [Encodings](encodings.md)) |
 | `save-with-encoding` | | File > Save with Encoding… | Save the file in another encoding, which it keeps |
 | `new-file` | Cmd+N | File > New File | A new untitled tab |
@@ -255,11 +255,29 @@ To search every file of the project, see [Search](search.md).
 - A dot on a tab marks unsaved changes; with `"autosave"` files are also saved by themselves
   (see below).
 - Saving writes a temporary file next to the original and renames it over, keeping the file's
-  permissions, line endings (LF or CRLF), encoding and byte order mark.
+  permissions, line endings (LF or CRLF), encoding and byte order mark. A new file gets the
+  permissions the process's umask leaves. When the write fails at any step (disk full, no
+  permission, a permission that cannot be kept), the original file is left as it was, the
+  temporary file is removed, and the status bar says `cannot save: REASON`; the tab keeps its
+  unsaved changes.
 - A file that is not UTF-8 is written in the encoding it was read in. When that encoding has
   no byte for a character of the text, the save is refused and the status bar says which
   character and where; see [Encodings](encodings.md).
 - A file that does not exist opens empty and is created by the first save.
+- Save As writes the text under the new name and only then gives the tab that name. When the
+  file cannot be written, the tab keeps its name, its unsaved changes and its file; nothing is
+  created.
+- Save As to a file that exists asks first: `NAME exists: replace it?`, Replace or Cancel.
+  When that file changes on disk while the question is open, it is asked again. Save As to a
+  file open in another tab or window, or to a folder, is refused (`... is already open`,
+  `... is a folder`). Save As to the file's own name is Save.
+- A question about a save stays with the file it asked about: answering it after choosing
+  another tab saves that file, and closing the file's last tab meanwhile drops the question.
+- Images, PDFs, workbooks (`.xlsx`, `.ods`...) and binary STL models are only shown: Save, Save
+  As and Save All never write them (the status bar says `images cannot be edited` for an image
+  or a PDF, `spreadsheets cannot be edited`, `binary STL files cannot be edited`). A CSV file or a text STL model is text and saves as
+  such. A file still being read in the background cannot be saved until it is in. The hex
+  editor writes the file it shows with Save, and has no Save As.
 - Saving `settings.json`, `keymap.json` or a theme in the configuration folder applies it at once.
 - Closing the last tab of a file with unsaved changes asks: save, discard, or cancel.
 - Quitting and opening another folder ask nothing: the unsaved changes, and the untitled
@@ -273,7 +291,12 @@ To search every file of the project, see [Search](search.md).
    spaces after text stay, because they are a line break there.
 2. `ensure_final_newline_on_save` adds a line break at the end if there is none.
 3. `format_on_save` asks the language server to format the file, then writes it (see
-   [Language servers](language-servers.md)).
+   [Language servers](language-servers.md)). While the answer is awaited (at most 2 seconds;
+   after that the file is written as it is and a late answer is ignored), nothing is written:
+   when the file changed on disk meanwhile, the write is refused and the status bar says
+   `not saved: NAME changed on disk since it was read; Save asks what to do`. A file deleted
+   meanwhile is written again. Save As, or closing the tab with Save, replaces the waiting
+   save.
 
 These changes are edits like any other, so undo takes them back. The `.editorconfig` files
 above a file can turn the first two on or off for it, and set its line endings and encoding (see
@@ -287,6 +310,9 @@ above a file can turn the first two on or off for it, and set its line endings a
 | `"on_focus_change"` | When its tab stops being the one being typed in: another tab is chosen, or the keyboard goes to a panel, a terminal or another window |
 | `"on_window_change"` | Every changed file, when the window loses the keyboard to another program |
 | `{"after_delay": {"milliseconds": 1000}}` | Once nothing was typed in it for that long (50 to 600000 ms; `"after_delay"` alone is 1000) |
+
+Save All asks nothing: an untitled file and a file changed on disk are left as they are, and the
+status bar counts them (`saved 3 files, 1 need attention`).
 
 Autosave writes the text as it is: it does not format the file or apply
 `remove_trailing_whitespace_on_save` and `ensure_final_newline_on_save`, which would move the
@@ -307,6 +333,8 @@ change.
   file changed. The next save asks: overwrite the file on disk, reload it and discard your
   changes (undo brings them back), or cancel. Nothing is overwritten without that question.
 - A file deleted on disk turns its tab yellow. Saving writes it again.
+- A change on disk is seen by the file's size and modification time: a change that keeps both
+  (the same size, written within the clock's granularity) is not seen.
 
 ## Settings
 
@@ -352,6 +380,10 @@ Closing and renaming HTML tags and Emmet are in [HTML tags and Emmet](html-tags-
   and they are not kept when the tab closes.
 - Folds are not part of undo: undoing a line move restores the text, and a fold it carried opens.
 - Case mapping is one character to one character: no "ß" to "SS", no Turkish dotted i.
+- Saving renames a new file over the old one. A symbolic link saved through is replaced by a
+  regular file (the file it pointed to is left as it was), a file with several hard links loses
+  the link to the others, and the owner, group and extended attributes of the old file are not
+  copied; only its permissions are.
 - Autosave is checked by application tests with the test's clock (after a delay, on another tab
   chosen, on the window losing the keyboard as a test says it does); the window really losing
   the focus to another program was tried by hand only.
