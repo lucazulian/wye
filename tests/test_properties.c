@@ -109,7 +109,10 @@
 #include "net/update.h"
 #include "workspace/test_results.h"
 
+#include <dirent.h>
+#include <errno.h>
 #include <limits.h>
+#include <sys/stat.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13140,4 +13143,293 @@ PROP(web_prop_a_page_cannot_close_its_frame, 300) {
     usize open = str_find(framed, S("<web_content>"));
     PROP_CHECK(open != STR_NPOS);
     PROP_CHECK(str_find(str_sub(framed, open + 13, framed.len), S("<web_content>")) == STR_NPOS);
+}
+
+// --- saving: what a failed write leaves, and what a document knows of its file --------------
+
+// A folder of its own for one case, removed with what is in it.
+static char *save_prop_dir(Prop *p) {
+    char dir[] = "/tmp/wye-prop-save-XXXXXX";
+    ASSERT(mkdtemp(dir) != NULL);
+    return str_cstr(prop_arena(p), str_from_cstr(dir));
+}
+
+static void save_prop_dir_free(const char *dir) {
+    DIR *d = opendir(dir);
+    char path[512];
+    for (struct dirent *e; d && (e = readdir(d)) != NULL;) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
+        if (rmdir(path) != 0) unlink(path);
+    }
+    if (d) closedir(d);
+    rmdir(dir);
+}
+
+static u32 save_prop_entries(const char *dir) {
+    DIR *d = opendir(dir);
+    u32 n = 0;
+    for (struct dirent *e; d && (e = readdir(d)) != NULL;)
+        n += strcmp(e->d_name, ".") != 0 && strcmp(e->d_name, "..") != 0;
+    if (d) closedir(d);
+    return n;
+}
+
+// Property A. A save under a name that cannot be written leaves the document as it was: its
+// path, its text, whether it is dirty, its saved version and what it knew of the disk.
+PROP(document_prop_failed_save_as_keeps_identity, 150) {
+    char *dir = save_prop_dir(p);
+    Arena *a = prop_arena(p);
+    char *path = str_cstr(a, str_fmt(a, "%s/file.txt", dir));
+    bool untitled = prop_bool(p);
+    Document *doc = NULL;
+    if (untitled) {
+        doc = doc_new(1);
+    } else {
+        os_write_file(path, prop_utf8(p, 40));
+        doc = doc_open(1, path);
+    }
+    if (prop_bool(p)) buf_edit(doc->buf, 0, 0, prop_utf8(p, 20));
+    // Where it cannot go: no such folder, a folder, or an encoding without a character.
+    u32 why = prop_pick(p, 3);
+    char *to = str_cstr(a, str_fmt(a, "%s/missing/new.txt", dir));
+    if (why == 1) {
+        to = str_cstr(a, str_fmt(a, "%s/folder", dir));
+        mkdir(to, 0700);
+    } else if (why == 2) {
+        to = str_cstr(a, str_fmt(a, "%s/new.txt", dir));
+        doc_set_encoding(doc, ENCODING_ISO_8859_1, false);
+        buf_edit(doc->buf, 0, 0, S("\xe2\x82\xac")); // a euro sign, which Latin-1 has not
+    }
+    prop_note(p, "%s, cannot be written because of %s", untitled ? "untitled" : "a file",
+              why == 0   ? "a missing folder"
+              : why == 1 ? "a folder"
+                         : "its encoding");
+    Str path_before = doc->path ? str_dup(a, str_from_cstr(doc->path)) : S("");
+    Str text_before = rope_to_str(buf_text(doc->buf), a);
+    bool dirty = doc_is_dirty(doc), on_disk = doc->on_disk;
+    u64 size = doc->disk_size;
+    i64 mtime = doc->disk_mtime_ns;
+    DiskState disk = doc_disk_state(doc);
+    Version saved = version_clone(&doc->saved_version);
+    errno = 0;
+    PROP_CHECK(!doc_save(doc, to));
+    PROP_CHECK(errno != 0);
+    PROP_CHECK_STR(doc->path ? str_from_cstr(doc->path) : S(""), path_before);
+    PROP_CHECK_STR(rope_to_str(buf_text(doc->buf), a), text_before);
+    PROP_CHECK_EQ(doc_is_dirty(doc), dirty);
+    PROP_CHECK_EQ(doc->on_disk, on_disk);
+    PROP_CHECK_EQ(doc->disk_size, size);
+    PROP_CHECK_EQ(doc->disk_mtime_ns, mtime);
+    PROP_CHECK_EQ(doc_disk_state(doc), disk);
+    PROP_CHECK(version_eq(&saved, &doc->saved_version));
+    PROP_CHECK(!os_file_info(str_cstr(a, str_fmt(a, "%s/new.txt", dir))).exists);
+    version_free(&saved);
+    doc_free(doc);
+    save_prop_dir_free(dir);
+}
+
+// Property B. One of the calls of a write fails, at any point before the rename: the file on
+// disk keeps every byte it had, errno says why, and nothing is left beside it.
+typedef struct SaveFault {
+    u32 fail_at; // the call, counted over every call, that fails
+    u32 calls;
+    int error;
+} SaveFault;
+static SaveFault g_save_fault; // the properties run one at a time
+
+static bool save_fault_now(void) {
+    return g_save_fault.calls++ == g_save_fault.fail_at;
+}
+static int save_fault_create(const char *path, int mode) {
+    if (save_fault_now()) return errno = g_save_fault.error, -1;
+    return os_write_calls.create(path, mode);
+}
+static long save_fault_write(int fd, const void *data, usize len) {
+    if (save_fault_now()) return errno = g_save_fault.error, -1;
+    return os_write_calls.write(fd, data, MIN(len, 7)); // a little at a time: more calls
+}
+static int save_fault_fchmod(int fd, int mode) {
+    if (save_fault_now()) return errno = g_save_fault.error, -1;
+    return os_write_calls.fchmod(fd, mode);
+}
+static int save_fault_fsync(int fd) {
+    if (save_fault_now()) return errno = g_save_fault.error, -1;
+    return os_write_calls.fsync(fd);
+}
+static int save_fault_close(int fd) {
+    int r = os_write_calls.close(fd);
+    if (save_fault_now()) return errno = g_save_fault.error, -1;
+    return r;
+}
+static int save_fault_rename(const char *from, const char *to) {
+    if (save_fault_now()) return errno = g_save_fault.error, -1;
+    return os_write_calls.rename(from, to);
+}
+
+PROP(os_prop_failed_write_keeps_the_file, 200) {
+    static const int errors[] = {ENOSPC, EIO, EACCES, EPERM, EXDEV, EDQUOT};
+    char *dir = save_prop_dir(p);
+    Arena *a = prop_arena(p);
+    char *path = str_cstr(a, str_fmt(a, "%s/file", dir));
+    Str before = prop_bytes(p, 60), after = prop_bytes(p, 60);
+    PROP_CHECK(os_write_file(path, before));
+    chmod(path, 0600); // so that the mode is given too, and fchmod is among the calls
+    // The calls a write makes: create, fchmod, one write per 7 bytes, fsync, close, rename.
+    u32 calls = 5 + (u32)(after.len + 6) / 7;
+    g_save_fault = (SaveFault){.fail_at = prop_u32(p, calls - 1),
+                               .error = errors[prop_pick(p, ARRAY_LEN(errors))]};
+    prop_note(p, "call %u of %u fails with %s", g_save_fault.fail_at + 1, calls,
+              strerror(g_save_fault.error));
+    static const OsWriteCalls faulty = {save_fault_create, save_fault_write, save_fault_fchmod,
+                                        save_fault_fsync,  save_fault_close, save_fault_rename};
+    errno = 0;
+    bool ok = os_write_file_with(path, after, &faulty);
+    int error = errno;
+    PROP_CHECK(!ok);
+    PROP_CHECK_EQ(error, g_save_fault.error);
+    Str now;
+    PROP_CHECK(os_read_file(a, path, &now));
+    PROP_CHECK_STR(now, before);
+    PROP_CHECK_EQ(save_prop_entries(dir), 1);
+    g_save_fault = (SaveFault){0};
+    save_prop_dir_free(dir);
+}
+
+// Property E. Writes of a kept text started and ended in any order, some for a document closed
+// meanwhile: what is read back is the text of the last write that was still the document's
+// latest when it ended, and no write that ended late replaces or removes it.
+PROP(hot_exit_prop_out_of_order_writes_keep_the_latest, 200) {
+    char *dir = save_prop_dir(p);
+    Arena *a = prop_arena(p);
+    Str sdir = str_from_cstr(dir), name = hot_exit_file_name(a, S("/p/a.txt"));
+    typedef struct Job {
+        u64 serial;
+        Str text;
+    } Job;
+    Job pending[16];
+    u32 npending = 0;
+    u64 next = 1, latest = 0; // the write the open document waits for (0: none)
+    Str kept = S("(none)");
+    bool any_kept = false;
+    u32 steps = 0;
+    while (prop_more(p, &steps, 12, 40)) {
+        u32 what = prop_pick(p, 3);
+        if (what == 0 && npending < ARRAY_LEN(pending) && !latest) {
+            // The document starts a write: one at a time per document, as the app does.
+            Job j = {next++, prop_utf8(p, 16)};
+            HotExitBackup b = {.path = S("/p/a.txt"), .text = j.text, .encoding = ENCODING_UTF8};
+            PROP_CHECK(hot_exit_prepare(sdir, name, j.serial, &b));
+            pending[npending++] = j;
+            latest = j.serial;
+            prop_note(p, "write %llu starts", (unsigned long long)j.serial);
+        } else if (what == 1 && npending) {
+            // A write ends: published when it is the one the document waits for.
+            u32 i = prop_u32(p, npending - 1);
+            Job j = pending[i];
+            pending[i] = pending[--npending];
+            if (j.serial == latest) {
+                PROP_CHECK(hot_exit_publish(sdir, name, j.serial));
+                kept = j.text;
+                any_kept = true;
+                latest = 0;
+            } else {
+                hot_exit_discard(sdir, name, j.serial);
+            }
+            prop_note(p, "write %llu ends", (unsigned long long)j.serial);
+        } else if (what == 2) {
+            // The tab is closed and the file opened again: the write under way is stale.
+            latest = 0;
+            prop_note(p, "the document is closed and opened again");
+        }
+        HotExitBackup b;
+        HotExitRead got = hot_exit_read(a, sdir, name, &b);
+        PROP_CHECK_STR(got == HOT_EXIT_OK ? b.text : S("(none)"), kept);
+    }
+    for (u32 i = 0; i < npending; i++) hot_exit_discard(sdir, name, pending[i].serial);
+    PROP_CHECK_EQ(save_prop_entries(dir), any_kept ? 1u : 0u);
+    save_prop_dir_free(dir);
+}
+
+// Properties F and G. A document through any sequence of edits, undo and redo, saves that
+// succeed or fail, and changes made to its file on disk, against a model of what a person
+// sees: whether it has unsaved changes, what the file holds, what the document knows of the
+// file. A failed save never marks the text saved; a save writes exactly the text.
+PROP(document_prop_saves_and_disk_changes_follow_a_model, 150) {
+    char *dir = save_prop_dir(p);
+    Arena *a = prop_arena(p);
+    char *path = str_cstr(a, str_fmt(a, "%s/file.txt", dir));
+    char *moved = str_cstr(a, str_fmt(a, "%s/moved.txt", dir));
+    char *bad = str_cstr(a, str_fmt(a, "%s/missing/file.txt", dir));
+    Str first = prop_lines(p, 4, 12);
+    PROP_CHECK(os_write_file(path, first));
+    Document *doc = doc_open(1, path);
+    PROP_CHECK(doc != NULL);
+    if (!doc) {
+        save_prop_dir_free(dir);
+        return;
+    }
+    bool dirty = false;
+    Str disk = first;  // what the file holds (S("") with `gone`)
+    bool gone = false; // the file is not on disk
+    DiskState state = DISK_UNCHANGED;
+    u32 steps = 0;
+    while (prop_more(p, &steps, 10, 30)) {
+        u32 what = prop_pick(p, 8);
+        if (what == 0) {
+            Str text = prop_utf8(p, 8);
+            if (!text.len) text = S("x");
+            Str now = rope_to_str(buf_text(doc->buf), a);
+            u32 at = prop_u32(p, (u32)now.len);
+            while (at > 0 && at < now.len && !utf8_is_boundary((u8)now.ptr[at])) at--;
+            buf_edit(doc->buf, at, at, text);
+            dirty = true;
+            prop_note(p, "edit");
+        } else if (what == 1 && buf_can_undo(doc->buf)) {
+            buf_undo(doc->buf);
+            dirty = true;
+            prop_note(p, "undo");
+        } else if (what == 2 && buf_can_redo(doc->buf)) {
+            buf_redo(doc->buf);
+            dirty = true;
+            prop_note(p, "redo");
+        } else if (what == 3) {
+            // Save, as the editor does: never over a change on disk it was not told about.
+            if (state == DISK_MODIFIED) continue;
+            PROP_CHECK(doc_save(doc, NULL));
+            disk = rope_to_str(buf_text(doc->buf), a);
+            disk = str_dup(a, disk);
+            dirty = gone = false;
+            state = DISK_UNCHANGED;
+            prop_note(p, "save");
+        } else if (what == 4) {
+            PROP_CHECK(!doc_save(doc, bad));
+            prop_note(p, "failed save as");
+        } else if (what == 5) {
+            // Changed outside: longer, so that a coarse clock cannot hide it.
+            disk = str_concat(a, gone ? S("") : disk, S("outside\n"));
+            PROP_CHECK(os_write_file(path, disk));
+            gone = false;
+            state = DISK_MODIFIED;
+            prop_note(p, "changed on disk");
+        } else if (what == 6 && !gone) {
+            PROP_CHECK(rename(path, moved) == 0);
+            unlink(moved);
+            gone = true;
+            state = DISK_DELETED;
+            prop_note(p, "moved away on disk");
+        } else if (what == 7 && state == DISK_MODIFIED) {
+            doc_accept_disk(doc);
+            state = DISK_UNCHANGED;
+            prop_note(p, "the change on disk accepted");
+        }
+        PROP_CHECK_EQ(doc_is_dirty(doc), dirty);
+        PROP_CHECK_EQ(doc_disk_state(doc), state);
+        PROP_CHECK_STR(str_from_cstr(doc->path), str_from_cstr(path));
+        Str now = S("(gone)");
+        if (!gone) PROP_CHECK(os_read_file(a, path, &now));
+        PROP_CHECK_STR(now, gone ? S("(gone)") : disk);
+    }
+    doc_free(doc);
+    save_prop_dir_free(dir);
 }
