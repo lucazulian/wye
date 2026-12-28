@@ -48,8 +48,10 @@ Document *doc_open_as(u32 replica, const char *path, Encoding fallback);
 void doc_free(Document *doc);
 
 // Writes the buffer to doc->path, or to `path` when given (save as), in the document's
-// encoding. False when the file cannot be written, and when the text has a character the
-// encoding has no bytes for (doc_unencodable says which): nothing is written then.
+// encoding. False, with errno set, when the file cannot be written, and when the text has a
+// character the encoding has no bytes for (EILSEQ; doc_unencodable says which): nothing is
+// written then, and the document keeps its path, its saved version and what it knew of the
+// disk. Only a save that succeeded binds the document to `path`.
 bool doc_save(Document *doc, const char *path);
 // True when the text has a character the document's encoding cannot write, with the offset
 // of the first one in *at (may be NULL).
