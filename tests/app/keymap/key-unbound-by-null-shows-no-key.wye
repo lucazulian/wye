@@ -1,0 +1,12 @@
+# A default key unbound with null in keymap.json is no longer offered for its action: the
+# palette and the menus show no key for it, and pressing it does nothing.
+project lines
+git
+open a.txt
+keymap [{"bindings": {"cmd-b": null}}]
+---
+expect binding toggle-sidebar 
+expect-visible sidebar-edge
+key cmd-b
+expect-visible sidebar-edge
+quit

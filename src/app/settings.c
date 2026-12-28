@@ -685,11 +685,23 @@ void app_load_keymap(App *app) {
     menus_build(app); // it shows the shortcuts
 }
 
+// Whether the binding is never reached: a key goes to the first binding of its presses whose
+// context applies, so one before it with the same presses, everywhere or in its context, takes
+// them, as "cmd-b": null in keymap.json does.
+bool app_binding_hidden(const App *app, const Binding *b) {
+    for (const Binding *e = app->keymap.items; e < b; e++) {
+        bool same =
+            e->mods1 == b->mods1 && e->key1 == b->key1 && e->mods == b->mods && e->key == b->key;
+        if (same && (!e->context[0] || !strcmp(e->context, b->context))) return true;
+    }
+    return false;
+}
+
 bool app_binding_keys(App *app, const char *action, u32 *mods, u32 *key) {
     for (usize i = 0; i < app->keymap.len; i++) {
         const Binding *b = &app->keymap.items[i];
         // A menu shows one press: a sequence is not a shortcut it can show.
-        if (b->key1 || strcmp(b->action, action) != 0) continue;
+        if (b->key1 || strcmp(b->action, action) != 0 || app_binding_hidden(app, b)) continue;
         *mods = b->mods;
         *key = b->key;
         return true;

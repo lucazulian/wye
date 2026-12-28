@@ -31,6 +31,7 @@ void app_tree_set_expanded(App *app, const ProjectEntry *e, bool expanded);
 void app_tree_sizes_drop(App *app);
 
 // settings.c
+bool app_binding_hidden(const App *app, const Binding *b);
 bool app_binding_starts_with(const Binding *b, u32 mods, u32 key);
 i64 app_file_mtime(const char *path);
 void app_load_icon_theme(App *app);

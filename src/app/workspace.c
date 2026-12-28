@@ -3555,8 +3555,10 @@ static void action_title(const char *name, char *out, usize cap) {
 }
 
 const char *app_binding_for(App *app, const char *action) {
-    for (usize i = 0; i < app->keymap.len; i++)
-        if (!strcmp(app->keymap.items[i].action, action)) return app->keymap.items[i].keys;
+    for (usize i = 0; i < app->keymap.len; i++) {
+        const Binding *b = &app->keymap.items[i];
+        if (!strcmp(b->action, action) && !app_binding_hidden(app, b)) return b->keys;
+    }
     return NULL;
 }
 
