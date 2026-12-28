@@ -1,0 +1,11 @@
+# A button whose action has no key left has no badge.
+project lines
+git
+open a.txt
+keymap [{"bindings": {"cmd-b": null}}]
+---
+action toggle-shortcut-hints
+expect hints on
+expect-no-match hints.shown (^|\n)toggle-sidebar 
+expect-match hints.shown (^|\n)agent-panel ⇧⌘A(\n|$)
+quit

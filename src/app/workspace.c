@@ -1,13 +1,6 @@
-// Documents, panes and tabs, the project, settings, the session and every
+// Documents, panes and tabs, the project, applying the settings, and every
 // named action.
-#include "app/app.h"
-
-#include "base/fuzzy.h"
-#include "base/json.h"
-#include "base/secret.h"
-#include "base/utf8.h"
-#include "platform/os.h"
-#include "platform/process.h"
+#include "app/workspace.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -18,8 +11,7 @@
 #include <stdlib.h>
 #include <sys/stat.h>
 #include <unistd.h>
-
-static char *dup_cstr(const char *s) {
+char *app_dup_cstr(const char *s) {
     usize n = strlen(s) + 1;
     char *p = malloc(n);
     ASSERT(p);
@@ -166,908 +158,6 @@ static Str base_name(Str path) {
     return slash == STR_NPOS ? path : str_sub(path, slash + 1, path.len);
 }
 
-// --- settings, keymap, theme ---------------------------------------------------
-
-typedef struct DefaultBinding {
-    const char *keys, *context, *action;
-} DefaultBinding;
-
-// Bindings for a context come before the general ones: first match wins.
-// "cmd" is Command on macOS and Control elsewhere.
-static const DefaultBinding k_default_keymap[] = {
-    // The debugger.
-    {"up", "debug", "debug-panel-up"},
-    {"down", "debug", "debug-panel-down"},
-    {"left", "debug", "debug-panel-collapse"},
-    {"right", "debug", "debug-panel-expand"},
-    {"enter", "debug", "debug-panel-activate"},
-    {"backspace", "debug", "debug-panel-remove"},
-    {"delete", "debug", "debug-panel-remove"},
-    {"enter", "debug-console", "debug-evaluate"},
-    {"up", "debug-history", "debug-history-previous"},
-    {"down", "debug-history", "debug-history-next"},
-    {"f5", NULL, "debug-start"},
-    {"shift-f5", NULL, "debug-stop"},
-    {"f9", NULL, "debug-toggle-breakpoint"},
-    {"shift-f9", NULL, "debug-edit-breakpoint"},
-    {"f10", NULL, "debug-step-over"},
-    {"f11", NULL, "debug-step-into"},
-    {"shift-f11", NULL, "debug-step-out"},
-    // The agent: its field, a completion shown as ghost text, proposed changes.
-    {"enter", "agent", "agent-send"},
-    {"shift-enter", "agent", "newline"},
-    {"ctrl-c", "agent", "agent-stop"},
-    {"cmd-enter", "agent", "agent-queue-send-now"},
-    {"cmd-c", "agent", "agent-copy"},
-    {"escape", "agent", "agent-edit-cancel"},
-    {"tab", "ghost", "accept-inline-completion"},
-    {"tab", "emmet", "emmet-expand-or-tab"},
-    {"tab", "template", "expand-template"},
-    {"escape", "ghost", "dismiss-inline-completion"},
-    {"cmd-shift-a", NULL, "agent-panel"},
-    {"alt-cmd-a", NULL, "agent-next-attention"},
-    {"shift-tab", "agent", "agent-toggle-plan-mode"},
-    // Edit predictions: the keys of a change that is on screen.
-    {"tab", "prediction", "prediction-accept"},
-    {"alt-tab", "prediction", "prediction-accept"},
-    {"alt-l", "prediction", "prediction-accept"},
-    {"ctrl-cmd-right", "prediction", "prediction-accept-word"},
-    {"ctrl-cmd-down", "prediction", "prediction-accept-line"},
-    {"escape", "prediction", "prediction-dismiss"},
-    // Voice input: the shortcuts start, stop and (held) push-to-talk; while it listens,
-    // Enter stops and transcribes, Escape drops the recording.
-    {"ctrl-alt-d", NULL, "voice-dictate"},
-    {"ctrl-alt-c", NULL, "voice-command"},
-    {"enter", "voice", "voice-stop"},
-    {"escape", "voice", "voice-cancel"},
-    {"alt-cmd-y", "editor", "agent-accept-change"},
-    {"alt-cmd-n", "editor", "agent-reject-change"},
-    // Data sources: the Database panel, grids and SQL files.
-    {"up", "database", "db-panel-up"},
-    {"down", "database", "db-panel-down"},
-    {"left", "database", "db-panel-collapse"},
-    {"right", "database", "db-panel-expand"},
-    {"enter", "database", "db-panel-activate"},
-    {"backspace", "database", "db-panel-erase"},
-    {"escape", "database", "db-panel-escape"},
-    {"cmd-shift-j", NULL, "database-panel"},
-    {"cmd-enter", "console", "db-run"},
-    {"ctrl-enter", "console", "db-run"},
-    {"cmd-shift-enter", "console", "db-explain"},
-    {"cmd-alt-enter", "console", "db-explain-analyze"},
-    // A notebook: with a cell selected, and while typing in one.
-    {"up", "notebook", "notebook-select-previous-cell"},
-    {"k", "notebook", "notebook-select-previous-cell"},
-    {"down", "notebook", "notebook-select-next-cell"},
-    {"j", "notebook", "notebook-select-next-cell"},
-    {"enter", "notebook", "notebook-edit-cell"},
-    {"a", "notebook", "notebook-add-cell-above"},
-    {"b", "notebook", "notebook-add-cell-below"},
-    {"delete", "notebook", "notebook-delete-cell"},
-    {"alt-up", "notebook", "notebook-move-cell-up"},
-    {"alt-down", "notebook", "notebook-move-cell-down"},
-    {"m", "notebook", "notebook-cell-to-markdown"},
-    {"y", "notebook", "notebook-cell-to-code"},
-    {"cmd-enter", "notebook", "notebook-run-cell"},
-    {"ctrl-enter", "notebook", "notebook-run-cell"},
-    {"shift-enter", "notebook", "notebook-run-cell-and-advance"},
-    {"escape", "notebook-cell", "notebook-leave-cell"},
-    {"cmd-enter", "notebook-cell", "notebook-run-cell"},
-    {"ctrl-enter", "notebook-cell", "notebook-run-cell"},
-    {"shift-enter", "notebook-cell", "notebook-run-cell-and-advance"},
-    {"enter", "notebook-input", "notebook-submit-input"},
-    {"escape", "notebook-input", "notebook-interrupt-kernel"},
-    {"cmd-enter", "python-cells", "python-run-cell"},
-    {"ctrl-enter", "python-cells", "python-run-cell"},
-    {"shift-enter", "python-cells", "python-run-cell-and-advance"},
-    {"cmd-enter", "http", "http-send-request"},
-    {"ctrl-enter", "http", "http-send-request"},
-    {"cmd-.", "http", "http-cancel-request"},
-    {"cmd-.", "console", "db-stop"},
-    {"cmd-.", "grid", "db-stop"},
-    // Containers: the graph. Only inside its tab; typing filters, and while nothing is
-    // typed + - 0 zoom and fit (containers_type).
-    {"left", "containers", "containers-left"},
-    {"right", "containers", "containers-right"},
-    {"up", "containers", "containers-up"},
-    {"down", "containers", "containers-down"},
-    {"enter", "containers", "containers-open"},
-    {"backspace", "containers", "containers-erase"},
-    {"escape", "containers", "containers-escape"},
-    {"cmd-=", "containers", "containers-zoom-in"},
-    {"cmd-shift-=", "containers", "containers-zoom-in"},
-    {"cmd--", "containers", "containers-zoom-out"},
-    {"cmd-0", "containers", "containers-fit"},
-    {"shift-f10", "containers", "containers-context-menu"},
-    {"cmd-r", "containers", "containers-refresh"},
-    // Kubernetes: the graph, the same keys as the Containers tab (kube_type for + - 0).
-    {"left", "kubernetes", "kube-left"},
-    {"right", "kubernetes", "kube-right"},
-    {"up", "kubernetes", "kube-up"},
-    {"down", "kubernetes", "kube-down"},
-    {"enter", "kubernetes", "kube-open"},
-    {"backspace", "kubernetes", "kube-erase"},
-    {"escape", "kubernetes", "kube-escape"},
-    {"cmd-=", "kubernetes", "kube-zoom-in"},
-    {"cmd-shift-=", "kubernetes", "kube-zoom-in"},
-    {"cmd--", "kubernetes", "kube-zoom-out"},
-    {"cmd-0", "kubernetes", "kube-fit"},
-    {"cmd-r", "kubernetes", "kube-refresh"},
-    {"cmd-l", "kubernetes", "kube-logs"},
-    {"cmd-r", "kubernetes-object", "kube-refresh"},
-    {"cmd-l", "kubernetes-object", "kube-logs"},
-    // The Statistics tab: refresh, the folder above, and scrolling by keys.
-    {"cmd-r", "statistics", "statistics-refresh"},
-    {"backspace", "statistics", "statistics-up"},
-    {"cmd-up", "statistics", "statistics-up"},
-    {"up", "statistics", "statistics-scroll-up"},
-    {"down", "statistics", "statistics-scroll-down"},
-    {"pageup", "statistics", "statistics-page-up"},
-    {"pagedown", "statistics", "statistics-page-down"},
-    {"home", "statistics", "statistics-top"},
-    {"end", "statistics", "statistics-bottom"},
-    {"up", "grid", "grid-up"},
-    {"down", "grid", "grid-down"},
-    {"left", "grid", "grid-left"},
-    {"right", "grid", "grid-right"},
-    {"shift-up", "grid", "grid-select-up"},
-    {"shift-down", "grid", "grid-select-down"},
-    {"shift-left", "grid", "grid-select-left"},
-    {"shift-right", "grid", "grid-select-right"},
-    {"pageup", "grid", "grid-page-up"},
-    {"pagedown", "grid", "grid-page-down"},
-    {"cmd-up", "grid", "grid-first-row"},
-    {"cmd-down", "grid", "grid-last-row"},
-    {"home", "grid", "grid-first-column"},
-    {"end", "grid", "grid-last-column"},
-    {"cmd-a", "grid", "grid-select-all"},
-    {"cmd-c", "grid", "grid-copy"},
-    {"cmd-shift-c", "grid", "grid-copy-csv"},
-    {"enter", "grid", "grid-view-value"},
-    {"cmd-r", "grid", "grid-refresh"},
-    {"ctrl-pagedown", "grid", "sheet-next"},
-    {"ctrl-pageup", "grid", "sheet-previous"},
-    {"f2", "grid", "grid-edit-cell"},
-    {"cmd-alt-n", "grid", "grid-set-null"},
-    {"cmd-alt-z", "grid", "grid-revert-changes"},
-    {"cmd-enter", "grid", "grid-submit-changes"},
-    {"cmd-n", "grid", "grid-add-row"},
-    {"cmd-d", "grid", "grid-duplicate-row"},
-    {"cmd-backspace", "grid", "grid-delete-rows"},
-    {"cmd-f", "grid", "grid-filter"},
-    {"enter", "grid-field", "grid-apply"},
-    {"enter", "settings-field", "settings-apply"},
-    {"tab", "settings-field", "settings-apply"},
-    {"escape", "settings-field", "settings-escape"},
-    {"escape", "settings", "settings-escape"},
-    {"cmd-f", "settings", "settings-focus-search"},
-    {"up", "settings", "settings-scroll-up"},
-    {"down", "settings", "settings-scroll-down"},
-    {"pageup", "settings", "settings-page-up"},
-    {"pagedown", "settings", "settings-page-down"},
-    {"escape", "grid-field", "grid-leave"},
-    {"tab", "grid-field", "grid-next-field"},
-    // The extensions panel.
-    {"up", "outline", "outline-previous"},
-    {"down", "outline", "outline-next"},
-    {"enter", "outline", "outline-open"},
-    {"backspace", "outline", "outline-erase"},
-    {"escape", "outline", "outline-escape"},
-    {"cmd-shift-b", NULL, "outline-panel"},
-    {"ctrl-shift-pageup", NULL, "move-tab-left"},
-    {"ctrl-shift-pagedown", NULL, "move-tab-right"},
-    {"up", "extensions", "extension-previous"},
-    {"down", "extensions", "extension-next"},
-    {"cmd-backspace", "extensions", "remove-extension"},
-    // The collaboration panel.
-    {"up", "collab", "collab-previous-person"},
-    {"down", "collab", "collab-next-person"},
-    {"enter", "collab", "collab-follow"},
-    {"up", "menu", "menu-previous"},
-    {"down", "menu", "menu-next"},
-    {"ctrl-p", "menu", "menu-previous"},
-    {"ctrl-n", "menu", "menu-next"},
-    {"enter", "menu", "menu-confirm"},
-    {"cmd-=", "image", "image-zoom-in"},
-    {"cmd-shift-=", "image", "image-zoom-in"},
-    {"cmd--", "image", "image-zoom-out"},
-    {"cmd-0", "image", "image-actual-size"},
-    {"cmd-1", "image", "image-actual-size"},
-    {"cmd-shift-0", "image", "image-fit"},
-    // In a PDF they move through its pages.
-    {"up", "image", "preview-up"},
-    {"down", "image", "preview-down"},
-    {"pageup", "image", "preview-page-up"},
-    {"pagedown", "image", "preview-page-down"},
-    {"space", "image", "preview-page-down"},
-    {"shift-space", "image", "preview-page-up"},
-    {"cmd-up", "image", "preview-top"},
-    {"cmd-down", "image", "preview-bottom"},
-    {"home", "image", "preview-top"},
-    {"end", "image", "preview-bottom"},
-    {"up", "preview", "preview-up"},
-    {"down", "preview", "preview-down"},
-    {"pageup", "preview", "preview-page-up"},
-    {"pagedown", "preview", "preview-page-down"},
-    {"space", "preview", "preview-page-down"},
-    {"shift-space", "preview", "preview-page-up"},
-    {"cmd-up", "preview", "preview-top"},
-    {"cmd-down", "preview", "preview-bottom"},
-    {"home", "preview", "preview-top"},
-    {"end", "preview", "preview-bottom"},
-    {"cmd-shift-v", NULL, "markdown-preview"},
-    {"alt-cmd-v", NULL, "markdown-preview-to-the-side"},
-    // The review of a change.
-    {"f7", "review", "review-next-change"},
-    {"shift-f7", "review", "review-previous-change"},
-    {"alt-down", "review", "review-next-file"},
-    {"alt-up", "review", "review-previous-file"},
-    {"alt-enter", "review", "review-open-file"},
-    {"alt-cmd-m", "review", "review-comment"},
-    {"alt-cmd-e", "review", "review-explain"},
-    {"alt-cmd-q", "review", "review-ask"},
-    {"cmd-enter", "review-comment", "review-comment-save"},
-    {"escape", "review-comment", "review-comment-cancel"},
-    {"enter", "review-comment", "newline"},
-    {"up", "review-list", "review-list-up"},
-    {"down", "review-list", "review-list-down"},
-    {"k", "review-list", "review-list-up"},
-    {"j", "review-list", "review-list-down"},
-    {"enter", "review-list", "review-list-open"},
-    {"space", "review-list", "review-toggle-reviewed"},
-    {"escape", "review-list", "review-list-leave"},
-    {"down", "review-filter", "review-list-open"},
-    {"enter", "review-filter", "review-list-open"},
-    {"escape", "review-filter", "review-list-leave"},
-    // A comparison of two files.
-    {"f7", "compare", "compare-next-change"},
-    {"shift-f7", "compare", "compare-previous-change"},
-    {"alt-enter", "compare", "compare-open-file"},
-    {"alt-enter", "excerpts", "open-excerpt"},
-    {"shift-enter", "excerpts", "expand-excerpt"},
-    {"enter", "project-find", "project-search"},
-    {"tab", "project-find", "project-find-next-field"},
-    {"shift-tab", "project-find", "project-find-previous-field"},
-    {"down", "project-find", "project-find-next-field"},
-    {"up", "project-find", "project-find-previous-field"},
-    {"cmd-enter", "project-find", "replace-in-results"},
-    {"alt-cmd-c", "project-find", "project-find-toggle-case"},
-    {"alt-cmd-w", "project-find", "project-find-toggle-word"},
-    {"alt-cmd-r", "project-find", "project-find-toggle-regex"},
-    {"cmd-shift-f", NULL, "find-in-project"},
-    {"cmd-shift-h", NULL, "replace-in-project"},
-    {"cmd-t", NULL, "go-to-project-symbol"},
-    {"ctrl-`", "terminal", "toggle-terminal"},
-    {"ctrl-enter", "terminal", "inline-assist"},
-    {"shift-pageup", "terminal", "terminal-page-up"},
-    {"shift-pagedown", "terminal", "terminal-page-down"},
-#if OS_MACOS
-    {"cmd-c", "terminal", "terminal-copy"},
-    {"cmd-v", "terminal", "terminal-paste"},
-    {"cmd-k", "terminal", "terminal-clear"},
-    {"cmd-t", "terminal", "new-terminal"},
-    {"cmd-n", "terminal", "new-terminal"},
-#else // Control belongs to the program in the terminal
-    {"ctrl-shift-f", "terminal", "find"},
-    {"ctrl-shift-c", "terminal", "terminal-copy"},
-    {"ctrl-shift-v", "terminal", "terminal-paste"},
-    {"ctrl-shift-k", "terminal", "terminal-clear"},
-    {"ctrl-shift-t", "terminal", "new-terminal"},
-    {"ctrl-shift-w", "terminal", "close-tab"},
-#endif
-    {"ctrl-`", NULL, "toggle-terminal"},
-    {"alt-shift-t", "terminal", "spawn-task"},
-    {"alt-shift-t", NULL, "spawn-task"},
-    {"up", "git", "git-previous-file"},
-    {"down", "git", "git-next-file"},
-    {"space", "git", "git-toggle-staged"},
-    {"enter", "git", "git-open-file-diff"},
-    {"tab", "git", "git-commit-message"},
-    {"tab", "commit", "git-commit-message"},
-    {"enter", "commit", "newline"},
-    {"cmd-enter", "git", "git-commit"},
-    {"cmd-enter", "commit", "git-commit"},
-    {"cmd-y", "git", "git-stage-all"},
-    {"cmd-shift-y", "git", "git-unstage-all"},
-    {"cmd-y", "editor", "git-stage-hunk"},
-    {"enter", "git-log", "git-log-show-commit"},
-    {"enter", "hosting-log", "hosting-open-log-line"},
-    {"p", "git-rebase", "rebase-pick"},
-    {"r", "git-rebase", "rebase-reword"},
-    {"e", "git-rebase", "rebase-edit"},
-    {"s", "git-rebase", "rebase-squash"},
-    {"f", "git-rebase", "rebase-fixup"},
-    {"d", "git-rebase", "rebase-drop"},
-    {"alt-up", "git-rebase", "rebase-move-up"},
-    {"alt-down", "git-rebase", "rebase-move-down"},
-    {"cmd-enter", "git-rebase", "rebase-start"},
-    {"cmd-;", "editor", "spell-next"},
-    {"cmd-shift-;", "editor", "spell-suggest"},
-    {"cmd-shift-y", "editor", "git-unstage-hunk"},
-    {"alt-cmd-z", "editor", "git-revert-hunk"},
-    {"cmd-'", "editor", "git-show-change"},
-    {"f7", "editor", "git-next-change"},
-    {"shift-f7", "editor", "git-previous-change"},
-#if OS_MACOS
-    {"ctrl-shift-g", "terminal", "git-panel"},
-    {"ctrl-shift-g", NULL, "git-panel"},
-    {"ctrl-shift-d", NULL, "git-project-diff"},
-#else // Ctrl+Shift+G finds backwards there
-    {"alt-cmd-g", NULL, "git-panel"},
-    {"alt-cmd-d", NULL, "git-project-diff"},
-#endif
-    {"f2", "tree", "tree-rename"},
-    {"cmd-d", "tree", "tree-duplicate"},
-    {"cmd-x", "tree", "tree-cut"},
-    {"cmd-c", "tree", "tree-copy"},
-    {"cmd-v", "tree", "tree-paste"},
-    {"cmd-backspace", "tree", "tree-trash"},
-    {"delete", "tree", "tree-trash"},
-    {"cmd-n", "tree", "tree-new-file"},
-    {"alt-cmd-n", "tree", "tree-new-folder"},
-    {"up", "completion", "completion-previous"},
-    {"down", "completion", "completion-next"},
-    {"ctrl-p", "completion", "completion-previous"},
-    {"ctrl-n", "completion", "completion-next"},
-    {"enter", "completion", "completion-confirm"},
-    {"tab", "completion", "completion-accept"},
-    {"up", "picker", "picker-previous"},
-    {"down", "picker", "picker-next"},
-    {"ctrl-p", "picker", "picker-previous"},
-    {"ctrl-n", "picker", "picker-next"},
-    {"enter", "picker", "picker-confirm"},
-    {"tab", "picker", "picker-next-tab"},
-    {"shift-tab", "picker", "picker-previous-tab"},
-    {"up", "tree", "tree-previous"},
-    {"down", "tree", "tree-next"},
-    {"shift-up", "tree", "tree-select-previous"},
-    {"shift-down", "tree", "tree-select-next"},
-    {"cmd-a", "tree", "tree-select-all"},
-    {"left", "tree", "tree-collapse"},
-    {"right", "tree", "tree-expand"},
-    {"enter", "tree", "tree-open"},
-    {"enter", "find", "find-confirm"},
-    {"shift-enter", "find", "find-previous"},
-    {"cmd-enter", "find", "replace-all"},
-    {"alt-enter", "find", "find-select-all"},
-    {"tab", "find", "find-switch-field"},
-    {"alt-cmd-c", "find", "find-toggle-case"},
-    {"alt-cmd-w", "find", "find-toggle-word"},
-    {"alt-cmd-r", "find", "find-toggle-regex"},
-    // After the find bar's: there the key toggles regular expressions.
-    {"alt-cmd-r", NULL, "run-last-task"},
-    {"ctrl-shift-r", "editor", "run-at-cursor"},
-    {"alt-f5", "editor", "debug-at-cursor"},
-    {"enter", "editor", "newline"},
-    {"tab", "editor", "indent"},
-    {"shift-tab", "editor", "outdent"},
-    {"alt-cmd-up", "editor", "add-cursor-above"},
-    {"alt-cmd-down", "editor", "add-cursor-below"},
-    {"cmd-d", "editor", "select-next-occurrence"},
-    {"cmd-k cmd-d", "editor", "skip-occurrence"},
-    {"cmd-k cmd-u", "editor", "convert-to-uppercase"},
-    {"cmd-k cmd-l", "editor", "convert-to-lowercase"},
-    {"cmd-l", "editor", "expand-selection-to-line"},
-    {"cmd-u", "editor", "soft-undo"},
-    {"cmd-shift-u", "editor", "soft-redo"},
-    {"alt-q", "editor", "wrap-paragraph"},
-#if OS_MACOS // elsewhere these are Problems and Go to Symbol in Project
-    {"ctrl-shift-m", "editor", "expand-selection-to-brackets"},
-    {"ctrl-t", "editor", "transpose"},
-#endif
-    {"cmd-shift-l", "editor", "select-all-occurrences"},
-    {"alt-shift-cmd-up", "editor", "select-column-up"},
-    {"alt-shift-cmd-down", "editor", "select-column-down"},
-    {"alt-shift-cmd-left", "editor", "select-column-left"},
-    {"alt-shift-cmd-right", "editor", "select-column-right"},
-    {"alt-cmd-[", "editor", "toggle-fold"},
-    {"cmd-m", "editor", "jump-to-bracket"},
-    {"alt-z", "editor", "toggle-wrap"},
-#if OS_MACOS // elsewhere "cmd" is Control, and these would hide its bindings
-    {"ctrl-up", "editor", "scroll-up"},
-    {"ctrl-down", "editor", "scroll-down"},
-    {"ctrl--", NULL, "go-back"},
-    {"ctrl-shift--", NULL, "go-forward"},
-#else
-    {"ctrl-alt--", NULL, "go-back"},
-    {"ctrl-shift--", NULL, "go-forward"},
-#endif
-    {"ctrl-g", "editor", "go-to-line"},
-    {"cmd-shift-o", "editor", "go-to-symbol"},
-    {"alt-up", "editor", "select-larger-syntax-node"},
-    {"alt-down", "editor", "select-smaller-syntax-node"},
-    {"ctrl-space", "editor", "complete"},
-    {"cmd-i", "editor", "hover"},
-    {"cmd-shift-space", "editor", "signature-help"},
-    {"f12", "editor", "go-to-definition"},
-    {"cmd-f12", "editor", "go-to-implementation"},
-    {"shift-f12", "editor", "find-references"},
-    {"f2", "editor", "rename"},
-    // JetBrains' keys for bookmarks; next and previous have none there.
-    {"f3", "editor", "bookmark-toggle"},
-    {"cmd-f3", NULL, "bookmark-list"},
-    {"alt-f3", NULL, "bookmark-next"},
-    {"alt-shift-f3", NULL, "bookmark-previous"},
-    {"left", "hex", "hex-left"},
-    {"right", "hex", "hex-right"},
-    {"up", "hex", "hex-up"},
-    {"down", "hex", "hex-down"},
-    {"pageup", "hex", "hex-page-up"},
-    {"pagedown", "hex", "hex-page-down"},
-    {"home", "hex", "hex-row-start"},
-    {"end", "hex", "hex-row-end"},
-    {"cmd-left", "hex", "hex-row-start"},
-    {"cmd-right", "hex", "hex-row-end"},
-    {"cmd-up", "hex", "hex-file-start"},
-    {"cmd-down", "hex", "hex-file-end"},
-    {"tab", "hex", "hex-switch-column"},
-    {"ctrl-g", "hex", "hex-go-to-offset"},
-    {"cmd-.", "editor", "code-actions"},
-    {"alt-cmd-m", "editor", "extract-method"},
-    {"cmd-f6", "editor", "change-signature"},
-    {"f6", "editor", "move-definition"},
-    {"cmd-j", "editor", "insert-template"},
-    {"alt-cmd-j", "editor", "surround-with-template"},
-    {"alt-shift-f", "editor", "format-document"},
-    {"f8", NULL, "next-problem"},
-    {"shift-f8", NULL, "previous-problem"},
-    {"cmd-shift-m", NULL, "problems"},
-    {"left", NULL, "move-left"},
-    {"right", NULL, "move-right"},
-    {"up", NULL, "move-up"},
-    {"down", NULL, "move-down"},
-    {"alt-left", NULL, "move-word-left"},
-    {"alt-right", NULL, "move-word-right"},
-    {"cmd-left", NULL, "move-line-start"},
-    {"cmd-right", NULL, "move-line-end"},
-    {"home", NULL, "move-line-start"},
-    {"end", NULL, "move-line-end"},
-    {"pageup", NULL, "move-page-up"},
-    {"pagedown", NULL, "move-page-down"},
-    {"cmd-up", NULL, "move-document-start"},
-    {"cmd-down", NULL, "move-document-end"},
-    {"shift-left", NULL, "select-left"},
-    {"shift-right", NULL, "select-right"},
-    {"shift-up", NULL, "select-up"},
-    {"shift-down", NULL, "select-down"},
-    {"alt-shift-left", NULL, "select-word-left"},
-    {"alt-shift-right", NULL, "select-word-right"},
-    {"cmd-shift-left", NULL, "select-line-start"},
-    {"cmd-shift-right", NULL, "select-line-end"},
-    {"shift-home", NULL, "select-line-start"},
-    {"shift-end", NULL, "select-line-end"},
-    {"shift-pageup", NULL, "select-page-up"},
-    {"shift-pagedown", NULL, "select-page-down"},
-    {"cmd-shift-up", NULL, "select-document-start"},
-    {"cmd-shift-down", NULL, "select-document-end"},
-    {"cmd-a", NULL, "select-all"},
-    {"backspace", NULL, "delete-left"},
-    {"shift-backspace", NULL, "delete-left"},
-    {"delete", NULL, "delete-right"},
-    {"alt-backspace", NULL, "delete-word-left"},
-    {"alt-delete", NULL, "delete-word-right"},
-    {"cmd-backspace", NULL, "delete-line-start"},
-    {"cmd-delete", NULL, "delete-line-end"},
-    {"cmd-z", NULL, "undo"},
-    {"cmd-shift-z", NULL, "redo"},
-    {"cmd-c", NULL, "copy"},
-    {"cmd-x", NULL, "cut"},
-    {"cmd-v", NULL, "paste"},
-    {"escape", NULL, "cancel"},
-    {"cmd-f", NULL, "find"},
-    {"alt-cmd-f", NULL, "replace"},
-    {"cmd-g", NULL, "find-next"},
-    {"cmd-shift-g", NULL, "find-previous"},
-    {"cmd-s", NULL, "save"},
-    {"cmd-shift-s", NULL, "save-as"},
-    {"alt-cmd-s", NULL, "save-all"},
-    {"cmd-n", NULL, "new-file"},
-    {"cmd-shift-n", NULL, "new-window"},
-    {"cmd-`", NULL, "cycle-windows"},
-    {"cmd-shift-w", NULL, "close-window"},
-    {"cmd-/", "editor", "toggle-comment"},
-    {"alt-cmd-/", "editor", "toggle-block-comment"},
-    {"ctrl-cmd-up", "editor", "move-line-up"},
-    {"ctrl-cmd-down", "editor", "move-line-down"},
-    {"alt-shift-up", "editor", "duplicate-line-up"},
-    {"alt-shift-down", "editor", "duplicate-line-down"},
-    {"cmd-shift-k", "editor", "delete-line"},
-    {"ctrl-j", "editor", "join-lines"},
-    {"cmd-shift-enter", "editor", "insert-line-above"},
-    {"cmd-enter", "editor", "insert-line-below"},
-    {"ctrl-alt-cmd-k", NULL, "toggle-keystrokes"}, // KeyCastr's
-#if OS_MACOS
-    {"ctrl-cmd-/", NULL, "toggle-shortcut-hints"},
-#else
-    // Here ctrl-cmd-/ would be Ctrl+/, which comments lines out.
-    {"alt-shift-cmd-/", NULL, "toggle-shortcut-hints"},
-#endif
-#if OS_MACOS
-    // Not cmd-k z, which Zed uses: the keys after cmd-k are Sublime Text's here.
-    {"ctrl-cmd-z", NULL, "toggle-zen-mode"},
-#else
-    // Here ctrl-cmd-z would be Ctrl+Z, and alt-cmd-z reverts a change.
-    {"alt-shift-cmd-z", NULL, "toggle-zen-mode"},
-#endif
-    // Accessibility: regions and controls with the keyboard, what has the focus as text.
-    {"alt-f6", NULL, "focus-next-region"},
-    {"alt-shift-f6", NULL, "focus-previous-region"},
-    {"alt-f7", NULL, "focus-next-control"},
-    {"alt-shift-f7", NULL, "focus-previous-control"},
-    {"shift-f10", NULL, "context-menu"},
-    {"alt-f1", NULL, "accessibility-help"},
-    {"alt-f2", NULL, "read-as-text"},
-#if OS_MACOS
-    {"ctrl-m", NULL, "toggle-tab-moves-focus"},
-#else
-    // Here ctrl-m would be Cmd+M, which jumps to the matching bracket.
-    {"alt-cmd-m", NULL, "toggle-tab-moves-focus"},
-#endif
-#if OS_MACOS
-    {"ctrl-q", NULL, "macro-toggle-recording"},
-    {"ctrl-shift-q", NULL, "macro-play"},
-#else
-    // Here ctrl-q is Ctrl+Q, which quits.
-    {"alt-cmd-q", NULL, "macro-toggle-recording"},
-    {"alt-shift-cmd-q", NULL, "macro-play"},
-#endif
-    {"cmd-o", NULL, "open-file"},
-    {"alt-cmd-o", NULL, "open-folder"},
-    {"ctrl-r", NULL, "open-recent"},
-    {"alt-cmd-c", NULL, "copy-path"},
-    {"cmd-p", NULL, "find-file"},
-    {"cmd-shift-p", NULL, "command-palette"},
-    {"cmd-w", NULL, "close-tab"},
-    {"cmd-shift-]", NULL, "next-tab"},
-    {"cmd-shift-[", NULL, "previous-tab"},
-    {"ctrl-tab", NULL, "tab-switcher"},
-    {"ctrl-enter", NULL, "inline-assist"},
-    {"ctrl-shift-tab", NULL, "tab-switcher-previous"},
-    {"cmd-\\", NULL, "split-right"},
-    {"cmd-shift-\\", NULL, "split-down"},
-    {"shift-escape", NULL, "toggle-zoom"},
-    {"cmd-k cmd-right", NULL, "focus-next-pane"},
-    {"cmd-b", NULL, "toggle-sidebar"},
-    {"cmd-shift-e", NULL, "focus-file-tree"},
-    {"cmd-,", NULL, "open-settings"},
-    {"cmd-=", NULL, "font-bigger"},
-    {"cmd-shift-=", NULL, "font-bigger"},
-    {"cmd--", NULL, "font-smaller"},
-    {"cmd-0", NULL, "font-reset"},
-    {"cmd-q", NULL, "quit"},
-};
-
-u32 app_default_binding_count(void) {
-    return ARRAY_LEN(k_default_keymap);
-}
-
-void app_default_binding_at(u32 i, const char **keys, const char **context, const char **action) {
-    ASSERT(i < ARRAY_LEN(k_default_keymap));
-    *keys = k_default_keymap[i].keys;
-    *context = k_default_keymap[i].context;
-    *action = k_default_keymap[i].action;
-}
-
-// Parses one press, "alt-cmd-left", into modifiers and a key.
-static bool parse_press(const char *keys, u32 *mods, u32 *key) {
-    const u32 cmd = OS_CMD_MOD;
-    *mods = 0;
-    const char *p = keys;
-    for (;;) {
-        const char *dash = strchr(p, '-');
-        // The last token is the key, and a key may itself be "-".
-        if (!dash || dash[1] == 0 || dash == p) break;
-        usize n = (usize)(dash - p);
-        if (n == 3 && !memcmp(p, "cmd", 3))
-            *mods |= cmd;
-        else if (n == 4 && !memcmp(p, "ctrl", 4))
-            *mods |= MOD_CTRL;
-        else if (n == 3 && !memcmp(p, "alt", 3))
-            *mods |= MOD_ALT;
-        else if (n == 5 && !memcmp(p, "shift", 5))
-            *mods |= MOD_SHIFT;
-        else
-            return false;
-        p = dash + 1;
-    }
-    *key = key_from_name(str_from_cstr(p));
-    return *key != KEY_UNKNOWN;
-}
-
-// Parses "cmd-shift-p", or a sequence of two presses separated by one space, "cmd-k cmd-s".
-static bool parse_keys(const char *keys, Binding *b) {
-    b->mods1 = b->key1 = 0;
-    const char *space = strchr(keys, ' ');
-    if (!space) return parse_press(keys, &b->mods, &b->key);
-    char first[sizeof b->keys];
-    usize n = (usize)(space - keys);
-    if (n == 0 || n >= sizeof first || strchr(space + 1, ' ')) return false;
-    memcpy(first, keys, n);
-    first[n] = 0;
-    return parse_press(first, &b->mods1, &b->key1) && b->key1 &&
-           parse_press(space + 1, &b->mods, &b->key);
-}
-
-static void keymap_add(App *app, const char *keys, const char *context, const char *action) {
-    Binding b = {0};
-    if (!parse_keys(keys, &b)) {
-        app_set_status(app, "keymap: cannot read \"%s\"", keys);
-        return;
-    }
-    snprintf(b.keys, sizeof b.keys, "%s", keys);
-    snprintf(b.context, sizeof b.context, "%s", context ? context : "");
-    snprintf(b.action, sizeof b.action, "%s", action);
-    array_push(&app->keymap, b);
-}
-
-static i64 file_mtime(const char *path) {
-    FileInfo info = os_file_info(path);
-    return info.exists ? info.mtime_ns : 0;
-}
-
-static void load_keymap(App *app) {
-    array_clear(&app->keymap);
-    ArenaMark scratch = scratch_begin(NULL);
-    char *path = str_cstr(scratch.arena, str_fmt(scratch.arena, "%.*s/keymap.json",
-                                                 STR_ARG(config_dir(scratch.arena))));
-    app->keymap_mtime = file_mtime(path);
-    Str json;
-    // The user's bindings go first, so they win over the defaults.
-    if (os_read_file(scratch.arena, path, &json)) {
-        Keymap user = {0};
-        Str err = {0};
-        if (keymap_load(&user, json, scratch.arena, &err)) {
-            for (usize i = 0; i < user.len; i++)
-                keymap_add(app, user.items[i].keys, user.items[i].context, user.items[i].action);
-        } else {
-            app_set_status(app, "keymap.json: %.*s", STR_ARG(err));
-        }
-        array_free(&user);
-    }
-    for (usize i = 0; i < ARRAY_LEN(k_default_keymap); i++)
-        keymap_add(app, k_default_keymap[i].keys, k_default_keymap[i].context,
-                   k_default_keymap[i].action);
-    // The keys extensions ask for come last and never take a key in use.
-    ExtCommandInfo ext_cmd;
-    for (u32 i = 0; ext_command_at(app, i, &ext_cmd); i++) {
-        u32 mods, key;
-        if (ext_cmd.keys[0] && parse_press(ext_cmd.keys, &mods, &key) &&
-            !app_key_bound(app, mods, key))
-            keymap_add(app, ext_cmd.keys, "editor", ext_cmd.action);
-    }
-    scratch_end(scratch);
-    menus_build(app); // it shows the shortcuts
-}
-
-bool app_binding_keys(App *app, const char *action, u32 *mods, u32 *key) {
-    for (usize i = 0; i < app->keymap.len; i++) {
-        const Binding *b = &app->keymap.items[i];
-        // A menu shows one press: a sequence is not a shortcut it can show.
-        if (b->key1 || strcmp(b->action, action) != 0) continue;
-        *mods = b->mods;
-        *key = b->key;
-        return true;
-    }
-    return false;
-}
-
-// The press a binding starts with: its only one, or the first of a sequence.
-static bool binding_starts_with(const Binding *b, u32 mods, u32 key) {
-    return b->key1 ? b->key1 == key && b->mods1 == mods : b->key == key && b->mods == mods;
-}
-
-bool app_key_bound(App *app, u32 mods, u32 key) {
-    for (usize i = 0; i < app->keymap.len; i++)
-        if (binding_starts_with(&app->keymap.items[i], mods, key) && app->keymap.items[i].action[0])
-            return true;
-    return false;
-}
-
-// The theme drawn: the one a list of themes shows while it is open, else the settings'.
-static const char *theme_in_use(const App *app) {
-    return app->theme_preview[0] ? app->theme_preview : app->settings.theme;
-}
-
-const char *app_icon_theme_in_use(const App *app) {
-    return app->icon_theme_preview[0] ? app->icon_theme_preview : app->settings.icon_theme;
-}
-
-bool app_read_theme(App *app, Str name, ThemeSpec *spec, i64 *mtime, Arena *arena, Str *error) {
-    *mtime = 0;
-    if (theme_builtin(spec, name)) return true;
-    // A user theme starts from the dark one and overrides what it names.
-    theme_builtin(spec, S("wye-dark"));
-    char *path = str_cstr(
-        arena, str_fmt(arena, "%.*s/themes/%.*s.json", STR_ARG(config_dir(arena)), STR_ARG(name)));
-    *mtime = file_mtime(path);
-    // A theme of an extension, unless the person has a file of that name.
-    char from_ext[4096];
-    if (!*mtime && ext_theme_path(app, name, from_ext, sizeof from_ext)) path = from_ext;
-    Str json, why = {0};
-    if (!os_read_file(arena, path, &json)) {
-        *error = str_fmt(arena, "theme \"%.*s\" not found", STR_ARG(name));
-        return false;
-    }
-    if (!theme_load(spec, json, arena, &why)) {
-        *error = str_fmt(arena, "theme %.*s: %.*s", STR_ARG(name), STR_ARG(why));
-        return false;
-    }
-    return true;
-}
-
-static void load_theme(App *app) {
-    // What the settings say about drawing, beside the colors.
-    const Settings *s = &app->settings;
-    g_look = (Look){.cursor_shape = s->cursor_shape,
-                    .cursor_blink = s->cursor_blink,
-                    .cursor_width = s->cursor_width,
-                    .line_numbers = s->line_numbers,
-                    .relative_line_numbers = s->relative_line_numbers,
-                    .min_line_number_digits = s->min_line_number_digits,
-                    .gutter_folds = s->gutter_folds,
-                    .gutter_runnables = s->gutter_runnables,
-                    .git_gutter = s->git_gutter,
-                    .vertical_scroll_margin = s->vertical_scroll_margin,
-                    .horizontal_scroll_margin = s->horizontal_scroll_margin,
-                    .scroll_beyond_last_line = s->scroll_beyond_last_line,
-                    .scrollbar_show = s->scrollbar_show,
-                    .scrollbar_git_diff = s->scrollbar_git_diff,
-                    .scrollbar_diagnostics = s->scrollbar_diagnostics,
-                    .scrollbar_search_results = s->scrollbar_search_results,
-                    .indent_guides = s->indent_guides,
-                    .colorize_brackets = s->colorize_brackets,
-                    .inline_diagnostics = s->inline_diagnostics,
-                    .color_swatches = s->color_swatches,
-                    .minimap = s->minimap_show == MINIMAP_ALWAYS,
-                    .current_line_highlight = s->current_line_highlight,
-                    .show_whitespace = s->show_whitespace,
-                    .row_padding = s->ui_row_padding,
-                    .scrollbar_width = s->scrollbar_width,
-                    .sticky_scroll = s->sticky_scroll};
-    app->git.blame_gutter = s->git.blame_gutter;
-    zen_apply_look(app); // less what zen mode hides
-    if (s->show_wrap_guides) {
-        memcpy(g_look.wrap_guides, s->wrap_guides, sizeof g_look.wrap_guides);
-        g_look.wrap_guide_count = s->wrap_guide_count;
-    }
-    if (app->win->renderer) gfx_set_radius_scale(app->win->renderer, s->ui_radius / 4.0f);
-    if (app->win->window) window_set_opacity(app->win->window, s->window_opacity);
-    ThemeSpec spec;
-    // With a mode, the light or the dark theme; it then stands in "theme" for the rest.
-    const char *chosen = settings_theme_name(
-        &app->settings, !app->win->window || window_dark_appearance(app->win->window));
-    if (chosen != app->settings.theme)
-        snprintf(app->settings.theme, sizeof app->settings.theme, "%s", chosen);
-    Str name = str_from_cstr(theme_in_use(app));
-    ArenaMark scratch = scratch_begin(NULL);
-    Str why = {0};
-    if (!app_read_theme(app, name, &spec, &app->theme_mtime, scratch.arena, &why))
-        app_set_status(app, "%.*s", STR_ARG(why));
-    // "theme_overrides" in the settings: for every theme, and per theme name.
-    char *settings_path = str_cstr(scratch.arena, str_fmt(scratch.arena, "%.*s/settings.json",
-                                                          STR_ARG(config_dir(scratch.arena))));
-    Str settings_json;
-    const JsonValue *root = os_read_file(scratch.arena, settings_path, &settings_json)
-                                ? json_parse(scratch.arena, settings_json, NULL)
-                                : NULL;
-    const JsonValue *over = json_get(root, "theme_overrides");
-    Str err = {0};
-    if (over && over->type == JSON_OBJECT &&
-        !theme_apply_overrides(&spec, over, name, scratch.arena, &err))
-        app_set_status(app, "theme_overrides: %.*s", STR_ARG(err));
-    theme_resolve(&spec);
-    theme_apply(&spec);
-    scratch_end(scratch);
-}
-
-// "icon_theme": Wye's own, a file of icon_themes/ in the configuration folder, or an
-// extension's, in that order.
-static void load_icon_theme(App *app) {
-    icon_theme_free(app->icon_theme);
-    app->icon_theme = NULL;
-    app->icon_theme_mtime = 0;
-    app->icon_theme_generation++;
-    Str name = str_from_cstr(app_icon_theme_in_use(app));
-    if (str_eq(name, S(ICON_THEME_BUILTIN))) return;
-    ArenaMark scratch = scratch_begin(NULL);
-    char *path =
-        str_cstr(scratch.arena, str_fmt(scratch.arena, "%.*s/icon_themes/%.*s.json",
-                                        STR_ARG(config_dir(scratch.arena)), STR_ARG(name)));
-    app->icon_theme_mtime = file_mtime(path);
-    char from_ext[4096];
-    if (!app->icon_theme_mtime && ext_icon_theme_path(app, name, from_ext, sizeof from_ext))
-        path = from_ext;
-    // The drawings are read from the folder the file is in.
-    Str dir = str_from_cstr(path);
-    while (dir.len && dir.ptr[dir.len - 1] != '/') dir.len--;
-    if (dir.len) dir.len--;
-    FileInfo info = os_file_info(path);
-    Str json, err = {0};
-    if (!info.exists || info.is_dir || info.size > (1 << 20) ||
-        !os_read_file(scratch.arena, path, &json)) {
-        app_set_status(app, "icon theme \"%.*s\" not found", STR_ARG(name));
-    } else {
-        app->icon_theme = icon_theme_load(json, str_cstr(scratch.arena, dir), scratch.arena, &err);
-        if (err.len) app_set_status(app, "icon theme %.*s: %.*s", STR_ARG(name), STR_ARG(err));
-    }
-    scratch_end(scratch);
-}
-
-static void start_scan(App *app);
-
-// The watchers' copy of the exclusions, replaced whole under the lock.
-static void watch_exclude_set(App *app, const char *exclusions) {
-    IgnoreSet *set = ignore_new();
-    ignore_add(set, S(""), str_from_cstr(exclusions));
-    pthread_mutex_lock(&app->watch_lock);
-    IgnoreSet *old = app->watch_exclude;
-    app->watch_exclude = set;
-    pthread_mutex_unlock(&app->watch_lock);
-    ignore_free(old);
-}
-
-static void load_settings(App *app) {
-    char *exclusions = dup_cstr(app->settings.file_scan_exclusions);
-    char *inclusions = dup_cstr(app->settings.file_scan_inclusions);
-    settings_default(&app->settings);
-    registry_reset_options(app->languages); // overrides removed from the file must not linger
-    ArenaMark scratch = scratch_begin(NULL);
-    char *path = str_cstr(scratch.arena, str_fmt(scratch.arena, "%.*s/settings.json",
-                                                 STR_ARG(config_dir(scratch.arena))));
-    app->settings_mtime = file_mtime(path);
-    Str json, err = {0};
-    if (os_read_file(scratch.arena, path, &json)) {
-        if (!settings_load(&app->settings, json, scratch.arena, &err))
-            app_set_status(app, "settings.json: %.*s", STR_ARG(err));
-        // "languages": { "c": { "tab_width": 8, "use_tabs": true } }
-        const JsonValue *root = json_parse(scratch.arena, json, NULL);
-        const JsonValue *langs = json_get(root, "languages");
-        for (u32 i = 0; langs && langs->type == JSON_OBJECT && i < langs->member_count; i++) {
-            const JsonValue *opts = langs->members[i].value;
-            for (u32 k = 0; opts->type == JSON_OBJECT && k < opts->member_count; k++) {
-                const JsonValue *v = opts->members[k].value;
-                i64 value = v->type == JSON_BOOL ? v->boolean : json_int(v, 0);
-                registry_set_option(app->languages, langs->members[i].key, opts->members[k].key,
-                                    value);
-            }
-        }
-        if (root) assist_configure(app, root);
-        debug_configure(app, root);
-        collab_configure(app, root);
-        agent_web_configure(app, root);
-        agent_configure(app, root);
-        agent_context_configure(app, root);
-        predict_configure(app, root);
-        voice_configure(app, root);
-        ext_configure(app, root);
-        database_configure(app, root);
-    } else {
-        assist_configure(app, NULL);
-        debug_configure(app, NULL);
-        collab_configure(app, NULL);
-        agent_web_configure(app, NULL);
-        agent_configure(app, NULL);
-        agent_context_configure(app, NULL);
-        predict_configure(app, NULL);
-        voice_configure(app, NULL);
-        ext_configure(app, NULL);
-        database_configure(app, NULL);
-    }
-    spell_configure(app);
-    python_refresh(app);
-    scratch_end(scratch);
-    if (app->opt.size_pt > 0) app->settings.font_size = app->opt.size_pt;
-    if (app->opt.wrap) app->settings.soft_wrap = true;
-    bool excluded = strcmp(exclusions, app->settings.file_scan_exclusions) != 0;
-    if (excluded || !app->watch_exclude) watch_exclude_set(app, app->settings.file_scan_exclusions);
-    // A project already scanned is scanned again when what it leaves out changes.
-    if ((app->project || app->scanning) &&
-        (excluded || strcmp(inclusions, app->settings.file_scan_inclusions) != 0))
-        start_scan(app);
-    free(exclusions);
-    free(inclusions);
-    telemetry_configure(app);
-}
 
 static const char *doc_name(const OpenDoc *od) {
     return od->path ? od->path : od->shared_name ? od->shared_name : "";
@@ -1100,7 +190,7 @@ void app_indent_like(App *app, Tab *t, OpenDoc *od) {
     t->view.tab_width = tab;
 }
 
-static void tab_apply_settings(App *app, Tab *t) {
+void app_tab_apply_settings(App *app, Tab *t) {
     app_indent_like(app, t, t->od);
     t->view.od = t->od;
     t->view.path_skip = (u32)strlen(app->root) + 1;
@@ -1109,7 +199,7 @@ static void tab_apply_settings(App *app, Tab *t) {
 }
 
 // (Re)creates a document's syntax tree for the language its path names.
-static void doc_attach_syntax(App *app, OpenDoc *od) {
+void app_doc_attach_syntax(App *app, OpenDoc *od) {
     syntax_free(od->syntax);
     // A large file is plain text: no tree, so no colors, folds, outline or language server.
     const Language *lang = od->large & LARGE_FILE_PLAIN ? NULL : app_doc_language(app, od);
@@ -1138,8 +228,8 @@ static void doc_detect_language(App *app, OpenDoc *od) {
     if (lang == od->detected) return;
     od->detected = lang;
     if (od->large & LARGE_FILE_PLAIN) return;
-    doc_attach_syntax(app, od);
-    app_each_editor_tab(app, tab_apply_settings);
+    app_doc_attach_syntax(app, od);
+    app_each_editor_tab(app, app_tab_apply_settings);
     app->dirty = true;
 }
 
@@ -1149,7 +239,7 @@ void app_wake_doc(App *app, OpenDoc *od) {
     if (needed) od->light = false;
     od->want_syntax = false;
     if (!od->syntax) {
-        doc_attach_syntax(app, od);
+        app_doc_attach_syntax(app, od);
     } else if (needed && !od->lsp) {
         assist_attach(app, od);
     }
@@ -1257,34 +347,33 @@ static void tab_reveal(App *app, Tab *t) {
     t->view.seen_revision = 0; // makes the view bring its cursor back into sight
 }
 
-static void tree_sizes_drop(App *app);
 
 void app_apply_settings(App *app) {
-    load_theme(app);
-    load_icon_theme(app);
+    app_load_theme(app);
+    app_load_icon_theme(app);
     if (app->win->fonts) app_update_fonts(app);
     // "file_tree": { "sizes" } may have been turned on or off.
     app->win->tree.content_key = 0;
     if (!app->settings.tree_sizes)
-        tree_sizes_drop(app);
+        app_tree_sizes_drop(app);
     else if (app->pool && app->project && !app->tree_sizes.usage)
         tree_sizes_refresh(app);
-    app_each_editor_tab(app, tab_apply_settings);
+    app_each_editor_tab(app, app_tab_apply_settings);
     app_each_editor_tab(app, tab_reveal);
     modal_editing_settings(app);
     app->dirty = true;
 }
 
 void app_apply_theme(App *app) {
-    load_theme(app);
-    load_icon_theme(app);
+    app_load_theme(app);
+    app_load_icon_theme(app);
     // The colors are the process's: the windows of every project draw with them.
     for (usize i = 0; i < app->wye->apps.len; i++) app->wye->apps.items[i]->dirty = true;
 }
 
 void app_appearance_changed(App *app) {
     if (app->settings.theme_mode != THEME_MODE_SYSTEM) return;
-    load_theme(app);
+    app_load_theme(app);
     app->dirty = true;
 }
 
@@ -1362,13 +451,13 @@ static void start_scan(App *app) {
     ScanJob *job = calloc(1, sizeof *job);
     ASSERT(job);
     job->app = app;
-    job->root = dup_cstr(app->root);
+    job->root = app_dup_cstr(app->root);
     job->folder_count = app->folder_count;
     job->folders = calloc(MAX(app->folder_count, 1), sizeof *job->folders);
     ASSERT(job->folders);
-    for (u32 i = 0; i < app->folder_count; i++) job->folders[i] = dup_cstr(app->folders[i]);
-    job->exclusions = dup_cstr(app->settings.file_scan_exclusions);
-    job->inclusions = dup_cstr(app->settings.file_scan_inclusions);
+    for (u32 i = 0; i < app->folder_count; i++) job->folders[i] = app_dup_cstr(app->folders[i]);
+    job->exclusions = app_dup_cstr(app->settings.file_scan_exclusions);
+    job->inclusions = app_dup_cstr(app->settings.file_scan_inclusions);
     app->scanning = true;
     app->rescan_wanted = false;
     pool_submit_named(app->pool, "Project scan", scan_work, job);
@@ -1378,314 +467,9 @@ void app_rescan(App *app) {
     start_scan(app);
 }
 
-// --- sizes in the file tree ----------------------------------------------------------
-
-typedef struct SizesJob {
-    App *app;
-    DiskRoot *roots;
-    u32 count;
-    DiskUsage *usage;
-} SizesJob;
-
-bool tree_sizes_shown(const App *app) {
-    return app->settings.tree_sizes && !app->no_project && !collab_is_guest(app);
-}
-
-static void sizes_done(void *arg) {
-    SizesJob *job = arg;
-    App *app = job->app;
-    TreeSizes *ts = &app->tree_sizes;
-    ts->scanning = false;
-    atomic_store(&ts->cancel, false);
-    // A walk of the folder that was open when it started says nothing of another one.
-    bool same = !strcmp(job->roots[0].path, app->root);
-    if (job->usage && same && tree_sizes_shown(app)) {
-        disk_usage_free(ts->usage);
-        ts->usage = job->usage;
-        job->usage = NULL;
-        map_clear(&ts->files);
-        u64 total = 0;
-        if (ts->announce && disk_usage_folder(ts->usage, S(""), &total)) {
-            char size[16];
-            disk_size_text(total, size, sizeof size);
-            u32 unread = disk_usage_unread(ts->usage);
-            if (unread)
-                app_set_status(app,
-                               "the project takes %s on disk, without %u folder%s that "
-                               "cannot be read",
-                               size, unread, unread == 1 ? "" : "s");
-            else
-                app_set_status(app, "the project takes %s on disk", size);
-        }
-        ts->announce = false;
-        app->dirty = true;
-    }
-    disk_usage_free(job->usage);
-    for (u32 i = 0; i < job->count; i++) {
-        free((char *)job->roots[i].path);
-        free((char *)job->roots[i].prefix);
-    }
-    free(job->roots);
-    free(job);
-    if (ts->wanted) tree_sizes_refresh(app);
-}
-
-static void sizes_work(void *arg) {
-    SizesJob *job = arg;
-    u64 started = tel_now();
-    job->usage = disk_usage_scan(job->roots, job->count, &job->app->tree_sizes.cancel);
-    tel_record_since(TEL_PROJECT, "sizes", started);
-    pool_post_main(job->app->pool, sizes_done, job);
-}
-
-void tree_sizes_refresh(App *app) {
-    TreeSizes *ts = &app->tree_sizes;
-    ts->wanted = false;
-    if (!tree_sizes_shown(app)) return;
-    if (ts->scanning) {
-        ts->wanted = true;
-        return;
-    }
-    SizesJob *job = calloc(1, sizeof *job);
-    ASSERT(job);
-    job->app = app;
-    u32 mounts = app->project ? app->project->mount_count : 0;
-    job->roots = calloc(mounts + 1, sizeof *job->roots);
-    ASSERT(job->roots);
-    job->roots[job->count++] = (DiskRoot){dup_cstr(app->root), dup_cstr("")};
-    for (u32 i = 0; i < mounts; i++)
-        job->roots[job->count++] = (DiskRoot){dup_cstr(app->project->mounts[i].path),
-                                              dup_cstr(app->project->mounts[i].name)};
-    ts->scanning = true;
-    pool_submit_named(app->pool, "File sizes", sizes_work, job);
-}
-
-// Forgets the sizes and stops a walk that is still running: its result is dropped.
-static void tree_sizes_drop(App *app) {
-    TreeSizes *ts = &app->tree_sizes;
-    if (ts->scanning) atomic_store(&ts->cancel, true);
-    ts->wanted = ts->announce = false;
-    disk_usage_free(ts->usage);
-    ts->usage = NULL;
-    map_free(&ts->files);
-}
-
-bool tree_entry_size(App *app, const ProjectEntry *e, u64 *bytes, f32 *share) {
-    TreeSizes *ts = &app->tree_sizes;
-    *share = -1;
-    if (!ts->usage) return false;
-    if (e->is_dir) {
-        if (!disk_usage_folder(ts->usage, e->path, bytes)) return false;
-    } else {
-        u64 key = str_hash(e->path);
-        if (!map_get(&ts->files, key, bytes)) {
-            ArenaMark scratch = scratch_begin(NULL);
-            Str abs = project_abs_path(app->project, app->root, scratch.arena, e->path);
-            *bytes = os_file_info(str_cstr(scratch.arena, abs)).size;
-            scratch_end(scratch);
-            map_put(&ts->files, key, *bytes);
-        }
-    }
-    // A folder added to the project is inside no folder of it.
-    if (e->mount && e->depth == 0) return true;
-    usize slash = e->path.len;
-    while (slash > 0 && e->path.ptr[slash - 1] != '/') slash--;
-    u64 parent = 0;
-    if (disk_usage_folder(ts->usage, (Str){e->path.ptr, slash ? slash - 1 : 0}, &parent) && parent)
-        *share = (f32)MIN((f64)*bytes / (f64)parent, 1.0);
-    return true;
-}
-
-bool tree_row_size(App *app, u32 row, u64 *bytes, f32 *share) {
-    const FileTree *t = &app->win->tree;
-    u32 first = row < t->row_first.len ? t->row_first.items[row] : t->rows.items[row];
-    return tree_entry_size(app, &app->project->entries[first], bytes, share);
-}
-
-static void act_toggle_file_sizes(App *app, int a, int b) {
-    UNUSED(a);
-    UNUSED(b);
-    app->settings.tree_sizes = !app->settings.tree_sizes;
-    app->win->tree.content_key = 0;
-    app->dirty = true;
-    if (!app->settings.tree_sizes) {
-        tree_sizes_drop(app);
-        app_set_status(app, "file sizes hidden");
-    } else if (!tree_sizes_shown(app)) {
-        app_set_status(app, app->no_project ? "no folder is open: there are no sizes to show"
-                                            : "sizes are not shown for another person's files");
-    } else {
-        app->tree_sizes.announce = true;
-        tree_sizes_refresh(app);
-    }
-}
-
-// On a watcher's thread. A change the scan would not show, such as one in .git or
-// a .DS_Store, does not start a scan, but git is still asked again: a commit
-// made in a terminal changes only .git.
-static void on_fs_change(void *user, const char *const *paths, u32 count) {
-    App *app = user;
-    bool shown = count == 0;
-    pthread_mutex_lock(&app->watch_lock);
-    for (u32 i = 0; i < count && !shown; i++)
-        shown = !app->watch_exclude ||
-                !ignore_match_within(app->watch_exclude, str_from_cstr(paths[i]));
-    pthread_mutex_unlock(&app->watch_lock);
-    atomic_store(shown ? &app->fs_changed : &app->git_changed, true);
-    platform_wake();
-}
-
-// The project's own folder: its changes also go to the language servers.
-static void on_root_change(void *user, const char *const *paths, u32 count) {
-    lspx_paths_changed(user, paths, count);
-    on_fs_change(user, paths, count);
-}
-
-// --- folders added to the project ----------------------------------------------
-
-static void folders_free(App *app) {
-    for (u32 i = 0; i < app->folder_count; i++) {
-        if (app->folder_watchers) watch_stop(app->folder_watchers[i]);
-        free(app->folders[i]);
-    }
-    free(app->folders);
-    free(app->folder_watchers);
-    app->folders = NULL;
-    app->folder_watchers = NULL;
-    app->folder_count = 0;
-}
-
-static void folder_push(App *app, const char *path, bool watch) {
-    u32 n = app->folder_count + 1;
-    app->folders = realloc(app->folders, n * sizeof *app->folders);
-    app->folder_watchers = realloc(app->folder_watchers, n * sizeof *app->folder_watchers);
-    ASSERT(app->folders && app->folder_watchers);
-    app->folders[n - 1] = dup_cstr(path);
-    app->folder_watchers[n - 1] = watch ? watch_start(path, on_fs_change, app) : NULL;
-    app->folder_count = n;
-}
-
-static bool inside(const char *path, const char *folder) {
-    usize n = strlen(folder);
-    return !strncmp(path, folder, n) && (path[n] == '/' || (n == 1 && folder[0] == '/'));
-}
-
-// "Add Folder to Project": the folder shows in the file tree next
-// to the project's own, and file finding and project search cover it too.
-void app_add_folder(App *app, const char *path) {
-    char resolved[PATH_MAX];
-    if (app->no_project) {
-        app_set_status(app, "open a folder first");
-        return;
-    }
-    if (!realpath(path, resolved) || !os_file_info(resolved).is_dir) {
-        app_set_status(app, "%s is not a folder", path);
-        return;
-    }
-    const char *why = NULL;
-    if (!strcmp(resolved, app->root) || inside(resolved, app->root))
-        why = "is already in the project";
-    else if (inside(app->root, resolved))
-        why = "holds the project folder";
-    for (u32 i = 0; i < app->folder_count && !why; i++)
-        if (!strcmp(resolved, app->folders[i]) || inside(resolved, app->folders[i]))
-            why = "is already in the project";
-        else if (inside(app->folders[i], resolved))
-            why = "holds a folder of the project";
-    if (!why && app->folder_count >= 64) why = "cannot be added: 64 folders at most";
-    if (why) {
-        app_set_status(app, "%s %s", resolved, why);
-        return;
-    }
-    folder_push(app, resolved, true);
-    start_scan(app);
-    app_save_session(app);
-    app_set_status(app, "added %s to the project", resolved);
-    app->dirty = true;
-}
-
-// The added folder the file tree's selection is in; the only one when there
-// is a single one.
-static i32 folder_selected(App *app) {
-    FileTree *t = &app->win->tree;
-    if (app->project) {
-        tree_rows(app);
-        if (!t->at_root && t->selected < t->rows.len) {
-            u16 m = app->project->entries[t->rows.items[t->selected]].mount;
-            if (m && m <= app->project->mount_count) {
-                const char *path = app->project->mounts[m - 1].path;
-                for (u32 i = 0; i < app->folder_count; i++)
-                    if (!strcmp(app->folders[i], path)) return (i32)i;
-            }
-        }
-    }
-    return app->folder_count == 1 ? 0 : -1;
-}
-
-bool app_folder_selected(App *app) {
-    return folder_selected(app) >= 0;
-}
-
-const char *app_folder_of(const App *app, const char *abs) {
-    if (!abs || app->no_project || !app->root) return NULL;
-    for (u32 i = 0; i < app->folder_count; i++)
-        if (!strcmp(abs, app->folders[i]) || inside(abs, app->folders[i])) return app->folders[i];
-    return !strcmp(abs, app->root) || inside(abs, app->root) ? app->root : NULL;
-}
-
-const char *app_tree_folder(App *app) {
-    if (!app->win || !app->project || app->no_project) return NULL;
-    FileTree *t = &app->win->tree;
-    if (t->at_root) return app->root;
-    tree_rows(app);
-    if (t->selected >= t->rows.len) return NULL;
-    u16 m = app->project->entries[t->rows.items[t->selected]].mount;
-    if (!m || m > app->project->mount_count) return app->root;
-    // A folder taken out of the project is still in the snapshot until the scan ends.
-    return app_folder_of(app, app->project->mounts[m - 1].path);
-}
-
-static void remove_folder(App *app, u32 i) {
-    char *path = app->folders[i];
-    watch_stop(app->folder_watchers[i]);
-    for (u32 j = i + 1; j < app->folder_count; j++) {
-        app->folders[j - 1] = app->folders[j];
-        app->folder_watchers[j - 1] = app->folder_watchers[j];
-    }
-    app->folder_count--;
-    app->win->tree.selected = 0;
-    start_scan(app);
-    app_save_session(app);
-    app_set_status(app, "removed %s from the project (nothing was deleted)", path);
-    free(path);
-    app->dirty = true;
-}
-
-static void act_folders(App *app, int what, int b) {
-    UNUSED(b);
-    if (what == 0) {
-        if (app->no_project) {
-            app_set_status(app, "open a folder first");
-            return;
-        }
-        app->adding_folder = true;
-        const char *home = getenv("HOME");
-        window_open_dialog(app->win->window, true, home && *home ? home : app->root);
-        return;
-    }
-    i32 i = folder_selected(app);
-    if (i < 0) {
-        app_set_status(app, app->folder_count
-                                ? "select a folder added to the project in the file tree"
-                                : "no folder was added to the project");
-        return;
-    }
-    remove_folder(app, (u32)i);
-}
-
 // --- documents and tabs ---------------------------------------------------------
 
-static Pane *pane_new(Pane *parent) {
+Pane *app_pane_new(Pane *parent) {
     Pane *p = calloc(1, sizeof *p);
     ASSERT(p);
     p->parent = parent;
@@ -1733,6 +517,9 @@ bool app_is_dirty(const OpenDoc *od) {
 }
 
 void app_drop_doc(App *app, OpenDoc *od) {
+    // A question about saving it has nothing left to answer for.
+    for (usize i = 0; i < app->windows.len; i++)
+        if (app->windows.items[i]->asked.save_od == od) app->windows.items[i]->asked.save_od = NULL;
     localhist_doc_dropped(app, od); // while the buffer and its history are there
     hot_exit_doc_dropped(app, od);
     collab_doc_dropped(app, od);
@@ -1817,7 +604,7 @@ static Tab *tab_new(App *app, OpenDoc *od) {
     t->ed = editor_new(od->doc->buf);
     eview_init(app, &t->view, t->ed);
     t->view.wrap = app->settings.soft_wrap;
-    tab_apply_settings(app, t);
+    app_tab_apply_settings(app, t);
     if (od->path && !od->multi && sheet_is_workbook(od->path)) sheet_view_attach(app, t);
     return t;
 }
@@ -1875,9 +662,9 @@ static char *absolute_path(App *app, const char *path) {
     Str full = project_abs_path(app->project, app->root, scratch.arena, str_from_cstr(path));
     char *out;
     if (realpath(str_cstr(scratch.arena, full), resolved))
-        out = dup_cstr(resolved);
+        out = app_dup_cstr(resolved);
     else
-        out = dup_cstr(str_cstr(scratch.arena, full));
+        out = app_dup_cstr(str_cstr(scratch.arena, full));
     scratch_end(scratch);
     return out;
 }
@@ -1895,9 +682,17 @@ static OpenDoc *doc_add_file(App *app, Document *doc, char *path, u64 bytes, Doc
     od->path = path;
     od->load = load;
     large_doc_added(app, od, bytes);
-    doc_attach_syntax(app, od);
+    app_doc_attach_syntax(app, od);
     array_push(&app->docs, od);
     return od;
+}
+
+void app_doc_set_path(OpenDoc *od, const char *path) {
+    free(od->path);
+    od->path = path ? app_dup_cstr(path) : NULL;
+    if (!od->doc->path) return; // a document only shown has none, so that nothing writes it
+    free(od->doc->path);
+    od->doc->path = path ? app_dup_cstr(path) : NULL;
 }
 
 static OpenDoc *doc_add(App *app, Document *doc, char *path) {
@@ -1906,7 +701,7 @@ static OpenDoc *doc_add(App *app, Document *doc, char *path) {
 
 OpenDoc *app_add_virtual(App *app, Document *doc, const char *title) {
     OpenDoc *od = doc_add(app, doc, NULL);
-    od->title = dup_cstr(title);
+    od->title = app_dup_cstr(title);
     return od;
 }
 
@@ -1918,11 +713,11 @@ OpenDoc *app_add_revision(App *app, Str text, const char *title, const char *lik
     ASSERT(od);
     od->app = app;
     od->doc = doc;
-    od->title = dup_cstr(title);
+    od->title = app_dup_cstr(title);
     od->light = true; // colors, never a language server
     od->language_chosen = true;
     od->language = registry_for_path(app->languages, str_from_cstr(like_path));
-    doc_attach_syntax(app, od);
+    app_doc_attach_syntax(app, od);
     array_push(&app->docs, od);
     return od;
 }
@@ -1932,7 +727,7 @@ OpenDoc *app_adopt_doc(App *app, Document *doc) {
     ASSERT(od);
     od->app = app;
     od->doc = doc;
-    od->path = dup_cstr(doc->path);
+    od->path = app_dup_cstr(doc->path);
     od->light = true;
     large_doc_added(app, od, buf_len(doc->buf));
     array_push(&app->docs, od);
@@ -2121,7 +916,7 @@ Tab *app_open_path(App *app, const char *path) {
         if (!doc && errno == ENOENT) {
             // A new file: start empty and create it on the first save.
             doc = doc_new(1);
-            doc->path = dup_cstr(abs);
+            doc->path = app_dup_cstr(abs);
             app_set_status(app, "new file %s", path);
         }
         if (!doc) {
@@ -2175,7 +970,7 @@ static Tab *new_untitled(App *app) {
 }
 
 // Removes an empty pane from the tree: its sibling takes the parent's place.
-static void pane_collapse(App *app, Pane *p) {
+void app_pane_collapse(App *app, Pane *p) {
     Pane *parent = p->parent;
     if (!parent) return; // the root pane may be empty
     Pane *sibling = parent->a == p ? parent->b : parent->a;
@@ -2241,10 +1036,11 @@ static void close_answer(App *app, const PickItem *item, Str text) {
     if (!pane) return;
     Tab *t = pane->tabs.items[index];
     if (item->ref == 0) {
-        if ((!t->od->path && !t->od->hex) || !app_save_now(app, t->od)) {
+        if (!t->od->path && !t->od->hex) {
             app_set_status(app, "not saved: use Save As first");
             return;
         }
+        if (!app_save_now(app, t->od)) return; // the status bar says why
         app_close_tab(app, pane, index, true);
     } else if (item->ref == 1) {
         app_close_tab(app, pane, index, true);
@@ -2288,7 +1084,7 @@ void app_close_tab(App *app, Pane *pane, u32 index, bool force) {
         app->win->dock_visible = false;
         app_leave_dock(app);
     } else if (pane->tabs.len == 0) {
-        pane_collapse(app, pane);
+        app_pane_collapse(app, pane);
     }
     app->dirty = true;
 }
@@ -2581,633 +1377,6 @@ static void picker_choice(App *app, const char *title, const char *const *choice
     app->win->picker.seen_edits = buf_text_edit_count(app->win->picker.buf);
 }
 
-// --- file tree ----------------------------------------------------------------
-
-// Whether entry i is a folder whose only entry is a folder, which then shares its row. The
-// project's own folder and added folders keep rows of their own.
-static bool tree_folds_into_child(const ProjectSnapshot *ps, u32 i) {
-    const ProjectEntry *e = &ps->entries[i];
-    if (!e->is_dir || (e->depth == 0 && (e->mount || !e->path.len)) || i + 1 >= ps->count)
-        return false;
-    const ProjectEntry *child = &ps->entries[i + 1];
-    if (!child->is_dir || child->depth != e->depth + 1) return false;
-    // Past the child's own entries, the next one must be outside e.
-    u32 j = i + 2;
-    while (j < ps->count && ps->entries[j].depth > child->depth) j++;
-    return j == ps->count || ps->entries[j].depth <= e->depth;
-}
-
-void tree_rows(App *app) {
-    FileTree *t = &app->win->tree;
-    if (!app->project) {
-        array_clear(&t->rows);
-        array_clear(&t->row_first);
-        array_clear(&t->row_depth);
-        return;
-    }
-    bool fold = app->settings.tree_auto_fold;
-    u64 stamp = hash_u64(app->project->fingerprint ^ (t->revision * 0x9e3779b97f4a7c15ull) ^
-                         (fold ? 0x5bd1e995ull : 0)) |
-                1;
-    if (stamp == t->rows_stamp) return;
-    t->rows_stamp = stamp;
-    array_clear(&t->rows);
-    array_clear(&t->row_first);
-    array_clear(&t->row_depth);
-    const ProjectSnapshot *ps = app->project;
-    // Entries are in tree order: skip everything below a closed folder. Below a chain of
-    // folders sharing a row, everything is drawn as many levels up as the chain hides:
-    // `lift` holds, for the chains the entry is inside, the depth of their last folder and
-    // the levels hidden so far.
-    struct TreeLift {
-        u32 depth, levels;
-    } lift[64];
-    u32 lifts = 0;
-    u32 hidden_below = UINT32_MAX;
-    for (u32 i = 0; i < ps->count; i++) {
-        const ProjectEntry *e = &ps->entries[i];
-        if (e->depth > hidden_below) continue;
-        hidden_below = UINT32_MAX;
-        while (lifts && lift[lifts - 1].depth >= e->depth) lifts--;
-        u32 levels = lifts ? lift[lifts - 1].levels : 0;
-        u32 first = i;
-        while (fold && lifts < ARRAY_LEN(lift) && tree_folds_into_child(ps, i)) i++;
-        const ProjectEntry *last = &ps->entries[i];
-        array_push(&t->rows, i);
-        array_push(&t->row_first, first);
-        array_push(&t->row_depth, e->depth - levels);
-        if (i > first) lift[lifts++] = (struct TreeLift){last->depth, levels + (i - first)};
-        if (last->is_dir && !tree_is_open(app, last)) hidden_below = last->depth;
-    }
-    if (t->selected >= t->rows.len) t->selected = t->rows.len ? (u32)t->rows.len - 1 : 0;
-}
-
-Str tree_row_name(App *app, u32 row, Arena *arena) {
-    tree_rows(app);
-    const FileTree *t = &app->win->tree;
-    if (row >= t->rows.len) return S("");
-    const ProjectEntry *e = &app->project->entries[t->rows.items[row]];
-    u32 first = row < t->row_first.len ? t->row_first.items[row] : t->rows.items[row];
-    if (first == t->rows.items[row]) return e->name;
-    // The path from the first folder of the chain, its slashes spaced.
-    const ProjectEntry *f = &app->project->entries[first];
-    Str rel = str_sub(e->path, f->path.len - f->name.len, e->path.len);
-    char *out = arena_push(arena, rel.len * 3, 1);
-    usize n = 0;
-    for (usize i = 0; i < rel.len; i++) {
-        if (rel.ptr[i] == '/') {
-            memcpy(out + n, " / ", 3);
-            n += 3;
-        } else {
-            out[n++] = rel.ptr[i];
-        }
-    }
-    return (Str){out, n};
-}
-
-static const ProjectEntry *tree_entry(App *app, u32 row) {
-    tree_rows(app);
-    if (row >= app->win->tree.rows.len) return NULL;
-    return &app->project->entries[app->win->tree.rows.items[row]];
-}
-
-static bool tree_top(const ProjectEntry *e) {
-    return e->depth == 0 && (e->mount || !e->path.len);
-}
-
-bool tree_is_open(App *app, const ProjectEntry *e) {
-    if (!e->is_dir) return false;
-    if (tree_top(e))
-        return !map_get(&app->win->tree.expanded, str_hash(e->path) ^ TREE_CLOSED, NULL);
-    return map_get(&app->win->tree.expanded, str_hash(e->path), NULL);
-}
-
-static void tree_set_expanded(App *app, const ProjectEntry *e, bool expanded) {
-    u64 key = str_hash(e->path) ^ (tree_top(e) ? TREE_CLOSED : 0);
-    if (expanded == !tree_top(e))
-        map_put(&app->win->tree.expanded, key, 1);
-    else
-        map_remove(&app->win->tree.expanded, key);
-    app->win->tree.revision++;
-    app->dirty = true;
-}
-
-void tree_activate(App *app, u32 row, bool preview) {
-    const ProjectEntry *e = tree_entry(app, row);
-    if (!e) return;
-    app->win->tree.selected = row;
-    app->win->tree.at_root = false;
-    if (e->is_dir) {
-        tree_set_expanded(app, e, !tree_is_open(app, e));
-        return;
-    }
-    ArenaMark scratch = scratch_begin(NULL);
-    if (preview)
-        app_open_as_preview(app, str_cstr(scratch.arena, e->path));
-    else
-        app_open_path(app, str_cstr(scratch.arena, e->path));
-    scratch_end(scratch);
-    app->win->focus = FOCUS_EDITOR;
-}
-
-bool tree_row_is_file(App *app, u32 row) {
-    const ProjectEntry *e = tree_entry(app, row);
-    return e && !e->is_dir;
-}
-
-bool tree_drop_row(App *app, f32 x, f32 y, u32 *row) {
-    FileTree *t = &app->win->tree;
-    if (!app->project || app->no_project || !rect_contains(t->rect, x, y) || t->row_h <= 0)
-        return false;
-    tree_rows(app);
-    *row = UINT32_MAX;
-    u32 at = (u32)(((f64)(y - t->rect.y) + t->scroll) / t->row_h);
-    if (at >= t->rows.len) return true;
-    const ProjectEntry *e = &app->project->entries[t->rows.items[at]];
-    if (e->is_dir) {
-        *row = at;
-        return true;
-    }
-    // A file: the folder it is in is the nearest row above that is less deep.
-    for (u32 i = at; i-- > 0;) {
-        const ProjectEntry *above = &app->project->entries[t->rows.items[i]];
-        if (above->depth >= e->depth) continue;
-        *row = i;
-        break;
-    }
-    return true;
-}
-
-bool tree_drop_folder(App *app, f32 x, f32 y, Arena *arena, Str *abs) {
-    u32 row;
-    if (!tree_drop_row(app, x, y, &row)) return false;
-    *abs = row == UINT32_MAX
-               ? str_dup(arena, str_from_cstr(app->root))
-               : project_abs_path(app->project, app->root, arena,
-                                  app->project->entries[app->win->tree.rows.items[row]].path);
-    return true;
-}
-
-void tree_release(App *app, u32 row, f32 x, f32 y, bool copy) {
-    const ProjectEntry *e = tree_entry(app, row);
-    if (!e) return;
-    FileTree *t = &app->win->tree;
-    SideDock *onto = app_dock_at(app, x, y);
-    ArenaMark scratch = scratch_begin(NULL);
-    Str into;
-    // A row of a selection of several carries all of them.
-    Str *several = NULL;
-    u32 count = tree_row_marked(app, row) ? tree_targets(app, scratch.arena, &several) : 0;
-    if (onto && onto->side == SIDE_AGENT) {
-        if (!count && !e->is_dir) agent_add_file(app, str_cstr(scratch.arena, e->path));
-        for (u32 i = 0; i < count; i++) {
-            if (os_file_info(str_cstr(scratch.arena, several[i])).is_dir) continue;
-            Str rel = project_rel_path(app->project, app->root, scratch.arena, several[i]);
-            agent_add_file(app, str_cstr(scratch.arena, rel));
-        }
-    } else if (onto && onto->side == SIDE_FILES && rect_contains(t->rect, x, y) &&
-               (u32)(((f64)(y - t->rect.y) + t->scroll) / t->row_h) == row) {
-        tree_unmark(app);
-        tree_activate(app, row, true);
-    } else if (onto && onto->side == SIDE_FILES && (count || !tree_top(e)) &&
-               tree_drop_folder(app, x, y, scratch.arena, &into)) {
-        char *dir = str_cstr(scratch.arena, into);
-        if (!count) {
-            Str from = project_abs_path(app->project, app->root, scratch.arena, e->path);
-            files_transfer(app, str_cstr(scratch.arena, from), dir, copy);
-        }
-        bool all = true;
-        for (u32 i = 0; i < count; i++)
-            all &= files_transfer(app, str_cstr(scratch.arena, several[i]), dir, copy);
-        if (count && all) tree_unmark(app);
-    }
-    scratch_end(scratch);
-}
-
-// --- a selection of several entries -------------------------------------------------
-
-void tree_unmark(App *app) {
-    FileTree *t = &app->win->tree;
-    for (usize i = 0; i < t->marked.len; i++) free(t->marked.items[i]);
-    array_clear(&t->marked);
-    app->dirty = true;
-}
-
-// The index of a path in the selection, or -1.
-static i64 tree_mark_index(const FileTree *t, Str path) {
-    for (usize i = 0; i < t->marked.len; i++)
-        if (str_eq(str_from_cstr(t->marked.items[i]), path)) return (i64)i;
-    return -1;
-}
-
-bool tree_row_marked(App *app, u32 row) {
-    const ProjectEntry *e = app->win->tree.marked.len ? tree_entry(app, row) : NULL;
-    return e && tree_mark_index(&app->win->tree, e->path) >= 0;
-}
-
-u32 tree_marked_count(App *app) {
-    return (u32)app->win->tree.marked.len;
-}
-
-static void tree_mark(App *app, u32 row) {
-    const ProjectEntry *e = tree_entry(app, row);
-    if (e && tree_mark_index(&app->win->tree, e->path) < 0)
-        array_push(&app->win->tree.marked, strndup(e->path.ptr, e->path.len));
-}
-
-// Selects the rows from the anchor to `row`, and nothing else.
-static void tree_mark_range(App *app, u32 row) {
-    FileTree *t = &app->win->tree;
-    tree_unmark(app);
-    u32 from = MIN(t->anchor, row), to = MAX(t->anchor, row);
-    for (u32 r = from; r <= to && r < t->rows.len; r++) tree_mark(app, r);
-    // One row is not a selection of several.
-    if (t->marked.len < 2) tree_unmark(app);
-}
-
-bool tree_click_mods(App *app, u32 row, u32 mods) {
-    const u32 cmd = OS_CMD_MOD;
-    FileTree *t = &app->win->tree;
-    tree_rows(app);
-    if (row >= t->rows.len || !(mods & (cmd | MOD_SHIFT))) return false;
-    if (t->anchor >= t->rows.len || t->at_root) t->anchor = t->selected;
-    if (mods & MOD_SHIFT) {
-        tree_mark_range(app, row);
-    } else {
-        // The row selected so far becomes part of the selection the first time.
-        if (!t->marked.len && !t->at_root && t->selected != row) tree_mark(app, t->selected);
-        const ProjectEntry *e = tree_entry(app, row);
-        i64 at = tree_mark_index(t, e->path);
-        if (at < 0) {
-            tree_mark(app, row);
-        } else {
-            free(t->marked.items[at]);
-            t->marked.items[at] = t->marked.items[t->marked.len - 1];
-            t->marked.len--;
-        }
-        t->anchor = row;
-    }
-    t->selected = row;
-    t->at_root = false;
-    app->win->focus = FOCUS_TREE;
-    app->dirty = true;
-    return true;
-}
-
-u32 tree_targets(App *app, Arena *arena, Str **paths) {
-    FileTree *t = &app->win->tree;
-    *paths = NULL;
-    if (!t->marked.len || !app->project) return 0;
-    const ProjectSnapshot *ps = app->project;
-    *paths = arena_push(arena, t->marked.len * sizeof(Str), _Alignof(Str));
-    u32 n = 0;
-    // Entries are in tree order, so a selected folder comes before what it holds.
-    u32 inside_below = UINT32_MAX;
-    for (u32 i = 0; i < ps->count && n < t->marked.len; i++) {
-        const ProjectEntry *e = &ps->entries[i];
-        if (e->depth > inside_below) continue;
-        inside_below = UINT32_MAX;
-        if (tree_top(e) || tree_mark_index(t, e->path) < 0) continue;
-        (*paths)[n++] = project_abs_path(ps, app->root, arena, e->path);
-        if (e->is_dir) inside_below = e->depth;
-    }
-    return n;
-}
-
-// Shift and an arrow: the selection grows or shrinks by a row, from the anchor.
-static void act_tree_extend(App *app, int delta, int b) {
-    UNUSED(b);
-    FileTree *t = &app->win->tree;
-    tree_rows(app);
-    if (!t->rows.len) return;
-    if (!t->marked.len || t->anchor >= t->rows.len) t->anchor = t->selected;
-    t->at_root = false;
-    t->selected = (u32)CLAMP((i64)t->selected + delta, 0, (i64)t->rows.len - 1);
-    tree_mark_range(app, t->selected);
-}
-static void act_tree_select_all(App *app, int a, int b) {
-    UNUSED(a);
-    UNUSED(b);
-    FileTree *t = &app->win->tree;
-    tree_rows(app);
-    tree_unmark(app);
-    for (u32 r = 0; r < t->rows.len; r++)
-        if (!tree_top(tree_entry(app, r))) tree_mark(app, r);
-    if (t->marked.len < 2) tree_unmark(app);
-}
-
-// --- session ------------------------------------------------------------------
-
-static void session_write_pane(App *app, JsonWriter *w, Pane *p) {
-    json_begin_object(w);
-    if (p->split) {
-        json_key(w, "split");
-        json_write_str(w, p->dir == UI_ROW ? S("row") : S("column"));
-        json_key(w, "ratio");
-        json_write_num(w, p->ratio);
-        json_key(w, "a");
-        session_write_pane(app, w, p->a);
-        json_key(w, "b");
-        session_write_pane(app, w, p->b);
-    } else {
-        json_key(w, "active");
-        json_write_int(w, p->active);
-        json_key(w, "focused");
-        json_write_bool(w, p == app->win->active_pane);
-        json_key(w, "tabs");
-        json_begin_array(w);
-        for (usize i = 0; i < p->tabs.len; i++) {
-            Tab *t = p->tabs.items[i];
-            // An untitled tab comes back when its text is kept (hot exit), under its number.
-            bool untitled = !t->od->path && !t->od->title && t->od->hot_exit_kept;
-            if (!untitled && (!t->od->path || t->od->title)) continue;
-            json_begin_object(w);
-            if (preview_is_shown(t)) {
-                json_key(w, "preview");
-                json_write_bool(w, true);
-            }
-            if (untitled) {
-                json_key(w, "untitled");
-                json_write_int(w, t->od->hot_exit_id);
-            } else {
-                json_key(w, "path");
-                json_write_str(w, str_from_cstr(t->od->path));
-            }
-            json_key(w, "cursor");
-            json_write_int(w, sel_head(editor_primary(t->ed)));
-            json_key(w, "scroll");
-            json_write_num(w, t->view.target_y / (f64)MAX(app->win->scale, 1));
-            json_key(w, "wrap");
-            json_write_bool(w, t->view.wrap);
-            if (t->pinned) {
-                json_key(w, "pinned");
-                json_write_bool(w, true);
-            }
-            json_end_object(w);
-        }
-        json_end_array(w);
-    }
-    json_end_object(w);
-}
-
-// What a session keeps of the window in use, as members of the object `w` is in: where it is,
-// its docks, the folders open in its tree, its panes and their tabs.
-static void session_write_window(App *app, JsonWriter *w) {
-    int x, y, width, height;
-    u32 display;
-    window_frame(app->win->window, &x, &y, &width, &height, &display);
-    json_key(w, "frame");
-    json_begin_object(w);
-    json_key(w, "x");
-    json_write_int(w, x);
-    json_key(w, "y");
-    json_write_int(w, y);
-    json_key(w, "width");
-    json_write_int(w, width);
-    json_key(w, "height");
-    json_write_int(w, height);
-    json_key(w, "display");
-    json_write_int(w, display);
-    json_end_object(w);
-    // Each dock by its side; "sidebar" too, for an older Wye.
-    json_key(w, "sidebar");
-    json_write_bool(w, app_side_dock(app, SIDE_FILES)->visible);
-    json_key(w, "docks");
-    json_begin_object(w);
-    for (u32 i = 0; i < SIDE_DOCKS; i++) {
-        static const char *const names[SIDE_DOCKS] = {"left", "right", "top", "bottom"};
-        json_key(w, names[i]);
-        json_begin_object(w);
-        json_key(w, "visible");
-        json_write_bool(w, app->win->docks[i].visible);
-        json_key(w, "size");
-        json_write_num(w, app->win->docks[i].size / MAX(app->win->scale, 1));
-        json_end_object(w);
-    }
-    json_end_object(w);
-    json_key(w, "expanded");
-    json_begin_array(w);
-    if (app->project) {
-        for (u32 i = 0; i < app->project->count; i++) {
-            const ProjectEntry *e = &app->project->entries[i];
-            if (e->is_dir && map_get(&app->win->tree.expanded, str_hash(e->path), NULL))
-                json_write_str(w, e->path);
-        }
-    }
-    json_end_array(w);
-    json_key(w, "panes");
-    session_write_pane(app, w, app->win->root_pane);
-}
-
-void app_save_session(App *app) {
-    if (app->opt.no_session || !app->win->root_pane) return;
-    ArenaMark scratch = scratch_begin(NULL);
-    ByteBuf out = {0};
-    JsonWriter w = json_writer(&out);
-    json_begin_object(&w);
-    json_key(&w, "root");
-    json_write_str(&w, str_from_cstr(app->root));
-    json_key(&w, "folders");
-    json_begin_array(&w);
-    for (u32 i = 0; i < app->folder_count; i++) json_write_str(&w, str_from_cstr(app->folders[i]));
-    json_end_array(&w);
-    // The window in use as the members of the file itself, which is all an older Wye reads;
-    // then every window of the project, that one marked.
-    AppWindow *mine = app->win;
-    session_write_window(app, &w);
-    json_key(&w, "windows");
-    json_begin_array(&w);
-    for (usize i = 0; i < app->windows.len; i++) {
-        app->win = app->windows.items[i];
-        if (!app->win->root_pane) continue;
-        json_begin_object(&w);
-        session_write_window(app, &w);
-        if (app->win == mine) {
-            json_key(&w, "front");
-            json_write_bool(&w, true);
-        }
-        json_end_object(&w);
-    }
-    app->win = mine;
-    json_end_array(&w);
-    json_end_object(&w);
-
-    Str dir = config_dir(scratch.arena);
-    mkdir(str_cstr(scratch.arena, dir), 0755);
-    mkdir(str_cstr(scratch.arena, str_fmt(scratch.arena, "%.*s/sessions", STR_ARG(dir))), 0755);
-    Str path = config_session_path(scratch.arena, str_from_cstr(app->root));
-    os_write_file(str_cstr(scratch.arena, path), (Str){(const char *)out.items, out.len});
-    array_free(&out);
-    scratch_end(scratch);
-    wye_save_windows(app->wye);
-}
-
-static void session_read_pane(App *app, Pane *p, const JsonValue *v, int depth, Pane **focused) {
-    Str split = json_str(json_get(v, "split"), S(""));
-    if (split.len && depth < 8 && json_get(v, "a") && json_get(v, "b")) {
-        p->split = true;
-        p->dir = str_eq(split, S("row")) ? UI_ROW : UI_COLUMN;
-        p->ratio = (f32)CLAMP(json_num(json_get(v, "ratio"), 0.5), 0.1, 0.9);
-        p->a = pane_new(p);
-        p->b = pane_new(p);
-        session_read_pane(app, p->a, json_get(v, "a"), depth + 1, focused);
-        session_read_pane(app, p->b, json_get(v, "b"), depth + 1, focused);
-        return;
-    }
-    const JsonValue *tabs = json_get(v, "tabs");
-    for (u32 i = 0; tabs && i < tabs->item_count; i++) {
-        const JsonValue *tv = tabs->items[i];
-        ArenaMark scratch = scratch_begin(NULL);
-        char *path = str_cstr(scratch.arena, json_str(json_get(tv, "path"), S("")));
-        i64 untitled = json_int(json_get(tv, "untitled"), 0);
-        // A file that is gone still comes back when its unsaved text was kept (hot exit).
-        bool file = *path && (os_file_info(path).exists || hot_exit_has(app, path));
-        if (file || (untitled > 0 && untitled <= UINT32_MAX)) {
-            app->win->active_pane = p;
-            usize tabs_before = p->tabs.len;
-            Tab *t = file ? app_open_path(app, path) : hot_exit_open_untitled(app, (u32)untitled);
-            if (t) {
-                if (json_bool(json_get(tv, "preview"), false) && p->tabs.len > tabs_before)
-                    preview_turn_on(app, t);
-                editor_set_cursor(t->ed, (u32)json_int(json_get(tv, "cursor"), 0));
-                t->view.wrap = json_bool(json_get(tv, "wrap"), t->view.wrap);
-                t->pinned = json_bool(json_get(tv, "pinned"), false);
-                f64 y = json_num(json_get(tv, "scroll"), 0) * (f64)app->win->scale;
-                if (t->od->load) { // a large file still loading: the place waits for its text
-                    t->load_offset = (u32)json_int(json_get(tv, "cursor"), 0);
-                    t->load_scroll = y;
-                }
-                t->view.scroll_y = t->view.target_y = y;
-                // Keep the restored scroll: do not jump to the cursor.
-                t->view.seen_revision = editor_revision(t->ed);
-            }
-        }
-        scratch_end(scratch);
-    }
-    if (p->tabs.len)
-        p->active = (u32)CLAMP(json_int(json_get(v, "active"), 0), 0, (i64)p->tabs.len - 1);
-    if (json_bool(json_get(v, "focused"), false)) *focused = p;
-}
-
-// Empty leaves left by files that no longer exist are folded away.
-static void prune_empty(App *app, Pane *p) {
-    if (p->split) {
-        Pane *a = p->a, *b = p->b;
-        prune_empty(app, a);
-        prune_empty(app, b);
-        return;
-    }
-    if (p->tabs.len == 0 && p->parent) pane_collapse(app, p);
-}
-
-// One window of a session, as session_write_window wrote it, into the window in use. False
-// when it brought back no tab.
-static bool session_read_window(App *app, const JsonValue *v) {
-    const JsonValue *panes = json_get(v, "panes");
-    if (!panes) return false;
-    {
-        const JsonValue *docks = json_get(v, "docks");
-        if (docks && docks->type == JSON_OBJECT) {
-            static const char *const names[SIDE_DOCKS] = {"left", "right", "top", "bottom"};
-            for (u32 i = 0; i < SIDE_DOCKS; i++) {
-                const JsonValue *d = json_get(docks, names[i]);
-                if (!d) continue;
-                SideDock *sd = &app->win->docks[i];
-                sd->visible = json_bool(json_get(d, "visible"), sd->visible);
-                sd->size = (f32)CLAMP(json_num(json_get(d, "size"), sd->size / app->win->scale), 80,
-                                      2000) *
-                           app->win->scale;
-            }
-        } else { // from before the docks: the sidebar was the dock of the files
-            SideDock *d = app_side_dock(app, SIDE_FILES);
-            d->visible = json_bool(json_get(v, "sidebar"), d->visible);
-            d->size =
-                (f32)CLAMP(json_num(json_get(v, "sidebar_width"), app->settings.sidebar_width), 120,
-                           800) *
-                app->win->scale;
-        }
-        const JsonValue *expanded = json_get(v, "expanded");
-        for (u32 i = 0; expanded && i < expanded->item_count; i++)
-            map_put(&app->win->tree.expanded, str_hash(json_str(expanded->items[i], S(""))), 1);
-        Pane *focused = NULL;
-        session_read_pane(app, app->win->root_pane, panes, 0, &focused);
-        prune_empty(app, app->win->root_pane);
-        Pane *leaf = app->win->root_pane;
-        while (leaf->split) leaf = leaf->a;
-        app->win->active_pane = leaf;
-        // The focused pane may have been pruned; only use it if it survived.
-        if (focused) {
-            Pane *stack[64];
-            int n = 0;
-            stack[n++] = app->win->root_pane;
-            while (n > 0) {
-                Pane *q = stack[--n];
-                if (q == focused && !q->split) app->win->active_pane = q;
-                if (q->split && n < 62) stack[n++] = q->a, stack[n++] = q->b;
-            }
-        }
-    }
-    return app_active_tab(app) != NULL;
-}
-
-static bool restore_session(App *app) {
-    ArenaMark scratch = scratch_begin(NULL);
-    Str path = config_session_path(scratch.arena, str_from_cstr(app->root));
-    Str json;
-    bool ok = false;
-    if (os_read_file(scratch.arena, str_cstr(scratch.arena, path), &json)) {
-        JsonValue *root = json_parse(scratch.arena, json, NULL);
-        // Folders added to the project; the watchers start with the project's own.
-        const JsonValue *folders = json_get(root, "folders");
-        for (u32 i = 0; folders && folders->type == JSON_ARRAY && i < folders->item_count &&
-                        app->folder_count < 64;
-             i++) {
-            Str f = json_str(folders->items[i], S(""));
-            if (f.len && f.ptr[0] == '/' && os_file_info(str_cstr(scratch.arena, f)).is_dir)
-                folder_push(app, str_cstr(scratch.arena, f), false);
-        }
-        // The windows the project had: this one takes the one that had the keys, and with
-        // "windows.restore": "all" the others come back beside it. A file of an older Wye
-        // is a list of one.
-        const JsonValue *list = json_get(root, "windows");
-        u32 count = list && list->type == JSON_ARRAY ? list->item_count : 0;
-        u32 front = 0;
-        for (u32 i = 0; i < count; i++)
-            if (json_bool(json_get(list->items[i], "front"), false)) front = i;
-        ok = session_read_window(app, count ? list->items[front] : root);
-        bool all = app->settings.windows.restore == WINDOWS_RESTORE_ALL;
-        AppWindow *first = app->win;
-        for (u32 i = 0; all && i < count && app->windows.len < WINDOWS_SESSION_MAX; i++) {
-            const JsonValue *v = list->items[i];
-            if (i == front || !v || v->type != JSON_OBJECT) continue;
-            int x = 0, y = 0, width, height;
-            window_frame(first->window, NULL, NULL, &width, &height, NULL);
-            const JsonValue *frame = json_get(v, "frame");
-            int fx = (int)json_int(json_get(frame, "x"), 0),
-                fy = (int)json_int(json_get(frame, "y"), 0);
-            int fw = (int)json_int(json_get(frame, "width"), 0);
-            int fh = (int)json_int(json_get(frame, "height"), 0);
-            // A hidden window is a test's, of the size the test gave it.
-            if (!app->opt.hidden && fw > 0 && fh > 0 && fw < 100000 && fh < 100000 &&
-                window_frame_on_screen(fx, fy, fw, fh))
-                x = fx, y = fy, width = fw, height = fh;
-            AppWindow *w = app_open_window(app, width, height, x, y);
-            if (!w) break;
-            // A window none of whose files is there any more does not come back.
-            if (!session_read_window(app, v)) {
-                app->win = first;
-                app_close_window(app, w);
-            }
-        }
-        app->win = first;
-        app->laid_out = NULL;
-        // The others were opened after it, and it is the one that had the keys.
-        if (app->windows.len > 1) wye_focus_window(app->wye, app, first);
-    }
-    scratch_end(scratch);
-    return ok;
-}
-
 // --- actions --------------------------------------------------------------------
 
 typedef void (*ActionFn)(App *app, int a, int b);
@@ -3472,10 +1641,6 @@ static void act_order_lines(App *app, int order, int b) {
     }
     editor_order_lines(tab->ed, (LineOrder)order);
 }
-static bool is_markdown(const App *app, const OpenDoc *od) {
-    const Language *lang = app_doc_language(app, od);
-    return lang && str_eq(language_name(lang), S("markdown"));
-}
 // Wrap Paragraph: up to paragraph_width, or an .editorconfig's max_line_length, keeping the
 // comment markers of the language at the cursor.
 static void act_wrap_paragraph(App *app, int a, int b) {
@@ -3705,8 +1870,8 @@ static void act_scroll(App *app, int direction, int b) {
     eview_scroll_by(&tab->view, 0, direction * 3.0 * tab->view.line_h, true);
 }
 
-// Saving.
-static void config_changed(App *app, const char *path) {
+// Settings files saved: what was read from them is read again.
+void app_config_changed(App *app, const char *path) {
     ArenaMark scratch = scratch_begin(NULL);
     Str dir = config_dir(scratch.arena), file = str_from_cstr(path);
     // The files the settings are read from, not everything kept beside them (consoles, logs).
@@ -3716,200 +1881,11 @@ static void config_changed(App *app, const char *path) {
     if (ec) editorconfig_forget(app);
     if (ec || str_eq(rest, S("/settings.json")) || str_eq(rest, S("/keymap.json")) ||
         str_starts_with(rest, S("/themes/")) || str_starts_with(rest, S("/icon_themes/"))) {
-        load_settings(app);
-        load_keymap(app);
+        app_load_settings(app);
+        app_load_keymap(app);
         app_apply_settings(app);
     }
     scratch_end(scratch);
-}
-
-// A file still loading is empty: saving it would write that over the file.
-static bool refuse_while_loading(App *app, const OpenDoc *od) {
-    if (!od->load) return false;
-    app_set_status(app, "still loading: the file can be saved once it is in");
-    return true;
-}
-
-bool app_save_now(App *app, OpenDoc *od) {
-    if (od->hex) return hex_view_save(app, od);
-    if (od->path && preview_is_binary(od->path)) {
-        app_set_status(app, "%s cannot be edited",
-                       preview_is_image(od->path)    ? "images"
-                       : sheet_is_workbook(od->path) ? "spreadsheets"
-                                                     : "binary STL files");
-        return false;
-    }
-    if (refuse_while_loading(app, od)) return false;
-    lsp_cancel(od->lsp, od->format_request);
-    od->format_request = od->format_deadline_ns = 0;
-    bool trim = false, newline = false; // done by whitespace_on_save; here the line endings
-    editorconfig_on_save(app, od, &trim, &newline);
-    if (app_refuse_unencodable(app, od)) return false;
-    if (!doc_save(od->doc, NULL)) {
-        app_set_status(app, "cannot save: %s", strerror(errno));
-        return false;
-    }
-    od->conflict = od->missing = false;
-    app_set_status_as(app, ANNOUNCE_SAVE, "saved %s", od->path);
-    localhist_record(app, od, "Saved");
-    lsp_doc_saved(od->lsp);
-    git_refresh(app);
-    config_changed(app, od->path);
-    start_scan(app);
-    return true;
-}
-
-// An editor showing the document: the active tab's when it does, so its undo has the change.
-static Editor *doc_editor(App *app, const OpenDoc *od) {
-    Tab *active = app_active_tab(app);
-    if (active && active->od == od && active->kind == TAB_TEXT) return active->ed;
-    Tab *other = app_doc_tab(app, od, true, false);
-    return other ? other->ed : NULL;
-}
-
-// remove_trailing_whitespace_on_save and ensure_final_newline_on_save, as an edit that undo
-// takes back.
-static void whitespace_on_save(App *app, OpenDoc *od) {
-    bool trim = app->settings.remove_trailing_whitespace_on_save;
-    bool newline = app->settings.ensure_final_newline_on_save;
-    if (!od->multi) editorconfig_on_save(app, od, &trim, &newline);
-    if ((!trim && !newline) || od->multi || (od->path && preview_is_binary(od->path))) return;
-    Editor *ed = doc_editor(app, od);
-    if (!ed) return;
-    if (trim) editor_trim_trailing_whitespace(ed, true, is_markdown(app, od));
-    if (newline) editor_ensure_final_newline(ed);
-}
-
-// With format on save, the file is written when the formatter has answered.
-static bool save_doc(App *app, OpenDoc *od) {
-    if (refuse_while_loading(app, od)) return false;
-    whitespace_on_save(app, od);
-    return assist_format_then_save(app, od) || app_save_now(app, od);
-}
-
-static void save_as_answer(App *app, const PickItem *item, Str text) {
-    UNUSED(item);
-    NEED_ANY_TAB();
-    text = str_trim(text);
-    if (!text.len) return;
-    ArenaMark scratch = scratch_begin(NULL);
-    char *abs = absolute_path(app, str_cstr(scratch.arena, text));
-    scratch_end(scratch);
-    if (app_find_doc(app, abs) && app_find_doc(app, abs) != tab->od) {
-        app_set_status(app, "%s is already open", abs);
-        free(abs);
-        return;
-    }
-    if (app_refuse_unencodable(app, tab->od)) {
-        free(abs);
-        return;
-    }
-    if (!doc_save(tab->od->doc, abs)) {
-        app_set_status(app, "cannot save %s: %s", abs, strerror(errno));
-        free(abs);
-        return;
-    }
-    hot_exit_forget(app, tab->od); // while it has the name its text was kept under
-    free(tab->od->path);
-    tab->od->path = abs;
-    tab->od->conflict = tab->od->missing = false;
-    // The new name may mean another language.
-    doc_attach_syntax(app, tab->od);
-    app_each_editor_tab(app, tab_apply_settings);
-    app_set_status_as(app, ANNOUNCE_SAVE, "saved %s", abs);
-    localhist_record(app, tab->od, "Saved");
-    start_scan(app);
-}
-
-static void act_save_as(App *app, int a, int b) {
-    NEED_ANY_TAB();
-    if (tab->od->title) return;
-    if (tab->kind == TAB_IMAGE && !preview_is_drawn(tab->od)) {
-        app_set_status(app, "images cannot be edited");
-        return;
-    }
-    if (refuse_while_loading(app, tab->od)) return;
-    picker_open(app, PICK_INPUT, "Save as (path, relative to the project)", save_as_answer);
-    if (tab->od->path) {
-        ArenaMark scratch = scratch_begin(NULL);
-        editor_insert(app->win->picker.query, app_display_path(app, tab->od, scratch.arena));
-        scratch_end(scratch);
-    }
-}
-
-static void conflict_answer(App *app, const PickItem *item, Str text) {
-    UNUSED(text);
-    NEED_ANY_TAB();
-    if (item->ref == 0) {
-        save_doc(app, tab->od);
-    } else if (item->ref == 1) {
-        predict_not_typing(app, tab->od);
-        if (doc_reload(tab->od->doc)) {
-            tab->od->conflict = false;
-            localhist_record(app, tab->od, "Reloaded from disk");
-            app_set_status(app, "reloaded from disk (undo brings your changes back)");
-        }
-    }
-}
-
-static void act_save(App *app, int a, int b) {
-    NEED_ANY_TAB();
-    if (tab->od->hex) {
-        hex_view_save(app, tab->od);
-        return;
-    }
-    if (tab->od->title) {
-        // Excerpts save the files they show; the rest has nothing to save.
-        u32 saved = 0, skipped = 0;
-        for (usize i = 0; i < tab->od->sources.len; i++) {
-            OpenDoc *od = tab->od->sources.items[i];
-            if (!needs_saving(od)) continue;
-            if (doc_disk_state(od->doc) == DISK_MODIFIED || !save_doc(app, od))
-                skipped++;
-            else
-                saved++;
-        }
-        app_set_status_as(app, ANNOUNCE_SAVE,
-                          skipped ? "saved %u files, %u need attention" : "saved %u files", saved,
-                          skipped);
-        return;
-    }
-    if (refuse_while_loading(app, tab->od)) return;
-    if (collab_save(app, tab->od)) return; // the host writes its own files
-    if (!tab->od->path) {
-        act_save_as(app, 0, 0);
-        return;
-    }
-    // The file changed under us: never overwrite silently.
-    if (doc_disk_state(tab->od->doc) == DISK_MODIFIED) {
-        static const char *const choices[] = {"Overwrite the file on disk",
-                                              "Reload from disk, discarding my changes", "Cancel"};
-        picker_choice(app, "The file changed on disk since it was opened", choices, 3,
-                      conflict_answer);
-        return;
-    }
-    save_doc(app, tab->od);
-}
-
-static void act_save_all(App *app, int now, int b) {
-    u32 saved = 0, skipped = 0;
-    for (usize i = 0; i < app->docs.len; i++) {
-        OpenDoc *od = app->docs.items[i];
-        if (!needs_saving(od)) continue;
-        if (od->hex) {
-            if (hex_view_save(app, od))
-                saved++;
-            else
-                skipped++;
-        } else if (!od->path || doc_disk_state(od->doc) == DISK_MODIFIED)
-            skipped++;
-        else if (now ? app_save_now(app, od) : save_doc(app, od))
-            saved++;
-    }
-    if (skipped)
-        app_set_status_as(app, ANNOUNCE_SAVE, "saved %u files, %u need attention", saved, skipped);
-    else
-        app_set_status_as(app, ANNOUNCE_SAVE, "saved %u files", saved);
 }
 
 // Tabs and panes.
@@ -3981,10 +1957,11 @@ static void close_window_answer(App *app, const PickItem *item, Str text) {
             OpenDoc *od = app->docs.items[i];
             if (!goes_with_window(app, od)) continue;
             if (last ? !lost_on_exit(app, od) : !needs_saving(od)) continue;
-            if ((!od->path && !od->hex) || !app_save_now(app, od)) {
+            if (!od->path && !od->hex) {
                 app_set_status(app, "not saved: use Save As first");
                 return;
             }
+            if (!app_save_now(app, od)) return; // the status bar says why
         }
     }
     app->win->closing = true;
@@ -4062,7 +2039,7 @@ static void act_split(App *app, int dir, int b) {
     Pane *p = app->win->active_pane;
     // The pane becomes a split; its tabs move to the first half and the
     // second half opens another view of the same file.
-    Pane *first = pane_new(p), *second = pane_new(p);
+    Pane *first = app_pane_new(p), *second = app_pane_new(p);
     first->tabs = p->tabs;
     first->active = p->active;
     first->tab_rects = p->tab_rects;
@@ -4114,7 +2091,7 @@ static Tab *tab_take(App *app, Pane *from, u32 index) {
     Tab *t = from->tabs.items[index];
     array_remove(&from->tabs, index);
     if (from->active >= from->tabs.len && from->active > 0) from->active--;
-    if (from->tabs.len == 0 && from != app->win->dock) pane_collapse(app, from);
+    if (from->tabs.len == 0 && from != app->win->dock) app_pane_collapse(app, from);
     return t;
 }
 
@@ -4148,7 +2125,7 @@ bool app_split_with_tab(App *app, Pane *from, u32 index, Pane *target, DockSide 
     if (from == target && from->tabs.len == 1) return false; // it would leave nothing behind
     Tab *t = tab_take(app, from, index);
     // As a split does, the pane becomes two; its tabs go to one half, this tab to the other.
-    Pane *p = target, *old = pane_new(p), *fresh = pane_new(p);
+    Pane *p = target, *old = app_pane_new(p), *fresh = app_pane_new(p);
     old->tabs = p->tabs;
     old->active = p->active;
     old->tab_rects = p->tab_rects;
@@ -4407,16 +2384,16 @@ static void language_answer(App *app, const PickItem *item, Str text) {
     od->language_chosen = item->ref != 0;
     // Asking the registry prepares the language's queries.
     od->language = item->ref > 1 ? registry_find(app->languages, str_from_cstr(item->label)) : NULL;
-    doc_attach_syntax(app, od);
-    app_each_editor_tab(app, tab_apply_settings);
+    app_doc_attach_syntax(app, od);
+    app_each_editor_tab(app, app_tab_apply_settings);
 }
 
 // A language for a document whose name says nothing, such as the DDL of a table.
 void app_set_language(App *app, OpenDoc *od, const char *name) {
     od->language_chosen = true;
     od->language = registry_find(app->languages, str_from_cstr(name));
-    doc_attach_syntax(app, od);
-    app_each_editor_tab(app, tab_apply_settings);
+    app_doc_attach_syntax(app, od);
+    app_each_editor_tab(app, app_tab_apply_settings);
 }
 
 static void act_choose_encoding(App *app, int save, int b) {
@@ -4475,7 +2452,7 @@ static void act_agent_add_file(App *app, int from_tree, int b) {
         return;
     }
     const ProjectEntry *e =
-        app->win->tree.at_root ? NULL : tree_entry(app, app->win->tree.selected);
+        app->win->tree.at_root ? NULL : app_tree_entry(app, app->win->tree.selected);
     if (!e) {
         app_set_status(app, "select a file in the tree first");
         return;
@@ -4561,18 +2538,18 @@ static void act_tree_move(App *app, int delta, int b) {
     t->selected = (u32)next;
 }
 static void act_tree_expand(App *app, int expand, int b) {
-    const ProjectEntry *e = tree_entry(app, app->win->tree.selected);
+    const ProjectEntry *e = app_tree_entry(app, app->win->tree.selected);
     if (!e) return;
     bool open = tree_is_open(app, e);
     if (e->is_dir && open != (expand != 0)) {
-        tree_set_expanded(app, e, expand != 0);
+        app_tree_set_expanded(app, e, expand != 0);
     } else if (!expand) {
         // Left on a file or a closed folder goes to its parent: the row above, one level up
         // as drawn, since a chain of folders sharing a row counts as one level.
         const U32Array *depth = &app->win->tree.row_depth;
         u32 at = app->win->tree.selected;
         for (u32 row = at; at < depth->len && row-- > 0;) {
-            if (tree_entry(app, row)->is_dir && depth->items[row] + 1 == depth->items[at]) {
+            if (app_tree_entry(app, row)->is_dir && depth->items[row] + 1 == depth->items[at]) {
                 app->win->tree.selected = row;
                 break;
             }
@@ -4630,7 +2607,7 @@ static void quit_answer(App *app, const PickItem *item, Str text) {
         bool clean = true;
         for (usize k = 0; k < wye->apps.len; k++) {
             App *each = wye->apps.items[k];
-            act_save_all(each, 1, 0);
+            act_save(each, SAVE_ALL_NOW, 0);
             for (usize i = 0; i < each->docs.len; i++)
                 clean &= !lost_on_exit(each, each->docs.items[i]);
         }
@@ -4780,9 +2757,9 @@ static const Action k_actions[] = {
     {"go-to-symbol", act_go_to_symbol, 0, 0},
     {"select-larger-syntax-node", act_select_node, 0, 0},
     {"select-smaller-syntax-node", act_select_node, 1, 0},
-    {"save", act_save, 0, 0},
-    {"save-as", act_save_as, 0, 0},
-    {"save-all", act_save_all, 0, 0},
+    {"save", act_save, SAVE_FILE, 0},
+    {"save-as", act_save, SAVE_AS, 0},
+    {"save-all", act_save, SAVE_ALL, 0},
     {"reopen-with-encoding", act_choose_encoding, 0, 0},
     {"save-with-encoding", act_choose_encoding, 1, 0},
     {"local-history", act_local_history, LOCALHIST_SHOW, 0},
@@ -5578,8 +3555,10 @@ static void action_title(const char *name, char *out, usize cap) {
 }
 
 const char *app_binding_for(App *app, const char *action) {
-    for (usize i = 0; i < app->keymap.len; i++)
-        if (!strcmp(app->keymap.items[i].action, action)) return app->keymap.items[i].keys;
+    for (usize i = 0; i < app->keymap.len; i++) {
+        const Binding *b = &app->keymap.items[i];
+        if (!strcmp(b->action, action) && !app_binding_hidden(app, b)) return b->keys;
+    }
     return NULL;
 }
 
@@ -5787,7 +3766,7 @@ static bool binding_matches(const App *app, const Binding *b, u32 mods, u32 key)
     if (app->win->chord.key)
         return b->key1 == app->win->chord.key && b->mods1 == app->win->chord.mods &&
                b->key == key && b->mods == mods;
-    return binding_starts_with(b, mods, key);
+    return app_binding_starts_with(b, mods, key);
 }
 
 // Runs what a press found: the action, or for the first press of a sequence, the wait for the
@@ -6033,7 +4012,7 @@ bool app_follow_disk(App *app, OpenDoc *od) {
     bool reloaded = doc_reload(od->doc);
     if (reloaded) {
         localhist_record(app, od, "Changed on disk");
-        config_changed(app, od->path);
+        app_config_changed(app, od->path);
         agent_disk_changed(app, od, &before);
         app->dirty = true;
     }
@@ -6058,8 +4037,8 @@ static void check_disk(App *app) {
 }
 
 void app_reload_config(App *app) {
-    load_settings(app);
-    load_keymap(app);
+    app_load_settings(app);
+    app_load_keymap(app);
     app_apply_settings(app);
 }
 
@@ -6071,20 +4050,21 @@ static void check_config_files(App *app) {
     char *keymap =
         str_cstr(scratch.arena, str_fmt(scratch.arena, "%.*s/keymap.json", STR_ARG(dir)));
     char *theme = str_cstr(scratch.arena, str_fmt(scratch.arena, "%.*s/themes/%s.json",
-                                                  STR_ARG(dir), theme_in_use(app)));
-    bool settings_changed = file_mtime(settings) != app->settings_mtime;
+                                                  STR_ARG(dir), app_theme_in_use(app)));
+    bool settings_changed = app_file_mtime(settings) != app->settings_mtime;
     char *icons = str_cstr(scratch.arena, str_fmt(scratch.arena, "%.*s/icon_themes/%s.json",
                                                   STR_ARG(dir), app_icon_theme_in_use(app)));
-    bool theme_changed = app->theme_mtime != 0 && file_mtime(theme) != app->theme_mtime;
-    bool icons_changed = app->icon_theme_mtime != 0 && file_mtime(icons) != app->icon_theme_mtime;
-    if (settings_changed) load_settings(app);
+    bool theme_changed = app->theme_mtime != 0 && app_file_mtime(theme) != app->theme_mtime;
+    bool icons_changed =
+        app->icon_theme_mtime != 0 && app_file_mtime(icons) != app->icon_theme_mtime;
+    if (settings_changed) app_load_settings(app);
     if (settings_changed || theme_changed) {
         app_apply_settings(app);
     } else if (icons_changed) {
-        load_icon_theme(app);
+        app_load_icon_theme(app);
         app->dirty = true;
     }
-    if (file_mtime(keymap) != app->keymap_mtime) load_keymap(app);
+    if (app_file_mtime(keymap) != app->keymap_mtime) app_load_keymap(app);
     scratch_end(scratch);
 }
 
@@ -6102,9 +4082,9 @@ static void share_tick(App *app) {
         doc->buf = share_buffer(app->share);
         OpenDoc *od = doc_add(app, doc, NULL);
         ArenaMark scratch = scratch_begin(NULL);
-        od->shared_name = dup_cstr(str_cstr(scratch.arena, share_name(app->share)));
+        od->shared_name = app_dup_cstr(str_cstr(scratch.arena, share_name(app->share)));
         scratch_end(scratch);
-        doc_attach_syntax(app, od);
+        app_doc_attach_syntax(app, od);
         app->share_od = od;
         Tab *t = tab_new(app, od);
         array_push(&app->win->active_pane->tabs, t);
@@ -6143,14 +4123,14 @@ static void switch_project(App *app, const char *path) {
 }
 
 void app_restart_workspace(App *app) {
-    char *root = dup_cstr(app->root);
+    char *root = app_dup_cstr(app->root);
     switch_project(app, root);
     free(root);
 }
 
 void app_request_project(App *app, const char *path) {
     free(app->pending_project);
-    app->pending_project = dup_cstr(path);
+    app->pending_project = app_dup_cstr(path);
     app->switch_confirmed = false;
     app->dirty = true;
 }
@@ -6159,7 +4139,7 @@ static void switch_answer(App *app, const PickItem *item, Str text) {
     UNUSED(text);
     if (!app->win->asked.switch_to[0] || item->ref == 2) return;
     if (item->ref == 0) {
-        act_save_all(app, 1, 0);
+        act_save(app, SAVE_ALL_NOW, 0);
         for (usize i = 0; i < app->docs.len; i++)
             if (lost_on_exit(app, app->docs.items[i])) return; // save-all said what is in the way
     }
@@ -6220,18 +4200,14 @@ void app_path_renamed(App *app, const char *from, const char *to) {
             continue;
         ArenaMark scratch = scratch_begin(NULL);
         char *moved =
-            dup_cstr(str_cstr(scratch.arena, str_fmt(scratch.arena, "%s%s", to, od->path + n)));
+            app_dup_cstr(str_cstr(scratch.arena, str_fmt(scratch.arena, "%s%s", to, od->path + n)));
         scratch_end(scratch);
         hot_exit_forget(app, od); // kept again under the new path, at the next tick
-        free(od->path);
-        od->path = moved;
-        if (od->doc->path) { // an image's document has none
-            free(od->doc->path);
-            od->doc->path = dup_cstr(moved);
-        }
-        doc_attach_syntax(app, od); // the new name may mean another language
+        app_doc_set_path(od, moved);
+        free(moved);
+        app_doc_attach_syntax(app, od); // the new name may mean another language
     }
-    app_each_editor_tab(app, tab_apply_settings);
+    app_each_editor_tab(app, app_tab_apply_settings);
     app->dirty = true;
 }
 
@@ -6341,9 +4317,9 @@ static void wake_window(void *user) {
 void app_window_init(App *app) {
     AppWindow *w = app->win;
     app_docks_init(app);
-    w->root_pane = pane_new(NULL);
+    w->root_pane = app_pane_new(NULL);
     w->active_pane = w->last_pane = w->root_pane;
-    w->dock = pane_new(NULL);
+    w->dock = app_pane_new(NULL);
     w->dock_h = roundf(280 * w->scale);
     w->focus = FOCUS_EDITOR;
     app_window_title(app);
@@ -6374,13 +4350,13 @@ void app_init_workspace(App *app, const char *path) {
                       str_cstr(scratch.arena, str_fmt(scratch.arena, "%.*s/grammars",
                                                       STR_ARG(config_dir(scratch.arena)))));
     const char *start = path ? path : ".";
-    app->root = dup_cstr(str_cstr(scratch.arena, project_find_root(scratch.arena, start)));
+    app->root = app_dup_cstr(str_cstr(scratch.arena, project_find_root(scratch.arena, start)));
     // Launched from the Dock or the Finder the working folder is "/": that is
     // not a project. Start with no folder, and relative paths go to the home.
     if (!path && (app->start_empty || !strcmp(app->root, "/"))) {
         const char *home = getenv("HOME");
         free(app->root);
-        app->root = dup_cstr(home && *home ? home : "/");
+        app->root = app_dup_cstr(home && *home ? home : "/");
         app->no_project = true;
     }
     assist_init(app);
@@ -6400,10 +4376,10 @@ void app_init_workspace(App *app, const char *path) {
     record_init(app);
     database_init(app);
     containers_init(app);
-    load_settings(app);
-    load_keymap(app);
-    load_theme(app);
-    load_icon_theme(app);
+    app_load_settings(app);
+    app_load_keymap(app);
+    app_load_theme(app);
+    app_load_icon_theme(app);
     localhist_init(app); // before the session's files are opened: they get their undo back
     app_window_init(app);
 
@@ -6412,7 +4388,7 @@ void app_init_workspace(App *app, const char *path) {
     bool comparing = app->opt.diff_old != NULL;
     bool restored = false;
     if (!is_file && !comparing && app->settings.restore_session && !app->opt.no_session)
-        restored = restore_session(app);
+        restored = app_restore_session(app);
     // Unsaved texts the session's tabs did not bring back: after a crash, or of files that
     // had no tab of their own.
     hot_exit_restore(app);
@@ -6460,10 +4436,10 @@ void app_init_workspace(App *app, const char *path) {
     // An application test changes files with its disk-* commands, which say so themselves;
     // a watcher's late notice would arrive at a moment the test does not control.
     bool watch = !app->opt.test || app->opt.watch;
-    if (!app->no_project && watch) app->watcher = watch_start(app->root, on_root_change, app);
+    if (!app->no_project && watch) app->watcher = watch_start(app->root, app_on_root_change, app);
     for (u32 i = 0; i < app->folder_count && watch; i++)
         if (!app->folder_watchers[i])
-            app->folder_watchers[i] = watch_start(app->folders[i], on_fs_change, app);
+            app->folder_watchers[i] = watch_start(app->folders[i], app_on_fs_change, app);
     files_recent_add(app);
     scratch_end(scratch);
 }
@@ -6517,20 +4493,20 @@ void app_shutdown_workspace(App *app) {
     hot_exit_closing(app); // before the session, which lists the untitled tabs it kept
     app_save_session(app);
     watch_stop(app->watcher);
-    folders_free(app);
+    app_folders_free(app);
     for (usize i = 0; i < app->changed_paths.len; i++) free(app->changed_paths.items[i]);
     array_free(&app->changed_paths);
     project_find_shutdown(app); // ends a search that is still running
     git_closing(app);
-    tree_sizes_drop(app);
+    app_tree_sizes_drop(app);
     pool_wait_idle(app->pool);
     pool_run_main(app->pool); // a scan that just finished hands over its snapshot
     // That scan may have started a walk for the sizes, which is not left to finish later,
     // in a workspace that is no longer this one.
-    tree_sizes_drop(app);
+    app_tree_sizes_drop(app);
     pool_wait_idle(app->pool);
     pool_run_main(app->pool);
-    tree_sizes_drop(app);
+    app_tree_sizes_drop(app);
     peer_stop(app);
     // While the tabs and documents they point into still exist.
     predict_shutdown(app);

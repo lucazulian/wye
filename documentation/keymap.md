@@ -41,7 +41,9 @@ optional `context` and an object of `bindings` from keys to action names:
 ```
 
 - A key bound to `null` (or anything that is not a string) is unbound: in that context it does
-  nothing. A `null` in a group without a context unbinds the key everywhere.
+  nothing. A `null` in a group without a context unbinds the key everywhere. The menus, the
+  palette and the shortcut hints then show no key for the action it ran, unless another key is
+  bound to it.
 - Your bindings come before all the default ones, so they win.
 - A group with no `bindings` object is skipped. A key that cannot be read is skipped, and the
   status bar says `keymap: cannot read "KEYS"`.

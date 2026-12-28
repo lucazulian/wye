@@ -1,0 +1,24 @@
+# A tab is closed while its unsaved text is still being written, and the file is opened again
+# and changed: the late write of the old text neither replaces nor removes the new one, which
+# is what comes back.
+project basic
+open a.txt
+---
+hold-hot-exit on
+text first 
+advance 2100
+key cmd-w
+expect picker a.txt has unsaved changes
+key down
+key enter
+key cmd-p
+text a.txt
+key enter
+text second 
+advance 2100
+hold-hot-exit off
+expect hot-exit a.txt
+restart
+expect line 1 second line one
+expect dirty true
+quit

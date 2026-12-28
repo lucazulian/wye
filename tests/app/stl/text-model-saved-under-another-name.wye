@@ -1,0 +1,12 @@
+# A model written as text is a text: Save As writes it under the new name, from its 3D view.
+project models
+window 480 360
+open box.stl
+---
+action save-as
+key cmd-a
+text copy.stl
+key enter
+expect tab copy.stl
+expect-match file copy.stl ^solid
+quit

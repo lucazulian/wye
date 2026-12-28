@@ -1,0 +1,10 @@
+# A PDF is shown as pages, never read as text: Save and Save As refuse it and leave its bytes.
+project pdf
+open guide.pdf
+---
+action save
+expect status images cannot be edited
+action save-as
+expect status images cannot be edited
+expect file.sha256 guide.pdf 31ed5f232bca18232e4954584ea7e9ee8ea34024c5e7a0deae630a3d8f2f241e
+quit

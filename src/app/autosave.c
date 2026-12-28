@@ -21,7 +21,8 @@ static bool doc_alive(const App *app, const OpenDoc *od) {
 }
 
 static bool can_autosave(const OpenDoc *od) {
-    if (!od->path || od->title || od->load || od->conflict || od->missing) return false;
+    if (!od->path || od->title || od->load || od->binary || od->conflict || od->missing)
+        return false;
     if (od->shared_name || !doc_is_dirty(od->doc)) return false;
     if (od->format_request) return false; // a save waits for the formatter: it saves
     if (od->large & LARGE_FILE_READ_ONLY) return false;
@@ -30,7 +31,7 @@ static bool can_autosave(const OpenDoc *od) {
 
 // Saves without the status line saying so: the person did not ask.
 static bool autosave_doc(App *app, OpenDoc *od) {
-    if (!can_autosave(od) || preview_is_binary(od->path)) return false;
+    if (!can_autosave(od)) return false;
     char status[sizeof app->win->status];
     memcpy(status, app->win->status, sizeof status);
     u64 until = app->win->status_until_ns;

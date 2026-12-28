@@ -1,0 +1,24 @@
+# Save As while Save waits for the formatter: Save As writes the text under the new name, and
+# the waiting save is dropped, so the formatter's answer changes neither the tab nor a file.
+project formatting
+lsp
+settings {"format_on_save": true, "lsp": {"c": {"command": ["@BIN@/fake_lsp"]}}}
+open held.c
+---
+text // mine\n
+key cmd-s
+key cmd-shift-s
+key cmd-a
+text renamed.c
+key enter
+expect tab renamed.c
+expect file renamed.c // mine\n// HOLD: the formatter answers once a .c file changes\nint held;   \n
+disk-write other.c int other2;\n
+key cmd-p
+text main.c
+key enter
+action format-document
+wait-for int main(void) {\n
+expect file renamed.c // mine\n// HOLD: the formatter answers once a .c file changes\nint held;   \n
+expect file held.c // HOLD: the formatter answers once a .c file changes\nint held;   \n
+quit

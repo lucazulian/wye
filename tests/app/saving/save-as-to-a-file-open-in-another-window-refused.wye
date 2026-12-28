@@ -1,0 +1,19 @@
+# The windows of a project share its files: Save As to one that another window shows is
+# refused as for another tab.
+project basic
+open a.txt
+---
+action new-window-on-project
+window 2
+key cmd-p
+text b.txt
+key enter
+window 1
+text new 
+action save-as
+key cmd-a
+text b.txt
+key enter
+expect-match status ^.*/b\.txt is already open$
+expect file b.txt beta file\nwith two lines\n
+quit

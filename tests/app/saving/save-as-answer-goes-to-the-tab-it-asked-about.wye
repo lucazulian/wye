@@ -1,0 +1,21 @@
+# The tab in front changes while Save As asks about replacing a file: the answer saves the
+# text of the tab it asked about, not of the one in front.
+project basic
+open a.txt
+---
+key cmd-p
+text notes.md
+key enter
+key cmd-p
+text a.txt
+key enter
+text new 
+action save-as
+key cmd-a
+text b.txt
+key enter
+action next-tab
+key enter
+expect file b.txt new line one\nline two\nline three\n
+expect file a.txt line one\nline two\nline three\n
+quit

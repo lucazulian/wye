@@ -1,0 +1,20 @@
+# The tab Save As asked about is closed while the question is open: the answer writes nothing.
+project basic
+open a.txt
+---
+key cmd-p
+text notes.md
+key enter
+key cmd-p
+text a.txt
+key enter
+text new 
+action save-as
+key cmd-a
+text b.txt
+key enter
+action close-tab
+key enter
+key enter
+expect file b.txt beta file\nwith two lines\n
+quit

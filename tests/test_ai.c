@@ -1078,6 +1078,14 @@ TEST(ai_path_confinement) {
         CHECK(why != NULL);
     }
     CHECK(tool_resolve(w->root, (Str){"a\0b", 3}, scratch.arena, &why) == NULL);
+    // A link to a file outside that does not exist yet: a write would make it there.
+    char *dangling = str_cstr(scratch.arena, str_fmt(scratch.arena, "%s/dangling", w->root));
+    char *later = str_cstr(scratch.arena, str_fmt(scratch.arena, "%s/later.txt", w->outside));
+    CHECK_EQ(symlink(later, dangling), 0);
+    why = NULL;
+    CHECK(tool_resolve(w->root, S("dangling"), scratch.arena, &why) == NULL);
+    CHECK(why != NULL);
+    unlink(dangling);
     scratch_end(scratch);
 
     // The same through the tools, and nothing of what is refused comes back.

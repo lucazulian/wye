@@ -96,10 +96,7 @@ static void load_failed(App *app, OpenDoc *od) {
     app_set_status(app, "cannot open %s: %s", od->path, strerror(doc_load_error(od->load)));
     doc_load_free(od->load);
     od->load = NULL;
-    free(od->doc->path);
-    od->doc->path = NULL;
-    free(od->path); // nor is it found again for that file, if excerpts keep it
-    od->path = NULL;
+    app_doc_set_path(od, NULL); // nor is it found again for that file, if excerpts keep it
     // The last tab closed frees the document: count them first, and stop there.
     for (u32 views = od->views; views > 0; views--) {
         Tab *failed = app_doc_tab(app, od, false, true);

@@ -122,10 +122,29 @@ static void write_now(App *app, HexView *v) {
     app->dirty = true;
 }
 
+static void ask_overwrite(App *app, OpenDoc *od);
+
+// The answer is about the hex tab that asked, and about the file as it was then: changed
+// again meanwhile, it is asked about again.
 static void overwrite_answer(App *app, const PickItem *item, Str text) {
     UNUSED(text);
-    Tab *t = active(app);
-    if (t && item->ref == 0) write_now(app, t->od->hex);
+    OpenDoc *od = app->win->asked.save_od;
+    app->win->asked.save_od = NULL;
+    if (item->ref != 0 || !od || !od->hex) return;
+    FileInfo now = os_file_info(od->hex->path), seen = app->win->asked.save_seen;
+    if (now.exists != seen.exists || now.size != seen.size || now.mtime_ns != seen.mtime_ns) {
+        ask_overwrite(app, od);
+        return;
+    }
+    write_now(app, od->hex);
+}
+
+static void ask_overwrite(App *app, OpenDoc *od) {
+    static const char *const choices[] = {"Overwrite the file on disk", "Cancel"};
+    app->win->asked.save_od = od;
+    app->win->asked.save_seen = os_file_info(od->hex->path);
+    app_ask(app, "The file changed on disk since the hex editor read it", choices, 2,
+            overwrite_answer);
 }
 
 bool hex_view_save(App *app, OpenDoc *od) {
@@ -135,9 +154,7 @@ bool hex_view_save(App *app, OpenDoc *od) {
     if (now.exists && (now.mtime_ns != v->was.mtime_ns || now.size != v->was.size)) {
         Tab *t = active(app);
         if (t && t->od == od) {
-            static const char *const choices[] = {"Overwrite the file on disk", "Cancel"};
-            app_ask(app, "The file changed on disk since the hex editor read it", choices, 2,
-                    overwrite_answer);
+            ask_overwrite(app, od);
         } else {
             app_set_status(app, "%s changed on disk: save it from its hex tab", v->path);
         }

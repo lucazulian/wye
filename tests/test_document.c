@@ -647,3 +647,239 @@ TEST(document_reload_without_a_file_fails) {
     doc_free(doc);
     arena_free(a);
 }
+
+// --- saving under another name: nothing about the document changes until the file is written
+
+// What a failed save must leave as it was.
+typedef struct DocIdentity {
+    char path[512];
+    bool dirty, on_disk;
+    u64 disk_size;
+    i64 disk_mtime_ns;
+    DiskState disk;
+} DocIdentity;
+
+static DocIdentity identity_of(const Document *doc) {
+    DocIdentity id = {.dirty = doc_is_dirty(doc),
+                      .on_disk = doc->on_disk,
+                      .disk_size = doc->disk_size,
+                      .disk_mtime_ns = doc->disk_mtime_ns,
+                      .disk = doc_disk_state(doc)};
+    snprintf(id.path, sizeof id.path, "%s", doc->path ? doc->path : "");
+    return id;
+}
+
+static void check_same_identity(const DocIdentity *a, const DocIdentity *b) {
+    CHECK_STR(str_from_cstr(a->path), str_from_cstr(b->path));
+    CHECK_EQ(a->dirty, b->dirty);
+    CHECK_EQ(a->on_disk, b->on_disk);
+    CHECK_EQ(a->disk_size, b->disk_size);
+    CHECK_EQ(a->disk_mtime_ns, b->disk_mtime_ns);
+    CHECK_EQ(a->disk, b->disk);
+}
+
+// Destinations that cannot be written: a folder that does not exist, a folder itself.
+static const char *unwritable(Arena *a, u32 which) {
+    if (which == 0) return temp_path(a, "no-such-folder/file.txt");
+    char *dir = temp_path(a, "a-folder");
+    mkdir(dir, 0700);
+    return dir;
+}
+
+TEST(document_save_of_an_untitled_document_says_it_has_no_file) {
+    Document *doc = doc_new(1);
+    buf_edit(doc->buf, 0, 0, S("text"));
+    errno = 0;
+    CHECK(!doc_save(doc, NULL));
+    CHECK_EQ(errno, ENOENT);
+    CHECK(doc->path == NULL);
+    CHECK(doc_is_dirty(doc));
+    doc_free(doc);
+}
+
+TEST(document_save_as_failed_preserves_path) {
+    Arena *a = arena_new(0);
+    char *path = temp_path(a, "saveas-path.txt");
+    CHECK(os_write_file(path, S("original\n")));
+    for (u32 which = 0; which < 2; which++) {
+        Document *doc = doc_open(1, path);
+        CHECK(doc != NULL);
+        if (!doc) break;
+        buf_edit(doc->buf, 0, 0, S("edited "));
+        DocIdentity before = identity_of(doc);
+        errno = 0;
+        CHECK(!doc_save(doc, unwritable(a, which)));
+        CHECK(errno != 0);
+        DocIdentity after = identity_of(doc);
+        check_same_identity(&before, &after);
+        doc_free(doc);
+    }
+    rmdir(temp_path(a, "a-folder"));
+    os_remove_file(path);
+    arena_free(a);
+}
+
+TEST(document_save_as_failed_preserves_dirty_state_and_saved_version) {
+    Arena *a = arena_new(0);
+    char *path = temp_path(a, "saveas-dirty.txt");
+    CHECK(os_write_file(path, S("original\n")));
+    Document *doc = doc_open(1, path);
+    CHECK(doc != NULL);
+    if (doc) {
+        buf_edit(doc->buf, 0, 0, S("edited "));
+        Version saved = version_clone(&doc->saved_version);
+        CHECK(!doc_save(doc, unwritable(a, 0)));
+        CHECK(doc_is_dirty(doc));
+        CHECK(version_eq(&saved, &doc->saved_version));
+        version_free(&saved);
+        doc_free(doc);
+    }
+    os_remove_file(path);
+    arena_free(a);
+}
+
+TEST(document_save_as_failed_preserves_original_file) {
+    Arena *a = arena_new(0);
+    char *path = temp_path(a, "saveas-original.txt");
+    CHECK(os_write_file(path, S("original\n")));
+    Document *doc = doc_open(1, path);
+    CHECK(doc != NULL);
+    if (doc) {
+        buf_edit(doc->buf, 0, 0, S("edited "));
+        CHECK(!doc_save(doc, unwritable(a, 0)));
+        Str data;
+        CHECK(os_read_file(a, path, &data));
+        CHECK_STR(data, S("original\n"));
+        doc_free(doc);
+    }
+    os_remove_file(path);
+    arena_free(a);
+}
+
+TEST(document_save_as_failed_then_save_writes_original) {
+    Arena *a = arena_new(0);
+    char *path = temp_path(a, "saveas-then-save.txt");
+    CHECK(os_write_file(path, S("original\n")));
+    Document *doc = doc_open(1, path);
+    CHECK(doc != NULL);
+    if (doc) {
+        buf_edit(doc->buf, 0, 0, S("edited "));
+        CHECK(!doc_save(doc, unwritable(a, 0)));
+        CHECK(doc_save(doc, NULL));
+        Str data;
+        CHECK(os_read_file(a, path, &data));
+        CHECK_STR(data, S("edited original\n"));
+        CHECK(!doc_is_dirty(doc));
+        CHECK_EQ(doc_disk_state(doc), DISK_UNCHANGED);
+        doc_free(doc);
+    }
+    os_remove_file(path);
+    arena_free(a);
+}
+
+TEST(document_save_as_failed_untitled_remains_untitled) {
+    Arena *a = arena_new(0);
+    Document *doc = doc_new(1);
+    buf_edit(doc->buf, 0, 0, S("draft\n"));
+    CHECK(!doc_save(doc, unwritable(a, 0)));
+    CHECK(doc->path == NULL);
+    CHECK(!doc->on_disk);
+    CHECK(doc_is_dirty(doc));
+    CHECK(!doc_save(doc, NULL)); // still no name to save under
+    doc_free(doc);
+    arena_free(a);
+}
+
+TEST(document_save_as_failed_encoding_preserves_identity) {
+    Arena *a = arena_new(0);
+    char *path = temp_path(a, "saveas-latin1.txt");
+    char *other = temp_path(a, "saveas-latin1-other.txt");
+    CHECK(os_write_file(path, S("caf\xe9\n")));
+    Document *doc = doc_open_as(1, path, ENCODING_ISO_8859_1);
+    CHECK(doc != NULL);
+    if (doc) {
+        CHECK_EQ(doc->encoding, ENCODING_ISO_8859_1);
+        buf_edit(doc->buf, 0, 0, S("\xe2\x82\xac ")); // a euro sign Latin-1 has no byte for
+        DocIdentity before = identity_of(doc);
+        errno = 0;
+        CHECK(!doc_save(doc, other));
+        CHECK_EQ(errno, EILSEQ);
+        DocIdentity after = identity_of(doc);
+        check_same_identity(&before, &after);
+        CHECK(!os_file_info(other).exists);
+        Str data;
+        CHECK(os_read_file(a, path, &data));
+        CHECK_STR(data, S("caf\xe9\n"));
+        doc_free(doc);
+    }
+    os_remove_file(path);
+    arena_free(a);
+}
+
+TEST(document_save_as_success_updates_identity_once) {
+    Arena *a = arena_new(0);
+    char *path = temp_path(a, "saveas-from.txt");
+    char *other = temp_path(a, "saveas-to.txt");
+    os_remove_file(other);
+    CHECK(os_write_file(path, S("original\n")));
+    Document *doc = doc_open(1, path);
+    CHECK(doc != NULL);
+    if (doc) {
+        buf_edit(doc->buf, 0, 0, S("edited "));
+        CHECK(doc_save(doc, other));
+        CHECK_STR(str_from_cstr(doc->path), str_from_cstr(other));
+        CHECK(!doc_is_dirty(doc));
+        CHECK(doc->on_disk);
+        CHECK_EQ(doc->disk_size, 16);
+        CHECK_EQ(doc_disk_state(doc), DISK_UNCHANGED);
+        Str data;
+        CHECK(os_read_file(a, other, &data));
+        CHECK_STR(data, S("edited original\n"));
+        CHECK(os_read_file(a, path, &data));
+        CHECK_STR(data, S("original\n")); // the old file is left as it was
+        // Saving again goes to the new name.
+        buf_edit(doc->buf, 0, 0, S("again "));
+        CHECK(doc_save(doc, NULL));
+        CHECK(os_read_file(a, other, &data));
+        CHECK_STR(data, S("again edited original\n"));
+        doc_free(doc);
+    }
+    os_remove_file(path);
+    os_remove_file(other);
+    arena_free(a);
+}
+
+// A change on disk the person agreed to write over is no longer one; the next change is.
+TEST(document_accept_disk_takes_the_file_as_it_is) {
+    Arena *a = arena_new(0);
+    char *path = temp_path(a, "accept.txt");
+    CHECK(os_write_file(path, S("original\n")));
+    Document *doc = doc_open(1, path);
+    CHECK(doc != NULL);
+    if (doc) {
+        buf_edit(doc->buf, 0, 0, S("mine "));
+        CHECK(os_write_file(path, S("changed outside\n")));
+        CHECK_EQ(doc_disk_state(doc), DISK_MODIFIED);
+        doc_accept_disk(doc);
+        CHECK_EQ(doc_disk_state(doc), DISK_UNCHANGED);
+        CHECK(doc_is_dirty(doc)); // the text was not saved
+        CHECK(os_write_file(path, S("changed again, and longer\n")));
+        CHECK_EQ(doc_disk_state(doc), DISK_MODIFIED);
+        // A file deleted and accepted is one the save makes again.
+        os_remove_file(path);
+        doc_accept_disk(doc);
+        CHECK_EQ(doc_disk_state(doc), DISK_UNCHANGED);
+        CHECK(!doc->on_disk);
+        CHECK(doc_save(doc, NULL));
+        Str data;
+        CHECK(os_read_file(a, path, &data));
+        CHECK_STR(data, S("mine original\n"));
+        doc_free(doc);
+    }
+    Document *untitled = doc_new(1);
+    doc_accept_disk(untitled); // nothing to look at
+    CHECK(!untitled->on_disk);
+    doc_free(untitled);
+    os_remove_file(path);
+    arena_free(a);
+}

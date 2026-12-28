@@ -1,0 +1,19 @@
+# The Containers tab asks the Docker that DOCKER_HOST names: each Compose project is a box, each
+# container a card with its state, and the links between services are drawn from their settings.
+project basic
+docker demo
+---
+action containers-show
+expect tab Containers
+expect tab.kind containers
+expect-match docker ^endpoint DOCKER_HOST .*/d\.sock \(DOCKER_HOST\)$
+expect-match docker ^version 27\.3\.1-fake$
+expect-match docker ^state ready$
+expect-match docker ^box SHOP / PROD count=6$
+expect-match docker ^card shop web shop-web-1 running
+expect-match docker ^card analytics ingest analytics-ingest-1 restarting
+expect-match docker ^card monitoring cadvisor monitoring-cadvisor-1 exited
+expect-match docker ^link shop-backend-1 -> shop-postgres-1 database postgres$
+expect-match docker ^file blog compose\.yaml$
+expect-match docker ^selected -$
+quit

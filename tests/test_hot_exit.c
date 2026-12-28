@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static Str temp_dir(Arena *arena) {
@@ -438,6 +439,112 @@ TEST(hot_exit_free_id_is_the_first_not_in_use) {
     CHECK_EQ(hot_exit_free_id(dir, all, HOT_EXIT_MAX_UNTITLED), 0);
     CHECK_EQ(hot_exit_free_id(dir, all, HOT_EXIT_MAX_UNTITLED - 1), HOT_EXIT_MAX_UNTITLED);
     free(all);
+    remove_dir(dir);
+    arena_free(arena);
+}
+
+// --- writes made on the thread pool, published only by the main thread --------------------
+
+static HotExitBackup backup_of_text(Str text) {
+    return (HotExitBackup){.path = S("/p/a.txt"), .text = text, .encoding = ENCODING_UTF8};
+}
+
+static Str kept_text(Arena *arena, Str dir, Str name) {
+    HotExitBackup b;
+    return hot_exit_read(arena, dir, name, &b) == HOT_EXIT_OK ? b.text : S("(none)");
+}
+
+// A prepared write is not the kept text until it is published: the text kept before stays,
+// and is what a reader sees.
+TEST(hot_exit_prepared_write_replaces_nothing_until_published) {
+    Arena *arena = arena_new(0);
+    Str dir = temp_dir(arena), name = hot_exit_file_name(arena, S("/p/a.txt"));
+    HotExitBackup old = backup_of_text(S("old")), new = backup_of_text(S("new"));
+    CHECK(hot_exit_write(dir, name, &old));
+    CHECK(hot_exit_prepare(dir, name, 7, &new));
+    CHECK_STR(kept_text(arena, dir, name), S("old"));
+    Str *names;
+    CHECK_EQ(hot_exit_list(arena, dir, &names), 1); // the prepared file is not a kept text
+    CHECK(hot_exit_publish(dir, name, 7));
+    CHECK_STR(kept_text(arena, dir, name), S("new"));
+    CHECK(!hot_exit_publish(dir, name, 7)); // published once
+    remove_dir(dir);
+    arena_free(arena);
+}
+
+// A write that ends late is discarded: it neither replaces nor removes the text kept since.
+TEST(hot_exit_stale_job_cannot_replace_or_remove_newer_backup) {
+    Arena *arena = arena_new(0);
+    Str dir = temp_dir(arena), name = hot_exit_file_name(arena, S("/p/a.txt"));
+    HotExitBackup stale = backup_of_text(S("stale")), newer = backup_of_text(S("newer"));
+    CHECK(hot_exit_prepare(dir, name, 1, &stale));
+    CHECK(hot_exit_prepare(dir, name, 2, &newer));
+    CHECK(hot_exit_publish(dir, name, 2));
+    hot_exit_discard(dir, name, 1);
+    CHECK_STR(kept_text(arena, dir, name), S("newer"));
+    Str *names;
+    CHECK_EQ(hot_exit_list(arena, dir, &names), 1);
+    remove_dir(dir);
+    arena_free(arena);
+}
+
+// A write that fails leaves the text kept before as it was, and no file of its own.
+TEST(hot_exit_failed_write_preserves_previous_backup) {
+    Arena *arena = arena_new(0);
+    Str dir = temp_dir(arena), name = hot_exit_file_name(arena, S("/p/a.txt"));
+    HotExitBackup old = backup_of_text(S("old")), new = backup_of_text(S("new"));
+    CHECK(hot_exit_write(dir, name, &old));
+    char *cdir = str_cstr(arena, dir);
+    CHECK_EQ(chmod(cdir, 0500), 0); // no new file can be made in it
+    bool root = geteuid() == 0;     // root writes anyway: nothing to see then
+    if (!root) {
+        CHECK(!hot_exit_prepare(dir, name, 3, &new));
+        CHECK(!hot_exit_write(dir, name, &new));
+    }
+    CHECK_EQ(chmod(cdir, 0700), 0);
+    CHECK_STR(kept_text(arena, dir, name), S("old"));
+    Str *names;
+    CHECK_EQ(hot_exit_list(arena, dir, &names), 1);
+    remove_dir(dir);
+    arena_free(arena);
+}
+
+// Prepared writes a crash left behind go at the next start; kept texts stay.
+TEST(hot_exit_prepare_and_publish_refuse_a_name_not_kept) {
+    Arena *arena = arena_new(0);
+    Str dir = temp_dir(arena);
+    HotExitBackup b = backup_of_text(S("text"));
+    CHECK(!hot_exit_prepare(dir, S("../escape"), 1, &b));
+    CHECK(!hot_exit_prepare(dir, S("notes"), 1, &b));
+    CHECK(!hot_exit_publish(dir, S("../escape"), 1));
+    char *escaped = str_cstr(arena, str_fmt(arena, "%.*s/../escape.pending-1", STR_ARG(dir)));
+    CHECK(!os_file_info(escaped).exists);
+    remove_dir(dir);
+    arena_free(arena);
+}
+
+TEST(hot_exit_clear_pending_removes_what_a_crash_left) {
+    Arena *arena = arena_new(0);
+    Str dir = temp_dir(arena), name = hot_exit_file_name(arena, S("/p/a.txt"));
+    HotExitBackup kept = backup_of_text(S("kept")), left = backup_of_text(S("left"));
+    CHECK(hot_exit_write(dir, name, &kept));
+    CHECK(hot_exit_prepare(dir, name, 9, &left));
+    CHECK(hot_exit_prepare(dir, hot_exit_untitled_name(arena, 2), 10, &left));
+    // Not a file of hot exit's own: left alone.
+    char *other = str_cstr(arena, str_fmt(arena, "%.*s/notes.pending", STR_ARG(dir)));
+    CHECK(os_write_file(other, S("mine")));
+    char *numbered = str_cstr(arena, str_fmt(arena, "%.*s/notes.pending-3", STR_ARG(dir)));
+    CHECK(os_write_file(numbered, S("mine")));
+    char *worded =
+        str_cstr(arena, str_fmt(arena, "%.*s/%.*s.pending-x", STR_ARG(dir), STR_ARG(name)));
+    CHECK(os_write_file(worded, S("mine")));
+    hot_exit_clear_pending(dir);
+    CHECK_STR(kept_text(arena, dir, name), S("kept"));
+    CHECK(!hot_exit_publish(dir, name, 9));
+    CHECK(!hot_exit_publish(dir, hot_exit_untitled_name(arena, 2), 10));
+    CHECK(os_file_info(other).exists);
+    CHECK(os_file_info(numbered).exists);
+    CHECK(os_file_info(worded).exists);
     remove_dir(dir);
     arena_free(arena);
 }

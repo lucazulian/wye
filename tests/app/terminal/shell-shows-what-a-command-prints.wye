@@ -1,0 +1,10 @@
+# A new terminal is a shell in the project folder: what a command prints shows in its tab.
+project basic
+open a.txt
+---
+action new-terminal
+expect tab.kind terminal
+text echo "wye-$((6*7))"; ls\n
+wait-for wye-42
+wait-for notes.md
+quit

@@ -116,6 +116,7 @@ ends without it is malformed, so a truncated file cannot pass.
 | `browser NAME` | `tests/fake_browser` plays the pages of `tests/data/browser/NAME.json` (`WYE_FAKE_BROWSER_SCENARIO`); name it as the agent's browser with `settings {"ai": {"browser": {"program": "@BIN@/fake_browser"}}}`. A test settles while a page loads, an input of yours is on its way or a recording is being closed |
 | `docker NAME` | The runner starts a `tests/fake_docker` for that test alone, on a socket of its own, with `tests/data/docker/NAME.json`, and gives it as `DOCKER_HOST`. A test settles until Docker answered, listed and inspected its containers; `advance` brings rounds of stats |
 | `podman NAME` | The runner puts a `podman`, a link to `tests/fake_docker`, in a folder first on the `PATH`, names `tests/data/docker/NAME.json` in `FAKE_PODMAN_SCENARIO`, and unsets `CONTAINER_HOST` and `XDG_RUNTIME_DIR`: the Podman tab finds no socket, asks that program, and it serves the scenario as `podman system service`. A test settles until the service answered, listed and inspected its containers |
+| `lsp` | The editor runs without `--no-lsp`, so the language servers named in `settings` start: `tests/fake_lsp.c` as `"lsp": {"c": {"command": ["@BIN@/fake_lsp"]}}`. A test settles until every server a document waits for has answered `initialize`. The stand-in strips trailing spaces when asked to format, and keeps the answer for a document that holds `HOLD` until it is told of a change to a watched `.c` file (a `disk-write` of one), so a test decides what happens while a save waits for the formatter |
 | `stash FILE` | As `git`, then the line `stashed` added to `FILE` and stashed with the message `kept for later` |
 | `repo FOLDER NAME BRANCH` | A second repository beside the project: a copy of `tests/app/fixtures/NAME` in `@PROJECT@/../FOLDER`, everything committed, then the branch `BRANCH` checked out. Add it with `action add-folder-to-project:@PROJECT@/../FOLDER`. `FOLDER` cannot be `project`, `config`, `trash`, `data` or `devices` |
 | `# ...` | A comment |
@@ -191,7 +192,7 @@ A test has every command of a [script](command-line.md#scripts---script), and th
 | `drag TARGET to TARGET [MODS]` | Press, move, release |
 | `drag TARGET by DX DY [MODS]` | The same, by a distance in points |
 | `scroll TARGET by DX DY` | Scrolls at a target. A positive `DY` moves the text up, as in `scroll X Y DY` |
-| `disk-write PATH TEXT` | Writes a file of the project (`TEXT` or `<<` block), then tells the editor as its watcher would |
+| `disk-write PATH TEXT` | Writes a file of the project (`TEXT` or `<<` block), then tells the editor as its watcher would, and the language servers that watch such files |
 | `disk-append PATH TEXT` | Adds to the end of a file |
 | `disk-delete PATH` | Deletes a file, or an empty folder |
 | `disk-mkdir PATH` | Makes a folder |
@@ -199,6 +200,7 @@ A test has every command of a [script](command-line.md#scripts---script), and th
 | `disk-touch PATH` | Gives a file a new modification time, with the same text |
 | `clipboard-image PATH` | Puts the bytes of a picture of the project on the test's clipboard, as if it had been copied |
 | `hold-loads on`, `hold-loads off` | Files large enough to be read in the background wait to start while on, so the test sees their tab loading; settling does not wait for them. Off starts them, and settling waits until they are in. Kept across `restart` |
+| `hold-hot-exit on`, `hold-hot-exit off` | While on, the unsaved texts [hot exit](hot-exit.md) keeps wait to be written, so a test decides when the writes under way end. Off writes those waiting, newest first, then finishes them oldest first, as writes ending out of order would |
 | `restart` | Shuts the workspace down and starts it again on the same project and configuration, as quitting and starting would |
 | `release` | Every modifier key let go: a `key` press leaves its modifiers held until this (Ctrl+Tab's list opens the tab chosen when Ctrl is let go) |
 | `window-focus on`, `window-focus off` | The window gains or loses the keyboard, as switching to another program does (autosave's `"on_window_change"`) |
@@ -399,6 +401,8 @@ An `agent.` query is about the thread shown; `agent.last:2` asks the same of the
 | `folded N` | `true` when line `N` starts a fold |
 | `file PATH` | Contents of a file of the project on disk; `(missing)` when there is none |
 | `file.hex PATH` | The bytes of a file of the project, in hexadecimal with a blank between them (`63 61 66 e9 0a`), for files that are not UTF-8; `(missing)` when there is none |
+| `file.link PATH` | What a symbolic link of the project names, as written in the link; `(not a link)` for anything else |
+| `file.sha256 PATH` | The SHA-256 of a file of the project, in hexadecimal, to tell that a file a test must not change, such as a workbook, kept every byte; `(missing)` when there is none |
 | `exists PATH` | `true` or `false` |
 | `git ARGS` | What git prints, trimmed, run in the repository git looks at (the project's, or that of a folder added to it) with `ARGS` split at spaces: `git log -1 --format=%s`, `git show :a.txt`, `git stash list`. Its error when it fails |
 | `setting NAME` | Current value of a setting: `font_size`, `font`, `line_height`, `cursor_blink`, `line_numbers`, `relative_line_numbers`, `show_tab_bar`, `show_status_bar`, `breadcrumbs`, `sticky_scroll`, `tab_width`, `indent_width`, `use_tabs`, `soft_wrap`, `show_sidebar`, `sidebar_width`, `restore_session`, `hot_exit`, `format_on_save`, `zen_mode.center_layout`, `zen_mode.max_width` |

@@ -1,0 +1,8 @@
+# A user name with a character ssh would read as an option or a separator is refused.
+project basic
+---
+action open-remote-project:ssh://-oProxy@devbox/src
+expect status the user name has characters ssh would not take
+action open-remote-project:a;b@devbox:src
+expect status the user name has characters ssh would not take
+quit

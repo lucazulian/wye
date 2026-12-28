@@ -1,0 +1,15 @@
+# Saving a file opened through a symbolic link writes the file it names, and the link stays.
+project links
+open notes.txt
+---
+key cmd-down
+text added\n
+key cmd-s
+expect dirty false
+expect file.link notes.txt dotfiles/notes.txt
+expect file dotfiles/notes.txt <<
+line one
+line two
+added
+>>
+quit

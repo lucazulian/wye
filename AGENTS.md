@@ -641,6 +641,7 @@ too, plus those of the previous section):
 | `click TARGET [mods]`, `double-click`, `triple-click`, `middle-click`, `rclick`, `hover`, `drag T to T`, `drag T by DX DY`, `scroll T by DX DY` | Mouse on named targets: `tab "a.c"`, `tab-close`, `tree "src"`, `picker N`, `pane N`, `divider N`, `sidebar-edge`, `status`, `text ROW:COL [in pane N]`, `gutter N`, `run N` (the ▶ beside line N), `cell N` and `cell-prompt N` (a notebook's), `grid-column NAME` |
 | `disk-write PATH TEXT`, `disk-append`, `disk-delete`, `disk-mkdir`, `disk-rename FROM TO`, `disk-touch` | Change the project on disk and tell the editor |
 | `hold-loads on`, `hold-loads off` | Files read in the background wait to start, so a test sees them loading |
+| `hold-hot-exit on`, `hold-hot-exit off` | Unsaved texts to keep wait to be written; off writes them newest first and finishes them oldest first |
 | `release` | Every modifier key let go (a `key` press leaves them held until this) |
 | `window-focus on`, `window-focus off` | The window gains or loses the keyboard, as switching to another program does |
 | `restart` | Shut the workspace down and start it again |
@@ -750,7 +751,7 @@ the comment at the top), its name in the macOS job of `ci.yml`, a line in the RE
 
 **An action.** Write `static void act_x(App *app, int a, int b)` and add a row to `k_actions`
 in `src/app/workspace.c`; names are `kebab-case`. Add a default key to `k_default_keymap` in
-the same file if it deserves one, and an entry to `k_bar` or a context menu in
+`src/app/settings.c` if it deserves one, and an entry to `k_bar` or a context menu in
 `src/app/menus.c` if a user should find it. Actions with an argument (`open-project:PATH`) are
 handled at the top of `app_run_action`. Document the key in the feature's file in
 `documentation/` (and in `documentation/keymap.md` and `commands-and-menus.md`).

@@ -52,11 +52,15 @@ static Str decode_file(Arena *arena, Str raw, Document *doc) {
     return text_normalize_newlines(arena, text);
 }
 
-static void remember_disk(Document *doc) {
+static void take_disk(Document *doc) {
     FileInfo info = os_file_info(doc->path);
     doc->on_disk = info.exists;
     doc->disk_size = info.size;
     doc->disk_mtime_ns = info.mtime_ns;
+}
+
+static void remember_disk(Document *doc) {
+    take_disk(doc);
     version_free(&doc->saved_version);
     doc->saved_version = version_clone(buf_edit_version(doc->buf));
 }
@@ -137,25 +141,43 @@ void doc_set_encoding(Document *doc, Encoding encoding, bool bom) {
     doc->encoding_chosen = true;
 }
 
-bool doc_save(Document *doc, const char *path) {
-    if (path && (!doc->path || strcmp(path, doc->path) != 0)) {
-        free(doc->path);
-        doc->path = dup_cstr(path);
-    }
-    if (!doc->path) return false;
-
+// The file's bytes: the mark, then the text in the document's encoding and line endings.
+// False, with errno EILSEQ, when the encoding has no bytes for a character of the text.
+static bool encode_file(const Document *doc, ByteBuf *out) {
     ArenaMark scratch = scratch_begin(NULL);
-    ByteBuf out = {0};
     if (doc->has_bom) {
         Str bom = encoding_bom(doc->encoding);
-        array_append(&out, (const u8 *)bom.ptr, bom.len);
+        array_append(out, (const u8 *)bom.ptr, bom.len);
     }
-    bool ok = encoding_encode(&out, doc->encoding, text_with_line_endings(scratch.arena, doc)) &&
-              os_write_file(doc->path, (Str){(const char *)out.items, out.len});
-    array_free(&out);
+    bool ok = encoding_encode(out, doc->encoding, text_with_line_endings(scratch.arena, doc));
     scratch_end(scratch); // mutate: ignore (the scratch arena is reused, not leaked)
-    if (ok) remember_disk(doc);
+    if (!ok) errno = EILSEQ;
     return ok;
+}
+
+bool doc_save(Document *doc, const char *path) {
+    const char *target = path ? path : doc->path;
+    if (!target) {
+        errno = ENOENT;
+        return false;
+    }
+    ByteBuf out = {0};
+    bool ok =
+        encode_file(doc, &out) && os_write_file(target, (Str){(const char *)out.items, out.len});
+    int error = errno;
+    array_free(&out); // mutate: ignore (a leak, not seen by LeakSanitizer on macOS)
+    if (!ok) {
+        errno = error; // mutate: ignore (free does not change errno here; C does not promise it)
+        return false;
+    }
+    // Only now is the file the document's: a save that failed leaves it bound to the old one.
+    if (target != doc->path) {
+        char *taken = dup_cstr(target);
+        free(doc->path); // mutate: ignore (a leak, not seen by LeakSanitizer on macOS)
+        doc->path = taken;
+    }
+    remember_disk(doc);
+    return true;
 }
 
 bool doc_is_dirty(const Document *doc) {
@@ -171,6 +193,10 @@ DiskState doc_disk_state(const Document *doc) {
     if (!doc->on_disk || info.size != doc->disk_size || info.mtime_ns != doc->disk_mtime_ns)
         return DISK_MODIFIED;
     return DISK_UNCHANGED;
+}
+
+void doc_accept_disk(Document *doc) {
+    if (doc->path) take_disk(doc);
 }
 
 void doc_set_text(Document *doc, Str text) {

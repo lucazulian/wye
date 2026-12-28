@@ -1,0 +1,15 @@
+# A file saved while its unsaved text is still being written: the write that ends late keeps
+# nothing, and nothing comes back.
+project basic
+open a.txt
+---
+hold-hot-exit on
+text abc
+advance 2100
+key cmd-s
+hold-hot-exit off
+expect hot-exit
+restart
+expect dirty false
+expect line 1 abcline one
+quit

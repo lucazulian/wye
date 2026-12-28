@@ -1,0 +1,8 @@
+# An address of another kind says which forms there are.
+project basic
+---
+action open-remote-project:https://devbox/src
+expect status write ssh://host/path, host:path or docker://container/path
+action open-remote-project:devbox
+expect status write ssh://host/path, host:path or docker://container/path
+quit

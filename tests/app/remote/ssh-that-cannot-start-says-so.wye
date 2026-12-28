@@ -1,0 +1,10 @@
+# When the ssh program the settings name is not there, the project is not opened and the
+# status bar says why.
+project basic
+settings {"remote": {"ssh": "/nonexistent/wye-test/ssh"}}
+---
+action open-remote-project:devbox:/src
+expect status cannot open the remote project: cannot start /nonexistent/wye-test/ssh: No such file or directory
+action collab-leave
+expect status not in a shared project
+quit

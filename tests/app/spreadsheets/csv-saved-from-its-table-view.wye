@@ -1,0 +1,19 @@
+# A CSV file is text: with its table shown beside it, Save and Save As write the text.
+project sheets
+open people.csv
+---
+action markdown-preview-to-the-side
+key cmd-down
+text Grace,Arlington,85\n
+action focus-next-pane
+expect tab Preview people.csv
+action focus-next-pane
+key cmd-s
+expect dirty false
+expect-match file people.csv \nGrace,Arlington,85\n$
+action save-as
+key cmd-a
+text copy.csv
+key enter
+expect-match file copy.csv \nGrace,Arlington,85\n$
+quit

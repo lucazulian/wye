@@ -72,7 +72,14 @@ Each project has a folder beside its session, in the configuration folder (see
     f-<SHA-256 of the file's path>    the unsaved text of a file
     u-<number>                        the text of an untitled tab
     u-<number>.damaged                one that could not be read, set aside
+    <name>.pending-<number>           a text being written, not yet in its place
 ```
+
+A text is written beside its place, as `NAME.pending-N`, on a background thread, and moved
+into place only if, when the write ends, it is still the latest the document asked for and the
+document has not been saved, closed or renamed meanwhile; otherwise it is removed. So a write
+that ends late never replaces or removes a newer text. The `.pending-` files a crash left are
+removed at the next start.
 
 A kept text is one line of JSON, then the text as the editor holds it (UTF-8, `\n` line
 endings):
@@ -131,6 +138,8 @@ brings the undo of the unsaved changes back as well.
   next start with a session, on a yellow tab: saving asks before it overwrites anything.
 - Two windows with no folder share one place for their untitled tabs: after a restart they
   all come back in the first of them.
+- A write that ends after the document was saved, renamed with Save As, or closed and opened
+  again is dropped; the text kept for the document then is the newer one, or none.
 - Quitting waits for a text that is being written, and for whatever else the thread pool is
   doing, before it writes the last texts. That is the wait Wye already had when closing.
 - Checked by unit tests, property tests, a fuzz target (`fuzz_hot_exit`) and a mutation run

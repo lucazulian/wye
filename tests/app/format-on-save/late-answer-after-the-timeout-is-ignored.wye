@@ -1,0 +1,26 @@
+# The formatter does not answer in time: the file is saved as it is. Its answer, when it comes,
+# changes nothing: neither the tab nor the file.
+project formatting
+lsp
+settings {"format_on_save": true, "lsp": {"c": {"command": ["@BIN@/fake_lsp"]}}}
+open held.c
+---
+text // mine\n
+key cmd-s
+advance 2500
+expect status saved; not formatted: the language server did not answer
+expect file held.c // mine\n// HOLD: the formatter answers once a .c file changes\nint held;   \n
+disk-write other.c int other2;\n
+# A request of another file is answered after the late one, which has then been read.
+key cmd-p
+text main.c
+key enter
+action format-document
+wait-for int main(void) {\n
+key cmd-p
+text held.c
+key enter
+expect text // mine\n// HOLD: the formatter answers once a .c file changes\nint held;   \n
+expect dirty false
+expect file held.c // mine\n// HOLD: the formatter answers once a .c file changes\nint held;   \n
+quit

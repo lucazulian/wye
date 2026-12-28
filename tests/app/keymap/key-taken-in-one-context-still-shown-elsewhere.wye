@@ -1,0 +1,9 @@
+# A key given to another action in one context only still belongs to its default action
+# everywhere else, and is shown for it.
+project lines
+git
+open a.txt
+keymap [{"context": "terminal", "bindings": {"cmd-b": "copy"}}]
+---
+expect binding toggle-sidebar cmd-b
+quit

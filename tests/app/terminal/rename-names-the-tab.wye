@@ -1,0 +1,14 @@
+# Rename gives a terminal's tab a name of its own, in place of the title the program set,
+# which the field starts with.
+project basic
+open a.txt
+---
+action new-terminal
+text echo ready\n
+wait-for \nready
+action terminal-rename
+key cmd-a
+text build server
+key enter
+expect tab build server
+quit

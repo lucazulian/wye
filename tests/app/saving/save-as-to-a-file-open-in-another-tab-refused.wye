@@ -1,0 +1,22 @@
+# Save As to a file open in another tab is refused: two tabs would write one file each its own
+# way.
+project basic
+open a.txt
+---
+key cmd-p
+text b.txt
+key enter
+key cmd-p
+text a.txt
+key enter
+text new 
+action save-as
+key cmd-a
+text b.txt
+key enter
+expect-match status ^.*/b\.txt is already open$
+expect picker closed
+expect file b.txt beta file\nwith two lines\n
+expect tab a.txt
+expect dirty true
+quit

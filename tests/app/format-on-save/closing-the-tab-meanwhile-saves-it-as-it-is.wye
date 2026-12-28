@@ -1,0 +1,19 @@
+# Closing the tab while Save waits for the formatter saves the text as it is, and the
+# formatter's answer, when it comes, writes nothing.
+project formatting
+lsp
+settings {"format_on_save": true, "lsp": {"c": {"command": ["@BIN@/fake_lsp"]}}}
+open held.c
+---
+text // mine\n
+key cmd-s
+key cmd-w
+expect file held.c // mine\n// HOLD: the formatter answers once a .c file changes\nint held;   \n
+disk-write other.c int other2;\n
+key cmd-p
+text main.c
+key enter
+action format-document
+wait-for int main(void) {\n
+expect file held.c // mine\n// HOLD: the formatter answers once a .c file changes\nint held;   \n
+quit

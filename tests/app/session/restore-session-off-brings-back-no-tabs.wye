@@ -1,0 +1,12 @@
+# With restore_session off, a restart opens no tab the last run had.
+project basic
+open a.txt
+settings {"restore_session": false}
+---
+key cmd-p
+text b.txt
+key enter
+expect tabs a.txt,*b.txt
+restart
+expect-no-match tabs b\.txt
+quit

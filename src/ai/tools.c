@@ -440,6 +440,12 @@ char *tool_resolve(const char *root, Str path, Arena *arena, const char **error)
             *error = "this path leaves the project through a link";
             return NULL;
         }
+        // A link to nothing yet: writing through it makes what it names, wherever that is.
+        struct stat st;
+        if (lstat(probe, &st) == 0 && S_ISLNK(st.st_mode)) {
+            *error = "this path is a link to something that does not exist";
+            return NULL;
+        }
         char *slash = strrchr(probe, '/');
         if (!slash || slash == probe) break;
         *slash = 0;

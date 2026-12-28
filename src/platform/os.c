@@ -108,42 +108,234 @@ bool os_read_file_chunked(Arena *arena, const char *path, Str *out, usize chunk,
     return true;
 }
 
-bool os_write_file(const char *path, Str data) {
-    usize path_len = strlen(path);
-    char *tmp = malloc(path_len + 16);
+static int sys_create(const char *path, int mode) {
+    return open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, (mode_t)mode);
+}
+static long sys_write(int fd, const void *data, usize len) {
+    return (long)write(fd, data, len);
+}
+static int sys_fchmod(int fd, int mode) {
+    return fchmod(fd, (mode_t)mode);
+}
+static int sys_open(const char *path) {
+    return open(path, O_WRONLY | O_TRUNC | O_CLOEXEC);
+}
+
+const OsWriteCalls os_write_calls = {
+    .create = sys_create,
+    .write = sys_write,
+    .fchmod = sys_fchmod,
+    .fsync = fsync,
+    .close = close,
+    .rename = rename,
+    .open = sys_open,
+};
+
+// A name beside `path` that nothing has, made with the file: open refuses one that exists.
+static int create_beside(const OsWriteCalls *c, const char *path, char *tmp, usize cap, int mode) {
+    for (int tries = 0; tries < 16; tries++) {
+        u8 r[6];
+        os_random(r, sizeof r);
+        char *digits = tmp + snprintf(tmp, cap, "%s.wye-", path);
+        // Room for two digits and the terminator; more room writes the same.
+        for (usize i = 0; i < sizeof r; i++)
+            digits += snprintf(digits, 3, "%02x", r[i]); // mutate: ignore, see above
+        int fd = c->create(tmp, mode);
+        if (fd != -1 || errno != EEXIST) return fd;
+    }
+    return -1; // mutate: ignore (another value would be taken for a descriptor and written to)
+}
+
+static bool write_all(const OsWriteCalls *c, int fd, Str data) {
+    for (usize done = 0; done < data.len;) {
+        long n = c->write(fd, data.ptr + done, data.len - done);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) return false;
+        if (n == 0) { // no progress, and no error said: it would never end
+            errno = EIO;
+            return false;
+        }
+        done += (usize)n;
+    }
+    return true;
+}
+
+// The permissions of the file replaced, which must not become wider (a private file) or
+// narrower (a program): a chmod that cannot be made fails the write, unless the file has them.
+static bool keep_mode(const OsWriteCalls *c, int fd, mode_t mode) {
+    // A chmod that worked leaves the mode the fstat below finds: `== 1` would change nothing.
+    if (c->fchmod(fd, (int)(mode & 07777)) == 0) return true; // mutate: ignore, see above
+    int error = errno;
+    struct stat st;
+    if (fstat(fd, &st) == 0 && (st.st_mode & 07777) == (mode & 07777)) return true;
+    errno = error; // mutate: ignore (an fstat that worked leaves errno as it was)
+    return false;
+}
+
+// Asks for the rename to reach the disk. Some systems cannot flush a folder: not an error.
+// What it does is seen only after a power loss, which no test makes: its lines are not mutated.
+static void flush_folder(const char *path) {
+    const char *slash = strrchr(path, '/');
+    char dir[4096];
+    if (!slash) {                       // mutate: ignore (see above)
+        snprintf(dir, sizeof dir, "."); // mutate: ignore (see above)
+    } else {
+        int len = slash == path ? 1 : (int)(slash - path); // mutate: ignore (see above)
+        snprintf(dir, sizeof dir, "%.*s", len, path);      // mutate: ignore (see above)
+    }
+    int fd = open(dir, O_RDONLY | O_CLOEXEC); // mutate: ignore (see above)
+    if (fd < 0) return;                       // mutate: ignore (see above)
+    fsync(fd);                                // mutate: ignore (see above)
+    close(fd);                                // mutate: ignore (see above)
+}
+
+// The temporary name beside `path`: ".wye-" and 12 digits, with room to spare.
+static char *name_beside(const char *path, usize *cap) {
+    *cap = strlen(path) + 32; // mutate: ignore (see above)
+    char *tmp = malloc(*cap);
     ASSERT(tmp);
-    snprintf(tmp, path_len + 16, "%s.wye-XXXXXX", path);
-    int fd = mkstemp(tmp);
+    return tmp;
+}
+
+// Writes `data` to a new file beside `path` and renames it over `path`. `old` is the file
+// replaced, NULL when there is none.
+static bool replace_file(const char *path, Str data, const struct stat *old,
+                         const OsWriteCalls *c) {
+    usize cap;
+    char *tmp = name_beside(path, &cap);
+    // 0666: a new file gets what the umask leaves, which only open can apply without changing
+    // the umask of every thread.
+    int fd = create_beside(c, path, tmp, cap, 0666);
     if (fd < 0) {
+        int error = errno;
         free(tmp);
+        errno = error; // mutate: ignore (free does not change errno here; C does not promise it)
         return false;
     }
-    bool ok = true;
-    usize written = 0;
-    while (ok && written < data.len) {
-        ssize_t n = write(fd, data.ptr + written, data.len - written);
-        if (n < 0) {
-            if (errno == EINTR) continue;
-            ok = false;
-        } else {
-            written += (usize)n;
-        }
+    // The permissions first, so the text of a private file is never readable by others.
+    bool ok =
+        (!old || keep_mode(c, fd, old->st_mode)) && write_all(c, fd, data) && c->fsync(fd) == 0;
+    int error = errno;
+    if (c->close(fd) != 0 && ok) {
+        ok = false;
+        error = errno;
     }
-    struct stat st;
-    if (ok && stat(path, &st) == 0)
-        fchmod(fd, st.st_mode & 07777);
-    else if (ok)
-        fchmod(fd, 0644);
-    if (ok && fsync(fd) != 0) ok = false;
-    if (close(fd) != 0) ok = false;
-    if (ok && rename(tmp, path) != 0) ok = false;
-    if (!ok) {
-        int saved = errno;
+    if (ok && c->rename(tmp, path) != 0) {
+        ok = false;
+        error = errno;
+    }
+    if (ok)
+        flush_folder(path);
+    else
         unlink(tmp);
-        errno = saved;
-    }
     free(tmp);
+    errno = error;
     return ok;
+}
+
+// Writes `data` into the file at `path` itself, emptied first.
+static bool write_into(const OsWriteCalls *c, const char *path, Str data) {
+    int fd = c->open(path);
+    if (fd < 0) return false; // mutate: ignore (descriptor 0 is never free: it is stdin)
+    bool ok = write_all(c, fd, data) && c->fsync(fd) == 0;
+    int error = errno;
+    if (c->close(fd) != 0 && ok) {
+        ok = false;
+        error = errno;
+    }
+    errno = error;
+    return ok;
+}
+
+// A copy of `data` in a new private file beside `path`, on the disk; its name in `tmp`.
+static bool keep_copy(const OsWriteCalls *c, const char *path, Str data, char *tmp, usize cap) {
+    int fd = create_beside(c, path, tmp, cap, 0600);
+    if (fd < 0) return false; // mutate: ignore (descriptor 0 is never free: it is stdin)
+    bool ok = write_all(c, fd, data) && c->fsync(fd) == 0;
+    int error = errno;
+    if (c->close(fd) != 0 && ok) {
+        ok = false;
+        error = errno;
+    }
+    if (!ok) unlink(tmp);
+    errno = error;
+    return ok;
+}
+
+// A file with other names (hard links) or another owner keeps them only if its own bytes are
+// written, which a rename cannot do. The old bytes are first kept in a copy beside it; a write
+// that fails puts them back, and the copy is left there only when that fails too.
+static bool rewrite_file(const char *path, Str data, const OsWriteCalls *c) {
+    Arena *arena = arena_new(0); // mutate: ignore (another block size reads the same)
+    Str before;
+    usize cap;
+    char *copy = name_beside(path, &cap);
+    bool kept = os_read_file(arena, path, &before) && keep_copy(c, path, before, copy, cap);
+    bool ok = kept && write_into(c, path, data);
+    int error = errno;
+    if (kept && (ok || write_into(c, path, before))) unlink(copy);
+    free(copy);        // mutate: ignore (a leak, which LeakSanitizer does not run to see here)
+    arena_free(arena); // mutate: ignore (the same)
+    errno = error;     // mutate: ignore (a restore that works leaves errno as it found it)
+    return ok;
+}
+
+// The file a write at `path` changes: symbolic links followed to the end, as many as the
+// system follows (40), the last one perhaps to a file that does not exist yet. NULL with errno
+// set when a link cannot be read or there are more of them, as in a loop.
+static char *follow_links(const char *path) {
+    char *at = strdup(path);
+    ASSERT(at);
+    for (int hops = 0;; hops++) {
+        struct stat st;
+        if (lstat(at, &st) != 0 || !S_ISLNK(st.st_mode)) return at;
+        if (hops == 40) {
+            errno = ELOOP;
+            break;
+        }
+        // A link holds less than 4096 bytes: what fits here is all of it.
+        char target[4096];
+        ssize_t n = readlink(at, target, sizeof target);
+        // Only a link changed since lstat cannot be read; errno from readlink then.
+        if (n <= 0) break; // mutate: ignore (a link is never empty: `< 0` is the same)
+        const char *slash = strrchr(at, '/');
+        // A relative target is read from the link's folder.
+        int dir = target[0] == '/' || !slash ? 0 : (int)(slash - at) + 1;
+        usize len = (usize)dir + (usize)n + 1;
+        char *next = malloc(len);
+        ASSERT(next);
+        snprintf(next, len, "%.*s%.*s", dir, at, (int)n, target);
+        free(at); // mutate: ignore (a leak, which LeakSanitizer does not run to see here)
+        at = next;
+    }
+    free(at); // mutate: ignore (a leak, which LeakSanitizer does not run to see here)
+    return NULL;
+}
+
+static bool write_resolved(const char *path, Str data, const OsWriteCalls *c) {
+    struct stat old;
+    if (stat(path, &old) != 0) return replace_file(path, data, NULL, c);
+    if (S_ISDIR(old.st_mode)) {
+        errno = EISDIR;
+        return false;
+    }
+    if (S_ISREG(old.st_mode) && (old.st_nlink > 1 || old.st_uid != geteuid()))
+        return rewrite_file(path, data, c);
+    return replace_file(path, data, &old, c);
+}
+
+bool os_write_file_with(const char *path, Str data, const OsWriteCalls *c) {
+    char *target = follow_links(path);
+    if (!target) return false;
+    bool ok = write_resolved(target, data, c);
+    int error = errno;
+    free(target);  // mutate: ignore (a leak, which LeakSanitizer does not run to see here)
+    errno = error; // mutate: ignore (free does not change errno here; C does not promise it)
+    return ok;
+}
+
+bool os_write_file(const char *path, Str data) {
+    return os_write_file_with(path, data, &os_write_calls);
 }
 
 bool os_remove_file(const char *path) {

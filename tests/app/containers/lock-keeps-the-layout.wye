@@ -1,0 +1,11 @@
+# Lock Layout keeps the cards where they are; choosing it again lets them be moved.
+project basic
+docker demo
+---
+action containers-show
+expect-match docker ^locked no$
+action containers-lock
+expect-match docker ^locked yes$
+action containers-lock
+expect-match docker ^locked no$
+quit

@@ -1,0 +1,15 @@
+# Typing while Save waits for the formatter: its answer is for a text that is gone, so it is
+# not applied, and what is in the tab is saved as it is.
+project formatting
+lsp
+settings {"format_on_save": true, "lsp": {"c": {"command": ["@BIN@/fake_lsp"]}}}
+open held.c
+---
+text // mine\n
+key cmd-s
+text // more\n
+disk-write other.c int other2;\n
+expect status saved; not formatted: the text changed meanwhile
+expect file held.c // mine\n// more\n// HOLD: the formatter answers once a .c file changes\nint held;   \n
+expect dirty false
+quit

@@ -1,7 +1,13 @@
 // app: the editor executable. Shared declarations for its source files.
 //
 //   main.c         start-up, event loop, input routing, scripted input
-//   workspace.c    documents, panes and tabs, project, settings, session, actions
+//   workspace.c    documents, panes and tabs, project, settings, actions
+//   settings.c     the default keys, key presses parsed, themes and settings.json read
+//   save.c         Save, Save As and Save All, their questions, and the write itself
+//   file_tree.c    the file tree: rows, added folders, sizes, a selection of several entries
+//   session.c      what a window keeps between two starts: tabs, panes, docks, folders
+//                  (workspace.h is what workspace.c, settings.c, file_tree.c and session.c
+//                  share)
 //   panels.c       tab bars, file tree, picker, find bar, status bar
 //   editor_view.c  the text view
 //   menus.c        the menu bar and the context menus
@@ -35,7 +41,11 @@
 //   device.c       a board on USB: flashing a UF2 file, choosing a serial monitor's port
 //   collab.c       sharing a project with other people, and joining one; remote projects
 //                  over ssh and in containers (collab/remote.h)
-//   agent.c        inline completions and the agent panel
+//   agent.c        inline completions and the agent's threads: models, agents, worktrees,
+//                  the changes they propose (agent.h is what the agent files share)
+//   agent_panel.c  the agent panel drawn, and the pointer, keys and text it takes
+//   agent_api.c    what the rest asks of agent threads: queries, control socket, plans,
+//                  delegation, checkpoints, browsers
 //   control.c      the control socket, and its client `wye ctl`
 //   control_mcp.c  `wye ctl mcp`: the browser's tools as an MCP server for an external agent
 //   predict.c      edit predictions: what a local model would change next
@@ -67,6 +77,10 @@
 //   console.c      SQL consoles: running statements, safety questions, results, history
 //   http_client.c  request files (.http, .rest): sending one, the answer in the dock
 //   review.c       reviewing a change against any base: files, comments, the guide
+//                  (review.h is what the review files share)
+//   review_draw.c  a review's cards, bar, side column and guide drawn
+//   review_pages.c a review's Commits and Discussion pages
+//   review_api.c   what the rest asks of a review: tests, previews, hosting, actions, agent
 //   review_agent.c talking with the agent about a review: its proposals, explanations
 //   merge.c        the merge editor: the two sides of a file in conflict beside it
 //   hosting.c      the hosting service: pull requests, their threads, viewed marks and checks
@@ -85,6 +99,9 @@
 //   query.c        what the application holds and where its parts are, for application tests
 //   a11y.c         what a screen reader is told: the window's tree made as it is drawn, moving
 //                  between regions and controls with the keyboard, announcements, Read as Text
+//
+// The declarations of the larger areas are in four files this one includes at its end:
+// app_git.h, app_ai.h, app_data.h and app_tools.h. Their files include app.h, never these.
 //
 // One process holds every window, so nothing here lives in a global. State belongs to one
 // of three things: Wye, the process (its windows and projects, the thread pool, the fonts,
@@ -506,7 +523,9 @@ struct OpenDoc {
     Document *doc;
     Syntax *syntax;      // the document's syntax tree, shared by its views
     u64 syntax_seen;     // generation of the tree last drawn
-    char *path;          // absolute; NULL for a file that was never saved
+    // Absolute; NULL for a file that was never saved. The file Document.path names too, except
+    // for a document only shown (binary), which has none. Changed by app_doc_set_path.
+    char *path;
     u32 views;           // tabs showing this document
     struct HexView *hex; // a hex tab's bytes and file (hex_view.c); its document is virtual
     bool conflict;       // changed on disk while it had unsaved changes
@@ -1301,6 +1320,12 @@ struct AppWindow {
             char word[128];
         } spell;              // spell.c: the misspelled word the suggestions are for
         Tab *close_tab;       // workspace.c: the tab with unsaved changes being closed
+        // workspace.c, hex_view.c: the document a question about saving it is about (NULL once
+        // answered, or when the document is let go), the file it names, and that file as it
+        // was when asked.
+        OpenDoc *save_od;
+        char save_path[4096];
+        FileInfo save_seen;
         char switch_to[4096]; // workspace.c: the folder to open once the unsaved files are dealt
                               // with
         bool recent_in_new_window; // files.c: the list of recent folders opens in a new window
@@ -1430,11 +1455,14 @@ struct App {
         bool had_focus, looked;
     } autosave;
     // hot_exit.c: the workspace is shutting down, so the texts kept stay for the next start;
-    // the writes started so far; what could not be brought back, to say at the next tick.
+    // the writes started so far; what could not be brought back, to say at the next tick. A
+    // test's "hold-hot-exit": writes wait in `held` until it is turned off.
     struct {
         bool closing;
         u64 jobs;
         char note[256];
+        bool hold;
+        Array(struct KeepJob *) held;
     } hot_exit;
     u32 ec_generation; // goes up when a .editorconfig file may have changed
     u64 tab_use_count; // tabs made active so far; Tab.used is this count at its last time
@@ -1847,6 +1875,9 @@ OpenDoc *app_add_virtual(App *app, Document *doc, const char *title);
 OpenDoc *app_add_revision(App *app, Str text, const char *title, const char *like_path);
 // A new tab for it in the active pane.
 Tab *app_show_doc(App *app, OpenDoc *od);
+// The document now names `path` (NULL: none), as OpenDoc.path and, unless it is only shown,
+// as Document.path. Its syntax and tabs are the caller's to set up again.
+void app_doc_set_path(OpenDoc *od, const char *path);
 void app_reveal_tab(App *app, Tab *t);
 // Gives unsaved sources that only these excerpts hold a tab of their own.
 void app_keep_dirty(App *app, OpenDoc *od);
@@ -1884,8 +1915,23 @@ Tab *app_doc_tab(App *app, const OpenDoc *od, bool text_only, bool docks);
 bool app_tab_open(App *app, const Tab *t, bool docks);
 // The window of the project that holds a tab, NULL when it is no longer open.
 AppWindow *app_tab_window(App *app, const Tab *t);
+// save.c. Save asks before writing over a change made on disk, Save As before replacing a
+// file; neither writes a file that is only shown (OpenDoc.binary) or still loading.
+typedef enum SaveWhat {
+    SAVE_FILE,    // the active tab's file; Save As for an untitled tab
+    SAVE_AS,      // the active tab's document under a name asked for
+    SAVE_ALL,     // every file with changes that needs no question, formatted first
+    SAVE_ALL_NOW, // the same without formatting, as when quitting
+} SaveWhat;
+void act_save(App *app, int what, int b);
 // Writes the file, without formatting it first.
 bool app_save_now(App *app, OpenDoc *od);
+// A file of the settings, a theme, the keymap or an .editorconfig was written: read it again.
+void app_config_changed(App *app, const char *path);
+// (Re)creates a document's syntax tree for the language its path names.
+void app_doc_attach_syntax(App *app, OpenDoc *od);
+// A tab takes its document again: indentation like the file's, its syntax tree, its path.
+void app_tab_apply_settings(App *app, Tab *t);
 // Typing in a field updates what it drives: the matches of the find bar, the list of a
 // picker. Once a frame, and after each step of a macro, whose steps have no frame between them.
 void app_refresh_fields(App *app);
@@ -2203,439 +2249,6 @@ void menus_open_predict(App *app, f32 x, f32 y, bool on);
 void menus_open_voice(App *app, f32 x, f32 y, bool listening, const char *microphone,
                       const char *language);
 
-// git.c
-void git_tick(App *app);
-// Something may have changed: look again shortly.
-void git_refresh(App *app);
-// The folder git looks at: the project's own, or one added to it (see Git.root).
-const char *git_folder(const App *app);
-bool git_on_project(const App *app); // that folder is the project's own
-void git_doc_free(OpenDoc *od);
-GitMark git_mark_at(const OpenDoc *od, u32 row);
-// The blame column. Whether a document has one to show (its file is committed and who wrote
-// it is known), and a row's cell: false for a row that shows nothing, which is one written by
-// the same commit as the row above.
-bool git_blame_shown(const OpenDoc *od);
-bool git_blame_cell(const OpenDoc *od, u32 row, char *out, usize cap);
-// A click in the blame column shows the commit of the row. False when it was not there.
-bool git_blame_click(App *app, Tab *t, f32 x, f32 y);
-// The changes since the last commit, in order of their rows; none when git does not know the file.
-const GitHunk *git_hunks_of(const OpenDoc *od, usize *count);
-// The marks an editor's scroll bar shows (editor_view.c); none when it cannot scroll.
-usize eview_scrollbar_git(EditorView *view, GitScrollMark *out, usize max);
-// The matches of the find bar and the diagnostics marked on the scroll bar, as the settings
-// "scrollbar.search_results" and "scrollbar.diagnostics" ask: matches first, then diagnostics,
-// each in the order of the text.
-usize eview_scrollbar_marks(EditorView *view, ScrollMark *out, usize max);
-// What the minimap shows, for tests: false without one; else the rows of the text, the
-// first and last row in the strip and the first and last row on screen, all from 1.
-bool eview_minimap(EditorView *view, u32 *rows, u32 *first, u32 *last, u32 *top, u32 *bottom);
-bool git_hunk_here(App *app);
-typedef struct GitPeek {
-    GitHunk hunk;
-    Str old;      // the lines it replaces
-    bool waiting; // the text changed and has not been compared yet
-} GitPeek;
-// The change that holds a row.
-bool git_peek(const OpenDoc *od, u32 row, GitPeek *out);
-// A click on a change's bar or on what it opened; false when it is elsewhere.
-bool git_peek_click(App *app, Tab *t, f32 x, f32 y);
-void git_panel_draw(App *app, RectF area);
-void git_panel_click(App *app, f32 x, f32 y, u32 clicks);
-// The color of a file's or a folder's name, from its absolute path: changed, added, in conflict.
-Color git_tree_color(App *app, Str abs, bool is_dir, Color normal);
-// Adds what changed in a document to a tab of excerpts: around each hunk a few
-// lines as they are, the lines of `old` it replaces, and the new ones. `rows`
-// is where the lines of the document end. Returns the number of hunks. The
-// agent's review uses it too.
-u32 git_add_changes(MultiBuffer *m, OpenDoc *od, Str old, const GitHunk *hunks, usize count,
-                    u32 rows);
-// Nothing new is started from here on.
-void git_closing(App *app);
-void git_shutdown(App *app);
-enum {
-    GIT_PANEL,
-    GIT_UP,
-    GIT_DOWN,
-    GIT_TOGGLE,
-    GIT_OPEN,
-    GIT_MESSAGE,
-    GIT_STAGE_ALL,
-    GIT_UNSTAGE_ALL,
-    GIT_COMMIT,
-    GIT_DIFF,
-    GIT_STAGE_HUNK,
-    GIT_UNSTAGE_HUNK,
-    GIT_REVERT_HUNK,
-    GIT_SHOW_HUNK,
-    GIT_NEXT_HUNK,
-    GIT_PREVIOUS_HUNK,
-    GIT_BRANCH,
-    GIT_PUSH,
-    GIT_PULL,
-    GIT_FETCH,
-    GIT_HISTORY,
-    GIT_RESTORE,
-    GIT_IGNORE,
-    GIT_AMEND,              // the staged changes and the message, into the last commit
-    GIT_STAGE_LINES,        // the changed lines of the selection
-    GIT_STASH,              // every change, untracked files included, into a new stash
-    GIT_STASH_POP,          // a stash chosen from a list: applied, then dropped
-    GIT_STASH_APPLY,        // applied, and kept
-    GIT_STASH_DROP,         // dropped, after asking
-    GIT_MARK_RESOLVED,      // the file of a merge conflict, staged once its markers are gone
-    GIT_CONTINUE,           // the merge, rebase, cherry-pick or revert under way
-    GIT_ABORT,              // the same, given up after asking
-    GIT_LOG,                // the history with its graph, in a tab
-    GIT_LOG_SHOW,           // in the log: the commit of the cursor's line, in the review
-    GIT_LOG_CHERRY_PICK,    // in the log: that commit, onto the branch checked out
-    GIT_LOG_COPY_HASH,      // in the log: its hash, to the clipboard
-    GIT_PUSH_FORCE,         // push --force-with-lease, asked first
-    GIT_PULL_BY_REBASE,     // pull, with the local commits again on top
-    GIT_PULL_BY_MERGE,      // pull, with a merge commit
-    GIT_GENERATE_MESSAGE,   // the commit message, asked of the model
-    GIT_REBASE_INTERACTIVE, // the list of an interactive rebase, from a commit chosen
-    GIT_REBASE_SET,         // b: the RebaseAction the cursor's commit gets
-    GIT_REBASE_MOVE,        // b: -1 up, 1 down
-    GIT_REBASE_START,       // run the rebase with the list as it is
-    GIT_LOG_SEARCH,         // the log again, with only the commits a search finds
-    GIT_LOG_COMPARE,        // in the log: the two ends of the selection, compared in a review
-    GIT_LINE_HISTORY,       // git log -L of the selected lines, in a terminal
-    GIT_MERGE_BRANCH,       // merge a branch chosen from a list into this one
-    GIT_REBASE_BRANCH,      // rebase this branch onto one chosen from a list
-    GIT_LINE_COMMIT,        // the commit that last changed the cursor's line, in a review
-    GIT_TOGGLE_BLAME,       // the blame column, on or off until the settings are read again
-};
-void act_git(App *app, int what, int b);
-// Whether a git action can run now, for the menus.
-bool git_enabled(App *app, const char *action);
-// The tab of the interactive rebase's list.
-bool git_is_rebase(App *app, const OpenDoc *od);
-// A document is being closed: what git.c kept about it goes.
-void git_doc_closing(App *app, OpenDoc *od);
-// The model was asked for a commit message and has not answered yet.
-bool git_writing_message(const App *app);
-// merge.c: the merge editor, the two sides of a file in conflict beside the file.
-enum { MERGE_TOGGLE, MERGE_RESET };
-void act_merge(App *app, int what, int b);
-bool merge_enabled(App *app, const char *action);
-void merge_tab_free(App *app, Tab *t);
-// The part of a tab's content the file itself takes: all of it without the editor.
-RectF merge_layout(App *app, Tab *t, RectF content);
-void merge_draw(App *app, Tab *t);
-bool merge_scroll(App *app, Tab *t, const Event *ev);
-bool merge_mouse_down(App *app, Tab *t, const Event *ev);
-bool merge_query(App *app, Str name, Arena *arena, Str *out);
-// The queries "git.message", "git.pull"...: false when the name is not one of them.
-bool git_query(App *app, Str name, Str arg, Arena *arena, Str *out);
-// The tab is the history of git_log: a context of its own for keys and its menu.
-bool git_is_log(App *app, const OpenDoc *od);
-// A command that changes the repository, run after the ones before it; `done` is said when it
-// worked. The arguments end with NULL.
-void git_run_change(App *app, const char *const *args, const char *done);
-// Shows the history of a file of the repository in a terminal.
-void git_show_history(App *app, Str rel);
-
-// conflicts.c: the regions a merge left in a file, each with a band of buttons above it.
-typedef enum ConflictAct {
-    CONFLICT_ACT_OURS, // CONFLICT_OURS...CONFLICT_BASE: the same numbers
-    CONFLICT_ACT_THEIRS,
-    CONFLICT_ACT_BOTH,
-    CONFLICT_ACT_BASE,
-    CONFLICT_ACT_AGENT, // a thread of the agent is asked to resolve it
-    CONFLICT_ACT_NEXT,
-    CONFLICT_ACT_PREVIOUS,
-    CONFLICT_ACT_NONE, // the rest of a band: nothing
-} ConflictAct;
-// The conflicts of a document's text as it is now; NULL and 0 for none, and for documents made
-// of excerpts.
-const ConflictRegion *conflicts_of(OpenDoc *od, u32 *count);
-// The band above a conflict, at y, its buttons recorded in view->buttons.
-void conflict_draw_band(EditorView *view, Renderer *r, FontSet *fonts, u32 index, f32 y, f32 scale);
-// The color behind a row of a conflict, or false when the offset is in none.
-bool conflict_row_color(const ConflictRegion *regions, u32 count, u32 offset, Color *out);
-// A click on a band; false when it is elsewhere.
-bool conflict_click(App *app, Tab *t, f32 x, f32 y);
-// The pointer moved: true when it went onto a button of a band, or off one, so the frame is
-// drawn again.
-bool conflict_hover(App *app, f32 x, f32 y);
-// The button of a band under the pointer ("ours", "theirs", "both", "base", "agent"), or "".
-const char *conflict_hovered(App *app);
-// What names a marker line of a conflict, drawn after its text, and its color; NULL for
-// any other line.
-const char *conflict_note(const ConflictRegion *regions, u32 count, u32 offset, Color *color);
-// Whether an offset is inside a conflict: what a server says about it is not drawn.
-bool conflict_holds(const ConflictRegion *regions, u32 count, u32 offset);
-// Whether the cursor is in a conflict, or (for the next and previous) the file has one.
-bool conflict_enabled(App *app, const char *action);
-void act_conflict(App *app, int what, int b);
-// The number of conflicts in the active text tab, for app_query.
-u32 conflict_count(App *app);
-
-// review.c: a change read file by file against a base, with comments and a guide.
-typedef struct Review Review;
-// Opens the review tab against a base ("head", "main", "A..B"...), or asks for one when spec is
-// NULL. `jump` (may be empty) is a file, relative to the repository, to go to.
-void review_open(App *app, const char *spec, Str jump);
-void review_tick(App *app);
-void review_doc_free(App *app, OpenDoc *od);
-// Whether the tab is a review, and then where its text view goes inside the pane.
-bool review_is(const Tab *t);
-RectF review_layout(App *app, Tab *t, RectF content);
-void review_draw(App *app, Tab *t, bool focused);
-bool review_mouse_down(App *app, Tab *t, const Event *ev);
-// The button let go: a press on the + of the gutter starts its comment.
-void review_mouse_up(App *app, Tab *t);
-bool review_scroll(App *app, Tab *t, const Event *ev);
-// Text typed while a review has the keyboard; true when it was the review's.
-bool review_type(App *app, Str text);
-Editor *review_editor(App *app);
-// The keymap context of FOCUS_REVIEW: "review-comment" or "review-list".
-const char *review_context(App *app);
-bool review_enabled(App *app, const char *action);
-// An edit was refused in the review's excerpts: says why.
-bool review_refused(App *app, OpenDoc *od);
-// What the review holds, for application tests: the queries named "review.*" (query.c).
-bool review_query(App *app, Str name, Str arg, Arena *arena, Str *out, Str *error);
-// Where a part of the review's bar is drawn: "branch", "base", "guide", "diff", "files",
-// "comments", "unified", "split", "older-side", "newer-side". False when there is no review,
-// or it does not show that part.
-bool review_target(App *app, Str name, RectF *out);
-// For hosting.c. The base of the review as its tab names it, NULL until its files are listed;
-// a number that moves whenever a change is marked as read or not; the files and whether each
-// is wholly read; a file marked from outside.
-const char *review_spec(App *app);
-const char *review_top(App *app); // the open review's repository; NULL without a review
-u64 review_marks_serial(App *app);
-u32 review_file_count(App *app);
-Str review_file_state(App *app, u32 index, bool *reviewed);
-void review_mark_path_reviewed(App *app, Str path, bool on);
-// The service's threads (ReviewComment.host set, rows from 0), in place of those given before;
-// returns how many are on files and sides the review has.
-u32 review_set_host_threads(App *app, const ReviewComment *threads, u32 count);
-// The comments written here and not resolved, copied; and those that were sent, dropped.
-u32 review_drafts(App *app, Arena *arena, ReviewComment **out);
-void review_drafts_sent(App *app, const u64 *ids, u32 count);
-
-// For review_agent.c. A comment the agent proposes, as the review shows it under its lines.
-typedef struct ReviewProposal {
-    u32 number;
-    Str path;
-    bool left;       // on removed lines, numbered as in the older side
-    u32 first, last; // lines from 1
-    Str text;
-    bool rewritten;
-} ReviewProposal;
-// The proposals still waiting for the person, of the agent's thread about the review open with
-// this base, in place of those given before. Copied.
-void review_set_proposals(App *app, const char *spec, const ReviewProposal *list, u32 count);
-// Makes a proposal a comment of the person's on its lines. False, with why, when the review
-// does not show that file, side or lines; for a pull request, lines its diff does not have.
-bool review_accept_proposal(App *app, const ReviewProposal *p, Arena *arena, Str *why);
-// What the agent is told about the review: what is compared, the files and the diff, at most
-// `budget` bytes of it (*cut says whether more was left out); the comments written so far.
-Str review_agent_context(App *app, Arena *arena, usize budget, bool *cut);
-// What the cursor or the selection of the review is on, for the agent: where (a file and its
-// lines, a file, the whole change) and the lines themselves as a diff. False when the review
-// is not the active tab.
-bool review_selection(App *app, Arena *arena, Str *where, Str *lines);
-// What is written in the review's comment on lines being written (empty for none, or for a
-// reply), and the comment closed without being added.
-Str review_comment_draft(App *app, Arena *arena);
-void review_comment_drop(App *app);
-// The number of the agent's proposal the review's cursor is on, 0 for none.
-u32 review_proposal_here(App *app);
-
-struct Transcript;
-// review_agent.c: talking with the agent about the review open. A thread of the agent panel
-// belongs to the review's base; its first message carries the diff, the comments the agent
-// proposes (ai/proposal.h) show as cards in the panel and under their lines in the review.
-// The text a message of a thread about review `spec` is sent as: the first one also tells the
-// agent what it is reviewing.
-Str review_agent_wrap(App *app, const char *spec, const struct Transcript *t, Str text,
-                      Arena *arena);
-// An answer of the agent in that thread, as the panel lays it out: its proposals as cards
-// with their buttons (links "wye-proposal:VERB:N"). `streaming`: the answer is still coming.
-Str review_agent_markdown(App *app, const char *thread, u32 note, Str text, bool streaming,
-                          Arena *arena);
-// Moves when what the cards show changes other than with the transcript.
-u64 review_agent_revision(App *app);
-// A card's button was pressed.
-void review_agent_link(App *app, const char *spec, const char *thread, Str href);
-void review_agent_shutdown(App *app);
-// Every frame: the review open gets the proposals waiting of its thread.
-void review_agent_tick(App *app);
-// "review-proposal-VERB:N" (accept, discuss, dismiss, restore, copy, summary).
-bool review_agent_proposal_action(App *app, const char *name);
-enum {
-    REVIEW_AGENT_OPEN,    // the thread about the review open
-    REVIEW_AGENT_REVIEW,  // asks it for a review
-    REVIEW_AGENT_EXPLAIN, // asks it to explain the change
-    REVIEW_AGENT_EXPLAIN_SELECTION,
-    REVIEW_AGENT_ASK_SELECTION,
-    REVIEW_AGENT_REVIEW_SELECTION, // a review of the selection, the file or the change
-    REVIEW_AGENT_PROPOSAL,         // b: 0 accept, 1 discuss, 2 dismiss the proposal at the cursor
-};
-void act_review_agent(App *app, int what, int b);
-bool review_agent_enabled(App *app, const char *action);
-
-// hosting.c: the pull requests of the service the repository is hosted on, their review
-// threads, viewed marks and checks. Nothing is asked unless git.hosting names a service.
-enum {
-    HOSTING_PULLS,
-    HOSTING_REFRESH,
-    HOSTING_SUBMIT,
-    HOSTING_CHECKS,
-    HOSTING_RERUN,
-    HOSTING_OPEN_LOG_LINE,
-    HOSTING_MENU,    // what can be done with the pull request under review
-    HOSTING_COMMENT, // a comment on the pull request itself, asked for and sent
-};
-void act_hosting(App *app, int what, int b);
-bool hosting_enabled(App *app, const char *action);
-void hosting_tick(App *app);
-void hosting_shutdown(App *app);
-// A request is out, or an answer has something left to apply (the tests wait for it).
-bool hosting_busy(const App *app);
-// The review listed its files for the first time: if it is a pull request's, its viewed marks
-// and threads are applied.
-void hosting_review_listed(App *app);
-// What the review's bar says when `spec` is the pull request under review: "#15" and its
-// checks in a few words (empty until they are known). False when it is not.
-bool hosting_review_bar(App *app, const char *spec, char *pull, usize pull_cap, char *checks,
-                        usize checks_cap);
-// The branch the bar names as the newer side when `spec` is that pull request: its head branch
-// on the service, rather than the commit it is compared by.
-bool hosting_review_branch(App *app, const char *spec, char *out, usize cap);
-// The pull request under review with this base, as the review's header shows it. The strings
-// are the hosting state's own: valid until the next answer of the service.
-typedef struct HostingPull {
-    u32 number;
-    const char *title, *author, *head, *base, *checks;
-    bool draft;
-    bool linked; // found for a branch under review, not opened from the list
-    bool mine;   // written by the person signed in
-} HostingPull;
-bool hosting_review_pull(App *app, const char *spec, HostingPull *out);
-// The review tab's title when `spec` is that pull request: "Review: #15 Its title".
-bool hosting_review_title(App *app, const char *spec, char *out, usize cap);
-// What Submit Review proposes as the summary of the pull request `spec`, in place of the last;
-// false when `spec` is not the pull request reviewed.
-bool hosting_set_summary(App *app, const char *spec, Str text);
-// The description of the pull request `spec`, empty when not known.
-Str hosting_review_body(App *app, const char *spec);
-// A comment of the pull request's conversation, the oldest first; false past the last.
-bool hosting_review_note(App *app, const char *spec, u32 index, Str *author, Str *body, i64 *time);
-// A reply to, and the resolved state of, a thread of the service shown in the review.
-void hosting_thread_reply(App *app, u64 thread, Str text);
-void hosting_thread_resolve(App *app, u64 thread, bool resolved);
-// Whether the tab's document is a check's log.
-bool hosting_is_log(App *app, const OpenDoc *od);
-void hosting_doc_closing(App *app, OpenDoc *od);
-// The queries named "hosting.*" (query.c).
-bool hosting_query(App *app, Str name, Str arg, Arena *arena, Str *out);
-
-enum {
-    REVIEW_OPEN,
-    REVIEW_COMPARE,
-    REVIEW_REFRESH,
-    REVIEW_NEXT_FILE,
-    REVIEW_PREVIOUS_FILE,
-    REVIEW_NEXT_UNREVIEWED,
-    REVIEW_TOGGLE_REVIEWED,
-    REVIEW_COLLAPSE_ALL,
-    REVIEW_EXPAND_ALL,
-    REVIEW_TOGGLE_FILE,
-    REVIEW_NEXT_CHANGE,
-    REVIEW_PREVIOUS_CHANGE,
-    REVIEW_COMMENT,
-    REVIEW_COMMENT_SAVE,
-    REVIEW_COMMENT_CANCEL,
-    REVIEW_NEXT_COMMENT,
-    REVIEW_EXPORT_COMMENTS,
-    REVIEW_SEND_COMMENTS,
-    REVIEW_GUIDE,
-    REVIEW_DIFF,
-    REVIEW_REGENERATE_GUIDE,
-    REVIEW_NEXT_STEP,
-    REVIEW_PREVIOUS_STEP,
-    REVIEW_TOGGLE_FILES,
-    REVIEW_FOCUS_FILES,
-    REVIEW_LIST_UP,
-    REVIEW_LIST_DOWN,
-    REVIEW_LIST_OPEN,
-    REVIEW_LIST_LEAVE,
-    REVIEW_OPEN_FILE,
-    REVIEW_COPY_PATH,
-    REVIEW_STAGE_FILE,
-    REVIEW_REVERT_FILE,
-    REVIEW_FILE_HISTORY,
-    REVIEW_PREVIEW_FILE,
-    REVIEW_COMMENT_RESOLVE,
-    REVIEW_COMMENT_REPLY,
-    REVIEW_COMMENT_DELETE,
-    REVIEW_SHOW_HIDDEN,
-    REVIEW_TOGGLE_STEP,
-    REVIEW_CHOOSE_NEWER,
-    REVIEW_CHOOSE_OLDER,
-    REVIEW_LAYOUT_UNIFIED,
-    REVIEW_LAYOUT_SPLIT,
-    REVIEW_TOGGLE_LAYOUT,
-    REVIEW_SECTION,          // b: 0 the changes, 1 the commits, 2 the discussion
-    REVIEW_FILTER,           // b: 0 unreviewed, 1 reviewed, 2 all
-    REVIEW_TOGGLE_UNCHANGED, // every unchanged line, or only those around the changes
-    REVIEW_TOGGLE_HUNK,      // the change the cursor is in: reviewed, or not
-};
-void act_review(App *app, int what, int b);
-
-// compare.c: two files, or a file and a text taken once, as a diff in a tab of their own.
-// Opens a comparison of two files (paths absolute, relative to the project, or from ~/). False,
-// with the reason in the status bar, when one of them cannot be compared.
-bool compare_files(App *app, const char *old_path, const char *new_path);
-// The new side is a document (a file, open or not); the old one a text taken once, titled.
-void compare_with_text(App *app, Str old_text, const char *old_title, OpenDoc *new_doc);
-void compare_tick(App *app);
-void compare_doc_free(App *app, OpenDoc *od);
-bool compare_is(const Tab *t);
-// Where the text view of the tab goes inside the pane: for a comparison, below its bar (and
-// right of the old column when split); for a review, review_layout; else all of it.
-RectF compare_layout(App *app, Tab *t, RectF content);
-void compare_draw(App *app, Tab *t, bool focused);
-bool compare_mouse_down(App *app, Tab *t, const Event *ev);
-// A drag that started in the split's old column; false when it is not one.
-bool compare_mouse_drag(App *app, Tab *t, f32 x, f32 y);
-void compare_mouse_up(App *app, Tab *t);
-// The old column's editor, which has the keyboard with FOCUS_COMPARE.
-Editor *compare_editor(App *app);
-bool compare_enabled(App *app, const char *action);
-// An edit was refused in a comparison's excerpts: says why.
-bool compare_refused(App *app, OpenDoc *od);
-// For app_query and app_target: "LAYOUT OLD → NEW +A -R", the number of changes, the text of
-// the old column, where a row and column of it are, and the buttons of the bar.
-Str compare_state(App *app, Arena *arena);
-u32 compare_changes(App *app);
-Str compare_left_text(App *app, Arena *arena);
-bool compare_left_point(App *app, u32 row, u32 col, f32 *x, f32 *y);
-bool compare_button(App *app, Str name, RectF *out);
-enum {
-    COMPARE_FILES,
-    COMPARE_WITH_FILE,
-    COMPARE_WITH_SAVED,
-    COMPARE_WITH_CLIPBOARD,
-    COMPARE_SELECT,
-    COMPARE_WITH_SELECTED,
-    COMPARE_SELECTED_FILES,
-    COMPARE_SWAP,
-    COMPARE_TOGGLE_LAYOUT,
-    COMPARE_TOGGLE_WHITESPACE,
-    COMPARE_NEXT_CHANGE,
-    COMPARE_PREVIOUS_CHANGE,
-    COMPARE_SHOW_ALL,
-    COMPARE_COPY_PATCH,
-    COMPARE_OPEN_FILE,
-};
-void act_compare(App *app, int what, int b);
-
 // terminal.c
 // Runs a command line in a terminal named after it.
 Tab *terminal_run(App *app, const char *label, Str command, const char *cwd, char *const env[]);
@@ -2690,46 +2303,6 @@ bool terminal_monitor_waiting(App *app);
 Str terminal_monitor_state(App *app, Arena *arena);
 // A dimmed line of Wye's own at the end of the tab of the task `label`, when it is there.
 void terminal_note(App *app, const char *label, const char *text);
-
-// device.c: a board on USB. Flashing a UF2 file, then the serial monitor.
-typedef struct DeviceJob {
-    char label[256];        // of the task it belongs to; "" for none
-    char flash[1024];       // the UF2 file, absolute; "" for no flash
-    char port[256];         // the board's serial port, as device_pick_port takes it
-    char volume[128];       // its bootloader drive; "" for the only one
-    bool monitor;           // then (or at once, without a flash) the serial monitor
-    char monitor_port[256]; // of the monitor; "" for the only one on USB
-    u32 monitor_baud;       // 0: the settings'
-} DeviceJob;
-void device_init(App *app);
-void device_shutdown(App *app);
-// Starts the job. One flash at a time: another is refused while one is under way.
-void device_run(App *app, const DeviceJob *job);
-void device_tick(App *app);
-u32 device_wait_ms(App *app, u32 ms);
-// Where serial ports and bootloader drives are looked for: NULL for the system's places, or
-// the "dev" and "volumes" folders of WYE_DEVICES_DIR (the tests' stand-in for a board).
-const char *device_ports_dir(void);
-const char *device_volumes_dir(void);
-// "flash: ..." (how the last flash stands) and a line per monitor, for scripted tests.
-Str device_state(App *app, Arena *arena);
-enum { DEVICE_MONITOR, DEVICE_FLASH, DEVICE_STOP };
-void act_device(App *app, int what, int b);
-enum {
-    TERMINAL_TOGGLE,
-    TERMINAL_NEW,
-    TERMINAL_HERE,
-    TERMINAL_COPY,
-    TERMINAL_PASTE,
-    TERMINAL_CLEAR,
-    TERMINAL_RENAME,
-    TERMINAL_PAGE_UP,
-    TERMINAL_PAGE_DOWN,
-    TASK_SPAWN,
-    TASK_AGAIN,
-    TASK_EDIT,
-};
-void act_terminal(App *app, int what, int b);
 
 // multi.c
 Tab *multi_tab_new(App *app, const char *title);
@@ -2850,57 +2423,6 @@ void act_preview(App *app, int what, int b);
 // A line of text in the middle of a tab, such as "loading...".
 void preview_draw_message(App *app, RectF area, Str text);
 
-// pcb_view.c: a circuit board drawn from the text of its file, on the thread pool, at the
-// size it is shown. The tab's zoom 0 fits the board to the pane and 1 is its real size; pan_x
-// and pan_y are how far its middle is from the pane's, in pixels.
-void pcb_draw(App *app, Tab *t, RectF area);
-void pcb_zoom_at(App *app, Tab *t, f32 factor, f32 x, f32 y);
-void pcb_set_zoom(App *app, Tab *t, f32 zoom);
-void pcb_status(App *app, Tab *t, char *out, usize cap);
-void pcb_tab_free(App *app, Tab *t);
-void pcbs_shutdown(App *app);
-// Whether the active tab shows a board, which is what the pcb- actions need.
-bool pcb_enabled(App *app);
-enum {
-    PCB_FLIP,   // the other side
-    PCB_WHOLE,  // with or without the other files of the board
-    PCB_TOGGLE, // show or hide a kind of layer: 0 copper, 1 mask, 2 silkscreen, 3 paste,
-                // 4 outline, 5 holes, 6 drawings, 7 inner layers
-};
-void act_pcb(App *app, int what, int kind);
-
-// mesh_view.c: an STL file's model drawn on the thread pool, as large as its pane, from
-// where the tab's viewer stands. The tab's zoom 0 fits the model to the pane and is 100%;
-// pan_x and pan_y are how far the model's middle is from the pane's, in pixels.
-void mesh_draw(App *app, Tab *t, RectF area);
-void mesh_zoom_at(App *app, Tab *t, f32 factor, f32 x, f32 y);
-void mesh_fit(App *app, Tab *t);
-// A drag starts: it turns the model, or moves it as any picture is moved.
-void mesh_drag_start(App *app, Tab *t, bool turn);
-// The pointer moved by (dx, dy) pixels in a drag. False when the drag does not turn the model.
-bool mesh_drag(Tab *t, f32 dx, f32 dy);
-void mesh_status(App *app, Tab *t, char *out, usize cap);
-void mesh_tab_free(App *app, Tab *t);
-void meshes_shutdown(App *app);
-// Whether the active tab shows a model, which is what the mesh- actions need.
-bool mesh_enabled(App *app);
-// Puts the viewer at one of the views: 0 where it is when a model opens, then the front, the
-// back, the left, the right, the top, the bottom. The model fits the pane again.
-void act_mesh(App *app, int view, int b);
-
-// pdf_view.c: a PDF file as its pages, one under the other, drawn by the system on the
-// thread pool. The tab's zoom 0 fits the widest page to the pane; pan_y is how far the pages
-// have moved up, pan_x how far right.
-void pdf_draw(App *app, Tab *t, RectF area);
-void pdf_zoom_at(App *app, Tab *t, f32 factor, f32 x, f32 y);
-// A zoom of 0 fits the width, keeping the page at the top of the pane in view.
-void pdf_set_zoom(App *app, Tab *t, f32 zoom);
-// PREVIEW_UP, PREVIEW_DOWN, PREVIEW_PAGE_UP, PREVIEW_PAGE_DOWN, PREVIEW_TOP, PREVIEW_BOTTOM.
-void pdf_move(App *app, Tab *t, int what);
-void pdf_status(App *app, Tab *t, char *out, usize cap);
-void pdfs_tick(App *app);
-void pdfs_shutdown(App *app);
-
 // markdown_view.c
 bool markdown_update(App *app, Tab *t, f64 dt, RectF area);
 void markdown_draw(App *app, Tab *t, RectF area);
@@ -2977,6 +2499,10 @@ void hot_exit_forget(App *app, OpenDoc *od);
 void hot_exit_doc_dropped(App *app, OpenDoc *od);
 // Whether the document goes at shutdown with its text kept: its undo is then kept too.
 bool hot_exit_kept_at_exit(const App *app, const OpenDoc *od);
+// A test's "hold-hot-exit": on, the texts to keep wait to be written; off, those waiting are
+// written newest first, then finished oldest first, the order in which a late write would do
+// the most harm. hot_exit_flush also lets them go first.
+void hot_exit_hold(App *app, bool on);
 // For application tests: the folder of the kept texts, and their names in order, ", " between.
 Str hot_exit_folder(const App *app, Arena *arena);
 Str hot_exit_state_text(App *app, Arena *arena);
@@ -3018,152 +2544,6 @@ bool app_refuse_unencodable(App *app, OpenDoc *od);
 Str app_decode_like(App *app, Arena *arena, Str raw, const OpenDoc *od);
 // A .editorconfig file may have changed: every document reads its rules again when next asked.
 void editorconfig_forget(App *app);
-
-// assistant.c: the inline assistant.
-void act_inline_assist(App *app, int a, int b);
-void act_inline_assist_cancel(App *app, int a, int b);
-void inline_assist_tick(App *app);
-bool inline_assist_busy(App *app);
-void inline_assist_shutdown(App *app);
-// agent.c: new text for a file, proposed as the agent's own changes are (Agent Changes, the
-// lines tinted); NULL, or why it cannot be.
-const char *agent_propose_file(App *app, const char *abs, Str text);
-// The id of the thread shown; "" when there is none.
-const char *agent_shown_thread(App *app);
-// The person's message the panel's context menu was opened on, else their last one.
-bool agent_menu_user_note(App *app, u32 *note);
-// Puts a file back as a checkpoint has it: its text, and the deletion or new name proposed then.
-// False when it could not be opened.
-struct CheckpointFile;
-bool agent_restore_file(App *app, const struct CheckpointFile *f);
-
-// agent_web.c: the web for the agents: the rules about sites, the question about one.
-struct SiteRules;
-struct WebSearchConfig;
-struct WebSearchProvider;
-struct WebEnv;
-void agent_web_configure(App *app, const JsonValue *settings);
-void agent_web_shutdown(App *app);
-// The person's rules and the project's, as the web tools are given them.
-const struct SiteRules *agent_web_rules(App *app);
-// The search service the person chose (ai.web.search) and those the extensions bring.
-const struct WebSearchConfig *agent_web_search(App *app);
-// The choices of the question about a site, "Deny" first; returns how many (4, or 2 in a folder
-// that is not trusted, where no rule is kept). And what the one chosen does: "Always for This
-// Project" and "Always" keep a rule. True when it allows the site.
-u32 agent_web_site_choices(App *app, const char **choices);
-bool agent_web_site_chosen(App *app, Str site, u32 choice);
-// "agent-web-rules": the allowed and denied sites, the one chosen removed.
-void act_agent_web_rules(App *app, int a, int b);
-// For tests: the rules, as "project:a,b allowed:c denied:d".
-Str agent_web_state(App *app, Arena *arena);
-// The search service chosen, "(not there)" when it cannot search, and the providers the
-// extensions bring: "brave providers:brave", for tests.
-Str agent_web_search_state(App *app, Arena *arena);
-// agent.c: whether the person trusted the project's folder, and the web of the thread shown.
-bool agent_trusted(App *app);
-// ai.browser.*: the browser program found on this machine and the size of its pages; NULL when
-// it is turned off or there is none (agent_web_browser_why says which).
-const char *agent_web_browser(App *app, u32 *width, u32 *height);
-const char *agent_web_browser_why(App *app);
-bool agent_web_browser_records(App *app);     // ai.browser.record
-u32 agent_web_browser_idle_close(App *app);   // ai.browser.idle_close, seconds; 0: never
-bool agent_web_browser_offered_out(App *app); // ai.browser.offer_to_external_agents
-
-// A thread that has a browser, for the Browser tab (agent.c).
-struct Browser;
-typedef struct AgentBrowserThread {
-    char id[40];
-    char title[96];
-    struct Browser *browser;
-    const char *dir; // the thread's folder for it
-    bool current;    // the thread shown in the agent panel
-    bool working;    // its agent is at work
-} AgentBrowserThread;
-u32 agent_browser_threads(App *app, AgentBrowserThread *out, u32 cap);
-// The thread's browser is ended and forgotten; its next call starts another.
-void agent_browser_close_of(App *app, const char *id);
-// A line added to a thread's conversation, for the person alone.
-void agent_browser_note(App *app, const char *id, Str text);
-const char *agent_current_thread(App *app); // the id of the thread shown; "" before it has one
-// The environment a thread's tools run in, with its mode and its browser; NULL when no open
-// thread has that id.
-struct ToolEnv;
-const struct ToolEnv *agent_thread_env(App *app, Str id);
-// For a script: a thread's browser recorded or not, and ended. False with why.
-bool agent_browser_record_of(App *app, const char *id, bool on, char *why, usize cap);
-bool agent_browser_close_thread(App *app, const char *id, char *why, usize cap);
-// control_mcp.c: `wye ctl mcp THREAD`, an MCP server on standard input and output that
-// offers the browser's tools to an external agent, each call sent on to the control socket.
-int control_mcp_main(const char *socket, const char *thread);
-bool agent_following(App *app); // the editors follow the thread shown
-
-// agent_browser.c: the Browser tab, and every thread's browser moved on once a frame.
-enum {
-    AGENT_BROWSER_SHOW,
-    AGENT_BROWSER_TAKE_OVER,
-    AGENT_BROWSER_SCREENSHOT,
-    AGENT_BROWSER_RECORD,
-    AGENT_BROWSER_CLOSE,
-};
-void act_agent_browser(App *app, int what, int b);
-bool agent_browser_enabled(App *app, const char *action);
-bool agent_browser_checked(App *app, const char *action);
-bool agent_browser_is(const Tab *t);
-void agent_browser_tick(App *app);
-// A call of a browser, a picture or a recording's file is under way (scripted tests settle).
-bool agent_browser_busy(App *app);
-bool agent_browser_recording(App *app);
-void agent_browser_tab_free(App *app, Tab *t);
-// A thread is being deleted: what the tab and the recording hold of it is let go.
-void agent_browser_thread_gone(App *app, const char *thread);
-void agent_browser_shutdown(App *app);
-void agent_browser_draw(App *app, Tab *t, RectF area);
-void agent_browser_mouse_down(App *app, Tab *t, const Event *ev);
-void agent_browser_mouse_up(App *app, Tab *t, f32 x, f32 y);
-void agent_browser_mouse_move(App *app, f32 x, f32 y);
-void agent_browser_scroll(App *app, Tab *t, const Event *ev);
-// While the person has taken the page over: a key or typed text goes to the page alone.
-bool agent_browser_takes_keys(App *app);
-bool agent_browser_key(App *app, const Event *ev, bool down);
-bool agent_browser_text(App *app, const Event *ev);
-// The browsers of the threads and the tab, as text (scripted tests): the query "browser".
-Str agent_browser_state(App *app, Arena *arena);
-// The targets "browser-take-over", "browser-screenshot", "browser-record", "browser-system"
-// and "browser-page X,Y" (a point of the page, in its points).
-bool agent_browser_target(App *app, Str what, Str arg, RectF *out);
-
-// agent_context.c: @-mentions, slash commands, the rules library, profiles and checkpoints.
-void agent_context_configure(App *app, const JsonValue *settings);
-void agent_context_tick(App *app);
-bool agent_context_busy(App *app); // a page being fetched for a message
-void agent_context_shutdown(App *app);
-// A character was typed in the message box: '@' and '/' open their lists. True when one did.
-bool agent_context_typed(App *app, Str s);
-void act_agent_mention(App *app, int tab, int b);
-void act_agent_slash(App *app, int a, int b);
-void act_agent_rules_library(App *app, int a, int b);
-void act_agent_new_rule(App *app, int a, int b);
-void act_agent_toggle_default_rule(App *app, int a, int b);
-void act_agent_profile(App *app, int a, int b);
-void act_agent_reasoning(App *app, int a, int b);
-void act_mcp_servers(App *app, int sign_out, int b);
-void act_agent_restore_checkpoint(App *app, int a, int b);
-// The profile chosen and the person's default rules, into a thread's tools (agent.c env_apply).
-struct ToolEnv;
-void agent_profile_apply(App *app, struct ToolEnv *env);
-const char *agent_profile_name(App *app);
-// "Profile: Ask" for the panel; "" for a profile that offers every tool.
-const char *agent_profile_label(App *app);
-u32 agent_default_rule_count(App *app);
-// A file of the rules library was saved: the rules are read again.
-void agent_context_rules_changed(App *app);
-// The agent of `thread` is about to change a file: what it is now, for the checkpoints.
-void agent_checkpoint_touch(App *app, const char *thread, const char *abs, bool existed, Str text,
-                            bool deleting, const char *to);
-// The messages from `note` on were taken out of a thread (an edited message sent again).
-void agent_checkpoints_forget(App *app, const char *thread, u32 note);
-bool agent_context_query(App *app, Str name, Str arg, Arena *arena, Str *out);
 
 // tags.c: closing and renaming HTML, XML and JSX tags, and Emmet.
 void tags_typed(App *app, Str s); // after text was typed in the editor
@@ -3295,38 +2675,6 @@ void files_recent_reload(App *app);
 // The file a command is about: the file tree's selection while the tree has
 // the focus, the active tab's file otherwise. False when there is none.
 bool files_target(App *app, Arena *arena, Str *abs, bool *is_dir, bool *is_root);
-
-// local_history.c: revisions of the project's files recorded at save, on a change on disk and
-// at opening; labels at moments of the project; browsing, comparing and restoring them; files
-// brought back; undo kept across restarts. Everything is under the data folder.
-enum { LOCALHIST_SHOW, LOCALHIST_DELETED, LOCALHIST_LABEL };
-void localhist_init(App *app);
-void localhist_shutdown(App *app);
-// Records the document's file as it is on disk now, on the thread pool, under a label ("Saved").
-void localhist_record(App *app, OpenDoc *od, const char *label);
-// A document changed on disk is read again when it has no unsaved changes, or marked as in
-// conflict (workspace.c). True when it was read again.
-bool app_follow_disk(App *app, OpenDoc *od);
-// Records a file that is about to go to the Trash, as it is now.
-void localhist_trashing(App *app, const char *abs);
-// Marks this moment of the project: a test run, a change of an agent accepted.
-void localhist_label(App *app, const char *label);
-// A document just read from disk gets back the undo kept when it was last let go, when its
-// text is still the one that was kept; a kept undo for another text is removed.
-void localhist_restore_undo(App *app, Document *doc);
-// A document just read from disk whose kept text `text` is about to come back (hot exit)
-// takes the buffer the kept undo rebuilds, when that undo is the one of this text: the
-// document then holds `text`, with unsaved changes, and its undo. False, and nothing done,
-// when there is no such undo.
-bool localhist_restore_unsaved(App *app, Document *doc, Str text);
-// Keeps the undo of a document that is let go, when what it holds is what is on disk, or is
-// kept for the next start (hot exit).
-void localhist_doc_dropped(App *app, OpenDoc *od);
-bool localhist_enabled(App *app, const char *action);
-void act_local_history(App *app, int what, int b);
-// Puts the open project first in the list of recent folders and saves it.
-void files_recent_add(App *app);
-void files_shutdown(App *app);
 
 // large_files.c
 // A document for a file of info.size bytes that is read on the thread pool, or NULL (and
@@ -3490,38 +2838,6 @@ enum {
 //   X_enabled             whether one of its actions can do something now
 //   act_X                 its actions, by the numbers below
 
-// tests.c: running what the gutter's ▶ stands for, and what a test run reports.
-typedef enum TestMark {
-    TEST_MARK_NONE,
-    TEST_MARK_PASSED,
-    TEST_MARK_FAILED,
-    TEST_MARK_SKIPPED
-} TestMark;
-void tests_init(App *app);
-void tests_shutdown(App *app);
-// How the tests a ▶ stands for went in the last run; NONE when it said nothing about them.
-TestMark tests_mark(const OpenDoc *od, const ViewRun *run);
-// Runs a runnable of the file at path in the dock, keeping what it reports. With `coverage`,
-// under the language's coverage tool, whose report is loaded when the run ends.
-void tests_run(App *app, const char *path, const ViewRun *run, bool coverage);
-// Debugs it with its debug configuration, when it has one.
-void tests_debug(App *app, const char *path, const ViewRun *run);
-// The end of a run watched with terminal_watch: its exit code and everything it printed.
-void tests_finished(App *app, bool closed, u32 serial, int code, Str output);
-// "running", "none", or "N passed, N failed, N skipped" for the last run (application tests).
-Str tests_summary(App *app, Arena *arena);
-bool tests_enabled(App *app, const char *action);
-enum {
-    TESTS_RUN_HERE,
-    TESTS_COVERAGE_HERE,
-    TESTS_DEBUG_HERE,
-    TESTS_AGAIN,
-    TESTS_FAILED_AGAIN,
-    TESTS_RESULTS,
-    TESTS_FAILURES,
-};
-void act_tests(App *app, int what, int b);
-
 // color_picker.c: a color of the text, or a new one, chosen in the picker.
 void act_pick_color(App *app, int a, int b);
 // A click on the square of color drawn before a color in a stylesheet opens the picker on it.
@@ -3540,67 +2856,6 @@ void color_picker_mouse_up(App *app);
 bool color_picker_target(App *app, Str kind, Str arg, f32 *x, f32 *y);
 // "closed", or the field's text and the hue, saturation and value shown (application tests).
 Str color_picker_text(App *app, Arena *arena);
-
-// coverage.c: which lines the tests ran, from coverage reports (workspace/coverage.h).
-void coverage_init(App *app);
-void coverage_shutdown(App *app);
-void coverage_tick(App *app);
-// The disk was looked at: reports written again are read again; `changed` says the watcher
-// saw a change, so the files "coverage.files" names are looked for anew.
-void coverage_disk_changed(App *app, bool changed);
-// The document is about to be freed: its marks go.
-void coverage_doc_dropped(App *app, const OpenDoc *od);
-// Reads a report (a path from the project's folder, or absolute) in the background; what it
-// holds takes the place of what that file gave before. `announce` says so when it is in.
-void coverage_load_file(App *app, const char *path, bool announce);
-// The report of a Run with Coverage: read, then removed; it takes the place of the last
-// run's.
-void coverage_load_run(App *app, const char *path);
-// A report is being looked for or read (tests wait for it).
-bool coverage_busy(App *app);
-// What the text view draws for a document: its marks (NULL for none), and how.
-typedef struct CoverageShown {
-    const CoverageMarks *marks;
-    bool gutter;    // the marks in the gutter ("gutter.coverage")
-    bool dim;       // the file changed after its report
-    bool branches;  // partial lines told from covered ones
-    bool highlight; // the lines' background tinted too
-} CoverageShown;
-CoverageShown coverage_shown(const OpenDoc *od);
-// A mark at the right end of `at`: a thin bar for a line that ran, a wide one for one that
-// did not, a wide one in pieces for one that ran in part.
-void coverage_draw_mark(Renderer *r, CoverageMarkKind kind, RectF at, f32 scale, bool dim);
-Color coverage_line_tint(CoverageMarkKind kind, bool dim);
-// The active file's percentage for the status bar, in the color of the thresholds; false when
-// there is nothing to say.
-bool coverage_status_text(App *app, const OpenDoc *od, char *out, usize cap, Color *color);
-// The same for a file or a folder of the tree, by its path from the project's folder.
-bool coverage_tree_text(App *app, Str rel, char *out, usize cap, Color *color);
-// "changed lines: 18 of 25 covered" for the rows (from 0) of a document that a change added
-// or modified; false when the report says nothing of them. `all`: none is left uncovered.
-bool coverage_changed_text(App *app, const OpenDoc *od, const u32 *rows, u32 count, char *out,
-                           usize cap, bool *all);
-// The Coverage tab's grid: a header was clicked, a row was opened, Refresh was asked.
-void coverage_grid_sorted(App *app, Grid *g);
-void coverage_grid_open(App *app, Grid *g);
-void coverage_grid_reload(App *app);
-bool coverage_enabled(App *app, const char *action);
-enum {
-    COVERAGE_LOAD,
-    COVERAGE_CLEAR,
-    COVERAGE_TOGGLE,
-    COVERAGE_SUMMARY,
-    COVERAGE_NEXT,
-    COVERAGE_PREVIOUS,
-    COVERAGE_SHOW_LINE,
-    COVERAGE_FILTER,
-    COVERAGE_EXPORT,
-};
-void act_coverage(App *app, int what, int b);
-// For application tests: "coverage" (each mark of the text in front, "3:covered:12,
-// 4:uncovered:0, 7:partial:1/2"), "coverage.summary", "coverage.stale" and the others of
-// documentation/testing.md.
-Str coverage_query(App *app, Str what, Arena *arena);
 
 // bookmarks.c: lines marked to come back to (workspace/bookmarks.h), kept per project.
 void bookmarks_init(App *app);
@@ -3623,330 +2878,6 @@ enum {
 void act_bookmark(App *app, int what, int arg);
 // Every bookmark as "path:line; ...", paths relative to the project (application tests).
 Str bookmarks_text(App *app, Arena *arena);
-
-// hex_view.c: a file's bytes in a tab of their own (TAB_HEX), edited one at a time.
-typedef struct HexView HexView;
-bool hex_view_is(const Tab *t);
-// Whether the bytes differ from the file's; the document's hex view let go (app_drop_doc).
-bool hex_view_modified(const OpenDoc *od);
-void hex_view_free(OpenDoc *od);
-// Writes the bytes to the file; false when they were not (the file changed on disk meanwhile
-// asks first).
-bool hex_view_save(App *app, OpenDoc *od);
-enum {
-    HEX_OPEN, // the file of the tree's row, or of the active tab
-    HEX_LEFT,
-    HEX_RIGHT,
-    HEX_UP,
-    HEX_DOWN,
-    HEX_PAGE_UP,
-    HEX_PAGE_DOWN,
-    HEX_ROW_START,
-    HEX_ROW_END,
-    HEX_FILE_START,
-    HEX_FILE_END,
-    HEX_SWITCH_COLUMN,
-    HEX_GO_TO_OFFSET,
-};
-void act_hex(App *app, int what, int b);
-bool hex_view_enabled(App *app, const char *action);
-// Typing, undo and Go to Line when a hex tab is active: false when it is not, and the text's
-// own takes over.
-bool hex_view_type(App *app, Str s);
-bool hex_view_undo(App *app, bool redo);
-bool hex_view_go_to_offset(App *app);
-void hex_view_draw(App *app, Tab *t, RectF area, bool focused);
-void hex_view_mouse_down(App *app, Tab *t, const Event *ev);
-void hex_view_scroll(App *app, Tab *t, const Event *ev);
-// The status bar's offset and byte, for the active hex tab.
-bool hex_view_status(App *app, char *out, usize cap);
-// For tests: the active hex tab as text, and where "hex-byte N" and "hex-char N" are.
-Str hex_view_text(App *app, Arena *arena);
-bool hex_view_target(App *app, Str kind, Str arg, RectF *out);
-
-// notebook.c: a Jupyter notebook shown as its cells (text/notebook.h reads them).
-bool notebook_is_path(const char *path);
-bool notebook_is(const Tab *t);
-void notebook_tab_free(App *app, Tab *t);
-void notebook_draw(App *app, Tab *t, RectF area, bool focused);
-void notebook_mouse_down(App *app, Tab *t, const Event *ev);
-void notebook_mouse_drag(App *app, Tab *t, f32 x, f32 y);
-void notebook_mouse_up(App *app, Tab *t);
-void notebook_scroll(App *app, Tab *t, const Event *ev);
-// The editor of the cell being typed in. *is_notebook says the active tab is a notebook,
-// whose keys then go to that editor or, with none, to no text at all.
-Editor *notebook_editor(App *app, bool *is_notebook);
-// "notebook" for a notebook tab, "notebook-cell" while a cell is typed in; NULL for others.
-const char *notebook_context(App *app, const Tab *t);
-enum {
-    NOTEBOOK_RUN,
-    NOTEBOOK_RUN_ADVANCE,
-    NOTEBOOK_ADD_ABOVE,
-    NOTEBOOK_ADD_BELOW,
-    NOTEBOOK_DELETE,
-    NOTEBOOK_MOVE_UP,
-    NOTEBOOK_MOVE_DOWN,
-    NOTEBOOK_TO_CODE,
-    NOTEBOOK_TO_MARKDOWN,
-    NOTEBOOK_CLEAR_OUTPUTS,
-    NOTEBOOK_CLEAR_ALL,
-    NOTEBOOK_TOGGLE_RAW,
-    NOTEBOOK_SELECT_PREVIOUS,
-    NOTEBOOK_SELECT_NEXT,
-    NOTEBOOK_EDIT_CELL,
-    NOTEBOOK_LEAVE_CELL,
-};
-void act_notebook(App *app, int what, int b);
-bool notebook_enabled(App *app, const char *action);
-// Shows a notebook's tab as its JSON, or the JSON as the notebook again.
-void notebook_toggle_raw(App *app, Tab *t);
-// Undoes or redoes the last change to the notebook, when no cell is being typed in. False
-// when the active tab is not a notebook, or a cell is.
-bool notebook_undo(App *app, bool redo);
-// For what runs cells (notebook_kernel.c). A code cell's text; false for a cell that is not
-// code or not there.
-bool notebook_cell(App *app, Tab *t, u32 cell, Str *source, Arena *arena);
-typedef enum NotebookChange {
-    NOTEBOOK_CHANGE_CLEAR,  // no outputs, no count
-    NOTEBOOK_CHANGE_COUNT,  // the count becomes `count`
-    NOTEBOOK_CHANGE_OUTPUT, // one more output: `output` is its JSON object
-    NOTEBOOK_CHANGE_STDOUT, // more text printed: `output` is the text
-    NOTEBOOK_CHANGE_STDERR,
-} NotebookChange;
-// Changes a code cell of the file, as an edit of the document. False when nothing changed.
-bool notebook_change(App *app, Tab *t, u32 cell, NotebookChange what, Str output, i64 count);
-u32 notebook_cell_count(App *app, Tab *t);
-// A place inside a cell that stays in it as the file changes, and the cell such a place is
-// in now (UINT32_MAX when there is none).
-bool notebook_cell_anchor(App *app, Tab *t, u32 cell, Anchor *at);
-u32 notebook_cell_of(App *app, Tab *t, Anchor at);
-// The kernel the notebook names (metadata.kernelspec.name), or "".
-Str notebook_kernel_name(App *app, Tab *t, Arena *arena);
-// "mode" (command, edit, error, json, none), "error", "selected" (from 1), "cells", "outputs"
-// and "text" of the selected cell (application tests).
-Str notebook_state(App *app, Str what, Arena *arena);
-// "cell N": the first line of the Nth cell's text; "cell-prompt N": beside it.
-bool notebook_target(App *app, Str what, Str arg, RectF *out);
-
-// notebook_kernel.c: the kernels that run the cells of notebooks.
-// Queues a code cell for the notebook's kernel, which is started when there is none (after
-// the folder is trusted).
-void notebook_run_cell(App *app, Tab *t, u32 cell);
-// What stands for a cell's count while it runs or waits to ("[*]:"), or "".
-Str notebook_cell_state(App *app, Tab *t, u32 cell);
-void notebook_kernel_tick(App *app);
-void notebook_kernel_shutdown(App *app);
-// A tab is closing: the kernel of its notebook ends when no other tab shows it.
-void notebook_kernel_tab_closed(App *app, Tab *t);
-// "not started", "starting", "idle", "busy", "waiting for input", "ended: why".
-Str notebook_kernel_status(App *app, Tab *t, Arena *arena);
-// Whether the running cell's code waits for a line of input: the cell, the question, and the
-// editor the line is typed in.
-bool notebook_kernel_asks(App *app, Tab *t, u32 *cell, Str *prompt, bool *password, Editor **ed);
-enum {
-    NOTEBOOK_KERNEL_RUN_ALL,
-    NOTEBOOK_KERNEL_INTERRUPT,
-    NOTEBOOK_KERNEL_RESTART,
-    NOTEBOOK_KERNEL_RESTART_RUN_ALL,
-    NOTEBOOK_KERNEL_SHUT_DOWN,
-    NOTEBOOK_KERNEL_SUBMIT_INPUT,
-    NOTEBOOK_KERNEL_VIEW_AS_TABLE,
-};
-void act_notebook_kernel(App *app, int what, int b);
-bool notebook_kernel_enabled(App *app, const char *action);
-// Runs code in a notebook's kernel without a trace in the notebook: no count, no output.
-// `fn` is called once with what the code printed, or with why there is nothing (ok false).
-// False, and fn is not called, when the notebook has no kernel that is ready.
-typedef void (*NotebookEvalFn)(App *app, u64 tag, bool ok, Str printed);
-bool notebook_kernel_evaluate(App *app, const OpenDoc *od, Str code, NotebookEvalFn fn, u64 tag);
-// The name at the cursor of the cell being edited, or what is selected in it; "" otherwise.
-Str notebook_name_at_cursor(App *app, Arena *arena);
-
-// data_view.c: a Python value (a DataFrame, an array, a list of records) as a table in the
-// dock, read a page at a time from a notebook's kernel or from the debugger.
-void data_view_open(App *app, bool from_debugger, OpenDoc *od, Str expr);
-void data_view_more(App *app, Grid *g);
-void data_view_reload(App *app, Grid *g);
-void data_view_closed(App *app, Grid *g);
-void data_view_shutdown(App *app);
-// The state of the data tab in front, as grid_state_text gives it; "" when there is none.
-Str data_view_text(App *app, Arena *arena);
-
-// sheet_view.c: a spreadsheet's workbook (.xlsx, .xls, .ods) as a table in its own tab, a
-// sheet at a time; a CSV file's tab turned into a table by Preview. Read-only.
-bool sheet_is_workbook(const char *path);
-bool sheet_is_csv(const OpenDoc *od);
-// Makes the tab a table (TAB_GRID) of its file and starts reading it; a CSV tab's grid is kept
-// while it shows the text again.
-void sheet_view_attach(App *app, Tab *t);
-// A CSV file's tab between its text and its table.
-void sheet_view_toggle(App *app, Tab *t);
-// Whether a tab shows a spreadsheet's table.
-bool sheet_view_tab(App *app, const Tab *t);
-void sheet_view_reload(App *app, Grid *g);
-void sheet_view_closed(App *app, Grid *g);
-void sheet_view_shutdown(App *app);
-void sheet_view_tick(App *app);
-void sheet_view_select(App *app, Grid *g, u32 sheet);
-bool sheet_view_enabled(App *app, const char *action);
-void act_sheet(App *app, int step, int b);
-// The grid with the bar of the workbook's sheets below it.
-void sheet_view_draw(App *app, Tab *t, RectF area, bool focused);
-// A click on the bar of sheets; false when it is elsewhere.
-bool sheet_view_mouse_down(App *app, Tab *t, const Event *ev);
-// Where the button of a sheet of the tab in front is, for a script's `sheet NAME`.
-bool sheet_view_target(App *app, Str name, RectF *out);
-// The sheets of the tab in front, then its grid as grid_state_text gives it.
-Str sheet_view_text(App *app, Arena *arena);
-
-// python.c: the project's Python interpreter (workspace/python_env.h).
-void python_init(App *app);
-void python_shutdown(App *app);
-void python_tick(App *app);
-// Detects again: at once from the files, then in the background with what poetry, conda and
-// the interpreter itself say. After the settings, trust or the choice changed.
-void python_refresh(App *app);
-// The same when one of the files that say which Python it is changed on disk.
-void python_disk_changed(App *app);
-// The answer in use; never NULL.
-const PythonEnv *python_env(App *app);
-// The interpreter to run: the answer's, or "python3" when there is none.
-const char *python_path(App *app);
-// Asks whether to trust the folder when its own environment waits for that. False when
-// nothing waits.
-bool python_ask_trust(App *app);
-// For a Python file, what the status bar says: ".venv 3.12.4". False for other files.
-bool python_status_text(App *app, const OpenDoc *od, char *out, usize cap);
-typedef enum PythonFill {
-    PYTHON_FILL_SHELL, // a word for the shell
-    PYTHON_FILL_JSON,  // the inside of a JSON string
-    PYTHON_FILL_LABEL, // "python", for what a person reads
-} PythonFill;
-// Replaces every "{python}" of a runnable's template.
-Str python_fill(App *app, Arena *arena, Str text, PythonFill how);
-// What makes a terminal or a task run in the environment, when the settings ask for it and
-// there is one. For a POSIX shell, `prefix` is text to put before the command; for another,
-// `vars` are "NAME=value" for its environment, ending with NULL. False when there is nothing.
-bool python_activation(App *app, Arena *arena, bool posix, Str *prefix, char *vars[3]);
-enum {
-    PYTHON_CHOOSE,
-    PYTHON_REFRESH,
-    PYTHON_CREATE_ENV,
-    PYTHON_INSTALL_DEPS,
-    PYTHON_INSTALL_PACKAGE,
-    PYTHON_SHOW_PACKAGES,
-    PYTHON_UPGRADE_PACKAGE,
-    PYTHON_UNINSTALL_PACKAGE,
-    PYTHON_RUN_CELL,
-    PYTHON_RUN_CELL_ADVANCE,
-    PYTHON_RUN_ALL_CELLS,
-    PYTHON_RESTART_CONSOLE,
-};
-// Whether a tab shows a Python file that has code cells (`# %%`).
-bool python_has_cells(App *app, const Tab *t);
-// Runs the cell whose marker is on a row of a tab's file, in the console.
-void python_run_cell_at(App *app, Tab *t, u32 row);
-// What the console's terminal holds, "" when there is none (application tests).
-Str python_console_text(App *app, Arena *arena);
-// The cells of the active file: "0; 3 Load; 8 [markdown] Notes", each with the row of its
-// marker from 1 (0 for what is above the first) and its title (application tests).
-Str python_cells_text(App *app, Arena *arena);
-void act_python(App *app, int what, int b);
-bool python_enabled(App *app, const char *action);
-// A task of this file's ended: the environment and the list of packages are read again.
-void python_task_ended(App *app, const char *label, int code);
-// Whether a tab is the list of packages.
-bool python_packages_tab(const Tab *t);
-// Reads the list of packages again, into its tab when it is open.
-void python_packages_reload(App *app);
-// "loading", the error, or "name version[ -> latest]; ..." (application tests).
-Str python_packages_text(App *app, Arena *arena);
-// Offers to install a module the environment lacks (debugpy, ipykernel): a question, then
-// the task. `what_for` ends the question: "to debug".
-void python_offer_install(App *app, const char *module, const char *what_for);
-// The folder was trusted: what waited for that starts.
-void app_trust_changed(App *app);
-
-// debug.c: the debugger.
-void debug_init(App *app);
-void debug_shutdown(App *app);
-void debug_configure(App *app, const JsonValue *settings);
-// Starts a debug configuration given as JSON (a ▶'s), as if chosen from the list.
-bool debug_start_json(App *app, Str json);
-void debug_tick(App *app);
-void debug_panel_draw(App *app, RectF area);
-void debug_panel_click(App *app, const Event *ev);
-void debug_panel_scroll(App *app, f64 dy);
-void debug_panel_context(App *app, const Event *ev);
-Editor *debug_editor(App *app);
-bool debug_enabled(App *app, const char *action);
-enum {
-    DEBUG_PANEL,
-    DEBUG_START,
-    DEBUG_CONTINUE,
-    DEBUG_PAUSE,
-    DEBUG_STOP,
-    DEBUG_RESTART,
-    DEBUG_STEP_OVER,
-    DEBUG_STEP_IN,
-    DEBUG_STEP_OUT,
-    DEBUG_TOGGLE_BREAKPOINT,
-    DEBUG_CLEAR_BREAKPOINTS,
-    DEBUG_RUN_TO_CURSOR,
-    DEBUG_ADD_WATCH,
-    DEBUG_VIEW_AS_TABLE,
-    DEBUG_CONSOLE,
-    DEBUG_EDIT_CONFIGURATIONS,
-    DEBUG_PANEL_UP,
-    DEBUG_PANEL_DOWN,
-    DEBUG_PANEL_EXPAND,
-    DEBUG_PANEL_COLLAPSE,
-    DEBUG_PANEL_ACTIVATE,
-    DEBUG_PANEL_REMOVE,
-    DEBUG_EVALUATE,
-    DEBUG_EDIT_BREAKPOINT,
-    DEBUG_ADD_LOGPOINT,
-    DEBUG_ADD_FUNCTION_BREAKPOINT,
-    DEBUG_BREAK_ON_VALUE_CHANGE,
-    DEBUG_SET_VALUE,
-    DEBUG_DISASSEMBLY,
-    DEBUG_INSTRUCTION_STEPS,
-    DEBUG_HISTORY_PREVIOUS,
-    DEBUG_HISTORY_NEXT,
-};
-void act_debug(App *app, int what, int b);
-// The console's document: Enter evaluates there.
-bool debug_is_console(App *app, const OpenDoc *od);
-// Up and Down in the console's last line go through what was evaluated before.
-bool debug_history_applies(App *app);
-// The document is about to be freed: its breakpoints become rows again.
-void debug_doc_dropped(App *app, const OpenDoc *od);
-// A click beside the line numbers sets or removes a breakpoint.
-bool debug_gutter_click(App *app, Tab *t, f32 x, f32 y);
-// What the gutter shows on a row of a file, and the drawing of it.
-enum {
-    DEBUG_MARK_BREAK = 1,   // a breakpoint
-    DEBUG_MARK_PENDING = 2, // one the adapter could not place
-    DEBUG_MARK_HERE = 4,    // the program stands here
-    DEBUG_MARK_FRAME = 8,   // a caller's frame, chosen in the panel, is here
-    DEBUG_MARK_COND = 16,   // the breakpoint has a condition or a hit count
-    DEBUG_MARK_LOG = 32,    // the breakpoint logs instead of stopping
-};
-u32 debug_row_marks(const OpenDoc *od, u32 row);
-void debug_draw_marks(Renderer *r, u32 marks, RectF line, f32 gutter_w, f32 scale);
-// The bug in the status bar says whether a program is running or stopped.
-Color debug_icon_color(App *app, Color normal);
-// Whether a program is being debugged.
-bool debug_running(App *app);
-// Everything the debugger shows, as text (scripted tests).
-Str debug_state_text(App *app, Arena *arena);
-// Evaluates an expression in the program being debugged, in the frame that is shown. `fn` is
-// always called, once. For what is not typed by the person: nothing is written in the console.
-typedef void (*DebugEvalFn)(void *user, bool ok, Str result);
-void debug_evaluate(App *app, Str expr, DebugEvalFn fn, void *user);
-// The value of an expression under the pointer in a file, while the program is stopped. False
-// when the debugger has nothing to say about it, and fn is then not called.
-bool debug_hover(App *app, const OpenDoc *od, Str expr, DebugEvalFn fn, void *user);
 
 // collab.c: sharing a project over the network.
 void collab_init(App *app);
@@ -4008,305 +2939,12 @@ void assist_remote_hover(App *app, u64 request, Str text);
 void assist_remote_completion(App *app, u64 request, const struct SessionCompletion *items,
                               u32 count, bool incomplete);
 
-// agent.c: inline completions and the agent panel.
-void agent_init(App *app);
-void agent_shutdown(App *app);
-void agent_configure(App *app, const JsonValue *settings);
-// Opens again the threads that were open when the project was last closed (their files are
-// under config_threads_dir). Call once the settings are read.
-void agent_restore_threads(App *app);
-void agent_tick(App *app);
-// What of an agent's place in this document is drawn now (OpenDoc.agent_mark): false when
-// nothing is.
-bool agent_mark_of(App *app, const OpenDoc *od, AgentMark *out);
-// A document was read again from disk while it had no unsaved changes; `before` is its text
-// until then. When an agent at work said it changes that file, what changed is its doing:
-// marked, and gone to when it is followed.
-void agent_disk_changed(App *app, OpenDoc *od, const Rope *before);
-// The label of an agent's place over a view just drawn (EditorView.agent_label_shown).
-void agent_label_draw(App *app, const EditorView *view, RectF clip);
-// About how many bytes the agent's threads hold: their conversations and the rows laid out
-// from them. For the performance panel.
-usize agent_memory(App *app);
-// What the agent's threads are doing, the most pressing first: one that asks
-// outranks one at work. For marks outside the panel.
-typedef enum AgentActivity { AGENT_IDLE, AGENT_WORKING, AGENT_ASKING } AgentActivity;
-AgentActivity agent_activity(App *app);
-// From 0 to 1 and back, every two seconds, for a mark that pulses while a thread works.
-f32 agent_pulse(App *app);
-// `ms`, or less while a thread works, so that the loop wakes for the next step of its marks.
-u32 agent_wait_ms(App *app, u32 ms);
-void agent_panel_draw(App *app, RectF area);
-void agent_panel_click(App *app, const Event *ev);
-bool agent_panel_hover(App *app, f32 x, f32 y);
-// A drag that selects text of the conversation or moves a thread's tab along the strip;
-// false when none is under way.
-bool agent_panel_drag(App *app, f32 x, f32 y);
-void agent_panel_release(App *app);
-// Adds a text file to what the next message carries. False (and the status
-// bar says why) for a folder, a file that is not text, or one too large.
-bool agent_add_file(App *app, const char *path);
-// Adds a picture copied to the clipboard (PNG, JPEG, GIF or WebP bytes) to what the next
-// message carries, keeping it as a file so the conversation can draw it. False (and the
-// status bar says why) when the agent takes no pictures, or it is not one.
-bool agent_paste_image(App *app, Str bytes);
-// The model settings of the agent, for others who ask a model (the review's guide).
-typedef struct AiConfig AiConfig;
-const AiConfig *agent_config(App *app);
-// Remembers that `text` was just copied from the selection of a tab, so that pasting it in
-// the agent's field can name its file and lines. Anything else copied forgets it.
-void agent_note_copy(App *app, Tab *t, Str text);
-// Pasting `text` in the agent's field: true when it was lines copied from a file, which then
-// go with the next message as an attachment instead of as text.
-bool agent_paste_reference(App *app, Str text);
-// Text that goes with the next message of the agent panel, under a name; shows the panel.
-void agent_attach_text(App *app, Str name, Str block);
-void agent_drop_hover(App *app, bool over);
-void agent_panel_scroll(App *app, f64 dy);
-void agent_panel_context(App *app, const Event *ev);
-Editor *agent_editor(App *app);
-bool agent_enabled(App *app, const char *action);
-// A control of the panel as drawn in the last frame, by name ("stop", "send", "follow"), for tests.
-bool agent_target(App *app, Str name, RectF *out);
-// The queries "agent.*" of app_query (documentation/testing.md lists them).
-bool agent_query(App *app, Str name, Str arg, Arena *arena, Str *out, Str *error);
-// Threads by their id, for the control socket (control.c). The state is a ThreadState
-// (ai/thread_file.h), -1 for no such thread.
-Str agent_threads_json(App *app, Arena *arena);
-bool agent_thread_new(App *app, Str agent, Str worktree, Str prompt, char *id_out, Arena *arena,
-                      Str *error);
-bool agent_thread_send(App *app, Str id, Str text, Arena *arena, Str *error);
-// The same, with what the transcript shows of the message (empty: all of it).
-bool agent_thread_send_shown(App *app, Str id, Str text, Str shown, Arena *arena, Str *error);
-// For review_agent.c. The open thread about the review with this base (the last one opened),
-// without showing it; false when there is none.
-bool agent_find_review_thread(App *app, const char *spec, char *id_out);
-// That thread, made when there is none and `create` (a thread that only reads, in plan mode),
-// shown in the panel. id_out holds 40 bytes.
-bool agent_review_thread(App *app, const char *spec, bool create, char *id_out);
-// What a thread shows, and whether a turn is under way; NULL for no such thread.
-const struct Transcript *agent_thread_transcript(App *app, Str id, bool *working);
-// The thread's record of what became of its proposals, to read and change in place; kept with
-// the thread. NULL for no such thread.
-char *agent_thread_proposals(App *app, Str id, usize *cap);
-// Shows the panel with the keyboard in its field.
-void agent_focus_field(App *app);
-int agent_thread_state(App *app, Str id);
-bool agent_thread_text(App *app, Str id, bool whole, Arena *arena, Str *out);
-bool agent_thread_diff(App *app, Str id, Arena *arena, Str *out);
-bool agent_thread_stop(App *app, Str id);
-bool agent_thread_answer(App *app, Str id, bool allow, Arena *arena, Str *error);
-bool agent_thread_set_mode(App *app, Str id, Str mode, Arena *arena, Str *error);
-enum {
-    AGENT_PANEL,
-    AGENT_NEW_THREAD,
-    AGENT_CLOSE_THREAD,
-    AGENT_NEXT_THREAD,
-    AGENT_MOVE_THREAD_LEFT,
-    AGENT_MOVE_THREAD_RIGHT,
-    AGENT_RENAME_THREAD,
-    AGENT_THREADS,
-    AGENT_NEW_WORKTREE_THREAD,
-    AGENT_OPEN_WORKTREE,
-    AGENT_REVIEW_WORKTREE,
-    AGENT_TAKE_WORK,
-    AGENT_PERMISSION_MODE,
-    AGENT_TOGGLE_PLAN_MODE,
-    AGENT_TRUST_FOLDER,
-    AGENT_NEXT_ATTENTION,
-    AGENT_DELETE_THREAD,
-    AGENT_SEND,
-    AGENT_STOP,
-    AGENT_QUEUE_SEND_NOW,
-    AGENT_QUEUE_EDIT,
-    AGENT_QUEUE_REMOVE,
-    AGENT_QUEUE_CLEAR,
-    AGENT_COPY,
-    AGENT_COPY_MESSAGE,
-    AGENT_COPY_CODE,
-    AGENT_OPEN_IMAGE,
-    AGENT_COPY_THREAD,
-    AGENT_EDIT_MESSAGE,
-    AGENT_EDIT_CANCEL,
-    AGENT_ADD_SELECTION,
-    AGENT_REVIEW,
-    AGENT_ACCEPT_HUNK,
-    AGENT_REJECT_HUNK,
-    AGENT_ACCEPT_ALL,
-    AGENT_REJECT_ALL,
-    AGENT_ACCEPT_COMPLETION,
-    AGENT_TOGGLE_COMPLETIONS,
-    AGENT_DISMISS_COMPLETION,
-    AGENT_CHOOSE,
-    AGENT_REMOVE_ATTACHMENT,
-    AGENT_PASTE_TEXT,
-    AGENT_OPEN_ATTACHMENT,
-    AGENT_SIGN_IN,
-    AGENT_OPTIONS,
-    AGENT_UNDO_CHANGE,
-    AGENT_FOLLOW,
-    AGENT_PLAN_PROCEED,
-    AGENT_PLAN_PROCEED_IN_THREADS,
-    AGENT_PLAN_REVISE,
-    AGENT_PLAN_COMMENT,
-    AGENT_PLAN_OPEN,
-};
-void act_agent(App *app, int what, int b);
-
-// control.c: the control socket and `wye ctl`.
-void control_init(App *app);
-void control_shutdown(App *app);
-void control_tick(App *app);
-// Where the window's control socket is; NULL when it has none.
-const char *control_socket(App *app);
-// `ms`, or less when a wait of a client times out sooner.
-u32 control_wait_ms(App *app, u32 ms);
-// `wye ctl ...`: argv after "ctl". Returns the process's exit status.
-int control_main(int argc, char **argv);
-
-// predict.c: edit predictions.
-void predict_init(App *app);
-void predict_shutdown(App *app);
-// From the person's own settings ("edit_predictions"); a project cannot turn them on.
-void predict_configure(App *app, const JsonValue *settings);
-void predict_tick(App *app);
-// How long the loop may sleep: `ms`, or less when a request is due sooner.
-u32 predict_wait_ms(App *app, u32 ms);
-// The modifiers held, for the mode that shows predictions only while Alt is down.
-void predict_mods(App *app, u32 mods);
-// Turned on: the model provider's inline completions then stay out of the way.
-bool predict_enabled(App *app);
-// A change is on screen: the keys of the "prediction" context are its.
-bool predict_visible(App *app);
-// Whether a key bound to `action` in that context is taken, or goes on to the editor.
-bool predict_key_applies(App *app, const char *action, u32 mods);
-// The next edits of a document are not the person typing (a reload, a formatter).
-void predict_not_typing(App *app, OpenDoc *od);
-// Over the text of a tab: the box of a change, or the hint at the edge.
-void predict_draw(App *app, Tab *t);
-// The status bar's segment, full or short; empty when off. tone: 0 plain, 1 dim, 2 bad.
-const char *predict_status_text(App *app, bool narrow, int *tone);
-enum {
-    PREDICT_ACCEPT,
-    PREDICT_ACCEPT_WORD,
-    PREDICT_ACCEPT_LINE,
-    PREDICT_DISMISS,
-    PREDICT_SHOW,
-    PREDICT_TOGGLE,
-    PREDICT_STATS,
-    PREDICT_MODEL,
-    PREDICT_RESTART,
-    PREDICT_DELETE_MODELS,
-    PREDICT_MENU,
-};
-void act_predict(App *app, int what, int b);
-
-// mic.c: the microphone, shared. Voice input and a recording each open it and each read every
-// sample (16-bit mono at VOICE_RATE); the first to open it chooses the device. With a script's
-// audio set (voice-audio), that plays instead and no device is opened.
-enum { MIC_VOICE, MIC_RECORD, MIC_USERS };
-void mic_init(App *app);
-void mic_shutdown(App *app);
-bool mic_open(App *app, u32 user, const char *device, bool *fell_back, char *error, usize cap);
-void mic_close(App *app, u32 user);
-bool mic_is_open(App *app, u32 user);
-// The window closes: a microphone opened on it is let go (its users hear nothing more).
-void mic_window_closing(App *app, Window *window);
-usize mic_read(App *app, u32 user, i16 *out, usize cap);
-// Takes the samples over (malloc'd).
-void mic_set_script(App *app, i16 *samples, usize count);
-
-// record.c: screen recording.
-void record_init(App *app);
-// Ends a recording that runs, and waits for its file.
-void record_shutdown(App *app);
-void record_tick(App *app);
-// `ms`, or less while recording: the elapsed time shown, a frame owed, the microphone.
-u32 record_wait_ms(App *app, u32 ms);
-// After a frame is drawn and before it is shown: takes it when a recording wants it.
-void record_frame(App *app);
-// Over everything else: the outline of a recorded tab, and the controls when there is no status
-// bar to hold them.
-void record_draw(App *app);
-bool record_mouse_down(App *app, f32 x, f32 y);
-// The floating controls of the last frame, for tests: "mark", "pause" or "stop"; empty when
-// they are not shown.
-RectF record_control_rect(App *app, Str which);
-// What the status bar shows: false when nothing is recorded. *paused, the elapsed time as text,
-// and whether the red mark is lit (it blinks once a second).
-bool record_status(App *app, bool *paused, char *elapsed, usize cap, bool *lit);
-bool record_enabled(App *app, const char *action);
-// A recording was stopped and its file is not written yet.
-bool record_finishing(App *app);
-// A recording runs, or is paused.
-bool record_active(App *app);
-// The window is closing: a recording of it stops and is written.
-void record_window_closing(App *app, AppWindow *w);
-// For application tests: "idle", "recording window 640x400 frames 3"...; the last file.
-Str record_state_text(App *app, Arena *arena);
-Str record_last_file(App *app, Arena *arena);
-// For scripts: "state ...\nfile PATH\nframes N\ndropped N\nerror ...\n", the file in full.
-Str record_script_text(App *app, Arena *arena);
-enum { RECORD_WINDOW, RECORD_TAB, RECORD_PAUSE, RECORD_STOP, RECORD_MENU, RECORD_REVEAL };
-void act_record(App *app, int what, int b);
-
-// voice.c: voice input.
-void voice_init(App *app);
-void voice_shutdown(App *app);
-// From the person's own settings ("voice"); a project cannot turn it on.
-void voice_configure(App *app, const JsonValue *settings);
-void voice_tick(App *app);
-// `ms`, or less while recording, so that the loop wakes to take the microphone's samples.
-u32 voice_wait_ms(App *app, u32 ms);
-// Recording: the keys of the "voice" context are its.
-bool voice_listening(App *app);
-// Around a key press: which key started a recording, for push-to-talk. voice_key_down returns
-// true when the key is the held shortcut repeating, which then goes nowhere else.
-bool voice_key_down(App *app, u32 key, bool repeat);
-void voice_key_dispatched(App *app);
-void voice_key_up(App *app, u32 key);
-// The status bar's segment; empty when voice input is off. tone: 0 plain, 1 dim, 2 bad.
-const char *voice_status_text(App *app, int *tone);
-// Scripts: a WAV file played instead of the microphone; the state, as text.
-bool voice_set_script_audio(App *app, const char *path);
-Str voice_state_text(App *app, Arena *arena);
-bool voice_action_enabled(App *app, const char *action);
-enum {
-    VOICE_DICTATE,
-    VOICE_COMMAND,
-    VOICE_STOP,
-    VOICE_CANCEL,
-    VOICE_RESTART,
-    VOICE_DELETE_MODELS,
-    VOICE_MENU,
-    VOICE_MICROPHONE,
-    VOICE_LANGUAGE,
-};
-// The language voice input transcribes: "auto" or a code such as "it".
-const char *voice_language(App *app);
-// The Whisper model for that language: its own from "models", else "model".
-const char *voice_model(App *app);
-// The recording device voice input uses: a name, or "" for the system's default.
-const char *voice_microphone(App *app);
-void act_voice(App *app, int what, int b);
-// A completion is shown as ghost text: Tab and Escape are its keys.
-bool agent_ghost_shown(App *app);
-// Whether the external agent of the thread shown is still opening its session: it ends by
-// itself, ready or failed, and a test waits for it.
-bool agent_starting(App *app);
-// An MCP server of the settings is starting (or renewing its token).
-bool agent_mcp_starting(App *app);
-// Whether the external agent of the thread shown was asked for another model or option and
-// has not answered: it answers by itself, and a test waits for it.
-bool agent_changing(App *app);
-// Something else set the inlays of a view; the ghost text is put back.
-void agent_inlays_replaced(App *app, Tab *t);
-
 // extensions.c: extensions.
 void ext_init(App *app);
 void ext_shutdown(App *app);
 void ext_configure(App *app, const JsonValue *settings);
 void ext_tick(App *app);
+struct WebSearchProvider;
 // The web search services of the extensions that are on (ext/extension.h), as a search takes
 // them; returns how many, `cap` at most.
 u32 ext_search_providers(App *app, struct WebSearchProvider *out, u32 cap);
@@ -4406,291 +3044,6 @@ void app_reload_config(App *app);
 // defaults.c: the default settings, as Open Default Settings shows them.
 Str app_default_settings(App *app, Arena *arena);
 
-// http_client.c: request files (.http, .rest) sent from the editor.
-bool http_client_is_request_file(const OpenDoc *od);
-// A request is on its way (tests wait for it to end).
-bool http_client_busy(App *app);
-void http_client_tick(App *app);
-void http_client_shutdown(App *app);
-bool http_client_enabled(App *app, const char *action);
-// For application tests: "idle" or "sending <request>"; the Response tab's text, "" without one.
-Str http_client_state(App *app, Arena *arena);
-Str http_client_response(App *app, Arena *arena);
-enum {
-    HTTP_SEND,        // the request under the cursor
-    HTTP_CANCEL,      // the one on its way
-    HTTP_ENVIRONMENT, // which environment of http-client.env.json the variables come from
-};
-void act_http(App *app, int what, int b);
-
-// database.c: data sources, the Database panel, connections and passwords.
-void database_init(App *app);
-void database_shutdown(App *app);
-// The person's settings ("data_sources"), and the project's .wye/data_sources.json once the
-// folder is trusted.
-void database_configure(App *app, const JsonValue *settings);
-void database_tick(App *app);
-void database_panel_draw(App *app, RectF area);
-void database_panel_click(App *app, const Event *ev);
-void database_panel_scroll(App *app, f64 dy);
-void database_panel_context(App *app, const Event *ev);
-// Typed text goes into the panel's filter while it has the keyboard.
-void database_type(App *app, Str text);
-bool database_enabled(App *app, const char *action);
-// The colour of the data source of a grid or a console, and whether it is a production one.
-bool database_tab_color(App *app, const Tab *t, Color *color, bool *production);
-// The panel, the active grid and the Output tab, as text (scripted tests).
-Str database_state_text(App *app, Arena *arena);
-void database_doc_dropped(App *app, OpenDoc *od);
-enum {
-    DB_PANEL,
-    DB_UP,
-    DB_DOWN,
-    DB_EXPAND,
-    DB_COLLAPSE,
-    DB_ACTIVATE,
-    DB_ERASE,
-    DB_ESCAPE,
-    DB_CONNECT,
-    DB_DISCONNECT,
-    DB_REFRESH,
-    DB_NEW_CONSOLE,
-    DB_OPEN_TABLE,
-    DB_SHOW_DDL,
-    DB_IMPORT,
-    DB_COPY_NAME,
-    DB_COPY_QUALIFIED,
-    DB_PROPERTIES,
-    DB_ADD_SOURCE,
-    DB_OUTPUT,
-};
-void act_database(App *app, int what, int b);
-
-// grid.c: a table or a query result as a grid (TAB_GRID).
-void grid_free(App *app, Tab *t);
-void grid_draw(App *app, Tab *t, RectF area, bool focused);
-void grid_mouse_down(App *app, Tab *t, const Event *ev);
-void grid_mouse_drag(App *app, Tab *t, f32 x, f32 y);
-void grid_mouse_up(App *app, Tab *t);
-void grid_scroll(App *app, Tab *t, const Event *ev);
-// Moves the view towards where the wheel sent it; true while it is still on its way.
-bool grid_update(Tab *t, f64 dt);
-// The WHERE or ORDER BY field of a table grid while it has the keyboard, or NULL.
-Editor *grid_field(Tab *t);
-bool grid_enabled(App *app, const char *action);
-// Whether the tab is a grid that shows a query plan.
-bool grid_is_plan(const Tab *t);
-Str grid_state_text(App *app, Tab *t, Arena *arena);
-enum {
-    GRID_MOVE, // a: GridMotion, b: extend the selection
-    GRID_COPY, // b: GridFormat
-    GRID_SELECT_ALL,
-    GRID_VIEW_VALUE,
-    GRID_REFRESH,
-    GRID_COUNT_ROWS,
-    GRID_FETCH_ALL,
-    GRID_FILTER, // b: 0 WHERE, 1 ORDER BY
-    GRID_APPLY,  // the field's text
-    GRID_LEAVE,  // the field, back to the cells
-    GRID_NEXT_FIELD,
-    GRID_EXPORT, // asks for a format and a file
-    GRID_EDIT_CELL,
-    GRID_SET_NULL,     // the selected cells
-    GRID_REVERT,       // the changes under the selection, or all of them
-    GRID_SUBMIT,       // shows the UPDATEs, then asks
-    GRID_PLAN_COMPARE, // a plan: next to its baseline, or alone
-    GRID_PLAN_KEEP,    // a plan: it is the baseline of the plans that follow, or no more
-    GRID_ADD_ROW,      // b: 1 a copy of the current row
-    GRID_DELETE_ROWS,  // the selected rows
-    GRID_IMPORT,       // asks for a file and imports it into the table
-};
-void act_grid(App *app, int what, int b);
-// "grid-export:FORMAT:PATH": the active grid's rows to PATH (relative to the project) in FORMAT
-// (csv, tsv, json, sql, md, html), without questions; an existing file is not replaced.
-bool grid_export_to(App *app, const char *spec);
-// grid-import:PATH: the file at PATH imported into the active table grid, once confirmed.
-bool grid_import_from(App *app, const char *path);
-
-// console.c: SQL consoles and statements run from SQL files.
-enum {
-    CONSOLE_RUN,
-    CONSOLE_STOP,
-    CONSOLE_HISTORY,
-    CONSOLE_SOURCE,
-    CONSOLE_SCHEMA,
-    CONSOLE_EXPLAIN, // b: 1 with ANALYZE, which runs the statement
-};
-void act_console(App *app, int what, int b);
-bool console_enabled(App *app, const char *action);
-// Whether a document is SQL, where Cmd+Enter runs a statement.
-bool console_is_sql(App *app, const OpenDoc *od);
-// The status bar's segment for the active console ("dev · public"), or false.
-bool console_status_text(App *app, char *out, usize cap);
-// Completion from the catalog of the console's source. False when the document is not bound
-// to a data source; otherwise the items, in the arena, none while the catalog is being read.
-bool console_complete(App *app, Tab *t, Arena *arena, LspCompletionItem **items, u32 *count);
-// Called once per loop (database_tick does).
-void console_tick(App *app);
-void console_shutdown(App *app);
-
-// containers.c: the containers of the machine as a graph, Docker's in the Containers tab and
-// Podman's in the Podman tab. Nothing talks to an engine before its tab opens, and everything
-// stops when it closes.
-void containers_init(App *app);
-void containers_shutdown(App *app);
-void containers_tick(App *app);
-// `ms`, or less when the engine has something due sooner, or a card is flashing.
-u32 containers_wait_ms(App *app, u32 ms);
-// While Docker's first answers, a list, an inspect or stats are on their way: a test settles
-// after them.
-bool containers_busy(App *app);
-// Its font sets share the atlas of app->win->fonts: freed before those.
-// A tab of either kind is going away.
-void containers_tab_free(App *app, Tab *t);
-// TAB_CONTAINERS and TAB_CONTAINER alike.
-void containers_draw(App *app, Tab *t, RectF area, bool focused);
-void containers_mouse_down(App *app, Tab *t, const Event *ev);
-void containers_mouse_drag(App *app, Tab *t, f32 x, f32 y);
-void containers_mouse_up(App *app, Tab *t, f32 x, f32 y);
-void containers_scroll(App *app, Tab *t, const Event *ev);
-// True while something moves (a card's flash): the loop keeps drawing.
-bool containers_update(App *app, Tab *t);
-void containers_context(App *app, Tab *t, const Event *ev);
-// Typed text, while the graph has the keyboard: the filter. True when taken.
-bool containers_type(App *app, Str text);
-bool containers_enabled(App *app, const char *action);
-// The engine of a tab of either kind; CONTAINER_ENGINES when it is not one.
-ContainerEngine containers_tab_engine(App *app, Tab *t);
-// The status bar's segment, "31/34 containers" ("3/4 Podman"), once the engine's tab has been
-// opened.
-bool containers_status_text(App *app, ContainerEngine engine, char *out, usize cap);
-// Boxes, cards, links, the selection and the detail, as text (scripted tests). Never an
-// environment value.
-Str containers_state_text(App *app, ContainerEngine engine, Arena *arena);
-// "container-select:NAME": selects a container by name in the tab actions are about
-// (containers_current) and brings it into view.
-bool containers_select_named(App *app, const char *name);
-// --bench with --bench-containers: a generated scene of 200 containers, and a step per frame
-// that pans and zooms between the overview and zoom 1.
-void containers_bench_start(App *app);
-void containers_bench_step(App *app, u64 frame);
-enum {
-    CONTAINERS_SHOW, // b: ContainerEngine
-    CONTAINERS_FIT,
-    CONTAINERS_ZOOM_IN,
-    CONTAINERS_ZOOM_OUT,
-    CONTAINERS_LOCK,
-    CONTAINERS_RESET_LAYOUT,
-    CONTAINERS_CHOOSE_PROJECTS,
-    CONTAINERS_REFRESH,
-    CONTAINERS_MOVE, // b: 0 left, 1 right, 2 up, 3 down
-    CONTAINERS_OPEN, // the detail, then the logs
-    CONTAINERS_ERASE,
-    CONTAINERS_ESCAPE,
-    CONTAINERS_CONTEXT_MENU,
-    CONTAINER_START,
-    CONTAINER_STOP,
-    CONTAINER_RESTART,
-    CONTAINER_RECREATE,
-    CONTAINER_REBUILD,
-    CONTAINER_LOGS,
-    CONTAINER_SHELL,
-    CONTAINER_OPEN_PORT,
-    CONTAINER_OPEN_COMPOSE_FILE,
-    CONTAINER_COPY_NAME,
-    CONTAINER_COPY_ID,
-    CONTAINER_REMOVE,
-    COMPOSE_UP,
-    COMPOSE_RESTART,
-    COMPOSE_PULL,
-    COMPOSE_DOWN,
-    CONTAINERS_FIT_PROJECT,
-    CONTAINER_DETAIL_VIEW, // b: 0 Info, 1 Stats, 2 Env, 3 Config
-};
-void act_containers(App *app, int what, int b);
-
-// kube.c: a Kubernetes cluster as a graph, read only, through `kubectl proxy`. Nothing talks
-// to the cluster before the tab opens, and everything stops when it closes.
-void kube_shutdown(App *app);
-void kube_tick(App *app);
-// `ms`, or less when the engine has something due sooner.
-u32 kube_wait_ms(App *app, u32 ms);
-// While kubectl starts and the first lists come: a test settles after them.
-bool kube_busy(App *app);
-// A tab of either kind is going away.
-void kube_tab_free(App *app, Tab *t);
-// TAB_KUBE and TAB_KUBE_OBJECT alike.
-void kube_draw(App *app, Tab *t, RectF area, bool focused);
-void kube_mouse_down(App *app, Tab *t, const Event *ev);
-void kube_mouse_drag(App *app, Tab *t, f32 x, f32 y);
-void kube_mouse_up(App *app, Tab *t, f32 x, f32 y);
-void kube_scroll(App *app, Tab *t, const Event *ev);
-void kube_context(App *app, Tab *t, const Event *ev);
-// Typed text, while the graph has the keyboard: the filter, or + - 0. True when taken.
-bool kube_type(App *app, Str text);
-bool kube_enabled(App *app, const char *action);
-// The engine, boxes, cards, links, the selection and the detail, as text (scripted tests).
-Str kube_state_text(App *app, Arena *arena);
-// "kube-select:NAME": a card by "Kind/namespace/name", "namespace/name" or name.
-bool kube_select_named(App *app, const char *name);
-// "kube-context:NAME": follows another context of kubectl's configuration.
-bool kube_use_context(App *app, const char *name);
-enum {
-    KUBE_SHOW,
-    KUBE_FIT, // the selected card's namespace, else everything
-    KUBE_ZOOM_IN,
-    KUBE_ZOOM_OUT,
-    KUBE_REFRESH,
-    KUBE_CHOOSE_CONTEXT,
-    KUBE_OPEN,
-    KUBE_VIEW_INFO,
-    KUBE_VIEW_PODS,
-    KUBE_VIEW_EVENTS,
-    KUBE_LOGS,
-    KUBE_DESCRIBE,
-    KUBE_YAML,
-    KUBE_COPY_NAME,
-    KUBE_LEFT,
-    KUBE_RIGHT,
-    KUBE_UP,
-    KUBE_DOWN,
-    KUBE_ESCAPE,
-    KUBE_BACKSPACE,
-};
-void act_kube(App *app, int what, int b);
-
-// agent.c: how long the lines an agent wrote stay tinted (ai.change_highlight_ms), and at most.
-#define AGENT_TINT_MS 2000
-#define AGENT_TINT_MAX_MS 60000
-// ai.max_delegates: the delegated threads one thread may have at work at once.
-#define AGENT_DELEGATES 4
-#define AGENT_DELEGATES_MAX 8
-
-// stats_view.c: the Statistics tab, what the files of the project or of one of its folders are
-// made of, counted on the thread pool (workspace/code_stats.h).
-enum {
-    STATS_SHOW_PROJECT,
-    STATS_SHOW_FOLDER, // the file tree's selection, or the active file's folder
-    STATS_REFRESH,
-    STATS_IGNORED, // count what .gitignore hides too, or not
-    STATS_UP,      // the folder above
-    STATS_SCROLL,  // b: ±1 a line, ±2 a page, ±3 to an end
-};
-void act_stats(App *app, int what, int b);
-bool stats_enabled(App *app, const char *action);
-bool stats_is(const Tab *t);
-void stats_draw(App *app, Tab *t, RectF area);
-void stats_mouse_down(App *app, Tab *t, const Event *ev);
-void stats_mouse_up(App *app, Tab *t, f32 x, f32 y);
-void stats_mouse_move(App *app, f32 x, f32 y);
-void stats_scroll(App *app, Tab *t, const Event *ev);
-void stats_tab_free(App *app, Tab *t);
-void stats_shutdown(App *app);
-// For tests: what the tab shows, as text, and where a part of it is ("folder 1", "file 2",
-// "crumb 0", "refresh", "ignored", "more").
-Str stats_state(App *app, Arena *arena);
-bool stats_target(App *app, Str what, Str arg, RectF *out);
-
 // settings_view.c: the Settings tab, every setting with a control, written into settings.json
 // with the file's comments and layout kept (base/jsonc_edit.h).
 enum {
@@ -4763,5 +3116,11 @@ bool app_split_with_tab(App *app, Pane *from, u32 index, Pane *target, DockSide 
 void tab_drag_move(App *app, f32 x, f32 y);
 void tab_drag_drop(App *app, f32 x, f32 y);
 void tab_drag_draw(App *app);
+
+// The APIs of the larger areas, kept apart so that this file stays readable.
+#include "app/app_git.h"
+#include "app/app_ai.h"
+#include "app/app_data.h"
+#include "app/app_tools.h"
 
 #endif

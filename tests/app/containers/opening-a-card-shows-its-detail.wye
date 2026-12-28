@@ -1,0 +1,16 @@
+# A card opened shows the container in a tab of its own: its information first, then its
+# readings and its environment.
+project basic
+docker demo
+---
+action containers-show
+action container-select:monitoring-cadvisor-1
+expect-match docker ^selected monitoring-cadvisor-1$
+action containers-open
+expect tab.kind container
+expect-match docker ^detail monitoring-cadvisor-1 view=Info$
+expect-match docker ^chart monitoring-cadvisor-1 CPU .* stopped
+expect-match docker ^env monitoring-cadvisor-1 PATH shown$
+action container-env
+expect-match docker ^detail monitoring-cadvisor-1 view=Env
+quit

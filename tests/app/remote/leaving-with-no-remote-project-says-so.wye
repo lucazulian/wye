@@ -1,0 +1,8 @@
+# Leave with no shared or remote project open says there is none, and nothing changes.
+project basic
+open a.txt
+---
+action collab-leave
+expect status not in a shared project
+expect tabs *a.txt
+quit

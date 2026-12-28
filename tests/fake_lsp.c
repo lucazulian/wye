@@ -5,7 +5,10 @@
 //
 // Every "BAD" is an error; hover returns the word; completion offers a few
 // items; rename replaces a word in every open document; formatting strips
-// trailing spaces; "fake/text" returns the document and "fake/crash" exits. It also asks to
+// trailing spaces, and the answer for a document that holds "HOLD" waits until the server is
+// told of a change to a watched file (a test's "disk-write" of a .c file sends one), so that a
+// test decides what happens while a save waits for it; "fake/text" returns the document and
+// "fake/crash" exits. It also asks to
 // watch *.c files, keeps the watched-file and renamed-file notifications it gets for
 // "fake/log", and answers the requests of highlights, lenses, links, folding and selection
 // ranges, prepared renames, call and type hierarchies, range and on-type formatting and file
@@ -34,6 +37,7 @@ static const char *g_tag = ""; // --tag NAME: in hovers and problems, to tell se
 static char *g_root;           // what initialize said
 static ByteBuf g_log;          // notifications about files, one per line
 static char *g_configured;     // the client's last answer to workspace/configuration
+static Array(char *) g_held;   // formatting answers waiting for a change to a watched file
 
 static Doc *doc_of(const JsonValue *params) {
     Str uri = json_str(json_path(params, "textDocument.uri"), S(""));
@@ -537,6 +541,13 @@ static void handle(Arena *a, const JsonValue *v) {
         array_append(&g_log, b.items, b.len);
         array_push(&g_log, '\n');
         array_free(&b);
+        if (str_eq(method, S("workspace/didChangeWatchedFiles"))) {
+            for (usize i = 0; i < g_held.len; i++) {
+                send_json(str_from_cstr(g_held.items[i]));
+                free(g_held.items[i]);
+            }
+            g_held.len = 0;
+        }
         return;
     }
     if (str_eq(method, S("textDocument/didOpen"))) {
@@ -577,8 +588,13 @@ static void handle(Arena *a, const JsonValue *v) {
                           STR_ARG(uri)));
     }
     Str result = answer(a, method, params, d);
-    send_json(str_fmt(a, "{\"jsonrpc\":\"2.0\",\"id\":%lld,\"result\":%.*s}",
-                      (long long)json_int(id, 0), STR_ARG(result)));
+    Str reply = str_fmt(a, "{\"jsonrpc\":\"2.0\",\"id\":%lld,\"result\":%.*s}",
+                        (long long)json_int(id, 0), STR_ARG(result));
+    if (d && str_eq(method, S("textDocument/formatting")) &&
+        str_find(rope_to_str(&d->text, a), S("HOLD")) != STR_NPOS)
+        array_push(&g_held, strndup(reply.ptr, reply.len));
+    else
+        send_json(reply);
 }
 
 int main(int argc, char **argv) {
