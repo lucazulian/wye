@@ -20,7 +20,10 @@ static u32 take(Reader *r, u32 bytes) {
 }
 
 static Str take_str(Reader *r, u32 max) {
-    u32 n = MIN(take(r, 1) % (max + 1), (u32)(r->size - MIN(r->at, r->size)));
+    // Taken first: MIN reads its arguments twice, and a second byte taken there would give a
+    // length the input does not have.
+    u32 wanted = take(r, 1) % (max + 1);
+    u32 n = MIN(wanted, (u32)(r->size - MIN(r->at, r->size)));
     Str s = {(const char *)r->data + r->at, n};
     r->at += n;
     return s;

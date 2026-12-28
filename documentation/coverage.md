@@ -144,6 +144,9 @@ No action has a default key; give them one in the [keymap](keymap.md).
   (`pytest-cov`, `cargo-llvm-cov`) Run with Coverage fails as the tool's absence does, in the
   terminal.
 - Three formats. JaCoCo XML, llvm-cov's JSON and `.profdata` are not read; convert them to LCOV.
+- A path or the name of a function or branch is kept as one line of at most 512 bytes, without
+  white space at its ends: a line break inside one, which Cobertura can write, is read as a
+  space.
 - A stale file's marks are dimmed, hidden or shown as they are: they are not moved through the
   file's changes since the report.
 - A marked line that is edited loses its mark until a report is read again, also when the edit

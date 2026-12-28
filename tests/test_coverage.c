@@ -324,6 +324,80 @@ TEST(coverage_lcov_written_reads_back) {
         CHECK_STR(lines_text(&back.files.items[i], a), lines_text(&r.files.items[i], a));
     coverage_report_free(&r);
     coverage_report_free(&back);
+    // A branch without a name is written by its number among those of its line.
+    parse_into(&r, "SF:a.c\nBRDA:3,0,,1\nBRDA:3,0,,0\nDA:3,1\nend_of_record\n");
+    CHECK(str_find(coverage_write_lcov(&r, a), S("BRDA:3,0,0,1\nBRDA:3,0,1,0\n")) != STR_NPOS);
+    coverage_report_free(&r);
+    arena_free(a);
+}
+
+// A name is written whole, whatever its bytes: two paths that differ after a NUL stay two.
+TEST(coverage_lcov_written_keeps_names_with_a_nul_byte) {
+    Arena *a = arena_new(0);
+    CoverageReport r, back;
+    coverage_report_init(&r);
+    coverage_report_init(&back);
+    Str error;
+    Str text = S("SF:a\0b.c\nFN:1,f\0g\nFNDA:2,f\0g\nBRDA:1,0,x\0y,1\nDA:1,1\nend_of_record\n"
+                 "SF:a\0c.c\nDA:1,0\nend_of_record\n");
+    CHECK(coverage_parse_lcov(text, &r, &error));
+    CHECK_EQ(r.files.len, 2);
+    CHECK(coverage_parse_lcov(coverage_write_lcov(&r, a), &back, &error));
+    CHECK_EQ(back.files.len, 2);
+    if (back.files.len == 2) {
+        const CoverageFile *f = &back.files.items[0];
+        CHECK_STR(f->path, S("a\0b.c"));
+        CHECK_STR(back.files.items[1].path, S("a\0c.c"));
+        CHECK_EQ(f->functions.len, 1);
+        if (f->functions.len) CHECK_STR(f->functions.items[0].name, S("f\0g"));
+        CHECK_EQ(f->branches.len, 1);
+        if (f->branches.len) CHECK_STR(f->branches.items[0].name, S("x\0y"));
+    }
+    coverage_report_free(&r);
+    coverage_report_free(&back);
+    arena_free(a);
+}
+
+// A name is kept on one line and without white space at its ends, whatever report it comes
+// from: written as LCOV, it reads back as the same name, and starts no record of its own.
+TEST(coverage_names_are_kept_on_one_line_and_trimmed) {
+    Arena *a = arena_new(0);
+    CoverageReport r, back;
+    Str error;
+    coverage_report_init(&r);
+    CHECK(coverage_parse_cobertura(
+        S("<coverage><packages><package><classes>"
+          "<class filename=\"a&#10;SF:b&#10;DA:7,1\"><methods><method name=\"f&#13;&#10;g\">"
+          "<lines><line number=\"1\" hits=\"1\"/></lines></method></methods>"
+          "<lines><line number=\"1\" hits=\"1\"/></lines></class>"
+          "</classes></package></packages></coverage>"),
+        &r, &error));
+    CHECK_EQ(r.files.len, 1);
+    CHECK_STR(r.files.items[0].path, S("a SF:b DA:7,1"));
+    CHECK_STR(r.files.items[0].functions.items[0].name, S("f  g"));
+    coverage_report_init(&back);
+    CHECK(coverage_parse_lcov(coverage_write_lcov(&r, a), &back, &error));
+    CHECK_EQ(back.files.len, 1);
+    CHECK_STR(back.files.items[0].path, S("a SF:b DA:7,1"));
+    CHECK_STR(lines_text(&back.files.items[0], a), S("1:1"));
+    coverage_report_free(&back);
+    coverage_report_free(&r);
+
+    // A Go file name with a space before its colon is the file without it.
+    coverage_report_init(&r);
+    CHECK(coverage_parse_go(S("mode: count\na.go:1.1,2.1 1 1\na.go :3.1,4.1 1 1\n"), &r, &error));
+    CHECK_EQ(r.files.len, 1);
+    CHECK_STR(r.files.items[0].path, S("a.go"));
+    CHECK_STR(lines_text(&r.files.items[0], a), S("1:1 3:1"));
+    coverage_report_free(&r);
+
+    // A name cut at a space does not end with it.
+    Str name = S("");
+    for (u32 i = 0; i < COVERAGE_NAME_MAX - 1; i++) name = str_fmt(a, "%.*sx", STR_ARG(name));
+    coverage_report_init(&r);
+    CHECK(coverage_parse_lcov(str_fmt(a, "SF:%.*s y\nDA:1,1\n", STR_ARG(name)), &r, &error));
+    CHECK_STR(r.files.items[0].path, name);
+    coverage_report_free(&r);
     arena_free(a);
 }
 

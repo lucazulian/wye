@@ -375,6 +375,9 @@ static bool path_normalize(Str path, char *out, usize cap, bool *unclear) {
             (escape && out[i + 1] == '5' && (out[i + 2] | 0x20) == 'c'))
             *unclear = true;
     }
+    // Nothing of a part that ".." took away stays after the end: an address is the same bytes
+    // however it was written.
+    memset(out + len, 0, cap - len);
     return true;
 }
 

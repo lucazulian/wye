@@ -62,6 +62,18 @@ TEST(site_url_resolves_the_dots_of_a_path) {
     arena_free(a);
 }
 
+// An address is the same bytes however it was written: the parts that `..` took away leave
+// nothing after the path's end.
+TEST(site_url_written_two_ways_is_the_same_bytes) {
+    SiteUrl plain, climbed, resolved;
+    const char *why;
+    CHECK(parses("http://h.test/", &plain));
+    CHECK(parses("http://h.test/long/part/../../", &climbed));
+    CHECK(!memcmp(&plain, &climbed, sizeof plain));
+    CHECK(site_url_resolve(&plain, S("_+/../"), &resolved, &why));
+    CHECK(!memcmp(&plain, &resolved, sizeof plain));
+}
+
 TEST(site_url_reads_an_ipv4_address_however_written) {
     Arena *a = arena_new(0);
     CHECK_STR(normal(a, "http://127.0.0.1:8080/"), S("http://127.0.0.1:8080/"));

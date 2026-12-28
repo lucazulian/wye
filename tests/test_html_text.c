@@ -47,6 +47,9 @@ TEST(html_text_lists) {
     CHECK_STR(text_of(a, "<ol><li>a<li>b</ol>"), S("- a\n- b"));
     // Stray ends are harmless.
     CHECK_STR(text_of(a, "</ul></ul><li>x"), S("- x"));
+    // An item of a list inside a list keeps its indentation, at the start of the page too.
+    CHECK_STR(text_of(a, "<ul><ul><li>a<li>b</ul><li>c</ul>"), S("  - a\n  - b\n- c"));
+    CHECK_STR(text_of(a, "<ol><ol><li><p>x"), S("  -\n\nx"));
     scratch_end(scratch);
 }
 

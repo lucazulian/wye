@@ -59,14 +59,20 @@ static bool parse_line_number(Str s, u32 *out) {
     return true;
 }
 
-// A copy cut to COVERAGE_NAME_MAX bytes at a character boundary.
+// A name as it is kept: on one line, without white space at its ends, cut to COVERAGE_NAME_MAX
+// bytes at a character boundary. That is a name an LCOV file holds as it is: a line break in
+// one would start a record of its own.
 static Str keep(Arena *arena, Str s) {
+    s = str_trim(s);
     if (s.len > COVERAGE_NAME_MAX) {
         usize n = COVERAGE_NAME_MAX;
         while (n > 0 && !utf8_is_boundary((u8)s.ptr[n])) n--;
-        s.len = n;
+        s = str_trim(str_sub(s, 0, n));
     }
-    return str_dup(arena, s);
+    char *name = str_cstr(arena, s);
+    for (usize i = 0; i < s.len; i++) // mutate: ignore (the byte after is the terminator)
+        if (name[i] == '\n' || name[i] == '\r') name[i] = ' ';
+    return (Str){name, s.len};
 }
 
 // --- records in order ---------------------------------------------------------------------
@@ -293,7 +299,7 @@ bool coverage_parse_lcov(Str text, CoverageReport *r, Str *error) {
                 b.hits = 0;
             else if (!parse_u64(taken, &b.hits))
                 return fail(r, error, "a BRDA record without a count", number);
-            b.name = keep(r->arena, str_trim(str_sub(mid, 0, last - 1)));
+            b.name = keep(r->arena, str_sub(mid, 0, last - 1));
             if (f->branches.len >= COVERAGE_MAX_BRANCHES)
                 return fail(r, error, "too many branches", number);
             // Its place among the branches of its line read so far.
@@ -325,7 +331,7 @@ bool coverage_parse_lcov(Str text, CoverageReport *r, Str *error) {
             if (!split_comma(str_sub(line, 5, line.len), &head, &rest) ||
                 !parse_u64(str_trim(head), &hits) || !str_trim(rest).len)
                 return fail(r, error, "a malformed FNDA record", number);
-            Str name = keep(r->arena, str_trim(rest));
+            Str name = keep(r->arena, rest);
             CoverageFunction *known = function_named(f, name);
             if (known) {
                 known->hits = add_sat(known->hits, hits);
@@ -409,7 +415,7 @@ bool coverage_parse_cobertura(Str text, CoverageReport *r, Str *error) {
                 why = "too many files";
                 break;
             }
-            CoverageFile f = {.path = keep(r->arena, str_trim(filename))};
+            CoverageFile f = {.path = keep(r->arena, filename)};
             array_push(&r->files, f);
             in_class = true;
         } else if (in_class && str_eq(x.name, S("methods"))) {
@@ -418,7 +424,7 @@ bool coverage_parse_cobertura(Str text, CoverageReport *r, Str *error) {
             Str name;
             CoverageFile *f = &array_last(&r->files);
             if (xml_attr(&x, scratch.arena, "name", &name) && str_trim(name).len) {
-                CoverageFunction func = {.name = keep(r->arena, str_trim(name))};
+                CoverageFunction func = {.name = keep(r->arena, name)};
                 array_push(&f->functions, func);
                 method_index = f->functions.len - 1;
                 method = &f->functions.items[method_index];
@@ -671,22 +677,35 @@ Str coverage_write_lcov(const CoverageReport *r, Arena *arena) {
         Str s_ = str_fmt(scratch.arena, __VA_ARGS__);                                              \
         array_append(&out, s_.ptr, s_.len);                                                        \
     } while (0)
+// A name goes out byte for byte: formatted, it would end at a NUL, and two names be one.
+#define PUT_NAME(name) array_append(&out, (name).ptr, (name).len)
     for (usize i = 0; i < r->files.len; i++) {
         const CoverageFile *f = &r->files.items[i];
         scratch = scratch_begin(arena);
-        PUT("SF:%.*s\n", STR_ARG(f->path));
-        for (usize k = 0; k < f->functions.len; k++)
-            if (f->functions.items[k].line)
-                PUT("FN:%u,%.*s\n", f->functions.items[k].line,
-                    STR_ARG(f->functions.items[k].name));
-        for (usize k = 0; k < f->functions.len; k++)
-            PUT("FNDA:%llu,%.*s\n", (unsigned long long)f->functions.items[k].hits,
-                STR_ARG(f->functions.items[k].name));
+        PUT("SF:");
+        PUT_NAME(f->path);
+        PUT("\n");
+        for (usize k = 0; k < f->functions.len; k++) {
+            const CoverageFunction *fn = &f->functions.items[k];
+            if (!fn->line) continue;
+            PUT("FN:%u,", fn->line);
+            PUT_NAME(fn->name);
+            PUT("\n");
+        }
+        for (usize k = 0; k < f->functions.len; k++) {
+            const CoverageFunction *fn = &f->functions.items[k];
+            PUT("FNDA:%llu,", (unsigned long long)fn->hits);
+            PUT_NAME(fn->name);
+            PUT("\n");
+        }
         for (usize k = 0; k < f->branches.len; k++) {
             const CoverageBranch *b = &f->branches.items[k];
-            PUT("BRDA:%u,0,%.*s,%llu\n", b->line,
-                STR_ARG(b->name.len ? b->name : str_fmt(scratch.arena, "%u", b->index)),
-                (unsigned long long)b->hits);
+            PUT("BRDA:%u,0,", b->line);
+            if (b->name.len)
+                PUT_NAME(b->name);
+            else
+                PUT("%u", b->index);
+            PUT(",%llu\n", (unsigned long long)b->hits);
         }
         CoverageTotals t = coverage_file_totals(f);
         for (usize k = 0; k < f->lines.len; k++)
@@ -696,6 +715,7 @@ Str coverage_write_lcov(const CoverageReport *r, Arena *arena) {
             (unsigned long long)t.taken);
         scratch_end(scratch);
     }
+#undef PUT_NAME
 #undef PUT
     Str result = str_dup(arena, (Str){out.items, out.len});
     array_free(&out);
