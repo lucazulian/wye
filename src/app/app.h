@@ -72,6 +72,10 @@
 //   console.c      SQL consoles: running statements, safety questions, results, history
 //   http_client.c  request files (.http, .rest): sending one, the answer in the dock
 //   review.c       reviewing a change against any base: files, comments, the guide
+//                  (review.h is what the review files share)
+//   review_draw.c  a review's cards, bar, side column and guide drawn
+//   review_pages.c a review's Commits and Discussion pages
+//   review_api.c   what the rest asks of a review: tests, previews, hosting, actions, agent
 //   review_agent.c talking with the agent about a review: its proposals, explanations
 //   merge.c        the merge editor: the two sides of a file in conflict beside it
 //   hosting.c      the hosting service: pull requests, their threads, viewed marks and checks
