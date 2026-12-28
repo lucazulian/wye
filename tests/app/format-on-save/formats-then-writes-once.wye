@@ -1,0 +1,15 @@
+# With format on save, Save writes the file once the formatter has answered: formatted, and
+# saved, with nothing left to save.
+project formatting
+lsp
+settings {"format_on_save": true, "lsp": {"c": {"command": ["@BIN@/fake_lsp"]}}}
+open main.c
+---
+key cmd-down
+text // end
+key cmd-s
+wait-for int main(void) {\n
+expect file main.c int main(void) {\n    return 0;\n}\n// end
+expect dirty false
+expect-match status ^saved .*/main\.c$
+quit

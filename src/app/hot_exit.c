@@ -210,13 +210,30 @@ static void keep_done(void *arg) {
     free(j);
 }
 
-static void keep_work(void *arg) {
-    KeepJob *j = arg;
+static void keep_write(KeepJob *j) {
     ArenaMark scratch = scratch_begin(NULL);
     j->header.text = rope_to_str(&j->snap.text, scratch.arena);
     j->ok = hot_exit_write(str_from_cstr(j->dir), str_from_cstr(j->name), &j->header);
     scratch_end(scratch);
+}
+
+static void keep_work(void *arg) {
+    KeepJob *j = arg;
+    keep_write(j);
     pool_post_main(j->app->pool, keep_done, j);
+}
+
+static void release_held(App *app) {
+    usize n = app->hot_exit.held.len;
+    KeepJob **held = app->hot_exit.held.items;
+    for (usize i = n; i-- > 0;) keep_write(held[i]);
+    for (usize i = 0; i < n; i++) keep_done(held[i]);
+    array_free(&app->hot_exit.held);
+}
+
+void hot_exit_hold(App *app, bool on) {
+    app->hot_exit.hold = on;
+    if (!on) release_held(app);
 }
 
 static void keep_later(App *app, OpenDoc *od) {
@@ -241,7 +258,10 @@ static void keep_later(App *app, OpenDoc *od) {
     j->header.path = str_from_cstr(j->path);
     j->header.language = str_from_cstr(j->language_name);
     scratch_end(scratch);
-    pool_submit_named(app->pool, "hot exit", keep_work, j);
+    if (app->hot_exit.hold)
+        array_push(&app->hot_exit.held, j);
+    else
+        pool_submit_named(app->pool, "hot exit", keep_work, j);
 }
 
 static void keep_now(App *app, OpenDoc *od) {
@@ -283,6 +303,7 @@ void hot_exit_tick(App *app) {
 }
 
 void hot_exit_flush(App *app) {
+    release_held(app);
     bool stale = false;
     for (usize i = 0; i < app->docs.len && !stale; i++) {
         const OpenDoc *od = app->docs.items[i];

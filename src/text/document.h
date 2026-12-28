@@ -62,6 +62,10 @@ void doc_set_encoding(Document *doc, Encoding encoding, bool bom);
 // True when the buffer has changes that were not saved.
 bool doc_is_dirty(const Document *doc);
 DiskState doc_disk_state(const Document *doc);
+// The file as it is on disk now is the one the document may replace: what a person agreed to
+// write over after being told the file changed. A later change on disk is a change again.
+// The text and the saved version stay as they are.
+void doc_accept_disk(Document *doc);
 // Replaces the buffer contents with what is on disk, as one undoable edit.
 bool doc_reload(Document *doc);
 // The same, reading the bytes on disk as `encoding` whatever they look like.

@@ -1,0 +1,17 @@
+# The file changes on disk while Save waits for the formatter: when the formatter answers, the
+# file is not written over. The changes stay in the tab, and the next Save asks what to do.
+project formatting
+lsp
+settings {"format_on_save": true, "lsp": {"c": {"command": ["@BIN@/fake_lsp"]}}}
+open held.c
+---
+text // mine\n
+key cmd-s
+disk-write held.c changed outside, while the formatter was busy\n
+wait-for int held;\n
+expect file held.c changed outside, while the formatter was busy\n
+expect dirty true
+expect-match status ^not saved: held\.c changed on disk
+key cmd-s
+expect picker The file changed on disk since it was opened
+quit

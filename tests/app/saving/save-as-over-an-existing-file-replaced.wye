@@ -1,0 +1,19 @@
+# Replacing the file Save As named writes the text there, and the tab takes that name; the file
+# it came from is left as it was.
+project basic
+open a.txt
+---
+text new 
+action save-as
+key cmd-a
+text b.txt
+key enter
+key enter
+expect file b.txt new line one\nline two\nline three\n
+expect file a.txt line one\nline two\nline three\n
+expect tab b.txt
+expect dirty false
+text again 
+key cmd-s
+expect file b.txt new again line one\nline two\nline three\n
+quit

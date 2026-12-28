@@ -1,0 +1,13 @@
+# Wye shuts down while an unsaved text is still being written and has changed since: what is
+# kept is the text as it was at the end.
+project basic
+open a.txt
+---
+hold-hot-exit on
+text abc
+advance 2100
+text def
+restart
+expect line 1 abcdefline one
+expect dirty true
+quit

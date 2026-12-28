@@ -1,0 +1,16 @@
+# Save As to the name of a file that exists asks before it replaces it: nothing is written yet.
+project basic
+open a.txt
+---
+text new 
+action save-as
+key cmd-a
+text b.txt
+key enter
+expect picker b.txt exists: replace it?
+expect picker.item 1 Replace b.txt
+expect picker.item 2 Cancel
+expect file b.txt beta file\nwith two lines\n
+expect tab a.txt
+expect dirty true
+quit

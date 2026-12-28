@@ -1908,6 +1908,17 @@ bool lsp_doc_ready(const LspDoc *doc) {
     return doc && doc->open && doc->server->state == SERVER_READY;
 }
 
+bool lsp_starting(const LspManager *mgr) {
+    for (usize i = 0; i < mgr->docs.len; i++) {
+        const LspServer *s = mgr->docs.items[i]->server;
+        if (s->state == SERVER_STARTING) return true;
+        if (s->state == SERVER_DOWN && !(s->runs_code && !mgr->trusted) &&
+            os_now_ns() >= s->restart_ns)
+            return true;
+    }
+    return false;
+}
+
 static const char *server_doing(const LspServer *s) {
     return s->state == SERVER_FAILED          ? (s->why[0] ? s->why : "stopped")
            : s->state == SERVER_FINDING       ? s->why

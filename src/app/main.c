@@ -976,6 +976,8 @@ static void handle_event(App *app, const Event *ev) {
 //   disk-write PATH TEXT, disk-append PATH TEXT, disk-delete PATH, disk-mkdir PATH,
 //   disk-rename FROM TO, disk-touch PATH
 //                          change the project on disk, and tell the editor as its watcher would
+//   hold-hot-exit on|off   unsaved texts to keep wait to be written; off writes those waiting,
+//                          newest first, and finishes them oldest first
 //   restart                shut the workspace down and start it again
 //   wait-for TEXT          wait until the active file contains TEXT (20 s at most);
 //                          \n is understood; a terminal's screen and scrollback count
@@ -1156,6 +1158,7 @@ static const char *app_pending(App *app, bool animating) {
     if (app->scanning || app->rescan_wanted) return "a scan of the project";
     if (atomic_load(&app->fs_changed) || atomic_load(&app->git_changed)) return "a change on disk";
     if (app->pending_project) return "a project to open";
+    if (app->lsp && lsp_starting(app->lsp)) return "a language server starting";
     // Whether the project is a repository is known from the first git status: a test that asks
     // git something right away would otherwise race it.
     if (!app->no_project && !app->git.checked) return "a first look at git";
@@ -1361,7 +1364,8 @@ static bool query_takes_arg(Str name) {
         "line",          "colors",     "picker.item", "picker.sub",    "picker.detail",
         "tree.row",      "tree.size",  "tree.name",   "folded",        "file",
         "exists",        "setting",    "binding",     "theme.color",   "lens",
-        "conflict.note", "review.row", "git.blame",   "review.thread", "file.hex"};
+        "conflict.note", "review.row", "git.blame",   "review.thread", "file.hex",
+        "file.sha256"};
     for (usize i = 0; i < ARRAY_LEN(k_with_arg); i++)
         if (str_eq(name, str_from_cstr(k_with_arg[i]))) return true;
     return false;
@@ -1552,6 +1556,7 @@ static void script_disk(App *app, Script *s, const char *cmd, Str rest) {
     Arena *a = scratch.arena;
     Str rel = first_word(&rest);
     char *path = str_cstr(a, str_fmt(a, "%s/%.*s", app->root, STR_ARG(rel)));
+    char *moved_to = NULL;
     bool ok = rel.len > 0;
     if (!ok) {
         script_error(app, s, "%s: which path?", cmd);
@@ -1569,6 +1574,7 @@ static void script_disk(App *app, Script *s, const char *cmd, Str rest) {
         ok = os_make_dir(path);
     } else if (!strcmp(cmd, "disk-rename")) {
         Str to = first_word(&rest);
+        moved_to = str_cstr(a, to);
         ok =
             to.len && rename(path, str_cstr(a, str_fmt(a, "%s/%.*s", app->root, STR_ARG(to)))) == 0;
     } else if (!strcmp(cmd, "disk-touch")) {
@@ -1577,6 +1583,10 @@ static void script_disk(App *app, Script *s, const char *cmd, Str rest) {
         ok = os_read_file(a, path, &text) && os_write_file(path, text);
     }
     if (!ok && s->active) script_failed(app, s, "%s %.*s: %s", cmd, STR_ARG(rel), strerror(errno));
+    // The language servers hear of the paths too, as from the watcher of the project's folder.
+    if (ok)
+        lspx_paths_changed(app, (const char *const[]){str_cstr(a, rel), moved_to},
+                           moved_to ? 2 : 1);
     atomic_store(&app->fs_changed, true);
     scratch_end(scratch);
 }
@@ -1844,6 +1854,13 @@ static bool script_step(App *app, Script *s) {
                 script_error(app, s, "hold-loads: give on or off");
             else
                 app->loads_held = !strcmp(arg, "on");
+        } else if (!strcmp(cmd, "hold-hot-exit")) {
+            // The unsaved texts to keep wait to be written, so a test decides the order in
+            // which the writes under way end.
+            if (strcmp(arg, "on") != 0 && strcmp(arg, "off") != 0)
+                script_error(app, s, "hold-hot-exit: give on or off");
+            else
+                hot_exit_hold(app, !strcmp(arg, "on"));
         } else if (!strcmp(cmd, "window-focus")) {
             // The window gains or loses the keyboard, as switching to another program does.
             if (strcmp(arg, "on") != 0 && strcmp(arg, "off") != 0)
@@ -2015,7 +2032,7 @@ static bool test_header(Script *s, Options *opt, TestSetup *setup) {
                    str_eq(word, S("bitbucket")) || str_eq(word, S("signed-out")) ||
                    str_eq(word, S("repo")) || str_eq(word, S("kube")) ||
                    str_eq(word, S("docker")) || str_eq(word, S("podman")) ||
-                   str_eq(word, S("browser"))) {
+                   str_eq(word, S("browser")) || str_eq(word, S("lsp"))) {
             // the runner's
         } else if (str_eq(word, S("model"))) {
             if (!model_url || !*model_url) {

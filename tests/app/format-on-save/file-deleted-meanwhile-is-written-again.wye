@@ -1,0 +1,14 @@
+# The file is deleted while Save waits for the formatter: the save writes it again, as Save does
+# for a file deleted on disk, with the text formatted.
+project formatting
+lsp
+settings {"format_on_save": true, "lsp": {"c": {"command": ["@BIN@/fake_lsp"]}}}
+open held.c
+---
+text // mine\n
+key cmd-s
+disk-delete held.c
+wait-for int held;\n
+expect file held.c // mine\n// HOLD: the formatter answers once a .c file changes\nint held;\n
+expect dirty false
+quit

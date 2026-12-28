@@ -52,11 +52,15 @@ static Str decode_file(Arena *arena, Str raw, Document *doc) {
     return text_normalize_newlines(arena, text);
 }
 
-static void remember_disk(Document *doc) {
+static void take_disk(Document *doc) {
     FileInfo info = os_file_info(doc->path);
     doc->on_disk = info.exists;
     doc->disk_size = info.size;
     doc->disk_mtime_ns = info.mtime_ns;
+}
+
+static void remember_disk(Document *doc) {
+    take_disk(doc);
     version_free(&doc->saved_version);
     doc->saved_version = version_clone(buf_edit_version(doc->buf));
 }
@@ -188,6 +192,10 @@ DiskState doc_disk_state(const Document *doc) {
     if (!doc->on_disk || info.size != doc->disk_size || info.mtime_ns != doc->disk_mtime_ns)
         return DISK_MODIFIED;
     return DISK_UNCHANGED;
+}
+
+void doc_accept_disk(Document *doc) {
+    if (doc->path) take_disk(doc);
 }
 
 void doc_set_text(Document *doc, Str text) {

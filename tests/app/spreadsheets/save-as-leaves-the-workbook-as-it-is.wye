@@ -1,0 +1,11 @@
+# A workbook is shown, never read as text: Save As refuses it, as Save does, rather than write
+# the empty text its tab holds over the file or under another name.
+project sheets
+open budget.xlsx
+---
+action save-as
+expect status spreadsheets cannot be edited
+expect picker closed
+expect file.sha256 budget.xlsx a4c5a0ef2b8417e6d176c80509727c16a16748fae7ebf3caa4385b2b55d522fc
+expect exists budget.xlsx.wye-copy false
+quit

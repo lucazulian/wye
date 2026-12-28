@@ -131,6 +131,10 @@ LspDoc *lsp_doc_primary(LspDoc *doc);
 void lsp_doc_saved(LspDoc *doc);
 // The server has the document and answers requests.
 bool lsp_doc_ready(const LspDoc *doc);
+// Whether a server a document waits for is on its way: started and not yet initialized, or
+// due to start at the next poll. A server waiting for trust, for a download or for the delay
+// after a crash is not.
+bool lsp_starting(const LspManager *mgr);
 // "clangd", "clangd: starting", "clangd: indexing 40%",
 // "clangd: downloading 12%", "clangd: stopped".
 Str lsp_doc_status(const LspDoc *doc, Arena *arena);

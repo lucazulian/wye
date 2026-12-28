@@ -1,0 +1,10 @@
+# A binary model has no text: Save As refuses it as Save does, and the file keeps every byte.
+project models
+window 480 360
+open house.stl
+---
+action save-as
+expect status binary STL files cannot be edited
+expect picker closed
+expect file.sha256 house.stl 07d4c34f3b712aa0d7dbbdf80d85b5115e3856412214e2f0486879d63c68c2da
+quit

@@ -7,6 +7,7 @@
 #include "app/app.h"
 #include "app/database.h"
 
+#include "base/sha256.h"
 #include "base/utf8.h"
 #include "platform/os.h"
 #include "workspace/git.h"
@@ -791,6 +792,20 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
             *out = S("");
             for (usize i = 0; i < raw.len; i++)
                 *out = str_fmt(arena, "%.*s%s%02x", STR_ARG(*out), i ? " " : "", (u8)raw.ptr[i]);
+        }
+    } else if (IS("file.sha256")) {
+        // A file's bytes as their SHA-256, to tell that a binary file was left as it was.
+        NEEDS(arg.len, "give a path in the project");
+        Str raw;
+        if (!os_read_file(arena, str_cstr(arena, project_path(app, arg, arena)), &raw)) {
+            *out = S("(missing)");
+        } else {
+            Sha256 h;
+            char *hex = arena_push(arena, 65, 1);
+            sha256_init(&h);
+            sha256_update(&h, raw.ptr, raw.len);
+            sha256_finish(&h, hex);
+            *out = (Str){hex, 64};
         }
     } else if (IS("git")) {
         // What git says in the project's repository: "git log -1 --format=%s", "git show :a.txt".

@@ -33,7 +33,9 @@
 // DOCKER_HOST; `podman NAME`: the runner puts a `podman`, a link to tests/fake_docker, in a folder
 // first on the PATH, with FAKE_PODMAN_SCENARIO naming tests/data/docker/NAME.json, and unsets
 // CONTAINER_HOST and XDG_RUNTIME_DIR, so the Podman tab asks that program and it serves the
-// scenario as `podman system service`. Every test also gets WYE_TEST_BIN,
+// scenario as `podman system service`; `lsp`: the editor runs without --no-lsp, so the language
+// servers its settings name start (tests/fake_lsp as "@BIN@/fake_lsp"). Every test also gets
+// WYE_TEST_BIN,
 // the folder of the editor and of the stand-ins built beside it ("@BIN@" in its settings). Tests
 // tagged `screenshot` run only with --tag screenshot (they write pictures under build/); tests
 // tagged `slow` run only with --tag slow or --all; `macos` only on macOS; `needs-emoji-font` only
@@ -80,6 +82,7 @@ typedef struct AppTest {
     char tags[256];     // space separated
     int exits;          // the exit status that passes: 0, or what a test of the harness expects
     bool model;         // it talks to the scripted model
+    bool lsp;           // language servers run: the ones its settings name ("@BIN@/fake_lsp")
     bool git;           // its project is made a repository
     const Forge *forge; // the scripted hosting service of its own, or NULL
     bool signed_out;    // "origin" names a repository of the service, which nothing answers for
@@ -124,6 +127,7 @@ static void read_header(AppTest *t) {
         if (!strncmp(line, "tags ", 5)) snprintf(t->tags, sizeof t->tags, "%s", line + 5);
         if (!strncmp(line, "exits ", 6)) t->exits = atoi(line + 6);
         if (!strcmp(line, "model")) t->model = true;
+        if (!strcmp(line, "lsp")) t->lsp = true;
         if (!strcmp(line, "git")) t->git = true;
         for (usize i = 0; i < ARRAY_LEN(k_forges); i++)
             if (!strcmp(line, k_forges[i].header)) t->git = true, t->forge = &k_forges[i];
@@ -197,8 +201,8 @@ static void remove_tree(const char *path) {
 static void print_rerun(const AppTest *t) {
     printf("  rerun: %s --wye %s --tests %s --work %s %s\n", "wye_app_test", g_wye, g_tests_dir,
            g_work_dir, t->name);
-    printf("  by hand: WYE_CONFIG_DIR=%s/config %s --test %s --no-lsp %s/project\n", t->work, g_wye,
-           t->file, t->work);
+    printf("  by hand: WYE_CONFIG_DIR=%s/config %s --test %s%s %s/project\n", t->work, g_wye,
+           t->file, t->lsp ? "" : " --no-lsp", t->work);
 }
 
 // Runs git with these arguments in `dir`, its output thrown away. True when it succeeded.
@@ -538,7 +542,10 @@ static bool start(AppTest *t) {
         // No board of the person's is seen, and none is written to: the folder does not exist.
         setenv("WYE_DEVICES_DIR", devices, 1);
         setenv("WYE_IGNORE_INSTALLED_SERVERS", "1", 1);
-        execl(g_wye, g_wye, "--test", t->file, "--no-lsp", project, (char *)NULL);
+        if (t->lsp)
+            execl(g_wye, g_wye, "--test", t->file, project, (char *)NULL);
+        else
+            execl(g_wye, g_wye, "--test", t->file, "--no-lsp", project, (char *)NULL);
         _exit(127);
     }
     t->pid = pid;

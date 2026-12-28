@@ -1301,6 +1301,12 @@ struct AppWindow {
             char word[128];
         } spell;              // spell.c: the misspelled word the suggestions are for
         Tab *close_tab;       // workspace.c: the tab with unsaved changes being closed
+        // workspace.c, hex_view.c: the document a question about saving it is about (NULL once
+        // answered, or when the document is let go), the file it names, and that file as it
+        // was when asked.
+        OpenDoc *save_od;
+        char save_path[4096];
+        FileInfo save_seen;
         char switch_to[4096]; // workspace.c: the folder to open once the unsaved files are dealt
                               // with
         bool recent_in_new_window; // files.c: the list of recent folders opens in a new window
@@ -1430,11 +1436,14 @@ struct App {
         bool had_focus, looked;
     } autosave;
     // hot_exit.c: the workspace is shutting down, so the texts kept stay for the next start;
-    // the writes started so far; what could not be brought back, to say at the next tick.
+    // the writes started so far; what could not be brought back, to say at the next tick. A
+    // test's "hold-hot-exit": writes wait in `held` until it is turned off.
     struct {
         bool closing;
         u64 jobs;
         char note[256];
+        bool hold;
+        Array(struct KeepJob *) held;
     } hot_exit;
     u32 ec_generation; // goes up when a .editorconfig file may have changed
     u64 tab_use_count; // tabs made active so far; Tab.used is this count at its last time
@@ -2977,6 +2986,10 @@ void hot_exit_forget(App *app, OpenDoc *od);
 void hot_exit_doc_dropped(App *app, OpenDoc *od);
 // Whether the document goes at shutdown with its text kept: its undo is then kept too.
 bool hot_exit_kept_at_exit(const App *app, const OpenDoc *od);
+// A test's "hold-hot-exit": on, the texts to keep wait to be written; off, those waiting are
+// written newest first, then finished oldest first, the order in which a late write would do
+// the most harm. hot_exit_flush also lets them go first.
+void hot_exit_hold(App *app, bool on);
 // For application tests: the folder of the kept texts, and their names in order, ", " between.
 Str hot_exit_folder(const App *app, Arena *arena);
 Str hot_exit_state_text(App *app, Arena *arena);

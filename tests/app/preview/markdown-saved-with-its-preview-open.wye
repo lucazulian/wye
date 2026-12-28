@@ -1,0 +1,11 @@
+# A Markdown file is text: with its preview beside it, Save writes what was typed.
+project markdown
+open guide.md
+---
+action markdown-preview-to-the-side
+key cmd-down
+text \nA last line.\n
+key cmd-s
+expect dirty false
+expect-match file guide.md A last line\.\n$
+quit

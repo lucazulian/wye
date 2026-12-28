@@ -1,0 +1,14 @@
+# Save As to the name the file already has is Save: a file changed on disk is not written over
+# without asking.
+project basic
+open a.txt
+---
+text mine 
+disk-write a.txt changed outside, and longer\n
+action save-as
+key enter
+expect picker The file changed on disk since it was opened
+key escape
+expect file a.txt changed outside, and longer\n
+expect dirty true
+quit

@@ -1,0 +1,19 @@
+# Save All with a changed CSV file and workbooks open: the CSV file is written, the workbooks
+# are left as they are.
+project sheets
+open people.csv
+---
+key cmd-down
+text Grace,Arlington,85\n
+key cmd-p
+text budget.xlsx
+key enter
+key cmd-p
+text plan.ods
+key enter
+action save-all
+expect status saved 1 files
+expect-match file people.csv \nGrace,Arlington,85\n$
+expect file.sha256 budget.xlsx a4c5a0ef2b8417e6d176c80509727c16a16748fae7ebf3caa4385b2b55d522fc
+expect file.sha256 plan.ods 3165588e8c2d119fa0f4c730a75e6a81e46d599a82f978fc0e543c89826b4c26
+quit

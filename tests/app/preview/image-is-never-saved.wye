@@ -1,0 +1,11 @@
+# An image is shown, never read as text: Save and Save As refuse it and leave its bytes.
+project pictures
+open pic.png
+---
+action save
+expect status images cannot be edited
+action save-as
+expect status images cannot be edited
+expect picker closed
+expect file.sha256 pic.png 685c795c46cc421d51779b6eef6f609edd574f708ad6afcd0f1fc79ed34d1c3f
+quit

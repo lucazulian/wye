@@ -837,3 +837,38 @@ TEST(document_save_as_success_updates_identity_once) {
     os_remove_file(other);
     arena_free(a);
 }
+
+// A change on disk the person agreed to write over is no longer one; the next change is.
+TEST(document_accept_disk_takes_the_file_as_it_is) {
+    Arena *a = arena_new(0);
+    char *path = temp_path(a, "accept.txt");
+    CHECK(os_write_file(path, S("original\n")));
+    Document *doc = doc_open(1, path);
+    CHECK(doc != NULL);
+    if (doc) {
+        buf_edit(doc->buf, 0, 0, S("mine "));
+        CHECK(os_write_file(path, S("changed outside\n")));
+        CHECK_EQ(doc_disk_state(doc), DISK_MODIFIED);
+        doc_accept_disk(doc);
+        CHECK_EQ(doc_disk_state(doc), DISK_UNCHANGED);
+        CHECK(doc_is_dirty(doc)); // the text was not saved
+        CHECK(os_write_file(path, S("changed again, and longer\n")));
+        CHECK_EQ(doc_disk_state(doc), DISK_MODIFIED);
+        // A file deleted and accepted is one the save makes again.
+        os_remove_file(path);
+        doc_accept_disk(doc);
+        CHECK_EQ(doc_disk_state(doc), DISK_UNCHANGED);
+        CHECK(!doc->on_disk);
+        CHECK(doc_save(doc, NULL));
+        Str data;
+        CHECK(os_read_file(a, path, &data));
+        CHECK_STR(data, S("mine original\n"));
+        doc_free(doc);
+    }
+    Document *untitled = doc_new(1);
+    doc_accept_disk(untitled); // nothing to look at
+    CHECK(!untitled->on_disk);
+    doc_free(untitled);
+    os_remove_file(path);
+    arena_free(a);
+}

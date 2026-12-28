@@ -1,0 +1,16 @@
+# Save As of a workbook names no file at all: neither a new one nor another workbook that exists
+# is written, whatever is typed after it.
+project sheets
+open budget.xlsx
+---
+action save-as
+key cmd-a
+text plan.ods
+key enter
+key cmd-a
+text copy.xlsx
+key enter
+expect file.sha256 budget.xlsx a4c5a0ef2b8417e6d176c80509727c16a16748fae7ebf3caa4385b2b55d522fc
+expect file.sha256 plan.ods 3165588e8c2d119fa0f4c730a75e6a81e46d599a82f978fc0e543c89826b4c26
+expect exists copy.xlsx false
+quit
