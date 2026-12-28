@@ -510,6 +510,19 @@ TEST(hot_exit_failed_write_preserves_previous_backup) {
 }
 
 // Prepared writes a crash left behind go at the next start; kept texts stay.
+TEST(hot_exit_prepare_and_publish_refuse_a_name_not_kept) {
+    Arena *arena = arena_new(0);
+    Str dir = temp_dir(arena);
+    HotExitBackup b = backup_of_text(S("text"));
+    CHECK(!hot_exit_prepare(dir, S("../escape"), 1, &b));
+    CHECK(!hot_exit_prepare(dir, S("notes"), 1, &b));
+    CHECK(!hot_exit_publish(dir, S("../escape"), 1));
+    char *escaped = str_cstr(arena, str_fmt(arena, "%.*s/../escape.pending-1", STR_ARG(dir)));
+    CHECK(!os_file_info(escaped).exists);
+    remove_dir(dir);
+    arena_free(arena);
+}
+
 TEST(hot_exit_clear_pending_removes_what_a_crash_left) {
     Arena *arena = arena_new(0);
     Str dir = temp_dir(arena), name = hot_exit_file_name(arena, S("/p/a.txt"));
@@ -520,11 +533,18 @@ TEST(hot_exit_clear_pending_removes_what_a_crash_left) {
     // Not a file of hot exit's own: left alone.
     char *other = str_cstr(arena, str_fmt(arena, "%.*s/notes.pending", STR_ARG(dir)));
     CHECK(os_write_file(other, S("mine")));
+    char *numbered = str_cstr(arena, str_fmt(arena, "%.*s/notes.pending-3", STR_ARG(dir)));
+    CHECK(os_write_file(numbered, S("mine")));
+    char *worded =
+        str_cstr(arena, str_fmt(arena, "%.*s/%.*s.pending-x", STR_ARG(dir), STR_ARG(name)));
+    CHECK(os_write_file(worded, S("mine")));
     hot_exit_clear_pending(dir);
     CHECK_STR(kept_text(arena, dir, name), S("kept"));
     CHECK(!hot_exit_publish(dir, name, 9));
     CHECK(!hot_exit_publish(dir, hot_exit_untitled_name(arena, 2), 10));
     CHECK(os_file_info(other).exists);
+    CHECK(os_file_info(numbered).exists);
+    CHECK(os_file_info(worded).exists);
     remove_dir(dir);
     arena_free(arena);
 }

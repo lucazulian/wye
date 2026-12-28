@@ -299,3 +299,141 @@ TEST(os_write_fchmod_failure_with_the_mode_already_right) {
     remove_tree(dir);
     arena_free(a);
 }
+
+// --- the temporary file ----------------------------------------------------------------------
+
+TEST(os_write_create_refuses_a_name_that_exists) {
+    Arena *a = arena_new(0);
+    char *dir = fresh_dir(a);
+    char *path = str_cstr(a, str_fmt(a, "%s/taken", dir));
+    CHECK(os_write_file(path, S("mine\n")));
+    errno = 0;
+    CHECK_EQ(os_write_calls.create(path, 0600), -1);
+    CHECK_EQ(errno, EEXIST);
+    CHECK_STR(contents(a, path), S("mine\n"));
+    remove_tree(dir);
+    arena_free(a);
+}
+
+// Names refused as taken before one is given, and the names asked for.
+typedef struct Taken {
+    int refuse, tried;
+    char names[20][256];
+} Taken;
+static Taken g_taken;
+
+static int taken_create(const char *path, int mode) {
+    if (g_taken.tried < 20)
+        snprintf(g_taken.names[g_taken.tried], sizeof g_taken.names[0], "%s", path);
+    if (g_taken.tried++ < g_taken.refuse) {
+        errno = EEXIST;
+        return -1;
+    }
+    return os_write_calls.create(path, mode);
+}
+
+static bool write_with_names_taken(const char *path, Str data, int refuse) {
+    g_taken = (Taken){.refuse = refuse};
+    OsWriteCalls calls = os_write_calls;
+    calls.create = taken_create;
+    return os_write_file_with(path, data, &calls);
+}
+
+// A name beside the file, ".wye-" and twelve hexadecimal digits.
+static bool beside(const char *name, const char *path) {
+    usize n = strlen(path);
+    if (strncmp(name, path, n) != 0 || strncmp(name + n, ".wye-", 5) != 0) return false;
+    const char *digits = name + n + 5;
+    if (strlen(digits) != 12) return false;
+    for (const char *p = digits; *p; p++)
+        if (!strchr("0123456789abcdef", *p)) return false;
+    return true;
+}
+
+TEST(os_write_tries_other_names_while_they_are_taken) {
+    Arena *a = arena_new(0);
+    char *dir = fresh_dir(a);
+    char *path = str_cstr(a, str_fmt(a, "%s/file", dir));
+    CHECK(write_with_names_taken(path, S("written\n"), 15));
+    CHECK_EQ(g_taken.tried, 16);
+    for (int i = 0; i < 16; i++) {
+        CHECK(beside(g_taken.names[i], path));
+        for (int j = 0; j < i; j++) CHECK(strcmp(g_taken.names[i], g_taken.names[j]) != 0);
+    }
+    CHECK_STR(contents(a, path), S("written\n"));
+    CHECK_EQ(entries(dir), 1);
+    remove_tree(dir);
+    arena_free(a);
+}
+
+TEST(os_write_gives_up_after_sixteen_names_taken) {
+    Arena *a = arena_new(0);
+    char *dir = fresh_dir(a);
+    char *path = str_cstr(a, str_fmt(a, "%s/file", dir));
+    CHECK(os_write_file(path, S("original\n")));
+    errno = 0;
+    CHECK(!write_with_names_taken(path, S("lost\n"), 1000));
+    CHECK_EQ(errno, EEXIST);
+    CHECK_EQ(g_taken.tried, 16);
+    CHECK_STR(contents(a, path), S("original\n"));
+    CHECK_EQ(entries(dir), 1);
+    remove_tree(dir);
+    arena_free(a);
+}
+
+// --- what errno says -------------------------------------------------------------------------
+
+// A write that takes nothing and says no error, with an EINTR left over from before: it fails
+// rather than trying again for ever.
+static long write_nothing_after_eintr(int fd, const void *data, usize len) {
+    UNUSED(fd);
+    UNUSED(data);
+    UNUSED(len);
+    errno = EINTR;
+    return 0;
+}
+
+TEST(os_write_zero_progress_with_a_stale_eintr_fails) {
+    Arena *a = arena_new(0);
+    char *dir = fresh_dir(a);
+    char *path = str_cstr(a, str_fmt(a, "%s/file", dir));
+    CHECK(os_write_file(path, S("original\n")));
+    OsWriteCalls calls = os_write_calls;
+    calls.write = write_nothing_after_eintr;
+    errno = 0;
+    CHECK(!os_write_file_with(path, S("new\n"), &calls));
+    CHECK_EQ(errno, EIO);
+    CHECK_STR(contents(a, path), S("original\n"));
+    CHECK_EQ(entries(dir), 1);
+    remove_tree(dir);
+    arena_free(a);
+}
+
+// A call that succeeds may still change errno: the error said is the failure's.
+static int fsync_fails(int fd) {
+    UNUSED(fd);
+    errno = EIO;
+    return -1;
+}
+static int close_sets_errno(int fd) {
+    int r = os_write_calls.close(fd);
+    errno = EBADF;
+    return r;
+}
+
+TEST(os_write_error_survives_a_close_that_sets_errno) {
+    Arena *a = arena_new(0);
+    char *dir = fresh_dir(a);
+    char *path = str_cstr(a, str_fmt(a, "%s/file", dir));
+    CHECK(os_write_file(path, S("original\n")));
+    OsWriteCalls calls = os_write_calls;
+    calls.fsync = fsync_fails;
+    calls.close = close_sets_errno;
+    errno = 0;
+    CHECK(!os_write_file_with(path, S("new\n"), &calls));
+    CHECK_EQ(errno, EIO);
+    CHECK_STR(contents(a, path), S("original\n"));
+    CHECK_EQ(entries(dir), 1);
+    remove_tree(dir);
+    arena_free(a);
+}

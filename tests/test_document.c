@@ -686,6 +686,17 @@ static const char *unwritable(Arena *a, u32 which) {
     return dir;
 }
 
+TEST(document_save_of_an_untitled_document_says_it_has_no_file) {
+    Document *doc = doc_new(1);
+    buf_edit(doc->buf, 0, 0, S("text"));
+    errno = 0;
+    CHECK(!doc_save(doc, NULL));
+    CHECK_EQ(errno, ENOENT);
+    CHECK(doc->path == NULL);
+    CHECK(doc_is_dirty(doc));
+    doc_free(doc);
+}
+
 TEST(document_save_as_failed_preserves_path) {
     Arena *a = arena_new(0);
     char *path = temp_path(a, "saveas-path.txt");

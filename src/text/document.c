@@ -165,15 +165,16 @@ bool doc_save(Document *doc, const char *path) {
     bool ok =
         encode_file(doc, &out) && os_write_file(target, (Str){(const char *)out.items, out.len});
     int error = errno;
-    array_free(&out);
+    array_free(&out); // mutate: ignore (a leak, not seen by LeakSanitizer on macOS)
     if (!ok) {
-        errno = error;
+        errno = error; // mutate: ignore (free does not change errno here; C does not promise it)
         return false;
     }
     // Only now is the file the document's: a save that failed leaves it bound to the old one.
-    if (target != doc->path && (!doc->path || strcmp(target, doc->path) != 0)) {
-        free(doc->path);
-        doc->path = dup_cstr(target);
+    if (target != doc->path) {
+        char *taken = dup_cstr(target);
+        free(doc->path); // mutate: ignore (a leak, not seen by LeakSanitizer on macOS)
+        doc->path = taken;
     }
     remember_disk(doc);
     return true;

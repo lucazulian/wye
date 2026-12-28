@@ -132,14 +132,16 @@ static int create_beside(const OsWriteCalls *c, const char *path, char *tmp, usi
     for (int tries = 0; tries < 16; tries++) {
         u8 r[6];
         os_random(r, sizeof r);
-        snprintf(tmp, cap, "%s.wye-%02x%02x%02x%02x%02x%02x", path, r[0], r[1], r[2], r[3], r[4],
-                 r[5]);
+        char *digits = tmp + snprintf(tmp, cap, "%s.wye-", path);
+        // Room for two digits and the terminator; more room writes the same.
+        for (usize i = 0; i < sizeof r; i++)
+            digits += snprintf(digits, 3, "%02x", r[i]); // mutate: ignore, see above
         // 0666: a new file gets what the umask leaves, which only open can apply without
         // changing the umask of every thread.
         int fd = c->create(tmp, 0666);
-        if (fd >= 0 || errno != EEXIST) return fd;
+        if (fd != -1 || errno != EEXIST) return fd;
     }
-    return -1; // mutate: ignore (16 random names taken: cannot happen in a test)
+    return -1; // mutate: ignore (another value would be taken for a descriptor and written to)
 }
 
 static bool write_all(const OsWriteCalls *c, int fd, Str data) {
@@ -159,26 +161,30 @@ static bool write_all(const OsWriteCalls *c, int fd, Str data) {
 // The permissions of the file replaced, which must not become wider (a private file) or
 // narrower (a program): a chmod that cannot be made fails the write, unless the file has them.
 static bool keep_mode(const OsWriteCalls *c, int fd, mode_t mode) {
-    if (c->fchmod(fd, (int)(mode & 07777)) == 0) return true;
+    // A chmod that worked leaves the mode the fstat below finds: `== 1` would change nothing.
+    if (c->fchmod(fd, (int)(mode & 07777)) == 0) return true; // mutate: ignore, see above
     int error = errno;
     struct stat st;
     if (fstat(fd, &st) == 0 && (st.st_mode & 07777) == (mode & 07777)) return true;
-    errno = error;
+    errno = error; // mutate: ignore (an fstat that worked leaves errno as it was)
     return false;
 }
 
 // Asks for the rename to reach the disk. Some systems cannot flush a folder: not an error.
+// What it does is seen only after a power loss, which no test makes: its lines are not mutated.
 static void flush_folder(const char *path) {
     const char *slash = strrchr(path, '/');
     char dir[4096];
-    if (!slash)
-        snprintf(dir, sizeof dir, ".");
-    else
-        snprintf(dir, sizeof dir, "%.*s", slash == path ? 1 : (int)(slash - path), path);
-    int fd = open(dir, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return;
-    fsync(fd);
-    close(fd);
+    if (!slash) {                       // mutate: ignore (see above)
+        snprintf(dir, sizeof dir, "."); // mutate: ignore (see above)
+    } else {
+        int len = slash == path ? 1 : (int)(slash - path); // mutate: ignore (see above)
+        snprintf(dir, sizeof dir, "%.*s", len, path);      // mutate: ignore (see above)
+    }
+    int fd = open(dir, O_RDONLY | O_CLOEXEC); // mutate: ignore (see above)
+    if (fd < 0) return;                       // mutate: ignore (see above)
+    fsync(fd);                                // mutate: ignore (see above)
+    close(fd);                                // mutate: ignore (see above)
 }
 
 bool os_write_file_with(const char *path, Str data, const OsWriteCalls *c) {
@@ -188,14 +194,14 @@ bool os_write_file_with(const char *path, Str data, const OsWriteCalls *c) {
         errno = EISDIR;
         return false;
     }
-    usize cap = strlen(path) + 32;
+    usize cap = strlen(path) + 32; // mutate: ignore (".wye-" and 12 digits, with room to spare)
     char *tmp = malloc(cap);
     ASSERT(tmp);
     int fd = create_beside(c, path, tmp, cap);
     if (fd < 0) {
         int error = errno;
         free(tmp);
-        errno = error;
+        errno = error; // mutate: ignore (free does not change errno here; C does not promise it)
         return false;
     }
     // The permissions first, so the text of a private file is never readable by others.

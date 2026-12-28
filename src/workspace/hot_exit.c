@@ -223,7 +223,8 @@ void hot_exit_clear_pending(Str dir) {
         if (is_pending(str_from_cstr(e->d_name)))
             array_push(&found, file_path(scratch.arena, dir, str_from_cstr(e->d_name)));
     if (d) closedir(d); // mutate: ignore (a descriptor left open, which no test counts)
-    for (usize i = 0; i < found.len; i++) os_remove_file(found.items[i]);
+    for (usize i = 0; i < found.len; i++) // mutate: ignore (<= reads spare capacity, unseen)
+        os_remove_file(found.items[i]);
     array_free(&found);   // mutate: ignore (a leak, not seen by LeakSanitizer on macOS)
     scratch_end(scratch); // mutate: ignore (scratch memory given back later, nothing seen)
 }
