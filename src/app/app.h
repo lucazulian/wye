@@ -521,8 +521,8 @@ typedef struct MarkRange {
 struct OpenDoc {
     struct App *app; // the project it is open in
     Document *doc;
-    Syntax *syntax;      // the document's syntax tree, shared by its views
-    u64 syntax_seen;     // generation of the tree last drawn
+    Syntax *syntax;  // the document's syntax tree, shared by its views
+    u64 syntax_seen; // generation of the tree last drawn
     // Absolute; NULL for a file that was never saved. The file Document.path names too, except
     // for a document only shown (binary), which has none. Changed by app_doc_set_path.
     char *path;
@@ -1318,8 +1318,8 @@ struct AppWindow {
             u32 start, end;
             usize edits; // of the text the word was found in
             char word[128];
-        } spell;              // spell.c: the misspelled word the suggestions are for
-        Tab *close_tab;       // workspace.c: the tab with unsaved changes being closed
+        } spell;        // spell.c: the misspelled word the suggestions are for
+        Tab *close_tab; // workspace.c: the tab with unsaved changes being closed
         // workspace.c, hex_view.c: the document a question about saving it is about (NULL once
         // answered, or when the document is let go), the file it names, and that file as it
         // was when asked.

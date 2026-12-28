@@ -173,7 +173,6 @@ static void marks_settle(App *app) {
     }
 }
 
-
 bool agent_mark_of(App *app, const OpenDoc *od, AgentMark *out) {
     Agent *a = app->agent;
     *out = (AgentMark){0};
@@ -1047,7 +1046,6 @@ static void meta_free(ThreadMeta *m) {
     m->git_for[0] = 0;
 }
 
-
 // WYE_DATA_DIR/browser/<thread>: the profile, downloads, pictures and recordings of a thread's
 // browser. False when the name does not fit.
 static bool thread_browser_dir(const ThreadMeta *m, char *out, usize cap) {
@@ -1106,7 +1104,6 @@ const char *agent_mode_label(App *app, const ThreadMeta *m) {
 }
 
 // --- where a thread works ------------------------------------------------------------------
-
 
 // Where a thread works, as the person is told: the branch checked out there (empty when the
 // project is not a repository) and the folder.
@@ -1489,7 +1486,6 @@ static Slot slot_from_record(App *app, ThreadRecord *r) {
     ai_agent_restore(s.thread, &r->conversation, &r->transcript, &r->queue);
     return s;
 }
-
 
 static int by_order(const void *x, const void *y) {
     const ThreadSummary *a = x, *b = y;
@@ -1938,7 +1934,6 @@ static void worktree_job_free(WorktreeJob *j) {
     project_snapshot_free(j->snap);
     free(j);
 }
-
 
 static void worktree_made(void *arg) {
     WorktreeJob *j = arg;
@@ -3167,7 +3162,6 @@ bool agent_paste_reference(App *app, Str text) {
 }
 
 // --- the model or agent to talk to ---------------------------------------------------------------
-
 
 // Another value for one of the agent's own options, marked in the conversation.
 static void set_option(App *app, u32 which, u32 k) {

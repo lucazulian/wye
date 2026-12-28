@@ -158,7 +158,6 @@ static Str base_name(Str path) {
     return slash == STR_NPOS ? path : str_sub(path, slash + 1, path.len);
 }
 
-
 static const char *doc_name(const OpenDoc *od) {
     return od->path ? od->path : od->shared_name ? od->shared_name : "";
 }
@@ -346,7 +345,6 @@ static void tab_reveal(App *app, Tab *t) {
     UNUSED(app);
     t->view.seen_revision = 0; // makes the view bring its cursor back into sight
 }
-
 
 void app_apply_settings(App *app) {
     app_load_theme(app);
