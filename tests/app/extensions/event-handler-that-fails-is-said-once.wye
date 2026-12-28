@@ -1,0 +1,18 @@
+# A handler that traps is reported in the status bar the first time, and kept in the panel:
+# not at every keystroke.
+project scripting
+open trap.txt
+---
+action install-extension:ext/watch
+click text 1:1
+text a
+advance 400
+expect status Watch stopped: unreachable code was reached
+expect extensions.failures watch change on_trap: Watch stopped: unreachable code was reached
+action save
+expect-match status ^saved
+text b
+advance 400
+expect-match status ^saved
+expect extensions.failures watch change on_trap: Watch stopped: unreachable code was reached
+quit

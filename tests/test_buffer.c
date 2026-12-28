@@ -326,6 +326,41 @@ TEST(buffer_anchors_follow_text) {
     buf_free(b);
 }
 
+// What was typed since a snapshot was taken is found again in a later one.
+TEST(buffer_snapshot_finds_text_it_has_not_seen) {
+    Buffer *b = buf_new(1, S("one two three"));
+    BufferSnapshot before = buf_snapshot(b);
+    u32 start = 99, stop = 99;
+    CHECK(!snapshot_next_unseen(&before, &before.version, 0, 13, &start, &stop));
+    buf_edit(b, 4, 4, S("[]"));
+    buf_edit(b, 5, 5, S("x")); // inside what was just typed: one stretch, "[x]"
+    buf_edit(b, 0, 2, S(""));  // a deletion is not text
+    buf_edit(b, buf_len(b), buf_len(b), S("!"));
+    CHECK(text_is(b, "e [x]two three!"));
+    BufferSnapshot now = buf_snapshot(b);
+    CHECK(snapshot_next_unseen(&now, &before.version, 0, 99, &start, &stop));
+    CHECK_EQ(start, 2);
+    CHECK_EQ(stop, 5);
+    // From the middle of a stretch, and up to the middle of one.
+    CHECK(snapshot_next_unseen(&now, &before.version, 3, 99, &start, &stop));
+    CHECK_EQ(start, 3);
+    CHECK_EQ(stop, 5);
+    CHECK(snapshot_next_unseen(&now, &before.version, 0, 4, &start, &stop));
+    CHECK_EQ(start, 2);
+    CHECK_EQ(stop, 4);
+    CHECK(snapshot_next_unseen(&now, &before.version, 5, 99, &start, &stop));
+    CHECK_EQ(start, 14);
+    CHECK_EQ(stop, 15);
+    CHECK(!snapshot_next_unseen(&now, &before.version, 5, 14, &start, &stop));
+    CHECK(!snapshot_next_unseen(&now, &before.version, 15, 99, &start, &stop));
+    CHECK(!snapshot_next_unseen(&now, &before.version, 7, 7, &start, &stop));
+    // Against its own version a snapshot has seen everything.
+    CHECK(!snapshot_next_unseen(&now, &now.version, 0, 99, &start, &stop));
+    snapshot_free(&before);
+    snapshot_free(&now);
+    buf_free(b);
+}
+
 TEST(buffer_selections_replicate) {
     Buffer *a = buf_new(1, S("one two three"));
     Buffer *b = buf_new(2, S("one two three"));

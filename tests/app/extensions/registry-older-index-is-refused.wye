@@ -1,0 +1,20 @@
+# Wye remembers the highest serial it accepted from a registry: an older index served again
+# at the same address is refused, though its signature is good, and what was read before it
+# stays.
+project registry
+settings {"extension_registry": "signed.json", "extension_registry_key": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"}
+---
+action check-extension-updates
+expect status every extension is up to date
+disk-rename older.json signed.json
+disk-rename older.json.sig signed.json.sig
+action check-extension-updates
+expect status registry: its index is older than the one read before (serial 3, after 5)
+action browse-extensions
+expect status registry: its index is older than the one read before (serial 3, after 5)
+expect picker closed
+# After a restart too: the serial is kept in the configuration folder.
+restart
+action check-extension-updates
+expect status registry: its index is older than the one read before (serial 3, after 5)
+quit

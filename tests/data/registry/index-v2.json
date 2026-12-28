@@ -1,0 +1,36 @@
+{ "version": 2, "serial": 12, "extensions": [
+  { "id": "tidy", "name": "Tidy", "description": "Tidies.",
+    "repository": "https://example.com/someone/wye-tidy", "license": "MIT",
+    "versions": [
+      {"version":"1.0.0","sha256":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08","archive":"tidy-1.0.0.tar.gz"},
+      {"version":"1.2.0","sha256":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08","archive":"tidy-1.2.0.tar.gz","api":2,"wye":"0.9.0",
+       "permissions":{"exec":["clang-format"],"net":["a.org"],"actions":["save"]}},
+      {"version":"1.1.0","sha256":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08","archive":"tidy-1.1.0.tar.gz","api":2},
+      {"version":"3.0.0","sha256":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08","archive":"x","api":3},
+      {"version":"2.0.0","sha256":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08","archive":"x","wye":"0.9.6"},
+      {"version":"1.9.0","sha256":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08","archive":"x","wye":"soon"},
+      {"version":"1.8.0","sha256":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08","archive":"x","api":0},
+      {"version":"1.7.0","sha256":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08","archive":"x","api":1.5},
+      {"version":"1.6.0","sha256":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08","archive":"x","permissions":{"exec":["/bin/sh"]}},
+      {"version":"1.5.0","sha256":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08","archive":"x","permissions":7},
+      {"version":"1.4.0","sha256":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08","archive":"x"},
+      {"version":"1.3.0","archives":{"macos-arm64":{"archive":"m","sha256":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"}}},
+      4 ] },
+  { "id": "quill", "repository": "http://plain.example", "versions": [
+      {"version":"0.3.0","native":true,"archives":{
+        "macos-arm64":{"archive":"quill-mac.tar.gz","sha256":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"},
+        "linux-x86_64":{"archive":"quill-linux.tar.gz","sha256":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"}}} ] },
+  { "id": "both", "version": "2.0.0", "archive": "b2", "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+    "versions": [ {"version":"1.0.0","sha256":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08","archive":"b1"} ] },
+  { "id": "future", "versions": [ {"version":"1.0.0","sha256":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08","archive":"x","api":9} ] },
+  { "id": "gone", "versions": [ {"version":"1.0.0","sha256":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08","archive":"x"} ] },
+  { "id": "empty", "versions": [] },
+  { "id": "odd", "versions": 7 } ],
+  "revoked": [
+    { "id": "tidy", "versions": ["1.4.0", "0.5"], "reason": "It sent files away." },
+    { "id": "gone", "versions": ["v1.0.0"] },
+    { "id": "Bad Id", "versions": ["1.0.0"] },
+    { "id": "quill", "versions": ["x"] },
+    { "id": "quill", "versions": "0.3.0" },
+    { "id": "quill" },
+    9 ] }

@@ -1,0 +1,20 @@
+# "open" fires when a document gets its first tab and "close" when its last one goes; the
+# filters of the manifest pick the documents (a.c is not a .txt). A file that was open before
+# the extension came is not opened again for it.
+project scripting
+open words.txt
+---
+click tree "words.txt"
+action install-extension:ext/watch
+expect extensions.output
+action focus-file-tree
+click tree "a.c"
+click tree "stamp.txt"
+click text 1:1
+expect extensions.output Output · Watch:\nopen stamp.txt\n
+action close-tab
+expect extensions.output Output · Watch:\nopen stamp.txt\nclose stamp.txt\n
+click text 1:1
+action close-tab
+expect-no-match extensions.output a\.c
+quit

@@ -147,6 +147,30 @@ TEST(testresults_libtest_reason_only_after_ignored_comma) {
     arena_free(a);
 }
 
+// An old panic's message is between two quotes: a line with the opening one alone, then
+// "', ", has no message, and nothing is taken from before it (what the fuzzer found).
+TEST(testresults_libtest_old_panic_without_a_message) {
+    Arena *a = arena_new(0);
+    TestResults r = {0};
+    test_results_libtest(S("test a ... FAILED\n"
+                           "test b ... FAILED\n"
+                           "---- a stdout ----\n"
+                           "thread 'a' panicked at ', src/a.rs:3:5\n"
+                           "---- b stdout ----\n"
+                           "thread 'b' panicked at '', src/b.rs:4:5\n"),
+                         a, &r);
+    CHECK_EQ(r.len, 2);
+    if (r.len == 2) {
+        CHECK_STR(r.items[0].message, S(""));
+        CHECK_STR(r.items[0].file, S(""));
+        CHECK_STR(r.items[1].message, S(""));
+        CHECK_STR(r.items[1].file, S("src/b.rs"));
+        CHECK_EQ(r.items[1].line, 4);
+    }
+    array_free(&r);
+    arena_free(a);
+}
+
 TEST(testresults_gotest) {
     Arena *a = arena_new(0);
     TestResults r = {0};

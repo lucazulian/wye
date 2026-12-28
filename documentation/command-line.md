@@ -1,9 +1,10 @@
 # Command line
 
-Wye has three programs. `wye` is the editor. `wye-relay` is the server that collaborators
+Wye has four programs. `wye` is the editor. `wye-relay` is the server that collaborators
 reach each other through, and `wye-host` shares a folder without a window. This page lists
 every flag of the three, the environment variables Wye reads, and the script language that
-`wye --script` runs.
+`wye --script` runs. The fourth, `wye-ext`, checks, runs, packs and signs extensions: its
+commands are in [Extensions](extensions.md#tools-wye-ext).
 
 ## `wye`
 
@@ -192,6 +193,7 @@ nobody saved, and says how many.
 | `PATH` | `wye` | Where language servers, debug adapters, `git` and other programs are looked up |
 | `USER` | `wye` | Your default name in collaboration, and the default user of a data source |
 | `WYE_RELAY_PASSWORD` | `wye`, `wye-relay`, `wye-host` | The relay's password |
+| `WYE_EXT_KEY` | `wye-ext` | The secret seed a registry's index is signed with, 64 hexadecimal digits; read by `key` and `sign`, never printed |
 | `WYE_COLLAB_INVITE_FILE` | `wye` | When sharing, write the invitation to this file instead of the clipboard (used by the checks) |
 | `WYE_IGNORE_INSTALLED_SERVERS` | `wye` | When set, language servers found on the `PATH` are ignored and the downloaded ones are used (used by `make servers`) |
 | `ANTHROPIC_API_KEY` | `wye` | The model key. `ai.api_key_env` names the variable; the default is `ANTHROPIC_API_KEY`, or `OPENAI_API_KEY` with the `openai`, `openai-compatible` and `ollama` providers. See [AI agent](ai-agent.md) |

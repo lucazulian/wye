@@ -122,6 +122,11 @@ Anchor snapshot_anchor_at(const BufferSnapshot *snap, u32 offset, Bias bias);
 // Resolves an anchor to an offset. Returns false (and the end of the text)
 // when the anchor refers to an insertion this snapshot has not seen.
 bool snapshot_anchor_resolve(const BufferSnapshot *snap, Anchor anchor, u32 *offset);
+// The first stretch of the visible range [from, end) that was inserted by operations `seen`
+// does not include: what was typed since a snapshot of that version was taken. False when
+// there is none.
+bool snapshot_next_unseen(const BufferSnapshot *snap, const Version *seen, u32 from, u32 end,
+                          u32 *start, u32 *stop);
 
 typedef struct Buffer Buffer;
 

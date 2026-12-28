@@ -1,0 +1,14 @@
+# What a command writes with wye_output goes to a tab of the dock named after the
+# extension, without taking the focus from where it is.
+project scripting
+open words.txt
+---
+action install-extension:ext/probe
+action ext:probe.report
+expect tab words.txt
+expect focus extensions
+expect extensions.output Output · Probe:\nfirst line\nsecond line\n
+# The same tab takes what comes next.
+action ext:probe.report
+expect extensions.output Output · Probe:\nfirst line\nsecond line\nfirst line\nsecond line\n
+quit

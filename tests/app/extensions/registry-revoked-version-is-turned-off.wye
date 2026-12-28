@@ -1,0 +1,24 @@
+# A version the registry revoked is turned off when the index is read, and the reason is said
+# in the status bar and kept in the panel. The update the registry still offers is installed
+# as any other, and is not revoked.
+project registry
+settings {"extension_registry": "v2.json"}
+---
+action install-extension:old/example
+expect extensions example 1.0.0
+action check-extension-updates
+expect status turned example 1.0.0 off: the registry revoked it: It was published by mistake.
+expect extensions example 1.0.0 (off) (update 1.1.0) (revoked: It was published by mistake.)
+# Turned on again by hand, it is turned off again at the next reading.
+action toggle-extension
+expect extensions example 1.0.0 (update 1.1.0) (revoked: It was published by mistake.)
+action check-extension-updates
+expect extensions example 1.0.0 (off) (update 1.1.0) (revoked: It was published by mistake.)
+action update-extension
+expect-match status ^updated example from 1.0.0 to 1.1.0
+action toggle-extension
+expect extensions example 1.1.0
+action check-extension-updates
+expect status every extension is up to date
+expect extensions example 1.1.0
+quit

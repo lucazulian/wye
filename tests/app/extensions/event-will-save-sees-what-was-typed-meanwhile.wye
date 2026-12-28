@@ -1,0 +1,19 @@
+# What is typed while a save waits for its will-save handlers is saved with it, so the
+# handlers run again on it: the file never holds text they did not see.
+project scripting
+open act.txt
+---
+action install-extension:ext/watch
+click text 1:1
+text one-
+# The handler, which makes every - a +, takes a moment; the rest is typed before it answers.
+nosettle
+action save
+nosettle
+text two-
+settle
+expect file act.txt one+two+act\n
+expect text one+two+act\n
+expect dirty false
+expect-match status ^saved .*/act\.txt$
+quit

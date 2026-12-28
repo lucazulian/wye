@@ -1,0 +1,19 @@
+# An update whose manifest asks for a permission the installed version does not have is
+# installed only after the question that names it.
+project registry
+settings {"extension_registry": "more.json"}
+---
+action install-extension:old/example
+expect extensions example 1.0.0
+action check-extension-updates
+expect status 1 update: example 1.2.0
+action update-extension
+expect picker "example" asks to run the action save. Install it?
+key escape
+expect extensions example 1.0.0 (update 1.2.0)
+action update-extension
+key enter
+expect-match status ^updated example from 1.0.0 to 1.2.0
+expect extensions example 1.2.0
+expect extensions.permissions example may run the action save
+quit

@@ -1,0 +1,17 @@
+# Tidy handles "will-save": a file saved has no trailing spaces, because what the handler
+# changed is what was written.
+project scripting
+open words.txt
+---
+action install-extension:ext/tidy
+click text 1:1
+text spaces at the end   \nand here  \n
+action save
+expect-match file words.txt ^spaces at the end\nand here\none two three
+expect-match text ^spaces at the end\nand here\none two three
+expect dirty false
+expect-match status ^saved .*/words\.txt$
+# One undo step takes the handler's edit back.
+action undo
+expect-match text ^spaces at the end   \nand here  \n
+quit

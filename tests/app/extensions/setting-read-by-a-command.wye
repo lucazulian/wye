@@ -1,0 +1,13 @@
+# A setting the manifest declares is read from "extensions" of the settings: the note goes
+# to the folder named there.
+project scripting
+open words.txt
+settings {"extensions": {"tidy": {"notes_folder": "journal"}}}
+---
+action install-extension:ext/tidy
+action ext:tidy.new-note
+text Monday
+key enter
+expect tab Monday.md
+expect-match tree.row 2 journal
+quit

@@ -1,6 +1,7 @@
 #include "ext/registry.h"
 
 #include "base/array.h"
+#include "base/ed25519.h"
 #include "base/json.h"
 #include "base/sha256.h"
 #include "ext/extension.h"
@@ -131,45 +132,179 @@ static Str line_of(const JsonValue *v, usize max) {
 
 static int entry_cmp(const void *a_, const void *b_) {
     const RegistryEntry *a = a_, *b = b_;
-    return text_cmp(a->id, b->id);
+    return str_cmp(a->id, b->id);
 }
 
-bool ext_registry_parse(Str json, Arena *arena, RegistryEntry **out, u32 *count, char *error,
-                        usize error_cap) {
-    *out = NULL;
-    *count = 0;
+// A whole number that a JSON number holds exactly.
+static bool whole(const JsonValue *v, u64 *out) {
+    if (!v || v->type != JSON_NUMBER || !(v->number >= 0) || v->number > 9007199254740992.0)
+        return false;
+    *out = (u64)v->number;
+    return (f64)*out == v->number;
+}
+
+Str ext_registry_revoked(const Registry *registry, Str id, Str version) {
+    for (u32 i = 0; i < registry->revoked_count; i++) {
+        const RegistryRevoked *r = &registry->revoked[i];
+        if (!str_eq(r->id, id)) continue;
+        for (u32 k = 0; k < r->version_count; k++)
+            if (ext_version_compare(r->versions[k], version) == 0) return r->reason;
+    }
+    return S("");
+}
+
+static void parse_revoked(const JsonValue *root, Arena *arena, Registry *out) {
+    const JsonValue *list = json_get(root, "revoked");
+    if (!list || list->type != JSON_ARRAY) return;
+    out->revoked = arena_alloc_n(arena, RegistryRevoked, list->item_count + 1);
+    for (u32 i = 0; i < list->item_count; i++) {
+        const JsonValue *e = list->items[i];
+        const JsonValue *versions = json_get(e, "versions");
+        RegistryRevoked r = {.id = line_of(json_get(e, "id"), 64),
+                             .reason = line_of(json_get(e, "reason"), 300)};
+        if (!extension_id_ok(r.id) || !versions || versions->type != JSON_ARRAY) continue;
+        // A reason is always shown: one that is missing is said to be.
+        if (!r.reason.len) r.reason = S("no reason given");
+        r.versions = arena_alloc_n(arena, Str, versions->item_count + 1);
+        for (u32 k = 0; k < versions->item_count; k++) {
+            Str version = line_of(versions->items[k], 64);
+            if (ext_version_valid(version)) r.versions[r.version_count++] = version;
+        }
+        if (r.version_count) out->revoked[out->revoked_count++] = r;
+    }
+}
+
+// One version of an entry, filled into `r` when this Wye can install it: an API it has, a Wye
+// no newer than it, an archive for its platform, everything well formed.
+static bool offer(const JsonValue *v, const RegistryHost *host, Arena *arena, RegistryEntry *r) {
+    r->version = line_of(json_get(v, "version"), 64);
+    if (!ext_version_valid(r->version)) return false;
+    u64 api = 1;
+    const JsonValue *said = json_get(v, "api");
+    if (said && (!whole(said, &api) || api < 1)) return false;
+    if (api > host->api) return false;
+    r->api = (u32)api;
+    r->wye = line_of(json_get(v, "wye"), 64);
+    if (json_get(v, "wye") && !ext_version_valid(r->wye)) return false;
+    if (r->wye.len && ext_version_compare(r->wye, host->wye) > 0) return false;
+    // An extension with a grammar has an archive per platform; the others have one.
+    const JsonValue *where = v, *archives = json_get(v, "archives");
+    if (archives) where = json_get(archives, host->platform);
+    r->archive = line_of(json_get(where, "archive"), 2000);
+    r->sha256 = json_str(json_get(where, "sha256"), S(""));
+    if (!sha256_ok(r->sha256) || !r->archive.len) return false;
+    r->native = json_bool(json_get(v, "native"), false);
+    return ext_permissions_parse(json_get(v, "permissions"), arena, &r->permissions);
+}
+
+// Keeps in `best` the higher of it and the version `v`, when `v` can be offered.
+static void consider(const JsonValue *v, const RegistryHost *host, Arena *arena,
+                     const Registry *registry, const RegistryEntry *common, RegistryEntry *best,
+                     bool *found) {
+    RegistryEntry r = *common;
+    if (!offer(v, host, arena, &r)) return;
+    if (ext_registry_revoked(registry, r.id, r.version).len) return;
+    if (*found && ext_version_compare(r.version, best->version) <= 0) return;
+    *best = r;
+    *found = true;
+}
+
+bool ext_registry_parse(Str json, const RegistryHost *host, Arena *arena, Registry *out,
+                        char *error, usize error_cap) {
+    *out = (Registry){0};
     const JsonValue *root = json_parse(arena, json, NULL);
     const JsonValue *list = json_get(root, "extensions");
     if (!list || list->type != JSON_ARRAY) {
         snprintf(error, error_cap, "not an index of extensions: no \"extensions\" list");
         return false;
     }
-    *out = arena_alloc_n(arena, RegistryEntry, list->item_count + 1);
+    u64 format = 1;
+    const JsonValue *said = json_get(root, "version");
+    if (said && (!whole(said, &format) || format < 1 || format > EXT_INDEX_VERSION)) {
+        snprintf(error, error_cap, "an index of a version this Wye does not read (it reads %d)",
+                 EXT_INDEX_VERSION);
+        return false;
+    }
+    if (json_get(root, "serial") && !whole(json_get(root, "serial"), &out->serial)) {
+        snprintf(error, error_cap, "the index's \"serial\" is not a whole number");
+        return false;
+    }
+    parse_revoked(root, arena, out);
+    out->entries = arena_alloc_n(arena, RegistryEntry, list->item_count + 1);
     u32 n = 0;
     for (u32 i = 0; i < list->item_count; i++) {
         const JsonValue *e = list->items[i];
-        RegistryEntry r = {.id = line_of(json_get(e, "id"), 64),
-                           .name = line_of(json_get(e, "name"), 100),
-                           .version = line_of(json_get(e, "version"), 64),
-                           .description = line_of(json_get(e, "description"), 600),
-                           .archive = line_of(json_get(e, "archive"), 2000),
-                           .sha256 = json_str(json_get(e, "sha256"), S("")),
-                           .native = json_bool(json_get(e, "native"), false)};
-        if (!extension_id_ok(r.id) || !ext_version_valid(r.version) || !sha256_ok(r.sha256) ||
-            !r.archive.len)
-            continue;
-        if (!r.name.len) r.name = r.id;
+        RegistryEntry common = {.id = line_of(json_get(e, "id"), 64),
+                                .name = line_of(json_get(e, "name"), 100),
+                                .description = line_of(json_get(e, "description"), 600),
+                                .repository = line_of(json_get(e, "repository"), 300),
+                                .license = line_of(json_get(e, "license"), 100)};
+        if (!extension_id_ok(common.id)) continue;
+        if (!common.name.len) common.name = common.id;
+        // Shown beside a button that installs: only an address a browser would open safely.
+        if (!str_starts_with(common.repository, S("https://"))) common.repository = S("");
+        // The entry is a version itself, as an index of version 1 writes it, or lists them.
+        RegistryEntry r;
+        bool found = false;
+        if (json_get(e, "version")) consider(e, host, arena, out, &common, &r, &found);
+        const JsonValue *versions = json_get(e, "versions");
+        for (u32 k = 0; versions && versions->type == JSON_ARRAY && k < versions->item_count; k++)
+            consider(versions->items[k], host, arena, out, &common, &r, &found);
+        if (!found) continue;
         // The same id again: the higher version stays.
         u32 k = 0;
-        while (k < n && !str_eq((*out)[k].id, r.id)) k++;
+        while (k < n && !str_eq(out->entries[k].id, r.id)) k++;
         if (k < n) {
-            if (ext_version_compare(r.version, (*out)[k].version) > 0) (*out)[k] = r;
+            if (ext_version_compare(r.version, out->entries[k].version) > 0) out->entries[k] = r;
             continue;
         }
-        (*out)[n++] = r;
+        out->entries[n++] = r;
     }
-    if (n) qsort(*out, n, sizeof **out, entry_cmp);
-    *count = n;
+    if (n) qsort(out->entries, n, sizeof *out->entries, entry_cmp);
+    out->count = n;
+    return true;
+}
+
+// --- the signature -----------------------------------------------------------------------
+
+static int hex_digit(char c) {
+    if (is_digit(c)) return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+bool ext_registry_key_parse(Str hex, u8 key[ED25519_KEY]) {
+    if (hex.len != 2 * ED25519_KEY) return false;
+    for (usize i = 0; i < ED25519_KEY; i++) {
+        int high = hex_digit(hex.ptr[2 * i]), low = hex_digit(hex.ptr[2 * i + 1]);
+        if (high < 0 || low < 0) return false;
+        key[i] = (u8)(high << 4 | low);
+    }
+    return true;
+}
+
+Str ext_registry_key_for(Str index, Str own_key) {
+    if (own_key.len) return own_key;
+    if (sizeof EXT_PUBLIC_REGISTRY > 1 && str_eq(index, S(EXT_PUBLIC_REGISTRY)))
+        return S(EXT_PUBLIC_REGISTRY_KEY);
+    return S("");
+}
+
+bool ext_registry_verify(Str index, Str signature, Str key_hex, char *error, usize error_cap) {
+    u8 key[ED25519_KEY];
+    if (!ext_registry_key_parse(key_hex, key)) {
+        snprintf(error, error_cap, "the registry's key is not 64 hexadecimal digits");
+        return false;
+    }
+    if (signature.len != ED25519_SIGNATURE) {
+        snprintf(error, error_cap, "the index's signature is not the 64 bytes of one");
+        return false;
+    }
+    if (!ed25519_verify(key, index, (const u8 *)signature.ptr)) {
+        snprintf(error, error_cap, "the index is not what the registry's key signed");
+        return false;
+    }
     return true;
 }
 
@@ -212,19 +347,75 @@ u32 ext_disabled_parse(Str json, Arena *arena, Str **out) {
     return n;
 }
 
-Str ext_disabled_write(Arena *arena, const Str *ids, u32 count) {
+u32 ext_seen_parse(Str json, Arena *arena, RegistrySeen **out) {
+    const JsonValue *list = json_get(json_parse(arena, json, NULL), "registries");
+    u32 total = list && list->type == JSON_ARRAY ? MIN(list->item_count, EXT_MAX_SEEN) : 0, n = 0;
+    *out = arena_alloc_n(arena, RegistrySeen, total + 1);
+    for (u32 i = 0; i < total; i++) {
+        const JsonValue *e = list->items[i];
+        RegistrySeen seen = {.index = line_of(json_get(e, "index"), 1200)};
+        bool again = false;
+        for (u32 k = 0; k < n; k++) again |= str_eq((*out)[k].index, seen.index);
+        if (!seen.index.len || again) continue;
+        // What is not a number is as if it had never been written.
+        if (!whole(json_get(e, "serial"), &seen.serial)) seen.serial = 0;
+        if (!whole(json_get(e, "checked"), &seen.checked)) seen.checked = 0;
+        (*out)[n++] = seen;
+    }
+    return n;
+}
+
+RegistrySeen *ext_seen_of(Arena *arena, RegistrySeen **seen, u32 *count, Str index) {
+    for (u32 i = 0; i < *count; i++)
+        if (str_eq((*seen)[i].index, index)) return &(*seen)[i];
+    // Full: the first one written makes room, and its registry is read as if for the first time.
+    u32 keep = MIN(*count, (u32)EXT_MAX_SEEN - 1), from = *count - keep;
+    RegistrySeen *grown = arena_alloc_n(arena, RegistrySeen, keep + 1);
+    for (u32 i = 0; i < keep; i++) grown[i] = (*seen)[from + i];
+    grown[keep] = (RegistrySeen){.index = str_dup(arena, index)};
+    *seen = grown;
+    *count = keep + 1;
+    return &grown[keep];
+}
+
+bool ext_seen_accept(RegistrySeen *seen, u64 serial) {
+    if (serial < seen->serial) return false;
+    seen->serial = serial;
+    return true;
+}
+
+Str ext_state_write(Arena *arena, const Str *disabled, u32 disabled_count, const RegistrySeen *seen,
+                    u32 seen_count) {
     ByteBuf b = {0};
     JsonWriter w = json_writer(&b);
     json_begin_object(&w);
     json_key(&w, "disabled");
     json_begin_array(&w);
-    for (u32 i = 0; i < count; i++) json_write_str(&w, ids[i]);
+    for (u32 i = 0; i < disabled_count; i++) json_write_str(&w, disabled[i]);
+    json_end_array(&w);
+    json_key(&w, "registries");
+    json_begin_array(&w);
+    for (u32 i = 0; i < seen_count; i++) {
+        json_begin_object(&w);
+        json_key(&w, "index");
+        json_write_str(&w, seen[i].index);
+        json_key(&w, "serial");
+        json_write_int(&w, (i64)seen[i].serial);
+        json_key(&w, "checked");
+        json_write_int(&w, (i64)seen[i].checked);
+        json_end_object(&w);
+    }
     json_end_array(&w);
     json_end_object(&w);
     array_push(&b, '\n');
     Str s = str_dup(arena, (Str){(const char *)b.items, b.len});
     array_free(&b);
     return s;
+}
+
+bool ext_update_due(u64 checked, u64 now) {
+    // A time ahead of the clock is one the clock was moved back from: asked again.
+    return checked > now || now - checked >= EXT_UPDATE_SECONDS;
 }
 
 // --- fetching and unpacking ----------------------------------------------------------------
@@ -316,6 +507,29 @@ static bool digest_ok(const char *path, Str expected) {
     char hex[65];
     sha256_finish(&s, hex);
     return n == 0 && str_eq(str_from_cstr(hex), expected);
+}
+
+bool ext_registry_pack(const char *dir, const char *archive, char *error, usize error_cap) {
+    // What the folder holds at its top, named one by one: hidden files and what a build
+    // leaves behind stay out, and the archive has no "." of its own.
+    Array(char *) argv = {0};
+    char *head[] = {"tar", "-czf", (char *)archive, "-C", (char *)dir};
+    for (u32 i = 0; i < ARRAY_LEN(head); i++) array_push(&argv, head[i]);
+    usize fixed = argv.len;
+    DIR *d = opendir(dir);
+    for (struct dirent *e; d && (e = readdir(d)) != NULL;) {
+        usize n = strlen(e->d_name);
+        if (e->d_name[0] == '.' || (n > 2 && !strcmp(e->d_name + n - 2, ".o"))) continue;
+        array_push(&argv, strdup(e->d_name));
+    }
+    if (d) closedir(d);
+    bool some = argv.len > fixed;
+    array_push(&argv, NULL);
+    bool ok = some && run(argv.items, 300, NULL, NULL);
+    for (usize i = fixed; i + 1 < argv.len; i++) free(argv.items[i]);
+    array_free(&argv);
+    if (!ok) snprintf(error, error_cap, "tar could not write %s", archive);
+    return ok;
 }
 
 void ext_registry_remove_tree(const char *path) {

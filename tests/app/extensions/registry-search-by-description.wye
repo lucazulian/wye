@@ -1,0 +1,25 @@
+# Browse Registry finds an extension by its name and by its description: what matches by name
+# comes first.
+project registry
+settings {"extension_registry": "v2.json"}
+---
+action browse-extensions
+expect picker.items 2
+text selection
+expect picker.items 1
+expect picker.item 1 Shouter
+key escape
+action browse-extensions
+text dusk
+expect picker.items 1
+expect picker.item 1 Example
+key escape
+action browse-extensions
+text shout
+expect picker.items 1
+expect picker.item 1 Shouter
+key escape
+action browse-extensions
+text nothing like it
+expect picker.items 0
+quit
