@@ -189,8 +189,8 @@ static void save_as_write(App *app, OpenDoc *od, char *abs) {
         return;
     }
     hot_exit_forget(app, od); // while it has the name its text was kept under
-    free(od->path);
-    od->path = abs;
+    app_doc_set_path(od, abs);
+    free(abs);
     // The new name may mean another language.
     app_doc_attach_syntax(app, od);
     app_each_editor_tab(app, app_tab_apply_settings);

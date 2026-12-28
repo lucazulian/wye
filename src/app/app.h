@@ -507,7 +507,9 @@ struct OpenDoc {
     Document *doc;
     Syntax *syntax;      // the document's syntax tree, shared by its views
     u64 syntax_seen;     // generation of the tree last drawn
-    char *path;          // absolute; NULL for a file that was never saved
+    // Absolute; NULL for a file that was never saved. The file Document.path names too, except
+    // for a document only shown (binary), which has none. Changed by app_doc_set_path.
+    char *path;
     u32 views;           // tabs showing this document
     struct HexView *hex; // a hex tab's bytes and file (hex_view.c); its document is virtual
     bool conflict;       // changed on disk while it had unsaved changes
@@ -1857,6 +1859,9 @@ OpenDoc *app_add_virtual(App *app, Document *doc, const char *title);
 OpenDoc *app_add_revision(App *app, Str text, const char *title, const char *like_path);
 // A new tab for it in the active pane.
 Tab *app_show_doc(App *app, OpenDoc *od);
+// The document now names `path` (NULL: none), as OpenDoc.path and, unless it is only shown,
+// as Document.path. Its syntax and tabs are the caller's to set up again.
+void app_doc_set_path(OpenDoc *od, const char *path);
 void app_reveal_tab(App *app, Tab *t);
 // Gives unsaved sources that only these excerpts hold a tab of their own.
 void app_keep_dirty(App *app, OpenDoc *od);

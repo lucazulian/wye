@@ -1903,6 +1903,14 @@ static OpenDoc *doc_add_file(App *app, Document *doc, char *path, u64 bytes, Doc
     return od;
 }
 
+void app_doc_set_path(OpenDoc *od, const char *path) {
+    free(od->path);
+    od->path = path ? dup_cstr(path) : NULL;
+    if (!od->doc->path) return; // a document only shown has none, so that nothing writes it
+    free(od->doc->path);
+    od->doc->path = path ? dup_cstr(path) : NULL;
+}
+
 static OpenDoc *doc_add(App *app, Document *doc, char *path) {
     return doc_add_file(app, doc, path, buf_len(doc->buf), NULL);
 }
@@ -6035,12 +6043,8 @@ void app_path_renamed(App *app, const char *from, const char *to) {
             dup_cstr(str_cstr(scratch.arena, str_fmt(scratch.arena, "%s%s", to, od->path + n)));
         scratch_end(scratch);
         hot_exit_forget(app, od); // kept again under the new path, at the next tick
-        free(od->path);
-        od->path = moved;
-        if (od->doc->path) { // an image's document has none
-            free(od->doc->path);
-            od->doc->path = dup_cstr(moved);
-        }
+        app_doc_set_path(od, moved);
+        free(moved);
         app_doc_attach_syntax(app, od); // the new name may mean another language
     }
     app_each_editor_tab(app, app_tab_apply_settings);
