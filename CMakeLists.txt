@@ -875,7 +875,7 @@ target_link_libraries(servers_check PRIVATE wye_language)
 
 add_executable(wye_tests
   tests/test_main.c tests/test_base.c tests/test_utf8.c tests/test_pool.c
-  tests/test_tree.c tests/test_rope.c tests/test_buffer.c tests/test_document.c tests/test_a11y.c tests/test_atspi.c
+  tests/test_tree.c tests/test_rope.c tests/test_buffer.c tests/test_document.c tests/test_os_write.c tests/test_a11y.c tests/test_atspi.c
   tests/test_local_history.c
   tests/test_hot_exit.c
   tests/test_display.c tests/test_editor.c tests/test_modal.c tests/test_emmet.c tests/test_html_tags.c

@@ -44,9 +44,30 @@ bool os_read_file(Arena *arena, const char *path, Str *out);
 typedef bool (*ReadProgress)(void *user, u64 done, u64 total);
 bool os_read_file_chunked(Arena *arena, const char *path, Str *out, usize chunk,
                           ReadProgress progress, void *user);
-// Writes to a temporary file next to `path`, then renames it over the target,
-// so readers never see a half-written file. Keeps the target's permissions.
+// Writes `data` to a temporary file beside `path`, then renames it over `path`: a reader sees
+// the old bytes or the new, never a part, and a failure leaves the old file as it was. False
+// with errno set when the new file could not be made, given the permissions, written, flushed
+// to the disk or renamed; the temporary file is removed then. A file that existed keeps its
+// permissions (a private one stays private, an executable one executable); a new one gets
+// 0666 less the umask. The rename replaces a symbolic link at `path` by the file, gives a hard
+// link of the old file its own copy, and does not keep the owner, ACLs or extended
+// attributes of the old file. Once renamed, the folder is flushed too, as far as the system
+// lets: a failure there is not reported, the new file being in place.
 bool os_write_file(const char *path, Str data);
+// The calls os_write_file makes, for tests that make one of them fail. `create` opens a new
+// file for writing and fails when it exists (O_EXCL).
+typedef struct OsWriteCalls {
+    int (*create)(const char *path, int mode);
+    long (*write)(int fd, const void *data, usize len);
+    int (*fchmod)(int fd, int mode);
+    int (*fsync)(int fd);
+    int (*close)(int fd);
+    int (*rename)(const char *from, const char *to);
+} OsWriteCalls;
+// os_write_file through `calls`; os_write_file passes the system's own.
+bool os_write_file_with(const char *path, Str data, const OsWriteCalls *calls);
+// The system's calls, for a test that replaces only some of them.
+extern const OsWriteCalls os_write_calls;
 bool os_remove_file(const char *path);
 // Whether Alt with a key types a character of its own (Option on macOS), so that it cannot
 // also be a terminal's Meta.
