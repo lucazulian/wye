@@ -256,6 +256,9 @@ static bool host_parse(Str s, Host *out, const char **error) {
     if (!ends_in_number(name)) return true;
     if (!ipv4_parse(name, out->address)) return false;
     out->ip = true;
+    // Nothing of the number as it was written stays after the address: a host is the same
+    // bytes however it was written.
+    memset(out->name, 0, sizeof out->name);
     snprintf(out->name, sizeof out->name, "%u.%u.%u.%u", out->address[0], out->address[1],
              out->address[2], out->address[3]);
     return true;

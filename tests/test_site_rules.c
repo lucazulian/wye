@@ -74,6 +74,28 @@ TEST(site_url_written_two_ways_is_the_same_bytes) {
     CHECK(!memcmp(&plain, &resolved, sizeof plain));
 }
 
+// A number read as an IPv4 address leaves nothing of how it was written after the host's end,
+// in an address and in a rule.
+TEST(site_host_written_as_a_long_number_is_the_same_bytes) {
+    SiteUrl plain, numbered;
+    CHECK(parses("http://0.0.0.7/", &plain));
+    CHECK(parses("http://0000000000000000000000000000000007/", &numbered));
+    CHECK(!memcmp(&plain, &numbered, sizeof plain));
+    CHECK_STR(str_from_cstr(numbered.host), S("0.0.0.7"));
+    for (usize i = strlen(numbered.host); i < sizeof numbered.host; i++)
+        CHECK_EQ(numbered.host[i], 0);
+    SiteRule rule, long_rule;
+    CHECK(site_rule_parse(S("0.0.0.7/a"), &rule));
+    CHECK(site_rule_parse(S("0000000000000000000000000000000007/a"), &long_rule));
+    CHECK(!memcmp(&rule, &long_rule, sizeof rule));
+    // So the rule is found however it is written.
+    SiteRules rules = {0};
+    CHECK(site_rules_add(&rules, false, S("0000000000000000000000000000000007")));
+    CHECK(!site_rules_add(&rules, false, S("0.0.0.7")));
+    CHECK(site_rules_remove(&rules, false, S("0.0.0.7")));
+    site_rules_free(&rules);
+}
+
 TEST(site_url_reads_an_ipv4_address_however_written) {
     Arena *a = arena_new(0);
     CHECK_STR(normal(a, "http://127.0.0.1:8080/"), S("http://127.0.0.1:8080/"));
