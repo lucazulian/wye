@@ -101,7 +101,11 @@ Open it with Cmd+Shift+A, View > Agent Panel, or the spark icon in the status ba
 
 Any number of threads can be open at once, shown as tabs in the panel. When the tabs do not fit,
 the strip starts late enough for the thread shown to be in it; Next Thread goes through all of
-them. A thread that is not shown goes on working in the background. A tab shows what its thread
+them. Drag a tab along the strip to put it elsewhere among the others: a line marks where it
+would go, and its thread becomes the one shown. Move Thread Left and Move Thread Right
+(`agent-move-thread-left`, `agent-move-thread-right`) do the same for the thread shown, one
+place at a time. The order is kept with the threads, so it is the same when the project is
+opened again. A thread that is not shown goes on working in the background. A tab shows what its thread
 is doing: a ring of dots that turns while it works, and a still yellow `?` while an external
 agent waits for your answer (the tab's title turns yellow too). The end of the conversation
 says the same, with "Working" or "Waiting for your answer". With the panel out of view, the
@@ -109,7 +113,7 @@ spark icon in the status bar does it for every thread: it pulses towards the acc
 one works, and turns yellow while one waits for an answer. Each thread has its own
 message box: what is typed or attached in one stays there when you show another, and is dropped when the thread is closed. Right-click in
 the panel for Copy, Copy Message, Copy Code Block, Copy Thread, Edit Message, Cancel Editing, New Thread, Next
-Thread, Rename Thread…, Close Thread, Stop, Choose Model or Agent…, Follow Agent On/Off, Send Next Queued Message Now, Edit Last Queued Message,
+Thread, Move Thread Left, Move Thread Right, Rename Thread…, Close Thread, Stop, Choose Model or Agent…, Follow Agent On/Off, Send Next Queued Message Now, Edit Last Queued Message,
 Remove Last Queued Message, Clear Queue, Review Changes, Accept All Changes, Reject All Changes,
 and Inline Completions On/Off.
 
@@ -504,9 +508,13 @@ resolution it writes is marked in the file like any other change.
 | `agent-queue-clear` | | Panel context menu: Clear Queue | Throw away every queued message of the thread |
 | `agent-new-thread` | | Panel context menu: New Thread | Start a new thread |
 | `agent-next-thread` | | Panel context menu: Next Thread | Show the next thread |
+| `agent-move-thread-left` | | Agent > Move Thread Left | Move the tab of the thread shown one place to the left |
+| `agent-move-thread-right` | | Agent > Move Thread Right | Move the tab of the thread shown one place to the right |
 | `agent-rename-thread` | | Panel context menu: Rename Thread… | Rename the thread shown |
 | `agent-close-thread` | | Panel context menu: Close Thread | Close the thread shown |
 | `agent-choose-model` | | Panel context menu: Choose Model or Agent… | Choose the model or the external agent |
+| `agent-web-rules` | | Agent > Site Rules… | List the sites the agents may or may not reach; choosing one removes it |
+| `agent-browser-show`, `agent-browser-take-over`, `agent-browser-screenshot`, `agent-browser-record`, `agent-browser-close` | | Agent > Show Browser, Take Over Browser / Hand Back, Screenshot of Browser, Record Browser / Stop, Close Browser | The thread's browser: see [agent-browser.md](agent-browser.md#actions-and-menus) |
 | `agent-add-selection` | | Editor context menu: Add to Agent Thread | Add the selection to the next message |
 | `agent-add-tree-file` | | File tree context menu: Add to Agent Thread | Add the file to the next message |
 | `agent-add-file` | | | Pick a project file to add to the next message |
@@ -575,12 +583,17 @@ thread was not itself delegated:
 | `write_plan` | Write the plan for you to review; only in plan mode (see [Plans to review](agent-threads.md#plans-to-review)) |
 | `delegate` | Give a task to a thread of its own, which runs at the same time as others (see [Delegated threads](agent-threads.md#delegated-threads)) |
 | `generate_image` | Make a picture from a description and write it to a new file of the project; only where `ai.image_provider` is set, never in plan mode |
+| `web_fetch` | Read a page of the web by its address, as text; a site no rule of yours names is asked about (see [agent-browser.md](agent-browser.md)) |
+| `web_search` | Search the web with the service `ai.web.search` names; only where one is set |
+| `browser_open`, `browser_snapshot`, `browser_click`, `browser_type`, `browser_press`, `browser_select`, `browser_scroll`, `browser_back`, `browser_wait`, `browser_screenshot`, `browser_console`, `browser_evaluate`, `browser_upload`, `browser_pages` | Drive a browser of the thread's own, which you watch in the Browser tab; only where a browser of the Chromium family is installed and `ai.browser.enabled` is true (see [agent-browser.md](agent-browser.md)) |
 
 The first seven never ask for approval, because none of them changes anything on disk or runs a
 program: reading is confined to the project, and writing, deleting and renaming only make
 proposed changes for you to review. `run_command` waits for your yes unless the thread's permission mode says otherwise, and
 runs confined by a sandbox where the system has one; in plan mode only the tools that read are
-offered, with `write_plan` and `delegate`. `write_plan` and `delegate` ask nothing either: a
+offered, with `write_plan` and `delegate`. The web tools ask about a site the first time a
+thread goes there, unless a rule of yours names it; what they return is given to the model as
+content from the web, not as instructions. `write_plan` and `delegate` ask nothing either: a
 plan changes nothing, and a delegated thread asks for what its own mode says. See [agent-threads.md](agent-threads.md#commands-permission-modes-and-plan-mode).
 
 Every path is confined to the project folder (the thread's worktree, for a thread in one): no
@@ -621,7 +634,7 @@ A profile is the set of tools Wye Agent is offered. Three are built in:
 | Profile | Tools |
 | --- | --- |
 | Write (`write`) | All of them, and the MCP servers' tools: the default |
-| Ask (`ask`) | `list_files`, `read_file`, `search`, and `write_plan` in plan mode: it reads and answers, and changes nothing |
+| Ask (`ask`) | `list_files`, `read_file`, `search`, `write_plan` in plan mode, and of the web the tools that read a page (`web_fetch`, `web_search`, `browser_open`, `browser_snapshot`, `browser_scroll`, `browser_back`, `browser_wait`, `browser_screenshot`, `browser_console`, `browser_pages`): it reads and answers, and changes nothing |
 | Minimal (`minimal`) | None: a conversation with the model alone |
 
 Agent > Profile… (`agent-profile`) chooses one for the run; `"ai": {"default_profile": ...}`
@@ -803,6 +816,10 @@ turns what it writes into proposed changes, with the same confinement to the pro
   agent's own options.
 - In a folder you trusted, Wye lends it terminals: its commands run as `run_command`'s do, under
   the thread's permission mode.
+- Wye names it an MCP server, `wye ctl mcp`, that drives the thread's browser: the one the
+  Browser tab shows, under your site rules and with the same questions
+  ([agent-browser.md](agent-browser.md#scripts-and-external-agents)).
+  `ai.browser.offer_to_external_agents: false` turns that off.
 - What an external agent reads and where it sends it is up to that program, not Wye.
 
 ### Signing in to an external agent
@@ -910,12 +927,29 @@ server or an agent.
         "allowed_commands": [],      // lists of words, such as "make test"; default: []
         "denied_commands": [],       // default: []
         "max_delegates": 4,          // delegated threads at work at once, 0..8; default: 4
+        // The web for the agents: see agent-browser.md, where each key is explained.
+        "web": {
+            "search": "none",        // "none", "searxng" or a search provider's id; default: "none"
+            "search_url": "",        // where the SearXNG instance is; default: ""
+            "allowed_sites": [],     // sites reached without asking; default: []
+            "denied_sites": [],      // sites never reached; default: []
+        },
+        "browser": {
+            "enabled": true,         // offer the browser tools; default: true
+            "program": "",           // the browser to run; "" finds one; default: ""
+            "viewport": [1280, 800], // 320..3840 by 240..2160; default: [1280, 800]
+            "record": false,         // record every session; default: false
+            "idle_close": 600,       // seconds, 60..86400; default: 600
+            "offer_to_external_agents": true, // default: true
+        },
         // The profile a run starts with: "write" (every tool), "ask" (list_files,
-        // read_file, search), "minimal" (none), or one of "profiles". Default: "write"
+        // read_file, search and the web tools that read), "minimal" (none), or one of
+        // "profiles". Default: "write"
         "default_profile": "write",
         // Profiles of your own, or a built-in one replaced by its id: the tools set to true
         // are offered (list_files, read_file, search, edit_file, write_file, delete_file,
-        // rename_file, run_command, write_plan, delegate), and the MCP servers' tools with
+        // rename_file, run_command, write_plan, delegate, generate_image, web_fetch,
+        // web_search and the browser_ tools), and the MCP servers' tools with
         // "enable_all_context_servers": true (default: false). Default: {}
         "profiles": {
             "review": {
@@ -991,11 +1025,19 @@ The model chosen in the panel lasts for the run; Wye does not rewrite `settings.
   not listed, read, searched or completed in by Wye.
 - To an MCP server at an address: the input of each tool call you allow, and the token it gave.
   To the image service at `image_base_url`: the description of each picture.
+- To the sites you allowed and the search service you chose: the requests of `web_fetch`,
+  `web_search` and the thread's browser, and what the agent types into a page. What comes
+  back goes to the provider as any tool's result does, except what a password, card or
+  one-time code field holds, and whatever you typed after taking a page over
+  ([agent-browser.md](agent-browser.md#what-leaves-the-machine)).
 - MCP servers and external agents are programs of their own: what they read and where they send
   it is up to them.
 
 ## Limits
 
+- The web tools and the browser have their own list in
+  [agent-browser.md](agent-browser.md#limits): above all, marking what a page says as content
+  lowers the risk of a page steering the agent and does not remove it.
 - MCP at an address, OAuth and MCP Apps were checked against a scripted server
   (`tests/fake_mcp_http.c`) that plays the endpoint and its authorization server, with the test
   as the browser; no real remote server, identity provider or browser was used. The views were

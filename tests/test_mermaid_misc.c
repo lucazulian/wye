@@ -3333,3 +3333,41 @@ TEST(mermaid_c4_refuses_what_is_malformed) {
                 &s));
     arena_free(a);
 }
+
+TEST(mermaid_accessibility_reads_the_title_and_the_description) {
+    Arena *a = arena_new(0);
+    Str title, descr;
+    mermaid_accessibility(a,
+                          S("flowchart LR\n  accTitle: Build steps\n  accDescr: From source to "
+                            "binary\n  A --> B\n"),
+                          &title, &descr);
+    CHECK_STR(title, S("Build steps"));
+    CHECK_STR(descr, S("From source to binary"));
+    arena_free(a);
+}
+
+TEST(mermaid_accessibility_joins_the_lines_of_a_block) {
+    Arena *a = arena_new(0);
+    Str title, descr;
+    mermaid_accessibility(a, S("pie\naccDescr {\n  Two parts:\n  one and two\n}\n\"a\": 1\n"),
+                          &title, &descr);
+    CHECK_STR(title, S(""));
+    CHECK_STR(descr, S("Two parts: one and two"));
+    mermaid_accessibility(a, S("pie\naccDescr { all on one line }\naccTitle: After\n"), &title,
+                          &descr);
+    CHECK_STR(title, S("After"));
+    CHECK_STR(descr, S("all on one line"));
+    arena_free(a);
+}
+
+TEST(mermaid_accessibility_is_empty_without_the_lines) {
+    Arena *a = arena_new(0);
+    Str title = S("x"), descr = S("x");
+    mermaid_accessibility(a, S("flowchart LR\n  accTitle\n  accTitles: no\n  A --> B\n"), &title,
+                          &descr);
+    CHECK_STR(title, S(""));
+    CHECK_STR(descr, S(""));
+    mermaid_accessibility(a, S("accDescr {\n never closed"), &title, &descr);
+    CHECK_STR(descr, S("never closed"));
+    arena_free(a);
+}

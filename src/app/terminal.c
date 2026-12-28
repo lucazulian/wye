@@ -60,6 +60,8 @@ struct TermView {
     u64 hits_generation;
     u32 watch; // a test run waiting for the end of this one (tests.c), or 0
     u32 mark;  // what terminal_ended finds it by, or 0
+    // The coverage report the task's command writes, read when it has ended; NULL for none.
+    char *coverage;
     // What follows the task's command once it has ended with 0: a flash, a monitor (device.c).
     DeviceJob *after;
     // A serial monitor: no program, but a board's port, opened again whenever it is back.
@@ -104,6 +106,7 @@ void terminal_free(Tab *t) {
     pty_free(v->pty);
     serial_close(v->serial);
     free(v->after);
+    free(v->coverage);
     term_free(v->term);
     for (usize i = 0; i < v->textures.len; i++)
         gfx_texture_free(t->od->app->win->renderer, v->textures.items[i].texture);
@@ -606,7 +609,19 @@ void terminal_tick(App *app) {
         term_feed(v->term, (u8 *)text, (usize)len);
         snprintf(text, sizeof text, "%s %s", code ? "x" : "ok", v->label ? v->label : t->od->title);
         set_title(t, text);
-        if (v->label) app_set_status(app, "%s: %s (%d)", v->label, code ? "failed" : "done", code);
+        if (v->label)
+            app_set_status_as(app, ANNOUNCE_TASKS, "%s: %s (%d)", v->label,
+                              code ? "failed" : "done", code);
+        // The report is there even when tests failed: the code says nothing of it.
+        if (v->coverage) {
+            if (os_file_info(v->coverage).exists)
+                coverage_load_file(app, v->coverage, true);
+            else
+                app_set_status(app, "%s wrote no coverage report at %s",
+                               v->label ? v->label : "the task", v->coverage);
+            free(v->coverage);
+            v->coverage = NULL;
+        }
         if (v->watch) {
             u32 serial = v->watch;
             v->watch = 0;
@@ -1260,6 +1275,15 @@ static void run_task(App *app, Str label, int row, bool typed) {
             free(job); // the command could not even start
         } else {
             t->term->after = job;
+            if (task && task->coverage.len) {
+                Str report = task->coverage.ptr[0] == '/'
+                                 ? task->coverage
+                                 : str_fmt(scratch.arena, "%.*s/%.*s", STR_ARG(cwd),
+                                           STR_ARG(task->coverage));
+                free(t->term->coverage);
+                t->term->coverage = strdup(str_cstr(scratch.arena, report));
+                ASSERT(t->term->coverage);
+            }
         }
     } else if (job) {
         device_run(app, job);

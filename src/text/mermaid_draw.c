@@ -82,6 +82,44 @@ Str mermaid_number_text(Arena *arena, f64 value, u32 decimals) {
     return str_dup(arena, (Str){buf, n});
 }
 
+void mermaid_accessibility(Arena *arena, Str source, Str *title, Str *description) {
+    *title = *description = S("");
+    if (source.len > MERMAID_MAX_SOURCE) return; // not drawn either
+    bool in_block = false;
+    usize at = 0;
+    while (at < source.len) {
+        usize end = str_find_char(str_sub(source, at, source.len), '\n');
+        end = end == STR_NPOS ? source.len : at + end;
+        Str line = str_trim(str_sub(source, at, end));
+        at = end + 1;
+        if (in_block) {
+            usize close = str_find_char(line, '}');
+            Str part = str_trim(close == STR_NPOS ? line : str_sub(line, 0, close));
+            if (part.len)
+                *description = description->len ? str_fmt(arena, "%.*s %.*s", STR_ARG(*description),
+                                                          STR_ARG(part))
+                                                : str_dup(arena, part);
+            in_block = close == STR_NPOS;
+            continue;
+        }
+        if (mermaid_word(line, "accTitle", ":")) {
+            usize colon = str_find_char(line, ':');
+            if (colon != STR_NPOS)
+                *title = str_dup(arena, str_trim(str_sub(line, colon + 1, line.len)));
+        } else if (mermaid_word(line, "accDescr", ":{")) {
+            usize colon = str_find_char(line, ':'), open = str_find_char(line, '{');
+            if (open != STR_NPOS && (colon == STR_NPOS || open < colon)) {
+                usize close = str_find_char(line, '}');
+                Str part = str_trim(str_sub(line, open + 1, close == STR_NPOS ? line.len : close));
+                *description = str_dup(arena, part);
+                in_block = close == STR_NPOS;
+            } else if (colon != STR_NPOS) {
+                *description = str_dup(arena, str_trim(str_sub(line, colon + 1, line.len)));
+            }
+        }
+    }
+}
+
 bool mermaid_common_line(Str line, Str *title) {
     if (mermaid_word(line, "accTitle", ":") || mermaid_word(line, "accDescr", ":{")) return true;
     if (mermaid_word(line, "title", NULL)) {

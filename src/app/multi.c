@@ -618,13 +618,14 @@ void project_find_draw(App *app, RectF area) {
         f->rect[i] = (RectF){area.x + pad, y, field_w, h};
         y += h + gap;
         if (i != F_QUERY) {
-            field_draw(r, app->win->ui_fonts, f->field[i], f->rect[i], typing && f->active == i,
-                       str_from_cstr(hints[i]), app->win->scale, app->now_ns);
+            field_draw(app, r, app->win->ui_fonts, f->field[i], f->rect[i],
+                       typing && f->active == i, str_from_cstr(hints[i]), app->win->scale,
+                       app->now_ns);
             continue;
         }
         // The options are inside the field they change the meaning of, at its right end.
         f32 options_w = ui_find_options_width(app), inset = px(app, UI_INSET);
-        field_draw_inset(r, app->win->ui_fonts, f->field[i], f->rect[i], options_w + inset,
+        field_draw_inset(app, r, app->win->ui_fonts, f->field[i], f->rect[i], options_w + inset,
                          typing && f->active == i, str_from_cstr(hints[i]), app->win->scale,
                          app->now_ns);
         ui_find_options(app, f->rect[i].x + field_w - options_w - inset, f->rect[i].y + inset,

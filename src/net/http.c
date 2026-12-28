@@ -7,6 +7,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <netdb.h>
+#include <netinet/in.h>
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
@@ -498,6 +499,7 @@ struct HttpCall {
     HttpUrl url;
     char unix_socket[104]; // empty: the URL's host and port
     bool curl, bad;
+    bool (*address_ok)(const u8 *bytes, bool v6);
     ByteBuf payload; // the request, or curl's configuration
     ByteBuf body;    // with curl: what goes to descriptor 3
     u32 idle_ms;
@@ -584,8 +586,20 @@ static int connect_unix(HttpCall *c, char *err, usize cap) {
     return -1;
 }
 
-static int connect_to(HttpCall *c, char *err, usize cap) {
-    if (c->unix_socket[0]) return connect_unix(c, err, cap);
+// Whether the request may reach this address (HttpRequest.address_ok).
+static bool address_allowed(const HttpCall *c, const struct addrinfo *a) {
+    if (!c->address_ok) return true;
+    if (a->ai_family == AF_INET)
+        return c->address_ok(
+            (const u8 *)&((const struct sockaddr_in *)(const void *)a->ai_addr)->sin_addr, false);
+    if (a->ai_family == AF_INET6)
+        return c->address_ok(
+            (const u8 *)&((const struct sockaddr_in6 *)(const void *)a->ai_addr)->sin6_addr, true);
+    return false;
+}
+
+// The addresses of the URL's host. NULL, with why, when there are none.
+static struct addrinfo *resolve(HttpCall *c, char *err, usize cap) {
     char port[8];
     snprintf(port, sizeof port, "%u", c->url.port);
     struct addrinfo hints = {.ai_socktype = SOCK_STREAM, .ai_family = AF_UNSPEC}, *list = NULL;
@@ -594,10 +608,52 @@ static int connect_to(HttpCall *c, char *err, usize cap) {
     int rc = getaddrinfo(host, port, &hints, &list);
     if (rc != 0) {
         snprintf(err, cap, "cannot find %s: %s", c->url.host, gai_strerror(rc));
-        return -1;
+        return NULL;
     }
+    return list;
+}
+
+static const char k_refused_address[] = "%s is at an address that is not reached";
+
+// For curl: the first address of the host that may be reached, as a `resolve` line of its
+// configuration, so that curl connects there and nowhere else. False, with why, when none may.
+static bool pin_address(HttpCall *c, char *err, usize cap) {
+    struct addrinfo *list = resolve(c, err, cap);
+    if (!list) return false;
+    bool pinned = false;
+    for (struct addrinfo *a = list; a && !pinned; a = a->ai_next) {
+        char text[INET6_ADDRSTRLEN] = "";
+        if (!address_allowed(c, a) ||
+            getnameinfo(a->ai_addr, a->ai_addrlen, text, sizeof text, NULL, 0, NI_NUMERICHOST))
+            continue;
+        // An address written as such needs no line: curl looks nothing up for it.
+        if (!strchr(c->url.host, ':')) {
+            ArenaMark scratch = scratch_begin(NULL);
+            Str line = str_fmt(scratch.arena, "resolve = \"%s:%u:%s%s%s\"\n", c->url.host,
+                               c->url.port, a->ai_family == AF_INET6 ? "[" : "", text,
+                               a->ai_family == AF_INET6 ? "]" : "");
+            array_append(&c->payload, (const u8 *)line.ptr, line.len);
+            scratch_end(scratch);
+        }
+        pinned = true;
+    }
+    freeaddrinfo(list);
+    if (!pinned) snprintf(err, cap, k_refused_address, c->url.host);
+    return pinned;
+}
+
+static int connect_to(HttpCall *c, char *err, usize cap) {
+    if (c->unix_socket[0]) return connect_unix(c, err, cap);
+    struct addrinfo *list = resolve(c, err, cap);
+    if (!list) return -1;
     int fd = -1, last = ECONNREFUSED;
+    bool refused = false;
     for (struct addrinfo *a = list; a && fd < 0 && !cancelled(c); a = a->ai_next) {
+        if (!address_allowed(c, a)) {
+            refused = true;
+            continue;
+        }
+        refused = false;
         int s = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
         if (s < 0) continue;
         set_nonblocking(s);
@@ -622,7 +678,9 @@ static int connect_to(HttpCall *c, char *err, usize cap) {
         }
     }
     freeaddrinfo(list);
-    if (fd < 0 && !cancelled(c))
+    if (fd < 0 && refused && !cancelled(c))
+        snprintf(err, cap, k_refused_address, c->url.host);
+    else if (fd < 0 && !cancelled(c))
         snprintf(err, cap, "cannot connect to %s:%u: %s", c->url.host, c->url.port, strerror(last));
     return fd;
 }
@@ -660,7 +718,9 @@ static void *call_thread(void *arg) {
                         NULL};
         AiChild child;
         AiSpawn spec = {.argv = argv, .pipe_stderr = true, .extra_input = c->body.len > 0};
-        if (!ai_spawn(&spec, &child)) {
+        if (c->address_ok && !pin_address(c, err, sizeof err)) {
+            // Nowhere it may go: curl is not started.
+        } else if (!ai_spawn(&spec, &child)) {
             snprintf(err, sizeof err, "cannot run curl: %s", strerror(errno));
         } else {
             pid = child.pid;
@@ -775,6 +835,7 @@ HttpCall *http_start(const HttpRequest *req, void (*wake)(void *user), void *use
     c->user = user;
     c->wake_r = c->wake_w = -1;
     c->idle_ms = req->idle_timeout_ms ? req->idle_timeout_ms : DEFAULT_IDLE_MS;
+    c->address_ok = req->address_ok;
     http_parser_init(&c->parser, req->body_limit, NULL, NULL);
     pthread_mutex_init(&c->mutex, NULL);
     bool ok = http_parse_url(req->url, &c->url);

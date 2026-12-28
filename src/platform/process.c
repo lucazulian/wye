@@ -10,10 +10,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
+#endif
+#ifdef __linux__
+#include <sys/syscall.h>
 #endif
 
 extern char **environ;
@@ -83,6 +87,22 @@ void process_lock(void) {
 }
 void process_unlock(void) {
     pthread_mutex_unlock(&g_fork_mutex);
+}
+
+// The most descriptors swept one at a time. Numbers are given lowest first, so one above this
+// means as many are open.
+#define CLOSE_SWEEP_MAX ((rlim_t)1 << 20)
+
+void process_close_inherited(void) {
+#ifdef SYS_close_range
+    // Linux 5.9 and later; an older kernel refuses, and the sweep below does it.
+    if (syscall(SYS_close_range, 3u, ~0u, 0u) == 0) return; // mutate: ignore (Linux only)
+#endif
+    // The limit only shortens the sweep: no test sees it.
+    struct rlimit lim;
+    if (getrlimit(RLIMIT_NOFILE, &lim) != 0) lim.rlim_cur = CLOSE_SWEEP_MAX; // mutate: ignore
+    int end = (int)MIN(lim.rlim_cur, CLOSE_SWEEP_MAX);                       // mutate: ignore
+    for (int fd = 3; fd < end; fd++) close(fd);
 }
 
 // Pipe whose ends are not inherited, and never one of the standard three.

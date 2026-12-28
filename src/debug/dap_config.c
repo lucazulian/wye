@@ -77,17 +77,15 @@ char **dap_adapter_command(const DapConfig *config, Arena *arena, Str *error) {
     char *program;
     if (str_eq(adapter, S("lldb-dap")) || str_eq(adapter, S("lldb"))) {
         if ((program = process_find(arena, "lldb-dap")) != NULL) return words(arena, program, 0, 0);
-#ifdef __APPLE__
         // Xcode keeps it out of PATH; xcrun knows where the chosen Xcode is.
         static const char *const places[] = {
             "/Applications/Xcode.app/Contents/Developer/usr/bin/lldb-dap",
             "/Library/Developer/CommandLineTools/usr/bin/lldb-dap",
         };
-        for (usize i = 0; i < ARRAY_LEN(places); i++)
+        for (usize i = 0; OS_MACOS && i < ARRAY_LEN(places); i++)
             if (os_file_info(places[i]).exists) return words(arena, places[i], 0, 0);
-        if (os_file_info("/usr/bin/xcrun").exists)
+        if (OS_MACOS && os_file_info("/usr/bin/xcrun").exists)
             return words(arena, "/usr/bin/xcrun", "lldb-dap", 0);
-#endif
         if ((program = process_find(arena, "lldb-vscode")) != NULL) // its name before LLVM 18
             return words(arena, program, 0, 0);
         *error = S("lldb-dap is not installed");

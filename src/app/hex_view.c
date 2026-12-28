@@ -115,7 +115,7 @@ static void write_now(App *app, HexView *v) {
     }
     hex_mark_saved(&v->doc);
     v->was = os_file_info(v->path);
-    app_set_status(app, "saved %s", v->path);
+    app_set_status_as(app, ANNOUNCE_SAVE, "saved %s", v->path);
     // A text tab on the same file follows it, as it follows any change made on disk.
     OpenDoc *text = app_find_doc(app, v->path);
     if (text) app_follow_disk(app, text);

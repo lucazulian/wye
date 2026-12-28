@@ -1,0 +1,13 @@
+# Read as Text opens what has the focus as a read-only text: here the last message.
+project basic
+open notes.md
+settings {"accessibility": {"screen_reader": "on"}}
+---
+text x
+key cmd-s
+action read-as-text
+expect tab Message
+expect-match text ^saved
+text y
+expect-match status read-only
+quit

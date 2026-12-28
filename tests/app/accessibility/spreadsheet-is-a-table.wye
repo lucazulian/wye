@@ -1,0 +1,14 @@
+# A grid is a table for a screen reader: the rows in view, each cell named by its column and
+# saying its value, the cell the keyboard is on selected.
+project sheets
+open people.csv
+settings {"accessibility": {"screen_reader": "on"}}
+---
+menu View > Preview
+expect-match a11y.tree \n      Table, table, 3 rows\n        Row 1, row, 1 of 3\n          A, cell, selected, name\n          B, cell, city\n
+expect-match a11y.tree \n        Row 3, row, 3 of 3\n          A, cell, Linus\n
+expect-match a11y.tree \n        Columns, row\n          A, cell\n
+key right
+expect-match a11y.tree \n          B, cell, selected, city\n
+expect a11y.unlabeled 
+quit

@@ -1,0 +1,21 @@
+# "Always" writes the site into the person's own settings, for every project.
+project lines
+model
+---
+action agent-panel
+action agent-trust-folder
+key down
+key enter
+text fetch this: @MODEL@/page
+key enter
+expect agent.state asking
+key down
+key down
+key down
+key enter
+expect-match agent.last ^fetched:
+expect-match status agents now reach 127\.0\.0\.1:@MODELPORT@ without asking$
+expect agent.site-rules project: allowed:127.0.0.1:@MODELPORT@ denied:
+action open-settings
+expect-match text "allowed_sites": \["127\.0\.0\.1:@MODELPORT@"\]
+quit

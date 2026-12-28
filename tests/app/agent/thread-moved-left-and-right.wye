@@ -1,0 +1,45 @@
+# Move Thread Left and Move Thread Right move the tab of the thread shown one place, and do
+# nothing at the ends of the strip.
+project basic
+model
+---
+action agent-panel
+text say hello
+key enter
+expect agent.state idle
+action agent-new-thread
+text slow
+key enter
+expect agent.last slowly does it
+action agent-new-thread
+action agent-rename-thread
+text Third
+key enter
+expect agent.thread:3 Third
+action agent-move-thread-left
+expect agent.thread Third
+expect agent.thread:1 say hello
+expect agent.thread:2 Third
+expect agent.thread:3 slow
+menu Agent > Move Thread Left
+expect agent.thread:1 Third
+expect agent.thread:2 say hello
+expect agent.thread:3 slow
+# at the left end
+action agent-move-thread-left
+expect agent.thread:1 Third
+expect agent.thread:2 say hello
+menu Agent > Move Thread Right
+menu Agent > Move Thread Right
+expect agent.thread Third
+expect agent.thread:1 say hello
+expect agent.thread:2 slow
+expect agent.thread:3 Third
+# at the right end
+action agent-move-thread-right
+expect agent.threads 3
+expect agent.thread:3 Third
+# the others kept their conversations
+expect agent.last:1 Hello, wörld ✓
+expect agent.last:2 slowly does it
+quit

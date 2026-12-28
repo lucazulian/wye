@@ -1,0 +1,26 @@
+# Screenshot keeps a picture of the page in the thread's folder; Close Browser ends the
+# program, and the thread's next page starts it again.
+project lines
+model
+browser shop
+settings {"ai": {"base_url": "@MODEL@", "browser": {"program": "@BIN@/fake_browser"}, "web": {"allowed_sites": ["shop.test"]}}}
+---
+action agent-panel
+action agent-trust-folder
+key down
+key enter
+action agent-browser-screenshot
+expect-match status this thread has no browser yet
+text browse this: http://shop.test/
+key enter
+expect-match agent.last ^browsed:
+action agent-browser-screenshot
+expect-match status the page's picture is .*/browser/[^/]+/screenshots/\d+\.png$
+action agent-browser-close
+expect-match status the thread's browser was closed; its profile is kept
+expect-match browser running:no
+text browse this: http://shop.test/welcome
+key enter
+expect-match agent.last heading "You are in"
+expect-match browser running:yes pages:1 page:1 url:http://shop\.test/welcome
+quit

@@ -1674,8 +1674,25 @@ static void open_session(AcpAgent *a, bool load) {
     }
     json_key(&w, "cwd");
     json_write_str(&w, str_from_cstr(a->env->root));
+    // The thread's browser, as a server the agent starts: every agent takes MCP's stdio ones.
+    const char *const *offer = a->env->web ? a->env->web->offer : NULL;
     json_key(&w, "mcpServers");
     json_begin_array(&w);
+    if (offer && offer[0]) {
+        json_begin_object(&w);
+        json_key(&w, "name");
+        json_write_str(&w, S("wye-browser"));
+        json_key(&w, "command");
+        json_write_str(&w, str_from_cstr(offer[0]));
+        json_key(&w, "args");
+        json_begin_array(&w);
+        for (u32 i = 1; offer[i]; i++) json_write_str(&w, str_from_cstr(offer[i]));
+        json_end_array(&w);
+        json_key(&w, "env");
+        json_begin_array(&w);
+        json_end_array(&w);
+        json_end_object(&w);
+    }
     json_end_array(&w);
     json_end_object(&w);
     i64 id = rpc_peer_request(&a->peer, load ? "session/load" : "session/new",

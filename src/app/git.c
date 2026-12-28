@@ -1187,6 +1187,33 @@ bool git_query(App *app, Str name, Str arg, Arena *arena, Str *out) {
     return true;
 }
 
+// A changed file for a screen reader: its path, what happened to it, whether it is staged.
+static void declare_changed_file(App *app, u32 i, GitFile f, RectF row) {
+    Git *g = &app->git;
+    A11yNode *n = a11y_node(app, f.path, A11Y_LIST_ITEM, f.path, row);
+    if (!n) return;
+    char what = f.untracked ? '?' : f.conflict ? '!' : f.work != '.' ? f.work : f.index;
+    const char *word = what == '?'   ? "untracked"
+                       : what == '!' ? "in conflict"
+                       : what == 'D' ? "deleted"
+                       : what == 'A' ? "added"
+                       : what == 'R' ? "renamed"
+                                     : "modified";
+    ArenaMark scratch = scratch_begin(NULL);
+    n->value = a11y_str(a11y_tree(app), str_fmt(scratch.arena, "%s, %s", word,
+                                                is_partly(f)   ? "partly staged"
+                                                : is_staged(f) ? "staged"
+                                                               : "not staged"));
+    scratch_end(scratch);
+    n->actions = A11Y_PRESS | A11Y_SHOW_MENU;
+    n->index = i + 1;
+    n->count = g->status.count;
+    if (i == g->selected) {
+        n->state |= A11Y_SELECTED;
+        if (app->win->focus == FOCUS_GIT) n->state |= A11Y_FOCUSED;
+    }
+}
+
 void git_panel_draw(App *app, RectF area) {
     Git *g = &app->git;
     Renderer *r = app->win->renderer;
@@ -1213,16 +1240,24 @@ void git_panel_draw(App *app, RectF area) {
     g->scroll = CLAMP(g->scroll, 0, max);
     gfx_clip(r, &g->list);
     u32 staged = 0;
+    a11y_group(app, S("changes"), A11Y_LIST, S("Changed files"), g->list);
     for (u32 i = 0; i < g->status.count; i++) {
         GitFile f = g->status.files[i];
         staged += is_staged(f);
         f32 y = g->list.y + (f32)i * rh - (f32)floor(g->scroll);
         if (y + rh < g->list.y || y > g->list.y + g->list.h) continue;
+        declare_changed_file(app, i, f, (RectF){area.x, y, area.w, rh});
         if (i == g->selected && app->win->focus == FOCUS_GIT)
             gfx_rect(r, (RectF){area.x, y, area.w, rh}, g_theme.selection);
         f32 side = px(app, UI_CHECKBOX_SIDE), bx = area.x + pad,
             by = y + roundf((rh - side) * 0.5f);
-        ui_checkbox(app, (RectF){bx, by, side, side}, is_staged(f) && !is_partly(f), is_partly(f));
+        ui_checkbox(app, (RectF){bx, by, side, side}, S("Staged"), is_staged(f) && !is_partly(f),
+                    is_partly(f));
+        if (a11y_tree(app)) {
+            ArenaMark scratch = scratch_begin(NULL);
+            a11y_label_last(app, str_fmt(scratch.arena, "Stage %.*s", STR_ARG(f.path)));
+            scratch_end(scratch);
+        }
         char what = f.untracked ? '?' : f.conflict ? '!' : f.work != '.' ? f.work : f.index;
         Color c = what == '!'   ? g_theme.bad
                   : what == 'D' ? g_theme.git_deleted
@@ -1240,6 +1275,7 @@ void git_panel_draw(App *app, RectF area) {
         draw_text(r, app->win->ui_fonts, str_sub(f.path, 0, slash), x + m.space_width, base,
                   g_theme.dim, area.x, area.x + area.w - pad);
     }
+    a11y_group_end(app);
     scrollbar_draw(app, g, g->list, g->scroll, max, 0, 0);
     gfx_clip(r, NULL);
     if (!g->status.count)
@@ -1253,6 +1289,8 @@ void git_panel_draw(App *app, RectF area) {
     eview_update(&g->message_view, 1, m, inner, app->win->scale, app->now_ns);
     g->message_view.focused = typing;
     eview_draw(&g->message_view, r, app->win->fonts, app->win->scale, app->now_ns);
+    a11y_editor(app, S("message"), A11Y_TEXT_AREA, S("Commit message"), g->message,
+                &g->message_view, g->box, typing);
     bool writing = g->message_asking || g->message_call;
     if (!buf_len(g->message_buf))
         draw_text(r, app->win->ui_fonts,
@@ -1267,6 +1305,8 @@ void git_panel_draw(App *app, RectF area) {
         g->generate = (RectF){g->box.x + g->box.w - aw - px(app, 10),
                               g->box.y + g->box.h - m.line_height - px(app, 4), aw + px(app, 6),
                               m.line_height + px(app, 2)};
+        A11yNode *node = a11y_node(app, S("write"), A11Y_BUTTON, ask, g->generate);
+        if (node) node->actions = A11Y_PRESS;
         gfx_rect(r, g->generate, g_theme.background);
         draw_text(r, app->win->ui_fonts, ask, g->generate.x + px(app, 3),
                   g->generate.y + m.baseline, g_theme.accent, g->generate.x,

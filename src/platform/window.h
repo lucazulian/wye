@@ -38,6 +38,7 @@ typedef enum EventKind {
     EV_FILE_DRAG_END, // the drag was dropped or left the window
     EV_ACTION,        // chosen from the menu bar: text is the action's name
     EV_APPEARANCE,    // the system switched between light and dark
+    EV_A11Y,          // a screen reader asks something of a node (platform/accessibility.h)
 } EventKind;
 
 typedef struct Window Window;
@@ -67,6 +68,11 @@ typedef struct Event {
     bool scroll_precise; // trackpad: already smooth, apply as is
     // EV_TIMER
     u32 timer_id;
+    // EV_A11Y: the request (A11yRequestKind), the node's id, a range of its text in the
+    // system's units; a value in text.
+    u8 a11y_request;
+    u64 a11y_id;
+    u32 a11y_start, a11y_len;
 } Event;
 
 typedef struct WindowOptions {
@@ -222,6 +228,9 @@ u8 *platform_pdf_render(Str data, u32 page, int width, int height);
 // Opens a web address in the browser. Only http, https and mailto, and not
 // for a hidden window.
 void window_open_url(Window *window, const char *url);
+// Opens a file with the program the system has for its kind (a video in the player). Not for
+// a hidden window.
+void window_open_file(Window *window, const char *path);
 // Moves a file or folder to the Trash. With $WYE_TRASH_DIR set it is moved
 // there instead (tests).
 bool platform_trash(const char *path);
@@ -246,6 +255,12 @@ bool window_audio_open(Window *window, u32 rate, const char *device, bool *fell_
 usize window_audio_read(Window *window, i16 *out, usize cap);
 // Stops recording. Safe when it is not open.
 void window_audio_close(Window *window);
+
+// A short sound, played now or after those still playing: 16-bit mono samples at
+// WINDOW_SOUND_RATE. The output device is opened at the first one and kept until the window
+// closes. A hidden window plays nothing, and where no device opens nothing is heard.
+#define WINDOW_SOUND_RATE 44100
+void window_sound_play(Window *window, const i16 *samples, usize count);
 
 // The system's clipboard; with a hidden window (scripts, tests) a private one inside the
 // process instead.

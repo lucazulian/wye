@@ -1,0 +1,11 @@
+# A file that is no coverage report is refused, with the reason; what was loaded stays.
+project coverage
+open src/calc.c
+---
+action coverage-load:cov/lcov.info
+expect coverage.reports cov/lcov.info (lcov)
+action coverage-load:README.md
+expect coverage.reports README.md (not a coverage report: LCOV, Cobertura XML or a Go profile); cov/lcov.info (lcov)
+expect coverage.summary total 58% 7/12; src/calc.c 62% 5/8; src/util.c 50% 2/4
+expect status coverage: README.md: not a coverage report: LCOV, Cobertura XML or a Go profile
+quit

@@ -1,0 +1,17 @@
+# In a folder the person has not trusted no allow rule applies: every site is asked about,
+# and the question offers no rule to keep.
+project lines
+model
+settings {"ai": {"base_url": "@MODEL@", "web": {"allowed_sites": ["127.0.0.1:@MODELPORT@"]}}}
+---
+action agent-panel
+text fetch this: @MODEL@/page
+key enter
+expect agent.state asking
+expect picker.items 2
+expect picker.item 1 Deny
+expect picker.item 2 Allow Once
+key down
+key enter
+expect-match agent.last ^fetched:
+quit

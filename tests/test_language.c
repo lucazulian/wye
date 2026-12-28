@@ -3468,3 +3468,39 @@ TEST(language_for_path_json_with_comments) {
     CHECK_STR(language_name(registry_for_path(reg(), S("p/package.json"))), S("json"));
     CHECK_STR(language_name(registry_for_path(reg(), S("p/.vscode/run.py"))), S("python"));
 }
+
+// The coverage command of each runnable, "-" for one that has none.
+static Str coverage_commands_of(const char *path, Str source, Arena *a) {
+    Buffer *b = buf_new(1, source);
+    Syntax *syn = syntax_new(b, reg(), registry_for_path(reg(), str_from_cstr(path)), NULL);
+    syntax_parse_now(syn);
+    Runnables runs = {0};
+    syntax_runnables(syn, a, &runs);
+    Str out = S("");
+    for (usize i = 0; i < runs.len; i++) {
+        Runnable *r = &runs.items[i];
+        out = str_fmt(a, "%.*s%.*s: %.*s\n", STR_ARG(out), STR_ARG(r->name),
+                      STR_ARG(r->coverage.len ? r->coverage : S("-")));
+    }
+    array_free(&runs);
+    syntax_free(syn);
+    buf_free(b);
+    return out;
+}
+
+TEST(syntax_runnables_say_how_to_run_with_coverage) {
+    Arena *a = arena_new(0);
+    // Tests have a second command that writes a report to {coverage}; what is no test has none.
+    CHECK_STR(coverage_commands_of("math_test.go",
+                                   S("package math\n\nfunc TestAdd(t *testing.T) {}\n\n"
+                                     "func BenchmarkAdd(b *testing.B) {}\n\nfunc main() {}\n"),
+                                   a),
+              S("TestAdd: go test -v -coverprofile={coverage} -covermode=count -run '^{name}$' .\n"
+                "BenchmarkAdd: -\nmain: -\n"));
+    Str py = coverage_commands_of("test_calc.py", S("def test_add():\n    pass\n"), a);
+    CHECK(str_find(py, S("--cov --cov-branch --cov-report=lcov:{coverage}")) != STR_NPOS);
+    Str rs = coverage_commands_of(
+        "src/lib.rs", S("#[cfg(test)]\nmod tests {\n    #[test]\n    fn adds() {}\n}\n"), a);
+    CHECK(str_find(rs, S("cargo llvm-cov --lcov --output-path {coverage} test")) != STR_NPOS);
+    arena_free(a);
+}

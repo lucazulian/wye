@@ -227,6 +227,7 @@ static bool query_compile(const Language *lang, Query *query, Str source, const 
                         info->injection_language = (Str){v, vl};
                     if (str_eq((Str){k, kl}, S("run.command"))) info->run_command = (Str){v, vl};
                     if (str_eq((Str){k, kl}, S("run.results"))) info->run_results = (Str){v, vl};
+                    if (str_eq((Str){k, kl}, S("run.coverage"))) info->run_coverage = (Str){v, vl};
                     if (str_eq((Str){k, kl}, S("debug.config"))) info->debug_config = (Str){v, vl};
                 }
                 // (#offset! @capture start_row start_col end_row end_col), columns only.
@@ -1923,12 +1924,8 @@ static bool load_one(LanguageRegistry *reg, const char *dir, Arena *arena) {
                 STR_ARG(root ? S("missing \"name\"") : error));
         return false;
     }
-#ifdef __APPLE__
-    const char *suffix = "dylib";
-#else
-    const char *suffix = "so";
-#endif
-    Str lib = json_str(json_get(root, "library"), str_fmt(arena, "%.*s.%s", STR_ARG(name), suffix));
+    Str lib = json_str(json_get(root, "library"),
+                       str_fmt(arena, "%.*s" OS_LIBRARY_SUFFIX, STR_ARG(name)));
     LanguageSpec spec = {.name = name};
     spec.library = str_cstr(arena, str_fmt(arena, "%s/%.*s", dir, STR_ARG(lib)));
     spec.queries_dir = str_cstr(arena, str_fmt(arena, "%s/queries", dir));

@@ -129,6 +129,32 @@ typedef struct ReviewSettings {
     bool split; // "layout": "split": old lines on the left, new on the right; else "unified"
 } ReviewSettings;
 
+// "coverage": which lines the tests ran, from the reports coverage tools write
+// (workspace/coverage.h, documentation/coverage.md).
+#define COVERAGE_FILES_MAX 16
+#define COVERAGE_PATH_MAP_MAX 16
+typedef enum CoverageStale {
+    COVERAGE_STALE_DIM,  // the marks of a file changed after its report are drawn dimmed
+    COVERAGE_STALE_HIDE, // or not at all
+    COVERAGE_STALE_SHOW, // or as any others
+} CoverageStale;
+
+typedef struct CoverageSettings {
+    bool show;            // marks in the gutter when a report is loaded
+    bool highlight_lines; // the background of uncovered and partial lines tinted too
+    bool show_in_tree;    // percentages beside files and folders in the file tree
+    bool status_bar;      // the active file's percentage in the status bar
+    bool branches;        // partial marks from branch data; else a line ran or did not
+    u32 warn, bad;        // percentages, 0..100, under which a figure is yellow, then red
+    u8 stale;             // CoverageStale
+    // Reports loaded with the project and when they change: paths or globs, from its folder.
+    char files[COVERAGE_FILES_MAX][256];
+    u32 file_count;
+    // Prefixes of report paths replaced before they are looked for: [from, to] pairs.
+    char path_map[COVERAGE_PATH_MAP_MAX][2][256];
+    u32 path_map_count;
+} CoverageSettings;
+
 typedef enum GitPull { GIT_PULL_FF_ONLY, GIT_PULL_REBASE, GIT_PULL_MERGE } GitPull;
 typedef enum GitHosting { GIT_HOSTING_NONE, GIT_HOSTING_GITHUB, GIT_HOSTING_GITLAB } GitHosting;
 
@@ -295,6 +321,69 @@ typedef struct ZenSettings {
     bool full_screen;       // the window goes full screen, and back when it ends
 } ZenSettings;
 
+// "accessibility": what a screen reader is told (a11y/a11y.h, src/app/a11y.c).
+typedef enum ScreenReaderMode {
+    SCREEN_READER_AUTO, // on while the system says a screen reader runs
+    SCREEN_READER_ON,
+    SCREEN_READER_OFF,
+} ScreenReaderMode;
+
+// What is announced without moving the focus, each of which can be turned off
+// ("accessibility": { "announce": { "find": false } }).
+#define ANNOUNCE_CATEGORIES(X)                                                                     \
+    X(DIAGNOSTICS, "diagnostics")                                                                  \
+    X(COMPLETION, "completion")                                                                    \
+    X(FIND, "find")                                                                                \
+    X(SAVE, "save")                                                                                \
+    X(NOTIFICATIONS, "notifications")                                                              \
+    X(TASKS, "tasks")                                                                              \
+    X(AGENT, "agent")                                                                              \
+    X(COLLABORATION, "collaboration")
+
+typedef enum AnnounceCategory {
+#define X(name, key) ANNOUNCE_##name,
+    ANNOUNCE_CATEGORIES(X)
+#undef X
+        ANNOUNCE_COUNT
+} AnnounceCategory;
+
+extern const char *const k_announce_names[ANNOUNCE_COUNT]; // "diagnostics"...
+
+// The short sounds that say what the line the cursor reached has (a11y/sounds.h, whose
+// A11ySound is in this order), each of which can be turned off
+// ("accessibility": { "sounds": { "fold": false } }).
+#define LINE_SOUNDS(X)                                                                             \
+    X(ERROR, "error")                                                                              \
+    X(WARNING, "warning")                                                                          \
+    X(BREAKPOINT, "breakpoint")                                                                    \
+    X(FOLD, "fold")
+
+typedef enum LineSound {
+#define X(name, key) LINE_SOUND_##name,
+    LINE_SOUNDS(X)
+#undef X
+        LINE_SOUND_COUNT
+} LineSound;
+
+extern const char *const k_line_sound_names[LINE_SOUND_COUNT]; // "error"...
+
+typedef enum SoundsMode {
+    SOUNDS_AUTO, // played while a screen reader is told
+    SOUNDS_ON,
+    SOUNDS_OFF,
+} SoundsMode;
+
+#define SOUND_VOLUME_MAX 100
+
+typedef struct AccessibilitySettings {
+    u8 screen_reader;     // ScreenReaderMode
+    bool tab_moves_focus; // Tab moves to the next control instead of indenting
+    bool announce[ANNOUNCE_COUNT];
+    u8 sounds;        // SoundsMode
+    u32 sound_volume; // 0 to SOUND_VOLUME_MAX
+    bool sound[LINE_SOUND_COUNT];
+} AccessibilitySettings;
+
 // "modal_editing": Vim's or Helix's keys over Wye's own (editor/modal.h), or neither.
 typedef enum ModalEditing {
     MODAL_EDITING_OFF,
@@ -442,6 +531,7 @@ typedef struct Settings {
     bool gutter_folds;             // the mark of a folded line
     bool gutter_runnables;         // the triangle of a test or main that can be run
     bool git_gutter;               // the bars of lines changed since the last commit
+    bool gutter_coverage;          // the marks of the lines the tests ran, or did not
     u32 vertical_scroll_margin;    // lines kept between the cursor and the top or bottom
     u32 horizontal_scroll_margin;  // columns kept between the cursor and the left or right
     u8 scroll_beyond_last_line;    // ScrollBeyond
@@ -530,8 +620,10 @@ typedef struct Settings {
     u8 modal_editing;           // ModalEditing
     ModalSettings modal;        // "modal"
     ZenSettings zen;            // what zen mode takes away ("zen_mode")
-    RecordSettings record;      // screen recording ("record")
+    AccessibilitySettings accessibility;
+    RecordSettings record; // screen recording ("record")
     ReviewSettings review;
+    CoverageSettings coverage;
     GitSettings git;
     CompareSettings compare;
     TelemetrySettings telemetry;
@@ -683,6 +775,9 @@ bool keymap_load(Keymap *km, Str json, Arena *arena, Str *error);
     X(git_added)                    \
     X(git_modified)                 \
     X(git_deleted)                  \
+    X(coverage_covered)             \
+    X(coverage_uncovered)           \
+    X(coverage_partial)             \
     X(conflict_ours)                \
     X(conflict_theirs)              \
     X(conflict_base)                \

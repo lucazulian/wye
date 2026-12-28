@@ -1,0 +1,9 @@
+# Shift+F10 opens the context menu of what has the keyboard: in an editor, at the cursor.
+project basic
+open notes.md
+settings {"accessibility": {"screen_reader": "on"}}
+---
+key shift-f10
+expect-match menu ^Read as Text,
+expect-match a11y.tree \n    Read as Text, menu item, 1 of 
+quit

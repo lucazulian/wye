@@ -1,0 +1,14 @@
+# With a screen reader told, the folded line is said and heard; a sound turned off is not
+# played.
+project code
+open main.c
+settings {"accessibility": {"screen_reader": "on", "sounds": {"breakpoint": false}}}
+---
+click text 3:5
+action toggle-fold
+action debug-toggle-breakpoint
+click text 1:1
+click text 3:1
+expect a11y.sounds fold
+expect-match a11y.last-said ^folded
+quit

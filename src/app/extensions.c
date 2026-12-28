@@ -7,6 +7,7 @@
 // (ext/registry.h), and the panel that lists them.
 #include "app/app.h"
 
+#include "browser/search.h"
 #include "ext/extension.h"
 #include "ext/registry.h"
 #include "platform/os.h"
@@ -284,6 +285,71 @@ void ext_theme_choices(App *app, bool icons, ThemeChoices *list) {
             theme_choices_add(list, icons ? ext->icon_themes[k].name : ext->themes[k].name,
                               THEME_ORIGIN_EXTENSION);
     }
+}
+
+// --- search providers ---------------------------------------------------------------
+
+// The extension that is on and brings the provider `id`; the first, by name, when two do.
+static Extension *search_owner(App *app, const char *id) {
+    struct Extensions *x = app->ext;
+    for (usize i = 0; x && i < x->items.len; i++) {
+        Extension *ext = x->items.items[i].disabled ? NULL : x->items.items[i].ext;
+        for (u32 k = 0; ext && k < ext->search_provider_count; k++)
+            if (str_eq(ext->search_providers[k].id, str_from_cstr(id))) return ext;
+    }
+    return NULL;
+}
+
+// A search keeps the provider it started with, not the extension: it is looked for again at
+// each call, since extensions are removed and read again while a search is under way.
+static bool search_request(const WebSearchProvider *p, Str query, u32 count, Arena *arena,
+                           Str *path, Str *error) {
+    Extension *ext = search_owner(p->user, p->id);
+    if (ext)
+        return extension_search_request(ext, str_from_cstr(p->id), query, count, arena, path,
+                                        error);
+    *error = S("its extension is no longer installed");
+    return false;
+}
+
+static bool search_results(const WebSearchProvider *p, Str body, Arena *arena,
+                           WebSearchResult **out, u32 *count, Str *error) {
+    Extension *ext = search_owner(p->user, p->id);
+    ExtSearchResult *found = NULL;
+    *out = NULL, *count = 0;
+    if (!ext) {
+        *error = S("its extension is no longer installed");
+        return false;
+    }
+    if (!extension_search_results(ext, str_from_cstr(p->id), body, arena, &found, count, error))
+        return false;
+    *out = arena_alloc_n(arena, WebSearchResult, *count + 1);
+    for (u32 i = 0; i < *count; i++)
+        (*out)[i] = (WebSearchResult){found[i].title, found[i].url, found[i].extract};
+    return true;
+}
+
+u32 ext_search_providers(App *app, WebSearchProvider *out, u32 cap) {
+    struct Extensions *x = app->ext;
+    u32 n = 0;
+    for (usize i = 0; x && i < x->items.len; i++) {
+        const Extension *ext = active(&x->items.items[i]);
+        for (u32 k = 0; ext && k < ext->search_provider_count && n < cap; k++) {
+            const ExtSearchProvider *sp = &ext->search_providers[k];
+            bool twice = false;
+            for (u32 j = 0; j < n; j++) twice |= str_eq(sp->id, str_from_cstr(out[j].id));
+            if (twice) continue;
+            WebSearchProvider *p = &out[n++];
+            *p = (WebSearchProvider){
+                .user = app, .request = search_request, .results = search_results};
+            snprintf(p->id, sizeof p->id, "%.*s", STR_ARG(sp->id));
+            snprintf(p->title, sizeof p->title, "%.*s", STR_ARG(sp->title));
+            snprintf(p->host, sizeof p->host, "%.*s", STR_ARG(sp->host));
+            snprintf(p->key_header, sizeof p->key_header, "%.*s", STR_ARG(sp->key_header));
+            snprintf(p->key_env, sizeof p->key_env, "%.*s", STR_ARG(sp->key_env));
+        }
+    }
+    return n;
 }
 
 u32 ext_command_count(App *app) {

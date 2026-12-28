@@ -1,0 +1,10 @@
+# A path of another machine that no file of the project ends with alone (there are two
+# util.c) is listed as not found, and marks nothing.
+project coverage
+settings {"coverage": {"files": ["cov/second.info"]}}
+open other/util.c
+---
+disk-touch cov/second.info
+expect coverage.not_found /ci/work/gone/missing.c; /ci/work/lib/util.c
+expect coverage
+quit

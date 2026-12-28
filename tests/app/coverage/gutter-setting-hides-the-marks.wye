@@ -1,0 +1,9 @@
+# "gutter": { "coverage": false }: no marks beside the lines; the figures stay.
+project coverage
+settings {"gutter": {"coverage": false}, "coverage": {"files": ["cov/lcov.info"]}}
+open src/calc.c
+---
+disk-touch cov/lcov.info
+expect coverage.shown no
+expect coverage.status 62%
+quit

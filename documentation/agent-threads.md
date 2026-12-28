@@ -47,6 +47,10 @@ was shown in front. Messages that were waiting stay held: Enter in an empty box 
 A tab is named by Rename Thread…; without a name it shows the first line of your messages that
 has words, skipping blank lines and pasted pictures ("Image" when there are only pictures).
 
+The tabs are in the order the threads were opened. Drag a tab along the strip, or use Move
+Thread Left and Move Thread Right (`agent-move-thread-left`, `agent-move-thread-right`), to
+change it; the order comes back with the threads when the project is opened again.
+
 **Closing a thread keeps it.** Threads… (`agent-threads`) lists the open threads, those that
 need you first, then the closed ones, the last updated first; choosing one shows it or opens it
 again. Delete Thread… removes the shown thread's file, after you say so.
@@ -232,7 +236,7 @@ there, with Permission Mode… (`agent-permission-mode`), or set by default with
 | --- | --- |
 | Ask (`ask`, the default) | Each command waits for your answer: Refuse, Run, or Run and stop asking in this thread. Closing the question refuses |
 | Auto (`auto`) | Commands run without asking, in the sandbox |
-| Plan (`plan`) | Nothing runs or changes: Wye Agent is offered only the tools that read (no edit, write, deletion or rename), is asked to answer with a plan, and an external agent's terminals are refused |
+| Plan (`plan`) | Nothing runs or changes: Wye Agent is offered only the tools that read (no edit, write, deletion or rename; of the web and the browser, `web_search`, `web_fetch`, `browser_open`, `browser_snapshot`, `browser_scroll`, `browser_back`, `browser_wait`, `browser_screenshot`, `browser_console` and `browser_pages`), is asked to answer with a plan, and an external agent's terminals are refused |
 
 Plan Mode On/Off (`agent-toggle-plan-mode`, Shift+Tab in the message box) switches between plan
 mode and the default. The mode is kept with the thread.
@@ -310,7 +314,7 @@ a window (an action, a file opened) acts in the one used last.
 | `wye ctl threads` | One line per open thread: id, state, agent, branch (of its worktree, or of the one its agent made), title |
 | `wye ctl new [--worktree NAME] [--agent NAME] [PROMPT...]` | Opens a thread, prints its id; with a prompt, sends it (once the worktree is made) |
 | `wye ctl send ID TEXT...` | Sends a message |
-| `wye ctl wait ID [--until STATE] [--timeout SECONDS]` | Waits until the thread no longer works, or reaches STATE; prints the state |
+| `wye ctl wait ID [--until STATE] [--timeout SECONDS]` | Waits until the thread no longer works, or reaches STATE; prints the state. SECONDS is a whole number (0: no timeout); anything else is a mistake in the command, exit 2 |
 | `wye ctl read ID [--transcript]` | The agent's last answer, or the conversation as Markdown |
 | `wye ctl diff ID` | A unified diff of the changes the thread proposed that are still to review |
 | `wye ctl answer ID yes\|no` | Answers the thread's question |
@@ -318,7 +322,9 @@ a window (an action, a file opened) acts in the one used last.
 | `wye ctl stop ID` | Stops its turn |
 | `wye ctl action NAME`, `wye ctl actions` | Runs a named action; lists them |
 | `wye ctl query QUERY` | A query of [testing.md](testing.md#queries), such as `agent.state` |
-| `wye ctl open PATH[:LINE]` | Opens a file |
+| `wye ctl open PATH[:LINE]` | Opens a file, at a line when digits follow the last colon; `PATH:LINE:COLUMN` goes to the line. Any other colon is part of the name |
+| `wye ctl browser ID open URL \| snapshot \| click REF \| type REF TEXT... \| screenshot PATH \| record on\|off \| close` | Drives the thread's browser, under its site rules and its mode; a call that fails exits with 1. See [agent-browser.md](agent-browser.md#scripts-and-external-agents) |
+| `wye ctl mcp ID` | An MCP server on standard input and output that offers the browser's tools on that thread's browser; Wye names it to external agents |
 | `wye ctl call METHOD [JSON]` | A raw request; prints its JSON result |
 | `wye ctl --skill` | Prints a skill file that teaches an agent these commands |
 
@@ -350,6 +356,8 @@ sandbox keeps them off local sockets on macOS.
 | `agent-threads` | | Agent > Threads… | List the open and closed threads, open one |
 | `agent-next-attention` | Alt+Cmd+A | Agent > Next Thread Needing You | Show the next thread that asks, failed or finished |
 | `agent-delete-thread` | | Agent > Delete Thread… | Delete the thread shown, after asking |
+| `agent-move-thread-left` | | Agent > Move Thread Left | Move the tab of the thread shown one place to the left |
+| `agent-move-thread-right` | | Agent > Move Thread Right | Move the tab of the thread shown one place to the right |
 | `agent-new-worktree-thread` | | Agent > New Thread in Worktree… | A thread in a git worktree of its own |
 | `agent-open-worktree` | | Agent > Open Worktree in New Window | A window on the thread's worktree |
 | `agent-review-worktree` | | Agent > Review Thread's Branch | Commit what the thread left, review its branch here |
@@ -451,6 +459,11 @@ with Plan and Open Plan.
 - Allow and deny rules read the command's words, not what the shell will do: see Rules for
   commands. A project's allow rules can be removed only by editing `command_rules.json`.
 - In ask mode an external agent's command may be asked twice: by the agent, then by Wye.
+- A thread's tab moves only along the strip of the panel: it does not become a tab of the
+  editors and does not go to another window. When the tabs do not all fit, it can be let go only
+  among those drawn; the strip does not scroll under a drag. Move Thread Left and Move Thread
+  Right reach every place. No test checks the look of the line that marks the place, nor of the
+  title that follows the pointer, only where the tab ends up.
 - A plan is commented on step by step, not line by line, and only in the panel: the tab of Open
   Plan is read-only. Only Wye Agent writes plans for review; an external agent's plan is a list
   in the conversation. The card's links are drawn in the conversation's text; no test checks

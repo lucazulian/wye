@@ -5,7 +5,21 @@
 
 #include "base/arena.h"
 #include "base/base.h"
+#include "base/keys.h"
 #include "base/str.h"
+
+// The system this is built for. Outside src/platform nothing asks the compiler's own macros:
+// code asks `if (OS_MACOS)`, so that both branches are compiled on every system, and only a
+// table of constants that differs chooses with `#if OS_MACOS`.
+#ifdef __APPLE__
+#define OS_MACOS 1
+#define OS_LIBRARY_SUFFIX ".dylib"
+#else
+#define OS_MACOS 0
+#define OS_LIBRARY_SUFFIX ".so"
+#endif
+// The modifier a keymap writes as "cmd": Command on macOS, Control elsewhere.
+#define OS_CMD_MOD (OS_MACOS ? MOD_SUPER : MOD_CTRL)
 
 // Monotonic clock.
 u64 os_now_ns(void);

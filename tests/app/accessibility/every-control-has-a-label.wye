@@ -1,0 +1,15 @@
+# Nothing that can be pressed or focused is left without a name, in the editors, the file
+# tree, the status bar, the picker and a context menu.
+project basic
+open notes.md
+settings {"accessibility": {"screen_reader": "on"}}
+---
+expect a11y.unlabeled 
+key cmd-p
+expect-match a11y.tree \n  Open a file, dialog\n    Open a file, text field\n    Results, list\n
+expect a11y.unlabeled 
+key escape
+rclick text 1:1
+expect-match a11y.tree \n  Menu, menu\n
+expect a11y.unlabeled 
+quit

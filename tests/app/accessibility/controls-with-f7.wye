@@ -1,0 +1,18 @@
+# Alt+F7 moves the keyboard to the next control of the region and says it; Enter presses it,
+# Escape gives the keyboard back to the editor.
+project basic
+open notes.md
+settings {"accessibility": {"screen_reader": "on"}}
+---
+key alt-f7
+expect a11y.focus button: markdown preview
+expect a11y.last-said markdown preview, button, ⇧⌘V
+key alt-f7
+expect a11y.focus button: go back
+key alt-shift-f7
+key alt-shift-f7
+expect a11y.focus text area: notes.md
+key alt-f7
+key enter
+expect tab Preview notes.md
+quit

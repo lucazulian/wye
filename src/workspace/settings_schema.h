@@ -78,6 +78,7 @@ typedef struct SettingRow {
     X(gutter_line_numbers, "gutter.line_numbers", BOOL, 0, "Display", 0, 0, NULL, "Line numbers in the gutter") \
     X(gutter_folds, "gutter.folds", BOOL, 0, "Display", 0, 0, NULL, "The mark of a folded line in the gutter") \
     X(gutter_runnables, "gutter.runnables", BOOL, 0, "Display", 0, 0, NULL, "The triangle of a test or a main that can be run") \
+    X(gutter_coverage, "gutter.coverage", BOOL, 0, "Display", 0, 0, NULL, "The marks of the lines the tests ran, or did not, when a coverage report is loaded") \
     X(gutter_digits, "gutter.min_line_number_digits", NUMBER, SETTING_INTEGER, "Display", 1, 10, NULL, "The gutter is at least this many digits wide") \
     X(git_gutter, "git.git_gutter", ENUM, 0, "Display", 0, 0, "tracked_files|hide", "The bars of lines changed since the last commit") \
     X(git_blame_gutter, "git.blame_gutter", BOOL, 0, "Git", 0, 0, NULL, "A column after the line numbers saying who last changed each line") \
@@ -239,6 +240,22 @@ typedef struct SettingRow {
     X(zen_center_layout, "zen_mode.center_layout", BOOL, 0, "Zen mode", 0, 0, NULL, "The text in a column in the middle of the window") \
     X(zen_max_width, "zen_mode.max_width", NUMBER, SETTING_INTEGER, "Zen mode", ZEN_MAX_WIDTH_MIN, ZEN_MAX_WIDTH_MAX, NULL, "Columns of that column") \
     X(zen_full_screen, "zen_mode.full_screen", BOOL, 0, "Zen mode", 0, 0, NULL, "The window goes full screen") \
+    X(a11y_screen_reader, "accessibility.screen_reader", ENUM, 0, "Accessibility", 0, 0, "auto|on|off", "What a screen reader is told: auto while the system says one runs") \
+    X(a11y_tab_moves_focus, "accessibility.tab_moves_focus", BOOL, 0, "Accessibility", 0, 0, NULL, "Tab moves to the next control instead of indenting") \
+    X(a11y_announce_diagnostics, "accessibility.announce.diagnostics", BOOL, 0, "Accessibility", 0, 0, NULL, "Announce the diagnostic of the line the cursor reaches") \
+    X(a11y_announce_completion, "accessibility.announce.completion", BOOL, 0, "Accessibility", 0, 0, NULL, "Announce the completion selected") \
+    X(a11y_announce_find, "accessibility.announce.find", BOOL, 0, "Accessibility", 0, 0, NULL, "Announce the counts of find: 3 of 17") \
+    X(a11y_announce_save, "accessibility.announce.save", BOOL, 0, "Accessibility", 0, 0, NULL, "Announce a file saved") \
+    X(a11y_announce_notifications, "accessibility.announce.notifications", BOOL, 0, "Accessibility", 0, 0, NULL, "Announce messages of the status bar and errors") \
+    X(a11y_announce_tasks, "accessibility.announce.tasks", BOOL, 0, "Accessibility", 0, 0, NULL, "Announce a task or a test run finished") \
+    X(a11y_announce_agent, "accessibility.announce.agent", BOOL, 0, "Accessibility", 0, 0, NULL, "Announce the agent's answer finished, or a question waiting") \
+    X(a11y_announce_collaboration, "accessibility.announce.collaboration", BOOL, 0, "Accessibility", 0, 0, NULL, "Announce a collaborator joining or leaving") \
+    X(a11y_sounds_play, "accessibility.sounds.play", ENUM, 0, "Accessibility", 0, 0, "auto|on|off", "Sounds for what a line has: auto while a screen reader is told") \
+    X(a11y_sounds_volume, "accessibility.sounds.volume", NUMBER, SETTING_INTEGER, "Accessibility", 0, SOUND_VOLUME_MAX, NULL, "How loud the sounds are, of 100") \
+    X(a11y_sounds_error, "accessibility.sounds.error", BOOL, 0, "Accessibility", 0, 0, NULL, "A sound on a line with an error") \
+    X(a11y_sounds_warning, "accessibility.sounds.warning", BOOL, 0, "Accessibility", 0, 0, NULL, "A sound on a line with a warning") \
+    X(a11y_sounds_breakpoint, "accessibility.sounds.breakpoint", BOOL, 0, "Accessibility", 0, 0, NULL, "A sound on a line with a breakpoint") \
+    X(a11y_sounds_fold, "accessibility.sounds.fold", BOOL, 0, "Accessibility", 0, 0, NULL, "A sound on a line that hides folded lines") \
     X(record_fps, "record.fps", NUMBER, SETTING_INTEGER, "Screen recording", RECORD_SETTING_FPS_MIN, RECORD_SETTING_FPS_MAX, NULL, "The most frames a second") \
     X(record_audio, "record.audio", BOOL, 0, "Screen recording", 0, 0, NULL, "The microphone as the video's sound") \
     X(record_device, "record.device", STRING, 0, "Screen recording", 0, 0, NULL, "The microphone by name; empty for the system's") \
@@ -262,6 +279,16 @@ typedef struct SettingRow {
     X(review_comments, "review.comments", BOOL, 0, "Review", 0, 0, NULL, "Comments under the lines") \
     X(review_guide, "review.guide", BOOL, 0, "Review", 0, 0, NULL, "The steps of the guide written by the model of \"ai\"") \
     X(review_layout, "review.layout", ENUM, 0, "Review", 0, 0, "unified|split", "One column, or the old and the new side by side") \
+    X(coverage_show, "coverage.show", BOOL, 0, "Coverage", 0, 0, NULL, "Marks in the gutter when a coverage report is loaded") \
+    X(coverage_files, "coverage.files", STRINGS, 0, "Coverage", 0, COVERAGE_FILES_MAX, NULL, "Reports loaded with the project and when they change: paths or globs, from the project's folder") \
+    X(coverage_highlight_lines, "coverage.highlight_lines", BOOL, 0, "Coverage", 0, 0, NULL, "The background of uncovered and partial lines tinted too") \
+    X(coverage_show_in_tree, "coverage.show_in_tree", BOOL, 0, "Coverage", 0, 0, NULL, "Percentages beside files and folders in the file tree") \
+    X(coverage_status_bar, "coverage.status_bar", BOOL, 0, "Coverage", 0, 0, NULL, "The active file's percentage in the status bar") \
+    X(coverage_branches, "coverage.branches", BOOL, 0, "Coverage", 0, 0, NULL, "Partial marks from branch data; off: a line ran or did not") \
+    X(coverage_warn, "coverage.thresholds.warn", NUMBER, SETTING_INTEGER, "Coverage", 0, 100, NULL, "Percentage under which a figure is yellow") \
+    X(coverage_bad, "coverage.thresholds.bad", NUMBER, SETTING_INTEGER, "Coverage", 0, 100, NULL, "Percentage under which a figure is red") \
+    X(coverage_path_map, "coverage.path_map", OBJECT, 0, "Coverage", 0, 0, NULL, "Prefixes of report paths replaced before they are looked for, as [from, to] pairs") \
+    X(coverage_stale, "coverage.stale", ENUM, 0, "Coverage", 0, 0, "dim|hide|show", "The marks of a file changed after its report") \
     X(compare_layout, "compare.layout", ENUM, 0, "Compare", 0, 0, "unified|split", "How a new comparison is shown") \
     X(compare_context, "compare.context", NUMBER, SETTING_INTEGER, "Compare", 0, 20, NULL, "Unchanged lines shown around a change") \
     X(compare_word_diff, "compare.word_diff", BOOL, 0, "Compare", 0, 0, NULL, "Mark the words changed inside a line") \

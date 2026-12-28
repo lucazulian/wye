@@ -44,5 +44,12 @@ text write
 key enter
 wait 1000
 shot @DIR@/task.bmp
+# a task that names the coverage report it writes: the report is read when the task ends
+key alt-shift-t
+wait 300
+text cover
+key enter
+wait-coverage task.info (lcov)
+expect coverage.summary total 100% 1/1; typed.txt 100% 1/1
 wait 50
 quit

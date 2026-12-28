@@ -31,6 +31,11 @@ highlighted by tree-sitter.
 | ![Vim mode: the body of a function selected by lines with ViB, V-LINE in the status bar](documentation/screenshots/modal-editing.png) | ![A request file, and the answer to one of its requests in the dock](documentation/screenshots/http-client.png) |
 | [Vim's or Helix's keys](documentation/modal-editing.md) over Wye's own: modes, operators and motions, text objects, registers, the command line | [The HTTP client](documentation/http-client.md): requests kept in a `.http` file, sent from the editor, the answer in the dock |
 
+![A file with its coverage marks, the lines that did not run tinted, the percentages in the file tree and the status bar, and the Coverage tab](documentation/screenshots/coverage.png)
+
+[Code coverage](documentation/coverage.md): the reports of `pytest --cov`, `cargo llvm-cov`,
+`go test -coverprofile` and others shown beside the lines, with a summary per file.
+
 ![The changes of a pull request: its header, the sections, the files and the changes with their marks](documentation/screenshots/review-pull-request.png)
 
 A pull request in the [review](documentation/review.md), from GitHub, GitLab or Bitbucket Cloud:
@@ -59,6 +64,13 @@ editors go to each file the agent reads or writes, whichever agent it is, Wye's 
 external one such as Claude. The lines it reads or writes are tinted, with an `AGENT` label
 that says which, and what it wrote is marked in the gutter until the change is accepted or
 rejected.
+
+![The Browser tab beside the conversation: the page an agent opened, live, with Take Over, Screenshot, Record and Open in the System's Browser](documentation/screenshots/agent-browser.png)
+
+[The agent on the web](documentation/agent-browser.md): Wye Agent reads a page by its address,
+searches, and drives a browser of its own (Chrome, Chromium, Edge or Brave, already installed),
+which the Browser tab shows as it works. Every site is asked about once, or allowed and denied
+by rule; you can take the page over to sign in and hand it back, and record what it does.
 
 ![A Markdown file and its preview to the side: a footnote, formulas and a flowchart](documentation/screenshots/markdown-preview.png)
 
@@ -213,6 +225,19 @@ containers are built and tested by machine, some not yet with a real counterpart
   operators and motions, Visual mode, registers, `.`, macros and a `:` command line, or
   selections first with Helix's goto, match and space keys
   ([Modal editing](documentation/modal-editing.md), `modal_editing`).
+- **Accessibility**: the window described to a screen reader as a tree of regions, controls,
+  lists, tables and the text of the editors (VoiceOver on macOS; Orca on Linux, through AT-SPI
+  over a D-Bus client of Wye's own), what happens away from the cursor announced (a diagnostic,
+  the match of a search, a save, an agent's answer), every region and control reached with the
+  keyboard (Alt+F6, Alt+F7, Shift+F10 for the context menu), Read as Text for what is not
+  text, and short sounds for a line with an error, a warning, a breakpoint or a fold. Built and
+  checked by tests, not yet heard by a person with a screen reader
+  ([Accessibility](documentation/accessibility.md), `accessibility`).
+- **Code coverage**: reports the language's tools write (LCOV, Cobertura XML, Go cover
+  profiles) shown beside the lines, on the scroll bar, in the file tree, the status bar, a
+  summary tab and the review's changed lines; Run with Coverage on a test's ▶ for Python, Rust
+  and Go, and tasks that name the report they write. Wye measures nothing itself
+  ([Code coverage](documentation/coverage.md), `coverage`).
 - **Languages**: syntax highlighting, folding, outline (panel, breadcrumbs, sticky lines) and
   indentation from tree-sitter for C, C++, Arduino sketches, Objective-C, Rust, Java, Kotlin, Scala,
   C#, F# (and its signature files), Swift, JavaScript, TypeScript, TSX, Python, PHP, Elixir, Erlang,
@@ -278,7 +303,9 @@ containers are built and tested by machine, some not yet with a real counterpart
   @-mentions of files, symbols, threads, rules and web pages, slash commands, a library of your
   own rules, profiles of the tools it is offered, and checkpoints that put the files back as
   they were before a message; an inline assistant that rewrites a selection or writes a
-  terminal command from a description,
+  terminal command from a description; pages fetched and the web searched by the agent, and a
+  browser it drives and you watch, each site asked about, allowed or denied
+  ([The agent on the web](documentation/agent-browser.md)),
   edit predictions from a local model, voice
   input (dictation and spoken commands through Whisper on the machine), and extensions in
   WebAssembly that bring languages, themes, icon themes and commands.
@@ -293,6 +320,7 @@ other side of the protocol, so the outcome is the same on every run.
 | Text buffer (CRDT), rendering | | done |
 | Editing, panes, tabs, the workspace | [Editing](documentation/editing.md), [Display](documentation/display.md), [Projects and files](documentation/projects-and-files.md) | done, needs more everyday use |
 | Several windows in one process | [Display](documentation/display.md#windows), [Projects and files](documentation/projects-and-files.md#windows-and-processes) | built; windows on one project, tabs moved between them, the session's set of windows and `wye PATH` reaching the running process checked with unit, property and application tests, a fuzz target and `make smoke-windows`, all on hidden windows; `wye -w PATH`, with a Wye running and with none, by `make smoke-windows` only. The Dock menu, opening from the Finder, where windows come back on screen and several displays have no test and were not yet tried by a person; nothing run on Linux beyond the headless tests |
+| Accessibility | [Accessibility](documentation/accessibility.md) | built, not yet heard by a person with a screen reader. The tree, its comparison and the text queries checked with unit and property tests, a fuzz target and a mutation run; what the window declares, the keyboard commands and the announcements with application tests and `make smoke-a11y`, on hidden windows that publish nothing. The macOS bridge compiles and is run by no test. Linux (AT-SPI): the D-Bus messages, the answers and the signals checked with unit tests and a fuzz target, the connection against both buses played by a test; never run with a real bus or Orca, and the file that joins it to the window is not compiled by CI. Sounds: their samples and which a line plays checked by tests; never heard, as hidden windows play nothing |
 | Hot exit | [Hot exit](documentation/hot-exit.md) | built; kept texts checked with unit and property tests, a fuzz target and a mutation run, what comes back with application tests, and a Wye killed and started again with `make smoke-hot-exit`, all on hidden windows. Not yet used day to day; a full disk and a machine losing power were not tried |
 | Syntax | [Languages](documentation/languages.md) | done |
 | Language servers | [Language servers](documentation/language-servers.md) | done |
@@ -315,6 +343,7 @@ other side of the protocol, so the outcome is the same on every run.
 | Modal editing (Vim, Helix) | [Modal editing](documentation/modal-editing.md) | built; checked with unit, property and application tests and a mutation run, on macOS; not yet in daily use, and the commands of either editor not all there |
 | HTML tags and Emmet | [HTML tags and Emmet](documentation/html-tags-and-emmet.md) | built; checked with unit, property and application tests and fuzz targets, not yet in daily use |
 | Agent threads | [Agent threads](documentation/agent-threads.md) | built: threads kept and listed with their state, mode, branch and changes, the branch each works on under its message box and on its tab (also a worktree its agent made with git, seen from the files it touches and the folders its commands go to), a worktree per thread whose commands can commit and whose branch is reviewed, merged or sent as a pull request here, commands with permission modes, rules and a sandbox, plans reviewed and commented before they are carried out, delegated threads that run at once, `wye ctl`; tested with scripted agents on macOS, the Linux sandbox by unit tests in a container, not on a Linux desktop, and not yet with a real agent |
+| The agent on the web | [The agent on the web](documentation/agent-browser.md) | built: `web_fetch`, `web_search` (SearXNG, and services extensions bring, with Brave Search as the example), a browser the agent drives over the DevTools Protocol with its 14 tools, site rules asked, allowed and denied, the Browser tab with take over, pictures and recordings, `wye ctl browser`, and the same tools as an MCP server for external agents (`wye ctl mcp`). Checked with unit, property and application tests, fuzz targets and mutation runs against a scripted browser, model, search service and external agent (`make smoke-browser`), and with `make browser` against a real Chrome on pages served on this machine, on macOS. Not yet with a real model, a real external agent, Brave's own service, Edge, Brave or Chromium, a real browser on Linux, or the open web |
 | Edit predictions | [Edit predictions](documentation/edit-predictions.md) | built and tested with a scripted model; not yet run with a real one |
 | Screen recording | [Screen recording](documentation/recording.md) | built; checked with application tests against a scripted ffmpeg, and on macOS with AVFoundation and the real ffmpeg 9: files read back, 10 minutes with a pause in step to the millisecond, typing latency measured. Not yet on a Linux desktop, nor with a real microphone |
 | Voice input | [Voice input](documentation/voice-input.md) | built; checked with a scripted whisper-server, with real ones and synthetic speech; not yet with a real microphone |
@@ -324,6 +353,7 @@ other side of the protocol, so the outcome is the same on every run.
 | Pull requests | [Pull requests](documentation/hosting.md) | built; GitHub, GitLab (merge requests) and Bitbucket Cloud checked with scripted services (GitHub's REST and GraphQL, GitLab's REST v4, Bitbucket's REST 2.0), not yet against the services themselves |
 | Compare | [Compare](documentation/compare.md) | built; checked with application tests, a smoke target and screenshots, not yet in daily use |
 | Tests of JavaScript and TypeScript | [Terminal and tasks](documentation/terminal-and-tasks.md#run-buttons-in-the-gutter) | built; Jest and Vitest found from `package.json`, their JSON report read; checked with unit, property and fuzz tests, a mutation run and application tests on the commands Wye writes, and by hand once against Jest 29 and Vitest 3. Not yet used on real projects |
+| Code coverage | [Code coverage](documentation/coverage.md) | built; the readers, merging, paths and marks checked with unit and property tests and a fuzz target, the interface with application tests, a Go run with coverage in `make smoke-tests`. Python's and Rust's commands are not run by any test; not yet used on a large project |
 | Bookmarks | [Bookmarks](documentation/bookmarks.md) | built; checked with unit, property and application tests, a fuzz target and a mutation run, the mark looked at in screenshots under Metal; not yet in daily use |
 | Color picker | [Color picker](documentation/color-picker.md) | built; reading and writing colors checked with unit and property tests and a mutation run, the popup with application tests and looked at in screenshots under Metal; not yet in daily use, not looked at under OpenGL |
 | Hex editor | [Hex editor](documentation/hex-editor.md) | built; editing and undo checked with unit and property tests against a plain array and a mutation run, the tab with application tests and looked at in screenshots under Metal; not yet in daily use, not looked at under OpenGL |
@@ -358,7 +388,7 @@ each with its keys, menus and settings. Start from:
 | [Commands and menus](documentation/commands-and-menus.md) | The command palette, the menus, every action |
 
 The other pages (editing, display, projects and files, search, previews, languages, language
-servers, hot exit, local history, terminal and tasks, git, review, pull requests, debugger, Python,
+servers, accessibility, hot exit, local history, terminal and tasks, code coverage, git, review, pull requests, debugger, Python,
 boards and microcontrollers, data sources, containers, project statistics, telemetry,
 updates, collaboration, AI agent, inline assistant, EditorConfig, HTML tags and Emmet, edit
 predictions, extensions) are listed in
@@ -394,9 +424,10 @@ make smoke-preview   # the image viewer, the Markdown preview and the SVG previe
 make smoke-windows   # two windows on one project, a tab moved, `wye PATH` handed to the running Wye
 make smoke-hot-exit  # unsaved changes and an untitled tab back after Wye is killed, and after a quit
 make smoke-keycast   # the keystrokes overlay: keys shown, toggled, faded, its settings
+make smoke-a11y      # the panels toured with a screen reader's tree: every control has a name
 make smoke-search    # a replacement across 20 files, reviewed in one tab
 make smoke-terminal  # a shell, vi, find in the output and a task
-make smoke-tests     # Go tests run from the gutter: a failure, run again, results (needs go)
+make smoke-tests     # Go tests run from the gutter: a failure, run again, results, coverage (needs go)
 make smoke-git       # staging, commits and branches on a temporary repository
 make smoke-review    # a branch reviewed: files marked, a comment, the guide, an edit through it
 make smoke-compare   # wye --diff on two files: both layouts, an edit saved, the patch copied
@@ -409,6 +440,7 @@ make smoke-collab    # relay, host and guest, with the relay hanging up four tim
 make smoke-remote    # a folder opened over a scripted ssh and in a scripted container
 make smoke-agent     # a scripted model proposes a multi-file change, accepted hunk by hunk
 make smoke-control   # a shell script drives a running Wye with `wye ctl`: a thread in a worktree
+make smoke-browser   # an agent's browser, scripted: a site asked about, `wye ctl browser`, a video, `wye ctl mcp`
 make smoke-predict   # edit predictions, with a scripted model in place of llama-server
 make smoke-voice     # dictation and spoken commands, with a scripted whisper-server and a WAV file
 make smoke-record    # the window and a tab recorded as videos, checked; 10 minutes kept in step
@@ -421,6 +453,7 @@ make collab-soak     # five processes typing at each other (DURATION=seconds)
 make jupyter         # the notebook's kernel client against a real ipykernel (JUPYTER_PYTHON, or a venv in build/jupyter)
 make pg              # data sources against a real PostgreSQL started for the run (initdb on the PATH)
 make docker          # the Containers tab's engine against the real Docker, on a throwaway project
+make browser         # the agent's browser against a real Chrome, Chromium, Edge or Brave (BROWSER=program)
 make predict         # edit predictions against a real model (downloads 1.5 GB; MODEL=zeta-2.1: 5.1 GB)
 make lsp             # check the language server client with the installed clangd
 make dap             # check the debugger with the installed lldb-dap
@@ -429,7 +462,7 @@ make fuzz            # every fuzz target for 30 s (FUZZ_SECONDS=...)
 make converge        # the long CRDT convergence run (DURATION=seconds, default one hour)
 make properties      # every property test with 20 times its cases (PROP_SCALE=...)
 make mutate SRC=src/text/rope.c FILTER=rope_   # mutation testing of one file (Python 3)
-make coverage        # which lines the tests run: a table per file, build/coverage/html (clang)
+make coverage        # which lines the tests run: a table per file, build/coverage/html, lcov.info (clang)
 make format-check    # lines changed since main (BASE=...) must be clang-formatted, as in CI
 make werror          # the debug build with warnings as errors, as CI -> build/werror
 make check           # format-check, werror, test, app-test and every smoke target, in turn
@@ -512,6 +545,8 @@ A short `settings.json`:
     },
     "keystrokes": true, // show the keys being pressed, for screencasts
     "zen_mode": { "max_width": 90, "full_screen": true }, // View > Zen Mode, or its button
+    "accessibility": { "screen_reader": "auto", "tab_moves_focus": false,   // screen readers
+                       "sounds": { "play": "auto", "volume": 50 } },        // and sounds
     "ui_font": "text", // the interface in the text's font; default: the system's
     "tabs": { "font_size": 12, "git_status": true },
     "file_tree": { "auto_fold_dirs": false }, // a row for every folder
@@ -543,9 +578,9 @@ moves; Enter writes it to `settings.json`, Escape goes back
 its range. Settings of one feature are on its page: language servers (`lsp`,
 `document_highlights`, `code_lens`, `format_on_type`), spell checking (`spell_check`), extensions (`extension_registry`), git
 (`inline_blame`, `git`: blame column, commit messages, pull, pull requests), large files (`large_files`: read in the background, plain, read-only), the project scan (`file_scan_exclusions`,
-`file_scan_inclusions`), the review (`review`), comparing two files (`compare`), collaboration (`collab`), the agent (`ai`,
+`file_scan_inclusions`), the review (`review`), code coverage (`coverage`), comparing two files (`compare`), collaboration (`collab`), the agent (`ai`,
 `mcp_servers`, `agents`), edit predictions (`edit_predictions`), voice input (`voice`), screen recording (`record`), data sources
-(`data_sources`), local history (`local_history`), modal editing (`modal_editing`, `modal`), zen mode (`zen_mode`), telemetry (`telemetry`) and the check for a newer Wye (`updates`); [documentation/settings.md](documentation/settings.md#settings-described-elsewhere)
+(`data_sources`), local history (`local_history`), modal editing (`modal_editing`, `modal`), zen mode (`zen_mode`), accessibility (`accessibility`), telemetry (`telemetry`) and the check for a newer Wye (`updates`); [documentation/settings.md](documentation/settings.md#settings-described-elsewhere)
 has the table.
 
 Secrets are never written in the settings. The model key is read from the environment variable
@@ -568,6 +603,8 @@ src/base       arenas, strings, arrays, hash maps, UTF-8, grapheme clusters, thr
 src/platform   headless: clock, files, child processes, pty, sockets, file watching, TLS (tls.c)
                window_sdl.c: window, events, timers, clipboard, dialogs
                cocoa.m: the macOS menu bar and Trash (Objective-C)
+               accessibility.h: what a screen reader is given; accessibility_cocoa.m on macOS
+               (Objective-C), accessibility_atspi.c elsewhere
                record.c, record_avf.m: the system's video encoder (AVFoundation on macOS)
 src/text       metric tree, rope, CRDT buffer, operation codec, documents on disk and the
                encodings they are read and written in, line diff,
@@ -588,8 +625,13 @@ src/workspace  project scan, .gitignore rules, settings, keymap, themes,
                project uses and its packages (python_env.c, python_packages.c), Python
                values read as tables (python_data.c), the windows of the process, where a
                path opens and the session's list of windows (windows.c), unsaved texts
-               kept for the next start (hot_exit.c), a macro's steps and its file (macro.c)
+               kept for the next start (hot_exit.c), a macro's steps and its file (macro.c),
+               coverage reports read, added up and kept on their lines (coverage.c)
 src/term       terminal core: escape sequences, cell grid, scrollback, keys
+src/a11y       what a window says of itself to a screen reader: the tree of roles, labels and
+               states, its comparison with the last one, the queries on a text; for Linux, a
+               D-Bus client (dbus.c) and the tree as AT-SPI objects (atspi.c, atspi_bridge.c);
+               the sounds of what a line has (sounds.c)
 src/debug      DAP client and launch configurations; the adapter that drives gdb (wye-gdb),
                its records (gdbmi.c), chip descriptions (svd.c)
 src/device     boards on USB: UF2 firmware files and bootloader drives, the flash
@@ -602,6 +644,9 @@ src/net        HTTP client (plain sockets, Unix sockets, curl for HTTPS), child 
 src/ai         model providers (Anthropic, Gemini, chat completions), pictures (image_gen.c),
                tools, MCP over stdio and HTTP with MCP Apps, agent loop, ACP, project rules files, following
                an agent through the files (follow.c), the plan written for review (agent_plan.c)
+src/browser    what the agent's web tools need: site rules, search services, the Chrome DevTools
+               Protocol on a pipe (cdp.c), a page read as a numbered outline (snapshot.c), the
+               browser of a thread and its recording (browser.c, capture.c)
 src/office     documents and archives made into text for the agent (office*.c, html_text.c),
                workbooks and CSV read as sheets of cells for the table view (sheet.c)
 src/predict    edit predictions: history, prompt, engine, models, llama-server

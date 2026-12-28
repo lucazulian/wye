@@ -1,0 +1,18 @@
+# Show Line's Counts says how many times the caret's line ran and which branches were taken.
+project coverage
+settings {"coverage": {"files": ["cov/lcov.info"]}}
+open src/calc.c
+---
+disk-touch cov/lcov.info
+action coverage-show-line
+expect status line 1 ran 5 times
+click text 7:5
+action coverage-show-line
+expect status line 7 ran 3 times, 1 of 2 branches taken; not taken: 0
+click text 8:5
+action coverage-show-line
+expect status line 8 did not run
+click text 4:1
+action coverage-show-line
+expect status line 4: the coverage report says nothing of it
+quit

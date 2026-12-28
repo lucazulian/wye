@@ -27,6 +27,7 @@ struct Tests {
     CStrings commands; // the last run's, {junit} not filled
     CStrings files;    // the files its runnables are in
     CStrings junit;    // the reports it writes
+    CStrings coverage; // the coverage reports it writes, with Run with Coverage
     Arena *arena;      // the results and their strings
     TestResults results;
     u32 passed, failed, skipped;
@@ -49,6 +50,8 @@ static void strings_add(CStrings *s, const char *v) {
 static void drop_reports(struct Tests *t) {
     for (usize i = 0; i < t->junit.len; i++) os_remove_file(t->junit.items[i]);
     strings_clear(&t->junit);
+    for (usize i = 0; i < t->coverage.len; i++) os_remove_file(t->coverage.items[i]);
+    strings_clear(&t->coverage);
 }
 
 static void clear_results(struct Tests *t) {
@@ -74,6 +77,7 @@ void tests_shutdown(App *app) {
     array_free(&t->commands);
     array_free(&t->files);
     array_free(&t->junit);
+    array_free(&t->coverage);
     array_free(&t->results);
     arena_free(t->arena);
     free(t);
@@ -173,6 +177,20 @@ static void start(App *app) {
             cmd = str_fmt(scratch.arena, "%.*s'%s'%.*s", (int)at, cmd.ptr, path,
                           (int)(cmd.len - at - 7), cmd.ptr + at + 7);
         }
+        // The same for the report of the coverage tool, read when the run ends.
+        at = str_find(cmd, S("{coverage}"));
+        if (at != STR_NPOS) {
+            char path[1024];
+            if (!report_path(path, sizeof path)) {
+                app_set_status(app, "cannot make a file for the coverage report: %s",
+                               strerror(errno));
+                scratch_end(scratch);
+                return;
+            }
+            strings_add(&t->coverage, path);
+            cmd = str_fmt(scratch.arena, "%.*s'%s'%.*s", (int)at, cmd.ptr, path,
+                          (int)(cmd.len - at - 10), cmd.ptr + at + 10);
+        }
         all = all.len ? str_fmt(scratch.arena, "%.*s; %.*s", STR_ARG(all), STR_ARG(cmd)) : cmd;
     }
     t->serial++;
@@ -205,14 +223,20 @@ static void dir_of(const char *path, char *out, usize cap) {
     if (slash && slash != out) *slash = 0;
 }
 
-void tests_run(App *app, const char *path, const ViewRun *run) {
+void tests_run(App *app, const char *path, const ViewRun *run, bool coverage) {
     struct Tests *t = app->tests;
+    if (coverage && (!t || !run->coverage[0])) {
+        app_set_status(app, "%s has no command that measures coverage",
+                       run->name[0] ? run->name : "this line");
+        return;
+    }
     char dir[1024];
     dir_of(path, dir, sizeof dir);
     // What a person reads says "python"; what runs is the project's interpreter.
     ArenaMark scratch = scratch_begin(NULL);
     Str command, label;
-    if (!command_for(app, run->command, path, scratch.arena, &command, &label)) {
+    if (!command_for(app, coverage ? run->coverage : run->command, path, scratch.arena, &command,
+                     &label)) {
         scratch_end(scratch);
         return;
     }
@@ -223,7 +247,7 @@ void tests_run(App *app, const char *path, const ViewRun *run) {
     snprintf(mark, sizeof mark, "Test run: %.140s", run->name[0] ? run->name : shown);
     localhist_label(app, mark);
     // What reports nothing runs as it always did, in a tab named by its command.
-    if (!t || run->results == TEST_FORMAT_NONE) {
+    if (!t || (run->results == TEST_FORMAT_NONE && !coverage)) {
         char tab_label[160];
         snprintf(tab_label, sizeof tab_label, "%.150s", shown);
         terminal_run(app, tab_label, python_fill(app, scratch.arena, command, PYTHON_FILL_SHELL),
@@ -345,6 +369,15 @@ void tests_finished(App *app, bool closed, u32 serial, int code, Str output) {
         drop_reports(t);
         return;
     }
+    // The coverage reports are read in the background, and removed once read. One report
+    // stands for the run: of several commands, the last one's.
+    for (usize i = 0; i < t->coverage.len; i++) {
+        if (i + 1 == t->coverage.len && os_file_info(t->coverage.items[i]).size > 0)
+            coverage_load_run(app, t->coverage.items[i]);
+        else
+            os_remove_file(t->coverage.items[i]);
+    }
+    strings_clear(&t->coverage);
     if (test_format_in_file(t->format)) {
         for (usize i = 0; i < t->junit.len; i++) {
             Str report;
@@ -363,10 +396,10 @@ void tests_finished(App *app, bool closed, u32 serial, int code, Str output) {
         t->skipped += s == TEST_SKIPPED;
     }
     if (!t->results.len)
-        app_set_status(app, "tests: no results (exit code %d)", code);
+        app_set_status_as(app, ANNOUNCE_TASKS, "tests: no results (exit code %d)", code);
     else
-        app_set_status(app, "tests: %u passed, %u failed, %u skipped", t->passed, t->failed,
-                       t->skipped);
+        app_set_status_as(app, ANNOUNCE_TASKS, "tests: %u passed, %u failed, %u skipped", t->passed,
+                          t->failed, t->skipped);
     if (t->failed) show_failures(app);
     app->dirty = true;
 }
@@ -490,6 +523,7 @@ bool tests_enabled(App *app, const char *action) {
     Tab *tab;
     const ViewRun *run = run_here(app, &tab);
     if (!strcmp(action, "run-at-cursor")) return run != NULL;
+    if (!strcmp(action, "run-at-cursor-with-coverage")) return run && run->coverage[0];
     if (!strcmp(action, "debug-at-cursor")) return run && run->debug[0];
     return true;
 }
@@ -502,14 +536,15 @@ void act_tests(App *app, int what, int b) {
     const ViewRun *run = NULL;
     switch (what) {
     case TESTS_RUN_HERE:
+    case TESTS_COVERAGE_HERE:
     case TESTS_DEBUG_HERE:
         run = run_here(app, &tab);
         if (!run) {
             app_set_status(app, "nothing to run on this line");
         } else {
             ViewRun copy = *run; // the view may refresh its list while this runs
-            if (what == TESTS_RUN_HERE)
-                tests_run(app, tab->od->path, &copy);
+            if (what != TESTS_DEBUG_HERE)
+                tests_run(app, tab->od->path, &copy, what == TESTS_COVERAGE_HERE);
             else
                 tests_debug(app, tab->od->path, &copy);
         }

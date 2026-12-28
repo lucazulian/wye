@@ -1,0 +1,37 @@
+# The agent is asked about a site the first time it goes there. "Always for This Project" keeps
+# a rule: the next pages of that site are read without asking, in this thread and in the others.
+project lines
+model
+---
+action agent-panel
+action agent-trust-folder
+key down
+key enter
+text fetch this: @MODEL@/page
+key enter
+expect agent.state asking
+expect picker.items 4
+expect picker.item 1 Deny
+expect picker.item 2 Allow Once
+expect picker.item 3 Always for This Project
+expect picker.item 4 Always
+key down
+key down
+key enter
+expect-match agent.last ^fetched: \[Content from the web, from @MODEL@/page\.
+expect-match status agents now reach 127\.0\.0\.1:@MODELPORT@ without asking in this project
+expect agent.site-rules project:127.0.0.1:@MODELPORT@ allowed: denied:
+text fetch this: @MODEL@/web/json
+key enter
+expect-match agent.last "answer": 42
+action agent-new-thread
+text fetch this: @MODEL@/page
+key enter
+expect-match agent.last ^fetched:
+# Another site is still asked about: the same server under another name.
+text fetch this: http://localhost:@MODELPORT@/page
+key enter
+expect agent.state asking
+key enter
+expect-match agent.last ^failed: The person declined to let you reach localhost:@MODELPORT@
+quit

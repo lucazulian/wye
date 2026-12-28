@@ -1,4 +1,5 @@
 #include "platform/window_internal.h"
+#include "platform/accessibility.h"
 
 #include "base/png.h"
 #include "platform/os.h"
@@ -24,6 +25,7 @@ struct Window {
     MouseCursor cursor;
     bool hidden;
     SDL_AudioStream *audio;   // the microphone, while voice input records
+    SDL_AudioStream *sound;   // the output short sounds are played on, once one was
     WindowRedraw live_redraw; // see window_set_live_redraw
     void *live_redraw_user;
     bool in_live_redraw;
@@ -36,9 +38,18 @@ static struct {
     u32 wake_event;
     u32 timer_event;              // windowID: the window the timer is of
     u32 action_event, open_event; // data1: a string to free; open_event has a windowID
+    u32 a11y_event;               // windowID; data1: an A11yPost to free
     Window **windows;
     u32 count, cap;
 } g_sdl;
+
+// What a screen reader asked, on its way through SDL's queue.
+typedef struct A11yPost {
+    u8 request;
+    u64 id;
+    u32 start, len;
+    char value[1024];
+} A11yPost;
 
 static Window *window_by_id(u32 id) {
     for (u32 i = 0; i < g_sdl.count; i++)
@@ -123,11 +134,12 @@ Window *window_open(WindowOptions opt) {
             fprintf(stderr, "wye: SDL_Init failed: %s\n", SDL_GetError());
             return NULL;
         }
-        u32 base = SDL_RegisterEvents(4);
+        u32 base = SDL_RegisterEvents(5);
         g_sdl.wake_event = base;
         g_sdl.timer_event = base + 1;
         g_sdl.action_event = base + 2;
         g_sdl.open_event = base + 3;
+        g_sdl.a11y_event = base + 4;
 #ifdef __APPLE__
         SDL_AddEventWatch(wheel_watch, NULL);
         cocoa_install_dock();
@@ -241,7 +253,9 @@ void window_close(Window *w) {
             break;
         }
     if (w->live_redraw) SDL_RemoveEventWatch(live_resize_watch, w);
+    window_a11y_publish(w, NULL, NULL, 0);
     window_audio_close(w);
+    if (w->sound) SDL_DestroyAudioStream(w->sound);
     for (u32 i = 0; i < MOUSE_CURSOR_COUNT; i++)
         if (w->cursors[i]) SDL_DestroyCursor(w->cursors[i]);
 #ifdef WYE_METAL
@@ -259,6 +273,7 @@ void platform_shutdown(void) {
     free((char *)g_clipboard_image.ptr);
     g_clipboard_image = (Str){0};
     g_private_clipboard = false;
+    platform_a11y_shutdown();
     if (!g_sdl.started) return;
 #ifdef __APPLE__
     SDL_RemoveEventWatch(wheel_watch, NULL);
@@ -333,6 +348,17 @@ static bool translate(const SDL_Event *e, Event *ev) {
     if (e->type == g_sdl.wake_event) {
         ev->kind = EV_WAKE;
         return true;
+    }
+    if (e->type == g_sdl.a11y_event) {
+        A11yPost *post = e->user.data1;
+        ev->kind = EV_A11Y;
+        ev->a11y_request = post->request;
+        ev->a11y_id = post->id;
+        ev->a11y_start = post->start;
+        ev->a11y_len = post->len;
+        copy_text(ev, post->value);
+        free(post);
+        return w != NULL; // a window closed meanwhile asks nothing
     }
     if (e->type == g_sdl.action_event || e->type == g_sdl.open_event) {
         ev->kind = e->type == g_sdl.action_event ? EV_ACTION : EV_FILE_DROP;
@@ -675,6 +701,38 @@ void window_post_action(const char *action) {
     if (g_sdl.started) post_string(g_sdl.action_event, 0, action);
 }
 
+bool window_screen_origin(Window *w, int *x, int *y) {
+    *x = *y = 0;
+    if (w->hidden) return false;
+    SDL_GetWindowPosition(w->sdl, x, y); // stays 0, 0 where the system does not say (Wayland)
+    return true;
+}
+
+void window_post_a11y(Window *w, u8 request, u64 id, u32 start, u32 len, const char *value) {
+    if (!g_sdl.started) return;
+    A11yPost *post = calloc(1, sizeof *post);
+    ASSERT(post);
+    *post = (A11yPost){request, id, start, len, {0}};
+    snprintf(post->value, sizeof post->value, "%s", value ? value : "");
+    SDL_Event e;
+    SDL_zero(e);
+    e.type = g_sdl.a11y_event;
+    e.user.windowID = w->id;
+    e.user.data1 = post;
+    SDL_PushEvent(&e);
+}
+
+void *window_native(Window *w) {
+#ifdef __APPLE__
+    if (w->hidden) return NULL;
+    return SDL_GetPointerProperty(SDL_GetWindowProperties(w->sdl),
+                                  SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, NULL);
+#else
+    UNUSED(w);
+    return NULL;
+#endif
+}
+
 void window_set_menus(Window *w, const MenuItem *items, u32 count, MenuEnabled enabled,
                       void *user) {
 #ifdef __APPLE__
@@ -858,6 +916,20 @@ void window_open_url(Window *w, const char *url) {
     if (web && !is_hidden(w)) SDL_OpenURL(url);
 }
 
+void window_open_file(Window *w, const char *path) {
+    if (is_hidden(w) || path[0] != '/') return;
+    // The path as an address: every byte that is not plainly part of one written as %XX.
+    char url[4200] = "file://";
+    usize at = strlen(url);
+    for (const char *c = path; *c && at + 4 < sizeof url; c++) {
+        bool plain = (*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') ||
+                     (*c >= '0' && *c <= '9') || strchr("/-._~", *c);
+        at +=
+            (usize)snprintf(url + at, sizeof url - at, plain ? "%c" : "%%%02X", (unsigned char)*c);
+    }
+    SDL_OpenURL(url);
+}
+
 bool platform_trash(const char *path) {
     const char *dir = getenv("WYE_TRASH_DIR");
     char name[1024];
@@ -967,6 +1039,19 @@ void window_audio_close(Window *w) {
     if (!w->audio) return;
     SDL_DestroyAudioStream(w->audio); // closes the device it opened
     w->audio = NULL;
+}
+
+void window_sound_play(Window *w, const i16 *samples, usize count) {
+    char error[128];
+    if (w->hidden || !count) return;
+    if (!w->sound) {
+        if (!audio_init(error, sizeof error)) return;
+        SDL_AudioSpec spec = {.format = SDL_AUDIO_S16, .channels = 1, .freq = WINDOW_SOUND_RATE};
+        w->sound = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
+        if (!w->sound) return;
+        SDL_ResumeAudioStreamDevice(w->sound);
+    }
+    SDL_PutAudioStreamData(w->sound, samples, (int)(count * sizeof *samples));
 }
 
 bool clipboard_set(Str text) {

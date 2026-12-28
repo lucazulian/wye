@@ -1,0 +1,30 @@
+# The Coverage tab: the total first, a row per file, the reports and what was not found; a
+# click on a column sorts by it, the filter keeps the paths that match, Enter opens the file
+# at its first line that did not run.
+project coverage
+window 1200 700
+settings {"coverage": {"files": ["cov/lcov.info", "cov/second.info"]}}
+open README.md
+---
+disk-touch cov/lcov.info
+disk-touch cov/second.info
+menu Run > Coverage > Summary
+expect tab Coverage
+expect-match coverage.tab tag=2 files · 75\.0% of 12 lines · 2 reports
+expect-match coverage.tab File\tLines\t%\tBranches\tCoverage\\nTotal\t9/12\t75\.0\t3/4\t[^\t]*\\nsrc/calc\.c\t5/8\t62\.5\t3/4\t[^\t]*\\nsrc/util\.c\t4/4\t100\.0\t\t
+expect-match coverage.tab Report: cov/lcov\.info\t\t\t\tlcov, written [0-9-]+ [0-9:]+\\nReport: cov/second\.info
+expect-match coverage.tab Not found: /ci/work/gone/missing\.c\t\t\t\t\\nNot found: /ci/work/lib/util\.c
+click grid-column %
+expect-match coverage.tab Total[^!]*src/calc\.c[^!]*src/util\.c[^!]*Report:
+click grid-column %
+expect-match coverage.tab Total[^!]*src/util\.c[^!]*src/calc\.c[^!]*Report:
+action coverage-filter
+text calc
+key enter
+expect-match coverage.tab tag=1 file · 62\.5% of 8 lines[^!]*Total of "calc"\t5/8[^!]*src/calc\.c\t5/8\t62\.5[^!]*Report:
+expect-no-match coverage.tab src/util\.c
+key down
+key enter
+expect tab calc.c
+expect cursor 7:1
+quit

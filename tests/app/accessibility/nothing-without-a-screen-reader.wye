@@ -1,0 +1,8 @@
+# Without a screen reader (a test's window never has one) and with the setting at "auto",
+# no tree is made: the frame costs nothing more.
+project basic
+open notes.md
+---
+expect a11y.tree 
+expect a11y.focus 
+quit

@@ -230,10 +230,13 @@ void syntax_outline(const Syntax *syn, Arena *arena, Outline *out);
 // how, with {name}, {parent}, {file}, {python} (the project's interpreter) and {junit} in it.
 // (#set! run.results "junit") says what the run reports (workspace/test_results.h), and (#set!
 // debug.config "{...}") how to debug it instead, as a debug configuration in JSON with the same
-// placeholders.
+// placeholders. (#set! run.coverage "...") is the command of Run with Coverage: the same run
+// under the language's coverage tool, which writes its report (LCOV, Cobertura XML or a Go
+// profile: workspace/coverage.h tells which from the content) to the file {coverage}.
 typedef struct Runnable {
     Str name, parent, command; // arena-owned; the command is the template, not yet filled
     Str results, debug;        // "" when the pattern says nothing
+    Str coverage;              // the command that also writes a coverage report, or ""
     u32 row;
 } Runnable;
 typedef Array(Runnable) Runnables;

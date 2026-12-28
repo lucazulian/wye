@@ -902,6 +902,15 @@ static void draw_card(App *app, Containers *c, Tab *t, const CCard *k, RectF s) 
     bool oneoff = c->topo.oneoff[k->node];
     f32 alpha = k->dimmed ? 0.25f : oneoff ? 0.6f : 1;
     bool selected = same_str(e->c.id, c->selected);
+    A11yNode *node = a11y_node(app, e->c.id, A11Y_BUTTON, e->c.name, s);
+    if (node) {
+        A11yTree *tree = a11y_tree(app);
+        node->actions = A11Y_PRESS | A11Y_SHOW_MENU;
+        node->value = a11y_str(
+            tree, e->c.status.len ? e->c.status : str_from_cstr(docker_state_name(e->c.state)));
+        node->description = a11y_str(tree, e->c.image);
+        if (selected) node->state |= A11Y_SELECTED;
+    }
     // The flash of an event lights the border for a moment.
     Color border = sc;
     f32 bw = MAX(1, roundf(1.5f * z));
@@ -1030,6 +1039,7 @@ static void draw_box(App *app, Containers *c, Tab *t, const CBox *b, RectF s) {
     f32 z = zoom_px(app, t);
     const DockerProject *p = &c->topo.projects[b->project];
     bool chosen = c->ctx_box && same_str(p->name, c->ctx_project);
+    a11y_node(app, p->name, A11Y_GROUP, p->title, s);
     gfx_rect_styled(r, s, color_alpha(b->tint, 0.06f), 14 * z,
                     MAX(1, roundf((chosen ? 2.5f : 1) * z)),
                     color_alpha(b->tint, chosen ? 0.9f : 0.4f));
@@ -1060,11 +1070,14 @@ static void draw_box(App *app, Containers *c, Tab *t, const CBox *b, RectF s) {
     scratch_end(scratch);
 }
 
-static void draw_button(App *app, RectF b, UiIcon icon, const char *label, bool on) {
+// `spoken` is what a screen reader says of it, where the label is a sign or there is none.
+static void draw_button(App *app, RectF b, UiIcon icon, const char *label, const char *spoken,
+                        bool on) {
     if (label)
         ui_button(app, b, str_from_cstr(label), UI_BUTTON_OUTLINE, on ? UI_ON : 0);
     else
-        ui_icon_button(app, b, icon, UI_BUTTON_OUTLINE, on ? UI_ON : 0);
+        ui_icon_button(app, b, icon, str_from_cstr(spoken), UI_BUTTON_OUTLINE, on ? UI_ON : 0);
+    if (label && spoken) a11y_label_last(app, str_from_cstr(spoken));
 }
 
 static void draw_controls(App *app, Containers *c) {
@@ -1072,9 +1085,10 @@ static void draw_controls(App *app, Containers *c) {
     f32 x = c->area.x + m, y = c->area.y + c->area.h - m - 4 * bs - 3 * gap;
     static const char *const labels[] = {"+", "−", NULL, NULL};
     static const UiIcon icons[] = {UI_FIT_VIEW, UI_FIT_VIEW, UI_FIT_VIEW, UI_LOCK};
+    static const char *const spoken[] = {"Zoom in", "Zoom out", "Fit to the view", "Lock"};
     for (u32 i = 0; i < 4; i++) {
         c->buttons[i] = (RectF){x, y + (f32)i * (bs + gap), bs, bs};
-        draw_button(app, c->buttons[i], icons[i], labels[i], i == 3 && c->locked);
+        draw_button(app, c->buttons[i], icons[i], labels[i], spoken[i], i == 3 && c->locked);
     }
 }
 
@@ -1171,7 +1185,7 @@ static void draw_top(App *app, Containers *c) {
     Str s = str_from_cstr(text);
     f32 w = ceilf(text_width(fs, s)) + 2 * pad;
     c->projects_button = (RectF){right - w, top, w, h};
-    draw_button(app, c->projects_button, UI_CONTAINER, text, shown < all);
+    draw_button(app, c->projects_button, UI_CONTAINER, text, NULL, shown < all);
     DockerMachine *mach = machine_of(c);
     if (mach) {
         f64 cpu;

@@ -518,6 +518,14 @@ static void draw_card(App *app, Kube *k, Tab *t, const KCard *kc, RectF s) {
     char key[KUBE_KEY];
     card_key(o, key, sizeof key);
     bool selected = !strcmp(key, k->selected);
+    A11yNode *node = a11y_node(app, str_from_cstr(key), A11Y_BUTTON, o->name, s);
+    if (node) {
+        A11yTree *tree = a11y_tree(app);
+        node->actions = A11Y_PRESS | A11Y_SHOW_MENU;
+        node->value = a11y_str(tree, str_from_cstr(kube_health_name(c->health)));
+        node->description = a11y_str(tree, str_from_cstr(kube_kind_name(o->kind)));
+        if (selected) node->state |= A11Y_SELECTED;
+    }
     Color border = hc;
     f32 bw = MAX(1, roundf(1.5f * z));
     if (selected) {
@@ -602,6 +610,7 @@ static void draw_box(App *app, Tab *t, const KubeBox *b, RectF s) {
     Renderer *r = app->win->renderer;
     f32 z = zoom_px(app, t);
     Color tint = box_tint(b->ns);
+    a11y_node(app, b->ns, A11Y_GROUP, b->ns.len ? b->ns : S("No namespace"), s);
     gfx_rect_styled(r, s, color_alpha(tint, 0.06f), 14 * z, MAX(1, roundf(z)),
                     color_alpha(tint, 0.4f));
     FontSet *fs = t->zoom >= TITLE_ZOOM ? card_font(app, FONT_BOX, t->zoom) : app->win->ui_fonts;
@@ -624,10 +633,12 @@ static void draw_controls(App *app, Kube *k) {
     static const char *const labels[] = {"+", "−", NULL};
     for (u32 i = 0; i < 3; i++) {
         k->buttons[i] = (RectF){x, y + (f32)i * (bs + gap), bs, bs};
-        if (labels[i])
+        if (labels[i]) {
             ui_button(app, k->buttons[i], str_from_cstr(labels[i]), UI_BUTTON_OUTLINE, 0);
-        else
-            ui_icon_button(app, k->buttons[i], UI_FIT_VIEW, UI_BUTTON_OUTLINE, 0);
+            a11y_label_last(app, i == 0 ? S("Zoom in") : S("Zoom out"));
+        } else
+            ui_icon_button(app, k->buttons[i], UI_FIT_VIEW, S("Fit to the view"), UI_BUTTON_OUTLINE,
+                           0);
     }
 }
 

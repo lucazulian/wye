@@ -1,0 +1,19 @@
+# A line with a breakpoint makes the breakpoint's sound; one that is also folded makes both,
+# the breakpoint first.
+project code
+open main.c
+settings {"accessibility": {"sounds": {"play": "on"}}}
+---
+click text 11:1
+action debug-toggle-breakpoint
+click text 1:1
+expect a11y.sounds
+click text 11:1
+expect a11y.sounds breakpoint
+click text 3:5
+action debug-toggle-breakpoint
+action toggle-fold
+click text 1:1
+click text 3:1
+expect a11y.sounds breakpoint breakpoint fold
+quit

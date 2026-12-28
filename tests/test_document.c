@@ -10,6 +10,7 @@
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -48,6 +49,37 @@ TEST(process_spawn_detached) {
     char *self = process_self(a);
     CHECK(self && self[0] == '/' && os_file_info(self).exists);
     arena_free(a);
+}
+
+// A descriptor with a number above `floor`, or -1 where the limit on descriptors is below it.
+static int descriptor_above(int floor) {
+    struct rlimit lim;
+    if (getrlimit(RLIMIT_NOFILE, &lim) != 0) return -1;
+    if (lim.rlim_cur != RLIM_INFINITY && lim.rlim_cur <= (rlim_t)floor + 1) return -1;
+    return fcntl(0, F_DUPFD, floor);
+}
+
+TEST(process_close_inherited_closes_high_descriptors) {
+    int low = dup(0);
+    int high = descriptor_above(5000);
+    CHECK(low > 2);
+    CHECK(high >= 5000); // the machines the tests run on allow that many
+    pid_t pid = fork();
+    if (pid == 0) {
+        process_close_inherited();
+        bool closed = fcntl(low, F_GETFD) < 0 && (high < 0 || fcntl(high, F_GETFD) < 0);
+        bool standard = fcntl(0, F_GETFD) >= 0 && fcntl(1, F_GETFD) >= 0 && fcntl(2, F_GETFD) >= 0;
+        _exit(!closed ? 1 : !standard ? 2 : 0);
+    }
+    CHECK(pid > 0);
+    int status = -1;
+    CHECK_EQ(waitpid(pid, &status, 0), pid);
+    CHECK(WIFEXITED(status));
+    CHECK_EQ(WEXITSTATUS(status), 0);
+    // Only the child's were closed.
+    CHECK(fcntl(low, F_GETFD) >= 0);
+    close(low);
+    if (high >= 0) close(high);
 }
 
 TEST(os_process_usage) {

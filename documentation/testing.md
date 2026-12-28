@@ -107,12 +107,13 @@ ends without it is malformed, so a truncated file cannot pass.
 | `tags WORD...` | For the runner: `slow`, `macos`, `needs-emoji-font`, `quarantine`, and `screenshot` for a test that takes a picture of the documentation with `shot` (run only by `make screenshots`) |
 | `watcher` | The real file watchers run. Without it a test has none: the `disk-` commands tell the editor themselves |
 | `exits N` | The exit status that passes: for the tests of the harness itself, which must fail |
-| `model` | The agent talks to the scripted model (`tests/fake_model.c`), which the runner starts once for the run; its address replaces `@MODEL@` in `settings` and in the commands (an address typed for the agent to fetch, `@MODEL@/page`). `@BIN@` in `settings` is the folder of the editor and of the stand-ins built beside it (`@BIN@/fake_acp` as an external agent's command). A test with it waits while a turn of the agent is under way, as it waits for anything pending |
+| `model` | The agent talks to the scripted model (`tests/fake_model.c`), which the runner starts once for the run; its address replaces `@MODEL@` in `settings` and in the commands (an address typed for the agent to fetch, `@MODEL@/page`), and its port alone replaces `@MODELPORT@`, to name it as a site (`127.0.0.1:@MODELPORT@`). The model also serves pages (`/page`, `/search` as a SearXNG) and uses the web tools when told: `fetch this: ADDRESS`, `search this: WORDS`, `browse this: ADDRESS`, `picture this: ADDRESS` (the page opened, then a screenshot) and `call this: TOOL {INPUT}` for any tool. `@BIN@` in `settings` is the folder of the editor and of the stand-ins built beside it (`@BIN@/fake_acp` as an external agent's command). A test with it waits while a turn of the agent is under way, as it waits for anything pending |
 | `git` | The copy of the fixture is made a git repository, everything committed on `main` |
 | `github` | As `git`, and a scripted hosting service (`tests/fake_github.c`) of the test's own, whose address replaces `@GITHUB@` in `settings` (`{"git": {"hosting_api": "@GITHUB@"}}`). The remote `origin` is `https://github.com/acme/widgets.git`, the repository the stand-in serves, and git fetches that address from the project itself. Each folder `tests/app/fixtures/NAME.pulls/N` is the project as pull request `N` has it, committed as `refs/pull/N/head`. `GH_TOKEN` is a placeholder. The requests the service got are in `.git/fake-github.log`, one a line, without the token. It also answers the check for updates, which sends no token, for `{"updates": {"api": "@GITHUB@/repos/wye/newer"}}` (a release 99.1.0 and six commits), `wye/current` (nothing newer) and `wye/broken` (an answer cut short) |
 | `gitlab`, `bitbucket` | As `github`, with a scripted GitLab (`tests/fake_gitlab.c`) or Bitbucket Cloud (`tests/fake_bitbucket.c`) serving the same three pull requests. Its address is still `@GITHUB@`. The remote `origin` is `https://gitlab.com/acme/widgets.git` or `https://bitbucket.org/acme/widgets.git`; the placeholder token is `GITLAB_TOKEN` or `BITBUCKET_TOKEN`; the requests are in `.git/fake-gitlab.log` or `.git/fake-bitbucket.log`. A pull request's project is committed as `refs/merge-requests/N/head` on GitLab, and on Bitbucket as the branch `tests/app/fixtures/NAME.pulls/branches` names for it (`15 fix-handshake`, a line each) |
 | `signed-out` | As `git`, with the remote `origin` set to `https://github.com/acme/widgets.git` and nothing to answer for it: the repository of someone who never signed in. A test's window looks for no token and asks no service that is not on this machine |
 | `kube NAME` | `tests/fake_kube` plays the cluster of `tests/data/kube/NAME.json` (`FAKE_KUBE_SCENARIO`); name it as kubectl with `settings {"kubernetes": {"kubectl": "@BIN@/fake_kube"}}`. A test settles until the cluster is listed |
+| `browser NAME` | `tests/fake_browser` plays the pages of `tests/data/browser/NAME.json` (`WYE_FAKE_BROWSER_SCENARIO`); name it as the agent's browser with `settings {"ai": {"browser": {"program": "@BIN@/fake_browser"}}}`. A test settles while a page loads, an input of yours is on its way or a recording is being closed |
 | `docker NAME` | The runner starts a `tests/fake_docker` for that test alone, on a socket of its own, with `tests/data/docker/NAME.json`, and gives it as `DOCKER_HOST`. A test settles until Docker answered, listed and inspected its containers; `advance` brings rounds of stats |
 | `podman NAME` | The runner puts a `podman`, a link to `tests/fake_docker`, in a folder first on the `PATH`, names `tests/data/docker/NAME.json` in `FAKE_PODMAN_SCENARIO`, and unsets `CONTAINER_HOST` and `XDG_RUNTIME_DIR`: the Podman tab finds no socket, asks that program, and it serves the scenario as `podman system service`. A test settles until the service answered, listed and inspected its containers |
 | `stash FILE` | As `git`, then the line `stashed` added to `FILE` and stashed with the message `kept for later` |
@@ -252,6 +253,15 @@ values.
 | `dirty` | `true` or `false` for the active tab's document |
 | `encoding` | The encoding of the active tab's file, as `save-with-encoding:NAME` takes it: `utf-8`, `windows-1252`, `utf-16le-bom` (with a byte order mark); ` damaged` after it when bytes the encoding cannot read were replaced |
 | `tab.disk` | What the active tab's file became on disk under its unsaved changes: `unchanged`, `changed` (the yellow tab that asks at the next save) or `deleted` |
+| `coverage` | The coverage marks of the text in front ([Code coverage](coverage.md)), each as `LINE:covered:HITS`, `LINE:uncovered:0` or `LINE:partial:TAKEN/BRANCHES`, `, ` between; empty when no report speaks of the file |
+| `coverage.summary` | What is loaded: `total 58% 7/12; src/calc.c 62% 5/8; src/util.c 50% 2/4`, the percentage rounded down, then lines that ran and lines; empty when nothing is loaded |
+| `coverage.stale` | `yes` when the file in front was written after its report, else `no` |
+| `coverage.shown`, `coverage.dimmed` | `yes` or `no`: whether the marks of the text in front are drawn in the gutter, and whether faded |
+| `coverage.status` | What the status bar says of the file in front: `62%`, `coverage: stale`, or empty |
+| `coverage.reports` | The reports by name, each with its format or why it was refused: `cov/lcov.info (lcov); README.md (not a coverage report: ...)` |
+| `coverage.not_found` | The paths of the reports that are no file of the project, `; ` between |
+| `coverage.tree` | The figures the file tree shows (`coverage.show_in_tree`), each with its color: `src 58% warn; src/calc.c 62% good` |
+| `coverage.tab` | The Coverage tab as the grids give their state: its tag, then the rows with tabs between the cells |
 | `bookmarks` | Every bookmark of the project ([Bookmarks](bookmarks.md)), `path:line` sorted by path and line, `; ` between; empty when there is none |
 | `color-picker` | The color picker ([Color picker](color-picker.md)): `TEXT h H s S v V`, the field's text and the hue (degrees), saturation and value (percent) the square shows, or `closed` |
 | `hex` | The hex tab in front ([Hex editor](hex-editor.md)), one line each: `file:` its path, `size:` in bytes, `cursor:` the offset, `digits` or `text` and ` low` before a byte's second digit, `modified:` `yes` or `no`, `undo:` the changes undo can take back, `row:` the cursor's row as drawn (offset, bytes, characters between bars), `first row shown:`; `closed` when the tab in front is not one |
@@ -313,6 +323,8 @@ values.
 | `agent.following` | `true` while the editors follow the agent, else `false` |
 | `agent.mark` | The lines where an agent last was in the file in front, read or written, from 1, as `5-7`, while they are marked; empty for none |
 | `agent.tint` | How much of their tint is left, in hundredths: `100` when just read or written, `0` once it is gone or without a mark |
+| `agent.site-rules` | The site rules of the agent's web tools: `project:A,B allowed:C denied:D`, the sites allowed in this project, allowed everywhere and denied everywhere |
+| `agent.web-search` | The search service `web_search` asks and the ones extensions bring: `searxng`, `brave providers:brave`, or `brave (not there)` when no extension brings the one named |
 | `agent.label` | The label drawn at those lines: `AGENT · reading` or `AGENT · writing`; empty when none is |
 
 An `agent.` query is about the thread shown; `agent.last:2` asks the same of the second thread
@@ -382,7 +394,7 @@ An `agent.` query is about the thread shown; `agent.last:2` asks the same of the
 | `tab.preview` | `true` when the active tab is a preview, which the next file opened by one click in the tree replaces |
 | `swatches` | How many colors of the active stylesheet have a square of their color beside them |
 | `minimap` | `off`, or what the active editor's minimap shows: `rows 1-200 of 950, view 1-28` (the rows in the strip, of how many, and the rows on screen) |
-| `scrollbar.marks` | The matches of the find bar and the diagnostics marked on the active editor's scroll bar, each as its kind (`match`, `error`, `warning`, `information`, `hint`) and where it is on the track in percent: `match 12%, error 40%`. Matches come first; several that fall on the same place of the track are one mark |
+| `scrollbar.marks` | The matches of the find bar and the diagnostics marked on the active editor's scroll bar, each as its kind (`match`, `error`, `warning`, `information`, `hint`; `uncovered` for a line a coverage report says did not run) and where it is on the track in percent: `match 12%, error 40%`. Matches come first; several that fall on the same place of the track are one mark |
 | `scrollbar.git` | The changes marked on the active editor's scroll bar, each as its kind (`added`, `changed`, `removed`), `staged` if it is, and where it starts on the track in percent: `changed 0%, added 55%`; empty when there are none or `scrollbar.git_diff` is off |
 | `folded N` | `true` when line `N` starts a fold |
 | `file PATH` | Contents of a file of the project on disk; `(missing)` when there is none |
@@ -416,6 +428,13 @@ An `agent.` query is about the thread shown; `agent.last:2` asks the same of the
 | `line-numbers` | `true` or `false`: whether the gutter shows line numbers, zen mode included |
 | `performance.cpu` | The rows of "CPU by part", the largest first: `Main thread, Drawing`; empty while it measures |
 | `performance.memory` | The rows of "Memory by part", the largest first: `Other, Fonts, Documents` |
+| `a11y.tree` | The tree a screen reader is given, one node per line, two spaces per level: `LABEL, ROLE` then `checked`, `selected`, `dimmed`, `expanded` or `collapsed`, the value, `3 of 17` (or `N rows`), the key. Empty while no tree is made |
+| `a11y.focus` | The node that has the keyboard, as `ROLE: LABEL` (`text area: notes.md`, `button: Commit`) |
+| `a11y.said` | Everything announced so far, the last 16, one per line |
+| `a11y.last-said` | The last announcement |
+| `a11y.sounds` | The sounds played for the lines the cursor reached, the last 16, by name and in order: `fold breakpoint` (`error`, `warning`, `breakpoint`, `fold`). A hidden window plays none of them aloud |
+| `a11y.unlabeled` | The nodes that can be pressed or focused and have no name, as `ROLE at X,Y` per line; empty when every one has |
+| `a11y.tab-moves-focus` | `true` or `false`: whether Tab moves between controls |
 | `telemetry` | `closed`, or the page the telemetry panel shows: `metrics`, `events`, `reports` |
 | `update` | The check for a newer Wye: `off`, `not checked`, `checking`, `up to date`, `failed`, or what was found as the card titles it (`Wye 99.1.0 is available`, `6 new commits on main`), with ` (skipped)` after one the person skipped |
 | `update.card` | `closed`, or the card's lines: the title, what this build is, each note (`- text`) or commit (`SHORT text`), the count of the rest, then each button as `[Label]` |
@@ -439,6 +458,7 @@ An `agent.` query is about the thread shown; `agent.last:2` asks the same of the
 | `review.against` | The whole of what follows the arrow: `main (merge base 1a2b3c4)` |
 | `review.editable` | `true` when the newer side is the working tree, whose files can be edited from the review |
 | `review.files` | The files in order, each with its status letter and counts: `M a.txt +1 -1, A b.txt +3 -0` |
+| `review.coverage` | What the files' headers say of their changed lines, where a coverage report speaks of them: `src/util.c: changed lines: 1 of 2 covered`, `; ` between |
 | `review.hidden` | Each row of hidden lines: how many, and the function the lines after it are in: `13: int main(void) {; 1: ` |
 | `review.layout` | `unified` or `split`, then what was asked when that differs: `unified (split asked)` |
 | `review.rows` | Display rows of the newer side; in the split layout `OLDER \| NEWER` |
@@ -472,6 +492,7 @@ An `agent.` query is about the thread shown; `agent.last:2` asks the same of the
 | `record` | Screen recording: `idle`, or `recording window 2400x1600 frames 12 audio`: `recording` or `paused`, `window` or `tab`, the video's size in pixels, the frames written, and `audio` when the microphone is recorded |
 | `record.file` | The last recording written: its file name and frames (`Wye Recording 2026-12-17 at 15.04.05.mp4 frames 41`), or `failed: ` and why; empty before the first |
 | `hosting.log` | The name of the check whose log is open; empty for none |
+| `browser` | The agents' browsers: a first line `browser:found viewport:1280x800 tab:open recording:no` (`browser:none why:...` when no browser is installed; `recording` is `no`, `yes` or `ending`), then a line for each thread that has one: its title in quotes, `current` and `shown`, `running`, `pages`, `page`, `url`, `title`, `taken-over`, `dialog`, `loading`, `busy`, the size of the picture on screen (`picture:1280x800`) for the one the Browser tab shows, and `failure:` with why a browser ended |
 
 A query that has no answer now (`line 9` of a three-line file, `cursor` on an image) fails the
 test. An unknown query makes the test malformed.
@@ -510,6 +531,8 @@ the last frame drawn, so it follows the layout, the font size and the window siz
 | `run N` | The ▶ at the left of the gutter beside line `N`: a runnable's or a code cell's |
 | `cell N` | Cell `N` of the notebook in front, from 1: its text. Only a cell on screen |
 | `cell-prompt N` | The prompt (`[1]:`) at the left of cell `N`; a click there selects the cell without editing it |
+| `browser-take-over`, `browser-screenshot`, `browser-record`, `browser-system` | The buttons of the Browser tab's bar: Take Over (Hand Back while you hold the page), Screenshot, Record, Open in the System's Browser |
+| `browser-page X,Y` | A point of the page the Browser tab shows, in the page's own points, wherever the picture is drawn. A click there reaches the page only after Take Over |
 | `grid-column NAME` | The header of the column `NAME` of the grid in front, or of the dock's |
 | `sheet NAME` | The button of the sheet `NAME` below the table of the workbook in front |
 | `swatch N` | The square of color before the `N`-th color of the active file, from 1 (among its first 64), when it is on screen |

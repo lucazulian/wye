@@ -331,6 +331,9 @@ but its derived colors follow its own: one that sets `text` gets it as `ui_text`
 | `git_added` | Added lines in the gutter and in diff and patch files; added and untracked files in the tree, the git panel and the tabs | `good` |
 | `git_modified` | Changed lines and modified files | `warn` |
 | `git_deleted` | Removed lines, also in diff and patch files, and deleted files | `bad` |
+| `coverage_covered` | The gutter mark of a line the tests ran ([Code coverage](coverage.md)) | `good` |
+| `coverage_uncovered` | The mark of a line that did not run, its tint and its mark on the scroll bar | `bad` |
+| `coverage_partial` | The mark and tint of a line that ran with branches not taken | `warn` |
 | `conflict_ours` | Our side of a merge conflict, behind its lines; its marker line twice as strong | `good` at 16% opacity |
 | `conflict_theirs` | Their side, the separator and the last marker | `accent` at 16% opacity |
 | `conflict_base` | The common ancestor's side (diff3 conflicts), a grey that is neither side | `dim` at 22% opacity |
@@ -526,6 +529,9 @@ color written here, even with the value it already had, no longer follows its co
         "git_added": "#a1c181",
         "git_modified": "#dec184",
         "git_deleted": "#d07277",
+        "coverage_covered": "#a1c181",
+        "coverage_uncovered": "#d07277",
+        "coverage_partial": "#dec184",
         "conflict_ours": "#a1c18128",
         "conflict_theirs": "#74ade828",
         "conflict_base": "#878a9838",

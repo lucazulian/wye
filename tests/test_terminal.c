@@ -85,6 +85,23 @@ TEST(terminal_keys) {
     CHECK_STR(((Str){b, term_encode_mouse(64, true, 0, 0, 0, false, b)}), S("\x1b[M`!!"));
 }
 
+TEST(tasks_name_the_coverage_report_they_write) {
+    Arena *a = arena_new(0);
+    Tasks t = {0};
+    CHECK(tasks_load(&t,
+                     S("[ {\"label\": \"cover\", \"command\": \"make cover\","
+                       " \"coverage\": \"build/lcov.info\"},"
+                       " {\"command\": \"ls\", \"coverage\": 3}, {\"command\": \"pwd\"} ]"),
+                     true, a, NULL));
+    CHECK_EQ(t.len, 3);
+    CHECK_STR(t.items[0].coverage, S("build/lcov.info"));
+    // What is not a string names no report.
+    CHECK_EQ(t.items[1].coverage.len, 0);
+    CHECK_EQ(t.items[2].coverage.len, 0);
+    tasks_free(&t);
+    arena_free(a);
+}
+
 TEST(tasks_from_json) {
     Arena *a = arena_new(0);
     Tasks t = {0};

@@ -1,0 +1,11 @@
+# "coverage": { "stale": "show" }: the marks of a file newer than its report are not dimmed.
+project coverage
+settings {"coverage": {"files": ["cov/lcov.info"], "stale": "show"}}
+open src/calc.c
+---
+disk-touch cov/lcov.info
+disk-touch src/calc.c
+expect coverage.stale yes
+expect coverage.shown yes
+expect coverage.dimmed no
+quit

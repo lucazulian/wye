@@ -27,13 +27,63 @@ static char *dup_cstr(const char *s) {
     return p;
 }
 
+static void set_status(App *app, AnnounceCategory category, const char *fmt, va_list ap) {
+    vsnprintf(app->win->status, sizeof app->win->status, fmt, ap);
+    app->win->status_until_ns = app->now_ns + 6000000000ull;
+    app->win->status_category = (u8)category;
+    app->win->status_serial++;
+    app->dirty = true;
+}
+
 void app_set_status(App *app, const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
-    vsnprintf(app->win->status, sizeof app->win->status, fmt, ap);
+    set_status(app, ANNOUNCE_NOTIFICATIONS, fmt, ap);
     va_end(ap);
-    app->win->status_until_ns = app->now_ns + 6000000000ull;
+}
+
+void app_set_status_as(App *app, AnnounceCategory category, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    set_status(app, category, fmt, ap);
+    va_end(ap);
+}
+
+static bool editor_in(Pane *p, Editor *ed, Pane **pane, u32 *index) {
+    if (!p) return false;
+    if (p->split) return editor_in(p->a, ed, pane, index) || editor_in(p->b, ed, pane, index);
+    for (usize i = 0; i < p->tabs.len; i++)
+        if (p->tabs.items[i]->ed == ed) {
+            *pane = p;
+            *index = (u32)i;
+            return true;
+        }
+    return false;
+}
+
+Editor *app_editor_alive(App *app, Editor *ed) {
+    AppWindow *w = app->win;
+    Pane *pane;
+    u32 index;
+    if (!ed) return NULL;
+    if (editor_in(w->root_pane, ed, &pane, &index) || editor_in(w->dock, ed, &pane, &index))
+        return ed;
+    if (ed == w->find.query || ed == w->find.replace || ed == w->picker.query) return ed;
+    for (u32 i = 0; i < 3; i++)
+        if (ed == app->pfind.field[i]) return ed;
+    return NULL;
+}
+
+bool app_focus_editor(App *app, Editor *ed) {
+    Pane *pane;
+    u32 index;
+    if (!editor_in(app->win->root_pane, ed, &pane, &index) &&
+        !editor_in(app->win->dock, ed, &pane, &index))
+        return false;
+    app_activate(app, pane, index);
+    app->win->focus = FOCUS_EDITOR;
     app->dirty = true;
+    return true;
 }
 
 Tab *app_active_tab(App *app) {
@@ -391,7 +441,7 @@ static const DefaultBinding k_default_keymap[] = {
     {"ctrl-enter", "terminal", "inline-assist"},
     {"shift-pageup", "terminal", "terminal-page-up"},
     {"shift-pagedown", "terminal", "terminal-page-down"},
-#ifdef __APPLE__
+#if OS_MACOS
     {"cmd-c", "terminal", "terminal-copy"},
     {"cmd-v", "terminal", "terminal-paste"},
     {"cmd-k", "terminal", "terminal-clear"},
@@ -438,7 +488,7 @@ static const DefaultBinding k_default_keymap[] = {
     {"cmd-'", "editor", "git-show-change"},
     {"f7", "editor", "git-next-change"},
     {"shift-f7", "editor", "git-previous-change"},
-#ifdef __APPLE__
+#if OS_MACOS
     {"ctrl-shift-g", "terminal", "git-panel"},
     {"ctrl-shift-g", NULL, "git-panel"},
     {"ctrl-shift-d", NULL, "git-project-diff"},
@@ -501,7 +551,7 @@ static const DefaultBinding k_default_keymap[] = {
     {"cmd-u", "editor", "soft-undo"},
     {"cmd-shift-u", "editor", "soft-redo"},
     {"alt-q", "editor", "wrap-paragraph"},
-#ifdef __APPLE__ // elsewhere these are Problems and Go to Symbol in Project
+#if OS_MACOS // elsewhere these are Problems and Go to Symbol in Project
     {"ctrl-shift-m", "editor", "expand-selection-to-brackets"},
     {"ctrl-t", "editor", "transpose"},
 #endif
@@ -513,7 +563,7 @@ static const DefaultBinding k_default_keymap[] = {
     {"alt-cmd-[", "editor", "toggle-fold"},
     {"cmd-m", "editor", "jump-to-bracket"},
     {"alt-z", "editor", "toggle-wrap"},
-#ifdef __APPLE__ // elsewhere "cmd" is Control, and these would hide its bindings
+#if OS_MACOS // elsewhere "cmd" is Control, and these would hide its bindings
     {"ctrl-up", "editor", "scroll-up"},
     {"ctrl-down", "editor", "scroll-down"},
     {"ctrl--", NULL, "go-back"},
@@ -626,20 +676,34 @@ static const DefaultBinding k_default_keymap[] = {
     {"cmd-shift-enter", "editor", "insert-line-above"},
     {"cmd-enter", "editor", "insert-line-below"},
     {"ctrl-alt-cmd-k", NULL, "toggle-keystrokes"}, // KeyCastr's
-#ifdef __APPLE__
+#if OS_MACOS
     {"ctrl-cmd-/", NULL, "toggle-shortcut-hints"},
 #else
     // Here ctrl-cmd-/ would be Ctrl+/, which comments lines out.
     {"alt-shift-cmd-/", NULL, "toggle-shortcut-hints"},
 #endif
-#ifdef __APPLE__
+#if OS_MACOS
     // Not cmd-k z, which Zed uses: the keys after cmd-k are Sublime Text's here.
     {"ctrl-cmd-z", NULL, "toggle-zen-mode"},
 #else
     // Here ctrl-cmd-z would be Ctrl+Z, and alt-cmd-z reverts a change.
     {"alt-shift-cmd-z", NULL, "toggle-zen-mode"},
 #endif
-#ifdef __APPLE__
+    // Accessibility: regions and controls with the keyboard, what has the focus as text.
+    {"alt-f6", NULL, "focus-next-region"},
+    {"alt-shift-f6", NULL, "focus-previous-region"},
+    {"alt-f7", NULL, "focus-next-control"},
+    {"alt-shift-f7", NULL, "focus-previous-control"},
+    {"shift-f10", NULL, "context-menu"},
+    {"alt-f1", NULL, "accessibility-help"},
+    {"alt-f2", NULL, "read-as-text"},
+#if OS_MACOS
+    {"ctrl-m", NULL, "toggle-tab-moves-focus"},
+#else
+    // Here ctrl-m would be Cmd+M, which jumps to the matching bracket.
+    {"alt-cmd-m", NULL, "toggle-tab-moves-focus"},
+#endif
+#if OS_MACOS
     {"ctrl-q", NULL, "macro-toggle-recording"},
     {"ctrl-shift-q", NULL, "macro-play"},
 #else
@@ -686,11 +750,7 @@ void app_default_binding_at(u32 i, const char **keys, const char **context, cons
 
 // Parses one press, "alt-cmd-left", into modifiers and a key.
 static bool parse_press(const char *keys, u32 *mods, u32 *key) {
-#ifdef __APPLE__
-    const u32 cmd = MOD_SUPER;
-#else
-    const u32 cmd = MOD_CTRL;
-#endif
+    const u32 cmd = OS_CMD_MOD;
     *mods = 0;
     const char *p = keys;
     for (;;) {
@@ -974,6 +1034,7 @@ static void load_settings(App *app) {
         if (root) assist_configure(app, root);
         debug_configure(app, root);
         collab_configure(app, root);
+        agent_web_configure(app, root);
         agent_configure(app, root);
         agent_context_configure(app, root);
         predict_configure(app, root);
@@ -984,6 +1045,7 @@ static void load_settings(App *app) {
         assist_configure(app, NULL);
         debug_configure(app, NULL);
         collab_configure(app, NULL);
+        agent_web_configure(app, NULL);
         agent_configure(app, NULL);
         agent_context_configure(app, NULL);
         predict_configure(app, NULL);
@@ -1681,6 +1743,7 @@ void app_drop_doc(App *app, OpenDoc *od) {
     assist_doc_dropped(app, od);
     debug_doc_dropped(app, od);
     bookmarks_doc_dropped(app, od);
+    coverage_doc_dropped(app, od);
     review_doc_free(app, od); // reads the documents it shows: before they are let go
     compare_doc_free(app, od);
     if (od->multi) multi_release(app, od);
@@ -1729,6 +1792,7 @@ static void tab_free(App *app, Tab *t) {
     containers_tab_free(app, t);
     kube_tab_free(app, t);
     stats_tab_free(app, t);
+    agent_browser_tab_free(app, t);
     settings_view_tab_free(app, t);
     notebook_tab_free(app, t);
     merge_tab_free(app, t);
@@ -2762,11 +2826,7 @@ static void tree_mark_range(App *app, u32 row) {
 }
 
 bool tree_click_mods(App *app, u32 row, u32 mods) {
-#ifdef __APPLE__
-    const u32 cmd = MOD_SUPER;
-#else
-    const u32 cmd = MOD_CTRL;
-#endif
+    const u32 cmd = OS_CMD_MOD;
     FileTree *t = &app->win->tree;
     tree_rows(app);
     if (row >= t->rows.len || !(mods & (cmd | MOD_SHIFT))) return false;
@@ -3690,7 +3750,7 @@ bool app_save_now(App *app, OpenDoc *od) {
         return false;
     }
     od->conflict = od->missing = false;
-    app_set_status(app, "saved %s", od->path);
+    app_set_status_as(app, ANNOUNCE_SAVE, "saved %s", od->path);
     localhist_record(app, od, "Saved");
     lsp_doc_saved(od->lsp);
     git_refresh(app);
@@ -3756,7 +3816,7 @@ static void save_as_answer(App *app, const PickItem *item, Str text) {
     // The new name may mean another language.
     doc_attach_syntax(app, tab->od);
     app_each_editor_tab(app, tab_apply_settings);
-    app_set_status(app, "saved %s", abs);
+    app_set_status_as(app, ANNOUNCE_SAVE, "saved %s", abs);
     localhist_record(app, tab->od, "Saved");
     start_scan(app);
 }
@@ -3809,8 +3869,9 @@ static void act_save(App *app, int a, int b) {
             else
                 saved++;
         }
-        app_set_status(app, skipped ? "saved %u files, %u need attention" : "saved %u files", saved,
-                       skipped);
+        app_set_status_as(app, ANNOUNCE_SAVE,
+                          skipped ? "saved %u files, %u need attention" : "saved %u files", saved,
+                          skipped);
         return;
     }
     if (refuse_while_loading(app, tab->od)) return;
@@ -3846,9 +3907,9 @@ static void act_save_all(App *app, int now, int b) {
             saved++;
     }
     if (skipped)
-        app_set_status(app, "saved %u files, %u need attention", saved, skipped);
+        app_set_status_as(app, ANNOUNCE_SAVE, "saved %u files, %u need attention", saved, skipped);
     else
-        app_set_status(app, "saved %u files", saved);
+        app_set_status_as(app, ANNOUNCE_SAVE, "saved %u files", saved);
 }
 
 // Tabs and panes.
@@ -4756,6 +4817,15 @@ static const Action k_actions[] = {
     {"telemetry-clear", act_telemetry, TELEMETRY_CLEAR, 0},
     {"find-file", act_find_file, 0, 0},
     {"command-palette", act_palette, 0, 0},
+    {"focus-next-region", act_a11y, A11Y_ACT_NEXT_REGION, 0},
+    {"focus-previous-region", act_a11y, A11Y_ACT_PREVIOUS_REGION, 0},
+    {"focus-next-control", act_a11y, A11Y_ACT_NEXT_CONTROL, 0},
+    {"focus-previous-control", act_a11y, A11Y_ACT_PREVIOUS_CONTROL, 0},
+    {"toggle-tab-moves-focus", act_a11y, A11Y_ACT_TAB_MOVES_FOCUS, 0},
+    {"context-menu", act_a11y, A11Y_ACT_CONTEXT_MENU, 0},
+    {"read-as-text", act_a11y, A11Y_ACT_READ_AS_TEXT, 0},
+    {"accessibility-help", act_a11y, A11Y_ACT_HELP, 0},
+    {"accessibility-where", act_a11y, A11Y_ACT_WHERE, 0},
     {"close-tab", act_close_tab, 0, 0},
     {"next-tab", act_cycle_tab, 1, 0},
     {"previous-tab", act_cycle_tab, -1, 0},
@@ -4776,6 +4846,12 @@ static const Action k_actions[] = {
     {"agent-mention-rule", act_agent_mention, 3, 0},
     {"agent-slash-command", act_agent_slash, 0, 0},
     {"agent-rules-library", act_agent_rules_library, 0, 0},
+    {"agent-web-rules", act_agent_web_rules, 0, 0},
+    {"agent-browser-show", act_agent_browser, AGENT_BROWSER_SHOW, 0},
+    {"agent-browser-take-over", act_agent_browser, AGENT_BROWSER_TAKE_OVER, 0},
+    {"agent-browser-screenshot", act_agent_browser, AGENT_BROWSER_SCREENSHOT, 0},
+    {"agent-browser-record", act_agent_browser, AGENT_BROWSER_RECORD, 0},
+    {"agent-browser-close", act_agent_browser, AGENT_BROWSER_CLOSE, 0},
     {"agent-new-rule", act_agent_new_rule, 0, 0},
     {"agent-toggle-default-rule", act_agent_toggle_default_rule, 0, 0},
     {"agent-profile", act_agent_profile, 0, 0},
@@ -4945,6 +5021,7 @@ static const Action k_actions[] = {
     {"run-last-task", act_terminal, TASK_AGAIN, 0},
     {"run-at-cursor", act_tests, TESTS_RUN_HERE, 0},
     {"debug-at-cursor", act_tests, TESTS_DEBUG_HERE, 0},
+    {"run-at-cursor-with-coverage", act_tests, TESTS_COVERAGE_HERE, 0},
     {"python-choose-interpreter", act_python, PYTHON_CHOOSE, 0},
     {"python-refresh-interpreter", act_python, PYTHON_REFRESH, 0},
     {"python-create-environment", act_python, PYTHON_CREATE_ENV, 0},
@@ -5004,6 +5081,15 @@ static const Action k_actions[] = {
     {"bookmark-list", act_bookmark, BOOKMARK_LIST, 0},
     {"bookmark-clear-file", act_bookmark, BOOKMARK_CLEAR_FILE, 0},
     {"bookmark-clear-all", act_bookmark, BOOKMARK_CLEAR_ALL, 0},
+    {"coverage-load", act_coverage, COVERAGE_LOAD, 0},
+    {"coverage-clear", act_coverage, COVERAGE_CLEAR, 0},
+    {"coverage-toggle", act_coverage, COVERAGE_TOGGLE, 0},
+    {"coverage-open-summary", act_coverage, COVERAGE_SUMMARY, 0},
+    {"coverage-next-uncovered", act_coverage, COVERAGE_NEXT, 0},
+    {"coverage-previous-uncovered", act_coverage, COVERAGE_PREVIOUS, 0},
+    {"coverage-show-line", act_coverage, COVERAGE_SHOW_LINE, 0},
+    {"coverage-filter", act_coverage, COVERAGE_FILTER, 0},
+    {"coverage-export", act_coverage, COVERAGE_EXPORT, 0},
     {"test-show-failures", act_tests, TESTS_FAILURES, 0},
     {"edit-tasks", act_terminal, TASK_EDIT, 0},
     {"serial-monitor", act_device, DEVICE_MONITOR, 0},
@@ -5143,6 +5229,8 @@ static const Action k_actions[] = {
     {"agent-new-thread", act_agent, AGENT_NEW_THREAD, 0},
     {"agent-close-thread", act_agent, AGENT_CLOSE_THREAD, 0},
     {"agent-next-thread", act_agent, AGENT_NEXT_THREAD, 0},
+    {"agent-move-thread-left", act_agent, AGENT_MOVE_THREAD_LEFT, 0},
+    {"agent-move-thread-right", act_agent, AGENT_MOVE_THREAD_RIGHT, 0},
     {"agent-rename-thread", act_agent, AGENT_RENAME_THREAD, 0},
     {"agent-threads", act_agent, AGENT_THREADS, 0},
     {"agent-new-worktree-thread", act_agent, AGENT_NEW_WORKTREE_THREAD, 0},
@@ -5467,10 +5555,10 @@ bool app_action_exists(const char *name) {
            !strncmp(name, "focus-window:", 13) || !strncmp(name, "add-folder-to-project:", 22) ||
            !strncmp(name, "ext:", 4) || !strncmp(name, "install-extension:", 18) ||
            !strncmp(name, "grid-export:", 12) || !strncmp(name, "grid-import:", 12) ||
-           !strncmp(name, "review-open:", 12) || !strncmp(name, "container-select:", 17) ||
-           !strncmp(name, "open-remote-project:", 20) || !strncmp(name, "compare-files:", 14) ||
-           !strncmp(name, "macro-run:", 10) || !strncmp(name, "kube-select:", 12) ||
-           !strncmp(name, "kube-context:", 13);
+           !strncmp(name, "coverage-load:", 14) || !strncmp(name, "review-open:", 12) ||
+           !strncmp(name, "container-select:", 17) || !strncmp(name, "open-remote-project:", 20) ||
+           !strncmp(name, "compare-files:", 14) || !strncmp(name, "macro-run:", 10) ||
+           !strncmp(name, "kube-select:", 12) || !strncmp(name, "kube-context:", 13);
 }
 
 u32 app_action_count(void) {
@@ -5524,7 +5612,8 @@ bool app_run_action(App *app, const char *name) {
         return true;
     }
     if (!strncmp(name, "settings-choose:", 16)) {
-        settings_view_choose(app, (u32)atoi(name + 16));
+        u32 index;
+        if (str_to_u32(str_from_cstr(name + 16), &index)) settings_view_choose(app, index);
         app->dirty = true;
         return true;
     }
@@ -5535,7 +5624,10 @@ bool app_run_action(App *app, const char *name) {
     }
     if (!strncmp(name, "focus-window:", 13)) {
         App *to;
-        AppWindow *w = wye_window_at(app->wye, (u32)atoi(name + 13), &to);
+        u32 number;
+        AppWindow *w = str_to_u32(str_from_cstr(name + 13), &number)
+                           ? wye_window_at(app->wye, number, &to)
+                           : NULL;
         if (w)
             wye_focus_window(app->wye, to, w);
         else
@@ -5578,6 +5670,11 @@ bool app_run_action(App *app, const char *name) {
     if (!strncmp(name, "grid-export:", 12)) {
         app->dirty = true;
         return grid_export_to(app, name + 12);
+    }
+    if (!strncmp(name, "coverage-load:", 14)) {
+        app->dirty = true;
+        coverage_load_file(app, name + 14, true);
+        return true;
     }
     if (!strncmp(name, "grid-import:", 12)) {
         app->dirty = true;
@@ -5664,6 +5761,7 @@ static const char *focus_context(const App *app) {
         if (t && t->kind == TAB_KUBE) return "kubernetes";
         if (t && t->kind == TAB_KUBE_OBJECT) return "kubernetes-object";
         if (t && t->kind == TAB_STATS) return "statistics";
+        if (t && t->kind == TAB_BROWSER) return "agent-browser";
         if (hex_view_is(t)) return "hex";
         if (t && t->kind == TAB_SETTINGS) return settings_view_context((App *)app);
         if (notebook_is(t)) return notebook_context((App *)app, t);
@@ -5859,11 +5957,9 @@ bool app_key_press(App *app, u32 mods, u32 key, u32 key_char) {
     if (!found && key != KEY_ESCAPE) {
         char name[32];
         if (!key_to_name(key, name, sizeof name)) snprintf(name, sizeof name, "?");
-#ifdef __APPLE__
-        const char *cmd = mods & MOD_SUPER ? "cmd-" : "", *ctrl = mods & MOD_CTRL ? "ctrl-" : "";
-#else
-        const char *cmd = mods & MOD_CTRL ? "cmd-" : "", *ctrl = "";
-#endif
+        // Where "cmd" is Control there is no other key to call "ctrl".
+        const char *cmd = mods & OS_CMD_MOD ? "cmd-" : "";
+        const char *ctrl = OS_MACOS && (mods & MOD_CTRL) ? "ctrl-" : "";
         // The keys as keymap.json writes them.
         app_set_status(app, "%s %s%s%s%s%s is not bound", app->win->chord.keys, ctrl,
                        mods & MOD_ALT ? "alt-" : "", mods & MOD_SHIFT ? "shift-" : "", cmd, name);
@@ -6170,6 +6266,7 @@ void app_tick(App *app) {
         check_disk(app);
         check_config_files(app);
         python_disk_changed(app);
+        coverage_disk_changed(app, git);
         if (fs) start_scan(app);
         if (git) git_refresh(app);
     }
@@ -6228,6 +6325,7 @@ void app_tick(App *app) {
     images_tick(app);
     sheet_view_tick(app);
     bookmarks_tick(app);
+    coverage_tick(app);
     app_refresh_fields(app);
     settings_view_tick(app); // after the list: the theme it has selected is the one drawn
     if (app->win->status[0] && app->now_ns > app->win->status_until_ns) {
@@ -6292,6 +6390,7 @@ void app_init_workspace(App *app, const char *path) {
     device_init(app);
     tests_init(app);
     bookmarks_init(app);
+    coverage_init(app);
     python_init(app);
     collab_init(app);
     agent_init(app);
@@ -6439,9 +6538,11 @@ void app_shutdown_workspace(App *app) {
     voice_shutdown(app);
     record_shutdown(app); // the file of a recording that runs is written
     mic_shutdown(app);
-    control_shutdown(app); // its waits name threads
+    control_shutdown(app);       // its waits name threads
+    agent_browser_shutdown(app); // before the threads, whose browsers it asked pictures of
     agent_shutdown(app);
     agent_context_shutdown(app);
+    agent_web_shutdown(app);
     inline_assist_shutdown(app);
     refactor_shutdown(app);
     collab_shutdown(app);
@@ -6457,6 +6558,7 @@ void app_shutdown_workspace(App *app) {
     }
     tests_shutdown(app); // after the terminals, which may be waited for
     bookmarks_shutdown(app);
+    coverage_shutdown(app);
     python_shutdown(app);
     database_shutdown(app);   // after the grids, which give their portals back
     containers_shutdown(app); // after its tabs, which stopped its engine

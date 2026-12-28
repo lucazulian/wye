@@ -1,0 +1,27 @@
+# "Allow Once" is a yes for the thread: it reads that site again without asking, another
+# thread asks, and no rule is kept.
+project lines
+model
+---
+action agent-panel
+action agent-trust-folder
+key down
+key enter
+text fetch this: @MODEL@/page
+key enter
+expect agent.state asking
+key down
+key enter
+expect-match agent.last ^fetched:
+expect agent.site-rules project: allowed: denied:
+text fetch this: @MODEL@/web/json
+key enter
+expect-match agent.last "answer": 42
+action agent-new-thread
+text fetch this: @MODEL@/page
+key enter
+expect agent.state asking
+# Closed without an answer: a no.
+key escape
+expect-match agent.last ^failed: The person declined
+quit

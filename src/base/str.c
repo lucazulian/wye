@@ -58,6 +58,18 @@ Str str_trim(Str s) {
     return s;
 }
 
+bool str_to_u32(Str s, u32 *out) {
+    if (!s.len) return false;
+    u64 value = 0;
+    for (usize i = 0; i < s.len; i++) {
+        if (s.ptr[i] < '0' || s.ptr[i] > '9') return false;
+        value = value * 10 + (u64)(s.ptr[i] - '0');
+        if (value > UINT32_MAX) return false;
+    }
+    *out = (u32)value;
+    return true;
+}
+
 u64 str_hash(Str s) {
     u64 h = 0xcbf29ce484222325ull; // FNV-1a
     for (usize i = 0; i < s.len; i++) {

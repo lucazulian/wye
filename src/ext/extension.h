@@ -14,7 +14,12 @@
 //     "icon_themes": [ { "name": "dusk", "path": "icons/dusk.json" } ],
 //     "module": "example.wasm",
 //     "commands": [ { "id": "shout", "title": "Shout", "function": "shout",
-//                     "keys": "ctrl-alt-u", "menu": "Edit" } ] }
+//                     "keys": "ctrl-alt-u", "menu": "Edit" } ],
+//     "search_providers": [ { "id": "brave", "title": "Brave Search",
+//                             "host": "api.search.brave.com",
+//                             "key_header": "X-Subscription-Token",
+//                             "key_env": "BRAVE_SEARCH_API_KEY",
+//                             "request": "brave_request", "results": "brave_results" } ] }
 //
 // A grammar and a language server command are native code, asked about at
 // installation; the rest is data, or WebAssembly run by
@@ -30,6 +35,7 @@
 #include "base/str.h"
 #include "ext/wasm.h"
 #include "language/language.h"
+#include "platform/os.h"
 #include "text/buffer.h"
 
 typedef struct ExtLanguage {
@@ -54,6 +60,26 @@ typedef struct ExtCommand {
     Str menu;     // a menu of the bar, "Extensions" for the application menu's; may be empty
 } ExtCommand;
 
+// A web search service (browser/search.h): two functions of the module that
+// reach nothing. `request` reads a query and writes the path of the request;
+// `results` reads the answer's body and hands back the results. Who makes the
+// request sends it to `host` alone, with the key from the variable `key_env`
+// as the header `key_header` (both empty: the service needs no key).
+typedef struct ExtSearchProvider {
+    Str id, title;
+    Str host; // "name" or "name:port"
+    Str key_header, key_env;
+    Str request, results; // the module's exports
+} ExtSearchProvider;
+
+typedef struct ExtSearchResult {
+    Str title, url, extract;
+} ExtSearchResult;
+
+#define EXT_SEARCH_PATH_MAX 4000  // bytes of the path a provider writes
+#define EXT_SEARCH_FIELD_MAX 2048 // bytes kept of a title, an address or an extract
+#define EXT_SEARCH_RESULTS_MAX 20 // results kept of an answer
+
 typedef struct Extension {
     Arena *arena;
     Str dir; // absolute; empty for a manifest that was only parsed
@@ -63,7 +89,8 @@ typedef struct Extension {
     ExtTheme *themes;
     ExtTheme *icon_themes; // see workspace/icon_theme.h; drawings beside the file
     ExtCommand *commands;
-    u32 language_count, theme_count, icon_theme_count, command_count;
+    ExtSearchProvider *search_providers;
+    u32 language_count, theme_count, icon_theme_count, command_count, search_provider_count;
     bool native; // it brings a grammar or a language server: code that runs unconfined
     WasmModule *module;
 } Extension;
@@ -84,11 +111,7 @@ bool extension_path_ok(Str path);
 // The absolute path of one of the extension's files, in the extension's
 // arena; an empty string when it does not resolve to a place inside the folder.
 Str extension_file(Extension *ext, Str relative, const char *suffix);
-#ifdef __APPLE__
-#define EXT_LIBRARY_SUFFIX ".dylib"
-#else
-#define EXT_LIBRARY_SUFFIX ".so"
-#endif
+#define EXT_LIBRARY_SUFFIX OS_LIBRARY_SUFFIX
 
 // Copies a valid extension from `from` into <extensions_dir>/<id>, made
 // whole or not at all. Fails when that folder exists (remove it first), when
@@ -128,5 +151,20 @@ typedef struct ExtHost {
 // then nothing was changed. `limits` may be NULL.
 bool extension_run(Extension *ext, Str command, const ExtHost *host, const WasmLimits *limits,
                    char *error, usize error_cap);
+
+// --- search providers -------------------------------------------------------------
+
+// The path and query string of the request for `query` (1000 bytes of UTF-8 at
+// most) and `count` results, in `arena`: from '/', printable ASCII with no
+// space, EXT_SEARCH_PATH_MAX at most. False with the reason in `error` (in
+// `arena` too) when there is no such provider, its function trapped or ran too
+// long, or what it wrote is not such a path.
+bool extension_search_request(Extension *ext, Str provider, Str query, u32 count, Arena *arena,
+                              Str *path, Str *error);
+// The results a provider reads out of an answer (2 MiB at most), in `arena`,
+// as it gave them: at most EXT_SEARCH_RESULTS_MAX, each field cut at
+// EXT_SEARCH_FIELD_MAX bytes and not checked any further. False, with why.
+bool extension_search_results(Extension *ext, Str provider, Str body, Arena *arena,
+                              ExtSearchResult **out, u32 *count, Str *error);
 
 #endif

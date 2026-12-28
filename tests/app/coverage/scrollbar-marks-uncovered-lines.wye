@@ -1,0 +1,11 @@
+# The lines that did not run are marked on the scroll bar.
+project coverage
+window 900 160
+settings {"coverage": {"files": ["cov/lcov.info"]}}
+open src/calc.c
+---
+disk-touch cov/lcov.info
+expect scrollbar.marks uncovered 40%, uncovered 58%, uncovered 63%
+action coverage-toggle
+expect scrollbar.marks
+quit

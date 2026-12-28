@@ -1,0 +1,12 @@
+# A report of coverage.files that is deleted is no longer part of the coverage.
+project coverage
+settings {"coverage": {"files": ["cov/lcov.info"]}}
+open src/util.c
+---
+disk-touch cov/lcov.info
+expect coverage.reports cov/lcov.info (lcov)
+disk-delete cov/lcov.info
+expect coverage.reports
+expect coverage
+expect coverage.status
+quit

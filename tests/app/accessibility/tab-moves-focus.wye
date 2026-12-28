@@ -1,0 +1,18 @@
+# Toggle Tab Moves Focus: Tab and Shift+Tab move between controls instead of indenting, and
+# the switch is said. Toggled again, Tab types a tab.
+project basic
+open notes.md
+settings {"accessibility": {"screen_reader": "on"}}
+---
+expect a11y.tab-moves-focus false
+action toggle-tab-moves-focus
+expect a11y.tab-moves-focus true
+expect a11y.last-said Tab moves the focus
+key tab
+expect a11y.focus button: markdown preview
+key escape
+action toggle-tab-moves-focus
+expect a11y.last-said Tab indents
+key tab
+expect-match text ^\s+# Notes
+quit

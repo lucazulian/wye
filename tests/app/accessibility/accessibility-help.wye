@@ -1,0 +1,9 @@
+# Accessibility Help says where the focus is and the keys that move it.
+project basic
+open notes.md
+---
+action accessibility-help
+expect tab Accessibility Help
+expect-match text ^Accessibility Help\n\nThe focus is in an editor\.
+expect-match text focus-next-region|the next region
+quit

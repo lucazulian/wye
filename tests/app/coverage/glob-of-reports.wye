@@ -1,0 +1,12 @@
+# coverage.files takes patterns: every report they match is read.
+project coverage
+settings {"coverage": {"files": ["cov/*.info"]}}
+open src/util.c
+---
+disk-touch cov/lcov.info
+disk-touch cov/second.info
+expect coverage.reports cov/lcov.info (lcov); cov/second.info (lcov)
+disk-write cov/third.info SF:src/util.c\nDA:1,10\nend_of_record\n
+expect coverage.reports cov/lcov.info (lcov); cov/second.info (lcov); cov/third.info (lcov)
+expect coverage 1:covered:12, 2:covered:2, 5:covered:1, 6:covered:1
+quit

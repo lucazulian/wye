@@ -1,0 +1,11 @@
+# "coverage": { "stale": "hide" }: the marks of a file newer than its report are not shown.
+project coverage
+settings {"coverage": {"files": ["cov/lcov.info"], "stale": "hide"}}
+open src/calc.c
+---
+disk-touch cov/lcov.info
+expect coverage.shown yes
+disk-touch src/calc.c
+expect coverage.stale yes
+expect coverage.shown no
+quit

@@ -774,7 +774,7 @@ static void draw_toolbar(App *app, Grid *g, RectF bar) {
             x += label_w;
             g->field_rect[i] = (RectF){x, bar.y + px(app, 3), fw, bar.h - px(app, 6)};
             bool focused = g->field_focus == i && app->win->focus == FOCUS_EDITOR;
-            field_draw(r, app->win->ui_fonts, g->field[i], g->field_rect[i], focused, S(""),
+            field_draw(app, r, app->win->ui_fonts, g->field[i], g->field_rect[i], focused, S(""),
                        app->win->scale, app->now_ns);
             x += fw + px(app, 10);
         }
@@ -790,7 +790,7 @@ static void draw_toolbar(App *app, Grid *g, RectF bar) {
                  : g->truncated ? " (cut at the memory limit)"
                                 : "");
     // A file read takes no time worth saying.
-    if (!g->error[0] && g->owner != GRID_OWNER_SHEET) {
+    if (!g->error[0] && g->owner != GRID_OWNER_SHEET && g->owner != GRID_OWNER_COVERAGE) {
         usize n = strlen(info);
         snprintf(info + n, sizeof info - n, " · %.0f ms", (f64)g->elapsed_ns / 1e6);
     }
@@ -877,9 +877,24 @@ void grid_draw(App *app, Tab *t, RectF area, bool focused) {
         cx += col_px(app, g, cfirst++);
     f32 pad = px(app, 6);
     gfx_clip(r, &g->cells);
+    // A table for a screen reader: the rows in view, each cell named by its column.
+    A11yTree *spoken = a11y_tree(app);
+    A11yNode *table = a11y_group(app, S("table"), A11Y_TABLE, S("Table"), area);
+    if (table) {
+        table->count = (u32)MIN(shown_rows(g), (u64)UINT32_MAX);
+        if (focused) table->state |= A11Y_FOCUSED;
+    }
     for (u64 row = first; row < first + visible && row < shown_rows(g); row++) {
         f32 y = g->cells.y + (f32)((f64)row * rh - g->scroll_y);
         RectF line = {g->cells.x, y, g->cells.w, rh};
+        if (spoken) {
+            char name[32];
+            snprintf(name, sizeof name, "Row %llu", (unsigned long long)row + 1);
+            A11yNode *node = a11y_group(app, S(""), A11Y_ROW, str_from_cstr(name), line);
+            node->row = (u32)row + 1;
+            node->index = (u32)row + 1;
+            node->count = (u32)MIN(shown_rows(g), (u64)UINT32_MAX);
+        }
         bool added = row >= g->rows;
         bool deleted = !added && db_changes_is_deleted(&g->changes, row);
         if (row % 2) gfx_rect(r, line, color_alpha(g_theme.line_highlight, 0.5f));
@@ -894,6 +909,16 @@ void grid_draw(App *app, Tab *t, RectF area, bool focused) {
             if (row >= r0 && row <= r1 && c >= c0 && c <= c1) gfx_rect(r, box, sel);
             Str v;
             CellState state = shown_cell(g, row, c, &v);
+            if (spoken) {
+                A11yNode *node = a11y_node(app, S(""), A11Y_CELL, g->cols[c].name, box);
+                node->value = a11y_str(spoken, state == CELL_NULL    ? S("NULL")
+                                               : state != CELL_VALUE ? S("DEFAULT")
+                                                                     : shown(v, &(bool){false}));
+                node->row = (u32)row + 1;
+                node->column = c + 1;
+                node->actions = A11Y_PRESS;
+                if (row == g->cur_row && c == g->cur_col) node->state |= A11Y_SELECTED;
+            }
             if (!added && db_changes_get(&g->changes, row, c))
                 gfx_rect(r, box, color_alpha(g_theme.git_modified, 0.25f));
             f32 base = y + roundf((rh - m.line_height) * 0.5f) + m.baseline;
@@ -922,6 +947,7 @@ void grid_draw(App *app, Tab *t, RectF area, bool focused) {
         if (deleted)
             gfx_rect(r, (RectF){g->cells.x, y + rh * 0.5f, g->cells.w, MAX(1, px(app, 1))},
                      color_alpha(g_theme.git_deleted, 0.8f));
+        a11y_group_end(app);
     }
     // The current cell.
     if (shown_rows(g) && g->cur_col < g->col_count && g->sel_mode == 0) {
@@ -940,10 +966,17 @@ void grid_draw(App *app, Tab *t, RectF area, bool focused) {
     f64 x = cx;
     i32 hover_col = -1;
     f32 hover_x = 0;
+    a11y_group(app, S("header"), A11Y_ROW, S("Columns"), g->header);
     for (u32 c = cfirst; c < g->col_count; c++) {
         f32 w = col_px(app, g, c);
         f32 sx = g->header.x + (f32)(x - g->scroll_x);
         if (sx > g->header.x + g->header.w) break;
+        A11yNode *node =
+            a11y_node(app, S(""), A11Y_CELL, g->cols[c].name, (RectF){sx, g->header.y, w, rh});
+        if (node) {
+            node->column = c + 1;
+            node->actions = A11Y_PRESS;
+        }
         f32 base = g->header.y + roundf((rh - m.line_height) * 0.5f) + m.baseline;
         bool key = false;
         for (u32 k = 0; k < g->key_count; k++) key |= g->key_col[k] == (i32)c;
@@ -966,6 +999,8 @@ void grid_draw(App *app, Tab *t, RectF area, bool focused) {
         }
         x += w;
     }
+    a11y_group_end(app);
+    a11y_group_end(app);
     gfx_clip(r, NULL);
     gfx_rect(r, (RectF){area.x, g->header.y + rh - 1, area.w, ui_hair(app)}, g_theme.panel_border);
     gfx_rect(r, g->rownums, g_theme.panel);
@@ -1102,6 +1137,15 @@ static void apply_filter(App *app, Grid *g) {
 }
 
 static void sort_by(App *app, Grid *g, u32 c) {
+    if (g->owner == GRID_OWNER_COVERAGE) {
+        // The tab orders its own rows: ascending, descending, then by path again.
+        if (g->sort_col == (int)c + 1 && g->sort_desc)
+            grid_set_sort(g, 0, false);
+        else
+            grid_set_sort(g, (int)c + 1, g->sort_col == (int)c + 1);
+        coverage_grid_sorted(app, g);
+        return;
+    }
     if (g->owner == GRID_OWNER_DATA) {
         // The program orders its own table: ascending, descending, then as it was.
         if (g->sort_col == (int)c + 1 && g->sort_desc)
@@ -1194,7 +1238,9 @@ void grid_mouse_down(App *app, Tab *t, const Event *ev) {
         u64 row;
         u32 col;
         hit_cell(app, g, x, g->cells.y, &row, &col);
-        if ((g->kind == GRID_TABLE || g->owner == GRID_OWNER_DATA) && !extend) {
+        if ((g->kind == GRID_TABLE || g->owner == GRID_OWNER_DATA ||
+             g->owner == GRID_OWNER_COVERAGE) &&
+            !extend) {
             sort_by(app, g, col);
             return;
         }
@@ -2438,13 +2484,18 @@ void act_grid(App *app, int what, int b) {
         g->cur_col = g->col_count ? g->col_count - 1 : 0;
         break;
     case GRID_VIEW_VALUE:
-        view_value(app, g);
+        // A row of the Coverage tab opens its file.
+        if (g->owner == GRID_OWNER_COVERAGE)
+            coverage_grid_open(app, g);
+        else
+            view_value(app, g);
         break;
     case GRID_REFRESH:
         if (g->kind == GRID_TABLE) grid_reload(app, g);
         if (g->owner == GRID_OWNER_PACKAGES) python_packages_reload(app);
         if (g->owner == GRID_OWNER_DATA) data_view_reload(app, g);
         if (g->owner == GRID_OWNER_SHEET) sheet_view_reload(app, g);
+        if (g->owner == GRID_OWNER_COVERAGE) coverage_grid_reload(app);
         break;
     case GRID_COUNT_ROWS:
         count_rows(app, g);

@@ -1,0 +1,12 @@
+# In a review, a file's header says how many of its changed lines the tests ran.
+project coverage
+git
+open README.md
+---
+disk-write src/util.c int twice(int x) {\n    int y = x;\n    return y * 2;\n}\n\nint never(void) {\n    return 0;\n}\n
+disk-write cov/new.info SF:src/util.c\nDA:1,2\nDA:2,2\nDA:3,0\nDA:7,0\nend_of_record\n
+action coverage-load:cov/new.info
+action review-compare
+expect review.files A cov/new.info +6 -0, M src/util.c +2 -1
+expect review.coverage src/util.c: changed lines: 1 of 2 covered
+quit

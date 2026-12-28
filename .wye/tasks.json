@@ -3,6 +3,8 @@
     { "label": "test", "command": "make test" },
     { "label": "release", "command": "make release" },
     { "label": "app", "command": "make app" },
+    // What the tests run, shown in the gutter when the task ends (documentation/coverage.md).
+    { "label": "coverage", "command": "make coverage", "coverage": "build/coverage/lcov.info" },
     // The example for the Raspberry Pi Pico (documentation/embedded.md), from here: its own
     // tasks, run in its folder. A "flash" is a path in this project, not in "cwd".
     {

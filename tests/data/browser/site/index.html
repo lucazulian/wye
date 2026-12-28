@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Harbour Books</title>
+<style>
+body { margin: 0; font: 16px/1.5 system-ui, sans-serif; color: #1f2430; background: #f6f4ef; }
+header { background: #20304a; color: #fff; padding: 18px 48px; display: flex; align-items: baseline; gap: 32px; }
+header strong { font-size: 22px; letter-spacing: 0.02em; }
+header a { color: #cfd8ea; text-decoration: none; }
+main { max-width: 980px; margin: 0 auto; padding: 32px 48px; }
+h1 { font-size: 34px; margin: 8px 0 4px; }
+.lead { color: #5a6072; margin: 0 0 28px; }
+.shelf { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; }
+.book { background: #fff; border: 1px solid #e2ded3; border-radius: 10px; padding: 18px; }
+.book h2 { font-size: 18px; margin: 0 0 2px; }
+.book p { margin: 0 0 14px; color: #5a6072; }
+.cover { height: 120px; border-radius: 6px; margin-bottom: 14px; }
+.price { font-weight: 600; color: #1f2430; }
+button { font: inherit; padding: 8px 16px; border: 0; border-radius: 6px; background: #c8553d; color: #fff; }
+#late { margin-top: 24px; color: #2f6f4f; font-weight: 600; }
+</style>
+</head>
+<body>
+<header>
+<strong>Harbour Books</strong>
+<a href="/">New arrivals</a>
+<a href="/login.html">Sign in</a>
+</header>
+<main>
+<h1>Wye check</h1>
+<p class="lead">A page of the repository, served on this machine for <code>make browser</code>.</p>
+<div class="shelf">
+<div class="book"><div class="cover" style="background:#7a9e9f"></div><h2>The Tide Tables</h2>
+<p>A year of crossings. <span class="price">14.00</span></p><button id="more"
+onclick="document.getElementById('late').textContent = 'Loaded later'">More</button></div>
+<div class="book"><div class="cover" style="background:#e0b05a"></div><h2>Salt and Rope</h2>
+<p>Knots for small boats. <span class="price">9.50</span></p><button>Add to basket</button></div>
+<div class="book"><div class="cover" style="background:#b56576"></div><h2>Night Harbour</h2>
+<p>Stories from the quay. <span class="price">12.00</span></p><button>Add to basket</button></div>
+</div>
+<p id="late"></p>
+</main>
+<script>console.log("check ready");</script>
+</body>
+</html>

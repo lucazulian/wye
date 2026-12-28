@@ -202,6 +202,28 @@ PROP(str_prop_find_matches_naive_search, 400) {
     PROP_CHECK_EQ(str_find(h, n), want);
 }
 
+PROP(str_prop_to_u32_reads_back_what_was_printed, 300) {
+    u32 want = (u32)prop_u64(p, UINT32_MAX), got = 0;
+    char text[16];
+    int len = snprintf(text, sizeof text, "%u", want);
+    PROP_CHECK(str_to_u32((Str){text, (usize)len}, &got));
+    PROP_CHECK_EQ(got, want);
+}
+
+// The model: digits alone, and a value the C library reads as one that fits.
+PROP(str_prop_to_u32_agrees_with_a_slow_reading, 600) {
+    Str text = prop_from(p, S("0123456789 -+.x"), 12);
+    char copy[16];
+    snprintf(copy, sizeof copy, "%.*s", STR_ARG(text));
+    bool digits = text.len > 0 && strspn(copy, "0123456789") == text.len;
+    unsigned long long value = digits ? strtoull(copy, NULL, 10) : 0;
+    bool want = digits && value <= UINT32_MAX;
+    prop_label(p, want ? "a number" : digits ? "too large" : "not a number");
+    u32 got = 0;
+    PROP_CHECK_EQ(str_to_u32(text, &got), want);
+    if (want) PROP_CHECK_EQ(got, (u32)value);
+}
+
 // Matches found code point by code point on folded text: the model of a search that ignores
 // case. Non-overlapping, leftmost first.
 static u32 naive_folded_matches(Str text, Str query, SearchHit *out, u32 max) {
@@ -12148,4 +12170,974 @@ PROP(mesh_prop_faces_that_share_a_side_leave_no_hole, 200) {
     }
     free(rgba);
     mesh_free(mesh);
+}
+
+// --- the accessibility tree ---------------------------------------------------------------
+
+#include "a11y/a11y.h"
+
+// A tree of groups, buttons, rows and texts drawn from p: what a frame of a window declares.
+// Ids come from a small set of keys under each parent, as the drawing code derives them.
+static void a11y_prop_tree(Prop *p, A11yTree *t) {
+    a11y_tree_clear(t);
+    u32 steps = 0;
+    while (prop_more(p, &steps, 12, 40)) {
+        if (t->depth && prop_chance(p, 20)) {
+            a11y_pop(t);
+            continue;
+        }
+        static const char *const labels[] = {"", "Commit", "Push", "a.c", "src", "Find"};
+        Str label = prop_one_of(p, labels, ARRAY_LEN(labels));
+        u64 id = a11y_id(a11y_scope(t), prop_one_of(p, labels, ARRAY_LEN(labels)));
+        A11yRole role = (A11yRole)prop_pick(p, A11Y_ROLE_COUNT);
+        A11yRect rect = {(f32)prop_u32(p, 50), (f32)prop_u32(p, 50), (f32)prop_u32(p, 30),
+                         (f32)prop_u32(p, 30)};
+        A11yNode *n = a11y_add(t, id, role, label, rect);
+        n->state = (u16)prop_u32(p, 0x3ff);
+        n->actions = (u16)prop_u32(p, 0x3f);
+        n->index = prop_u32(p, 3);
+        u64 nid = n->id;
+        if (prop_chance(p, 15)) {
+            Str text = prop_utf8(p, 60);
+            Rope rope = rope_from_str(text);
+            A11yText *x = a11y_set_text(t, n, &rope);
+            rope_free(&rope);
+            x->head = prop_u32(p, (u32)text.len);
+            x->anchor = prop_u32(p, (u32)text.len);
+            x->edits = prop_u32(p, 2);
+        }
+        if (prop_chance(p, 40)) a11y_push(t, nid);
+    }
+    if (t->nodes.len && prop_bool(p)) t->focus = t->nodes.items[prop_pick(p, (u32)t->nodes.len)].id;
+}
+
+PROP(a11y_prop_events_turn_the_old_tree_into_the_new, 300) {
+    A11yTree *old = a11y_tree_new(), *now = a11y_tree_new();
+    a11y_prop_tree(p, old);
+    a11y_prop_tree(p, now);
+    A11yEvents ev = {0};
+    a11y_diff(old, now, &ev);
+    prop_note(p, "%zu nodes, then %zu, %zu events", old->nodes.len, now->nodes.len, ev.len);
+    a11y_apply(old, ev.items, (u32)ev.len);
+    PROP_CHECK(a11y_tree_equal(old, now));
+    // Nothing is said about a frame that changed nothing.
+    array_clear(&ev);
+    a11y_diff(now, now, &ev);
+    PROP_CHECK_EQ(ev.len, 0);
+    array_free(&ev);
+    a11y_tree_free(old);
+    a11y_tree_free(now);
+}
+
+// A frame's declarations, kept so the same frame can be declared again.
+typedef struct A11yPropDecl {
+    bool pop, push;
+    Str key, label;
+} A11yPropDecl;
+
+static void a11y_prop_play(A11yTree *t, const A11yPropDecl *d, u32 n) {
+    a11y_tree_clear(t);
+    for (u32 i = 0; i < n; i++) {
+        if (d[i].pop) {
+            a11y_pop(t);
+            continue;
+        }
+        A11yNode *node =
+            a11y_add(t, a11y_id(a11y_scope(t), d[i].key), A11Y_BUTTON, d[i].label, (A11yRect){0});
+        if (d[i].push) a11y_push(t, node->id);
+    }
+}
+
+PROP(a11y_prop_ids_are_unique_and_stable, 300) {
+    static const char *const keys[] = {"Commit", "Push", "a.c", "src"};
+    A11yPropDecl d[40];
+    u32 n = 0;
+    while (n < ARRAY_LEN(d) && prop_more(p, &n, 14, 40)) {
+        u32 i = n - 1;
+        d[i] = (A11yPropDecl){.pop = prop_chance(p, 20), .push = prop_chance(p, 40)};
+        d[i].key = prop_one_of(p, keys, ARRAY_LEN(keys));
+        d[i].label = d[i].key;
+    }
+    A11yTree *a = a11y_tree_new(), *b = a11y_tree_new();
+    a11y_prop_play(a, d, n);
+    a11y_prop_play(b, d, n);
+    PROP_CHECK_EQ(a->index.len, a->nodes.len);
+    PROP_CHECK_EQ(a->nodes.len, b->nodes.len);
+    for (usize i = 0; i < a->nodes.len; i++) {
+        PROP_CHECK(a->nodes.items[i].id != 0);
+        u64 at;
+        PROP_CHECK(map_get(&a->index, a->nodes.items[i].id, &at) && at == i);
+        if (i < b->nodes.len) PROP_CHECK_EQ(a->nodes.items[i].id, b->nodes.items[i].id);
+    }
+    a11y_tree_free(a);
+    a11y_tree_free(b);
+}
+
+PROP(a11y_prop_unlabeled_matches_a_plain_scan, 300) {
+    A11yTree *t = a11y_tree_new();
+    a11y_prop_tree(p, t);
+    u64 ids[64];
+    u32 n = a11y_unlabeled(t, ids, 64), want = 0;
+    for (usize i = 0; i < t->nodes.len; i++) {
+        const A11yNode *x = &t->nodes.items[i];
+        bool reachable = (x->actions & (A11Y_PRESS | A11Y_FOCUS)) && !(x->state & A11Y_DISABLED);
+        if (reachable && !x->label.len && x->text < 0) {
+            if (want < 64) PROP_CHECK_EQ(ids[want], x->id);
+            want++;
+        }
+    }
+    PROP_CHECK_EQ(n, MIN(want, 64));
+    a11y_tree_free(t);
+}
+
+PROP(a11y_prop_offsets_convert_both_ways, 400) {
+    Str text = prop_utf8(p, 300);
+    A11yTree *t = a11y_tree_new();
+    Rope rope = rope_from_str(text);
+    A11yNode *n = a11y_add(t, 1, A11Y_TEXT_AREA, S("t"), (A11yRect){0});
+    A11yText *x = a11y_set_text(t, n, &rope);
+    rope_free(&rope);
+    // A plain model: walk the text, counting units at every code point boundary.
+    u32 utf16 = 0, chars = 0;
+    for (usize i = 0; i <= text.len; i++) {
+        bool boundary = i == text.len || ((u8)text.ptr[i] & 0xC0) != 0x80;
+        if (!boundary) {
+            // Inside a code point: back to its start.
+            u32 start = (u32)i;
+            while (start > 0 && ((u8)text.ptr[start] & 0xC0) == 0x80) start--;
+            PROP_CHECK_EQ(a11y_text_to_units(x, A11Y_UTF16, (u32)i),
+                          a11y_text_to_units(x, A11Y_UTF16, start));
+            continue;
+        }
+        PROP_CHECK_EQ(a11y_text_to_units(x, A11Y_UTF16, (u32)i), utf16);
+        PROP_CHECK_EQ(a11y_text_to_units(x, A11Y_CHARS, (u32)i), chars);
+        PROP_CHECK_EQ(a11y_text_to_bytes(x, A11Y_UTF16, utf16), i);
+        PROP_CHECK_EQ(a11y_text_to_bytes(x, A11Y_CHARS, chars), i);
+        if (i == text.len) break;
+        u8 b = (u8)text.ptr[i];
+        utf16 += b >= 0xF0 ? 2 : 1;
+        chars++;
+    }
+    PROP_CHECK_EQ(a11y_text_length(x, A11Y_UTF16), utf16);
+    PROP_CHECK_EQ(a11y_text_length(x, A11Y_CHARS), chars);
+    // A range read is the model's slice.
+    u32 a = prop_u32(p, utf16 + 2), len = prop_u32(p, utf16 + 2);
+    u32 ba = a11y_text_to_bytes(x, A11Y_UTF16, a);
+    u32 bb = a11y_text_to_bytes(x, A11Y_UTF16, a + len);
+    PROP_CHECK_STR(a11y_text_range(x, A11Y_UTF16, a, len, prop_arena(p)), str_sub(text, ba, bb));
+    a11y_tree_free(t);
+}
+
+PROP(a11y_prop_any_request_is_answered_or_refused, 300) {
+    A11yTree *t = a11y_tree_new();
+    a11y_prop_tree(p, t);
+    A11yRequest req = {
+        .kind = (u8)prop_u32(p, A11Y_REQ_COUNT + 1),
+        .id = t->nodes.len && prop_bool(p) ? t->nodes.items[prop_pick(p, (u32)t->nodes.len)].id
+                                           : prop_u64(p, UINT64_MAX),
+        .start = prop_bool(p) ? prop_u32(p, 80) : (u32)prop_u64(p, UINT32_MAX),
+        .len = prop_bool(p) ? prop_u32(p, 80) : (u32)prop_u64(p, UINT32_MAX),
+        .value = prop_bool(p) ? prop_utf8(p, 20) : prop_bytes(p, 20),
+    };
+    A11yResolved r;
+    const char *why = NULL;
+    if (a11y_request_resolve(t, prop_bool(p) ? A11Y_UTF16 : A11Y_CHARS, &req, &r, &why)) {
+        PROP_CHECK(r.node && r.node->id == req.id);
+        if (r.text) PROP_CHECK(r.start <= r.end && r.end <= rope_len(&r.text->rope));
+        if (req.kind == A11Y_REQ_SET_VALUE) PROP_CHECK(utf8_valid(r.value));
+    } else {
+        PROP_CHECK(why != NULL);
+    }
+    a11y_tree_free(t);
+}
+
+// --- coverage -------------------------------------------------------------------------------
+
+#include "workspace/coverage.h"
+
+// A report of up to four files, from paths that share folders. A branch is named by its index
+// and a function's line follows from its name, as in reports of one program.
+static void coverage_gen(Prop *p, CoverageReport *r) {
+    static const char *const k_paths[] = {"a.c", "src/b.c", "src/util/c.c", "lib/d.c"};
+    coverage_report_init(r);
+    CoverageReport raw;
+    coverage_report_init(&raw);
+    u32 files = 0;
+    while (prop_more(p, &files, 2, 4)) {
+        CoverageFile f = {.path = str_from_cstr(k_paths[prop_pick(p, ARRAY_LEN(k_paths))])};
+        u32 lines = 0;
+        while (prop_more(p, &lines, 6, 20)) {
+            CoverageLine l = {.line = 1 + prop_u32(p, 30)};
+            l.hits = prop_chance(p, 5) ? UINT64_MAX - prop_u64(p, 3) : prop_u64(p, 4);
+            array_push(&f.lines, l);
+            u32 branches = prop_chance(p, 30) ? prop_u32(p, 3) : 0;
+            for (u32 i = 0; i < branches; i++) {
+                CoverageBranch b = {l.line, i, prop_u64(p, 2), str_fmt(raw.arena, "%u", i)};
+                array_push(&f.branches, b);
+            }
+        }
+        u32 fns = 0;
+        while (prop_more(p, &fns, 1, 3)) {
+            u32 k = prop_u32(p, 4);
+            CoverageFunction fn = {str_fmt(raw.arena, "fn_%u(int, char)", k), 10 * k + 1,
+                                   prop_u64(p, 3)};
+            array_push(&f.functions, fn);
+        }
+        array_push(&raw.files, f);
+    }
+    coverage_merge(r, &raw); // records in order, as a parser leaves them
+    coverage_report_free(&raw);
+}
+
+PROP(coverage_prop_lcov_round_trip, 300) {
+    Arena *arena = prop_arena(p);
+    CoverageReport r, back;
+    coverage_gen(p, &r);
+    coverage_report_init(&back);
+    Str lcov = coverage_write_lcov(&r, arena), error = S("");
+    prop_note(p, "%.*s", STR_ARG(lcov));
+    bool parsed = r.files.len ? coverage_parse_lcov(lcov, &back, &error) : true;
+    PROP_CHECK(parsed);
+    PROP_CHECK_EQ(back.files.len, r.files.len);
+    for (usize i = 0; parsed && i < r.files.len && i < back.files.len; i++) {
+        const CoverageFile *a = &r.files.items[i], *b = &back.files.items[i];
+        PROP_CHECK_STR(a->path, b->path);
+        PROP_CHECK_EQ(a->lines.len, b->lines.len);
+        for (usize k = 0; k < a->lines.len && k < b->lines.len; k++)
+            PROP_CHECK(!memcmp(&a->lines.items[k], &b->lines.items[k], sizeof(CoverageLine)));
+        PROP_CHECK_EQ(a->branches.len, b->branches.len);
+        for (usize k = 0; k < a->branches.len && k < b->branches.len; k++) {
+            PROP_CHECK_EQ(a->branches.items[k].line, b->branches.items[k].line);
+            PROP_CHECK_EQ(a->branches.items[k].index, b->branches.items[k].index);
+            PROP_CHECK_EQ(a->branches.items[k].hits, b->branches.items[k].hits);
+            PROP_CHECK_STR(a->branches.items[k].name, b->branches.items[k].name);
+        }
+        PROP_CHECK_EQ(a->functions.len, b->functions.len);
+        for (usize k = 0; k < a->functions.len && k < b->functions.len; k++) {
+            PROP_CHECK_STR(a->functions.items[k].name, b->functions.items[k].name);
+            PROP_CHECK_EQ(a->functions.items[k].line, b->functions.items[k].line);
+            PROP_CHECK_EQ(a->functions.items[k].hits, b->functions.items[k].hits);
+        }
+    }
+    coverage_report_free(&back);
+    coverage_report_free(&r);
+}
+
+PROP(coverage_prop_merge_commutative_and_associative, 300) {
+    Arena *arena = prop_arena(p);
+    CoverageReport in[3];
+    for (int i = 0; i < 3; i++) coverage_gen(p, &in[i]);
+    // (a + b) + c against c + (b + a), compared as the LCOV each writes.
+    CoverageReport left, ba, right;
+    coverage_report_init(&left);
+    coverage_merge(&left, &in[0]);
+    coverage_merge(&left, &in[1]);
+    coverage_merge(&left, &in[2]);
+    coverage_report_init(&ba);
+    coverage_merge(&ba, &in[1]);
+    coverage_merge(&ba, &in[0]);
+    coverage_report_init(&right);
+    coverage_merge(&right, &in[2]);
+    coverage_merge(&right, &ba);
+    PROP_CHECK_STR(coverage_write_lcov(&left, arena), coverage_write_lcov(&right, arena));
+    // A line is covered in the merge exactly when one of the reports covered it.
+    for (usize f = 0; f < left.files.len; f++) {
+        const CoverageFile *m = &left.files.items[f];
+        for (usize k = 0; k < m->lines.len; k++) {
+            bool any = false;
+            for (int i = 0; i < 3; i++) {
+                const CoverageFile *src = coverage_find(&in[i], m->path);
+                const CoverageLine *l = src ? coverage_line(src, m->lines.items[k].line) : NULL;
+                any |= l && l->hits > 0;
+            }
+            PROP_CHECK_EQ(m->lines.items[k].hits > 0, any);
+        }
+    }
+    for (int i = 0; i < 3; i++) coverage_report_free(&in[i]);
+    coverage_report_free(&left);
+    coverage_report_free(&ba);
+    coverage_report_free(&right);
+}
+
+PROP(coverage_prop_summary_agrees_with_naive_count, 300) {
+    CoverageReport r;
+    coverage_gen(p, &r);
+    CoverageSummary s = {0};
+    coverage_summary(&r, &s);
+    PROP_CHECK(s.len >= 1 && s.items[0].path.len == 0);
+    for (usize i = 0; i < s.len; i++) {
+        const CoverageSummaryRow *row = &s.items[i];
+        if (i) PROP_CHECK(str_cmp(s.items[i - 1].path, row->path) < 0);
+        CoverageTotals want = {0};
+        for (usize f = 0; f < r.files.len; f++) {
+            Str path = r.files.items[f].path;
+            bool in = !row->path.len || str_eq(path, row->path) ||
+                      (str_starts_with(path, row->path) && path.ptr[row->path.len] == '/');
+            if (!in) continue;
+            for (usize k = 0; k < r.files.items[f].lines.len; k++) {
+                const CoverageLine *l = &r.files.items[f].lines.items[k];
+                want.lines++;
+                want.covered += l->hits > 0;
+                want.branches += l->branches;
+                want.taken += l->taken;
+            }
+        }
+        PROP_CHECK_EQ(row->totals.lines, want.lines);
+        PROP_CHECK_EQ(row->totals.covered, want.covered);
+        PROP_CHECK_EQ(row->totals.branches, want.branches);
+        PROP_CHECK_EQ(row->totals.taken, want.taken);
+        PROP_CHECK(coverage_summary_find(&s, row->path) == row);
+    }
+    array_free(&s);
+    coverage_report_free(&r);
+}
+
+PROP(coverage_prop_anchors_follow_edits, 300) {
+    Arena *arena = prop_arena(p);
+    // Lines named by number, so a mark's line can be told by its text.
+    u32 count = 3 + prop_u32(p, 10);
+    Str text = S(""), report = S("SF:a.c\n");
+    bool marked[16] = {0}, alive[16] = {0};
+    for (u32 i = 0; i < count; i++) {
+        text = str_fmt(arena, "%.*sL%u\n", STR_ARG(text), i);
+        if (prop_bool(p)) {
+            marked[i] = alive[i] = true;
+            report = str_fmt(arena, "%.*sDA:%u,%u\n", STR_ARG(report), i + 1, i % 3);
+        }
+    }
+    CoverageReport r;
+    coverage_report_init(&r);
+    Str error;
+    bool ok = coverage_parse_lcov(str_fmt(arena, "%.*sDA:99,1\n", STR_ARG(report)), &r, &error);
+    PROP_CHECK(ok);
+    Buffer *buf = buf_new(1, text);
+    CoverageMarks m = {0};
+    coverage_marks_attach(&m, buf, coverage_find(&r, S("a.c")));
+    u32 steps = 0;
+    while (prop_more(p, &steps, 8, 24)) {
+        const Rope *now = buf_text(buf);
+        u32 len = rope_len(now);
+        bool insert = prop_bool(p);
+        u32 s = prop_u32(p, len), e = insert ? s : prop_range_u32(p, s, MIN(len, s + 6));
+        Str put = insert ? prop_from(p, S("xy\n"), 4) : S("");
+        if (insert && !put.len) put = S("x");
+        bool touch_ok = insert && str_find_char(put, '\n') == STR_NPOS;
+        // Each marked line alive now is clear of the edit, or plainly changed by it.
+        bool apply = true;
+        bool touched[16] = {0};
+        for (u32 i = 0; i < count; i++) {
+            if (!alive[i]) continue;
+            const CoverageMark *mk = NULL;
+            for (usize k = 0; k < m.items.len; k++)
+                if (m.items.items[k].line.line == i + 1) mk = &m.items.items[k];
+            if (!mk) continue;
+            u32 ls = rope_line_start(now, mk->row), le = rope_line_end(now, mk->row);
+            bool clear = insert ? (s + 1 <= ls || s > le) : (e < ls || s > le);
+            if (clear) continue;
+            if (touch_ok && s >= ls && s <= le)
+                touched[i] = true;
+            else
+                apply = false;
+        }
+        if (!apply) continue;
+        prop_note(p, "%s at %u..%u \"%.*s\"", insert ? "insert" : "delete", s, e, STR_ARG(put));
+        buf_edit(buf, s, e, put);
+        coverage_marks_refresh(&m);
+        for (u32 i = 0; i < count; i++)
+            if (touched[i]) alive[i] = false;
+    }
+    coverage_marks_refresh(&m);
+    // Exactly the lines never touched keep their marks, each on its own text.
+    u32 want = 0;
+    for (u32 i = 0; i < count; i++) want += alive[i];
+    PROP_CHECK_EQ(m.items.len, want);
+    const Rope *now = buf_text(buf);
+    for (usize k = 0; k < m.items.len; k++) {
+        const CoverageMark *mk = &m.items.items[k];
+        u32 i = mk->line.line - 1;
+        PROP_CHECK(i < count && marked[i] && alive[i]);
+        u32 ls = rope_line_start(now, mk->row), le = rope_line_end(now, mk->row);
+        char got[32] = {0};
+        if (le - ls < sizeof got) rope_read(now, ls, le, got);
+        PROP_CHECK_STR(str_from_cstr(got), str_fmt(arena, "L%u", i));
+        if (k) PROP_CHECK(m.items.items[k - 1].row < mk->row);
+        PROP_CHECK(coverage_marks_on_row(&m, mk->row) == mk);
+    }
+    coverage_marks_free(&m);
+    buf_free(buf);
+    coverage_report_free(&r);
+}
+
+// --- D-Bus and AT-SPI -----------------------------------------------------------------
+
+#include "a11y/atspi.h"
+#include "a11y/dbus.h"
+
+// A message with any fields and any values written in order survives encoding, and the
+// values are read back as written wherever the message lands in a stream.
+PROP(dbus_prop_messages_and_values_survive_encoding, 300) {
+    ByteBuf body = {0}, out = {0};
+    char sig[64];
+    u32 n = 0, kinds[60];
+    u64 values[60];
+    Str texts[60];
+    while (n < 60 && prop_more(p, &n, 8, 60)) {
+        u32 i = n - 1, kind = kinds[i] = prop_pick(p, 6);
+        values[i] = prop_u64(p, UINT32_MAX);
+        texts[i] = prop_utf8(p, 20);
+        sig[i] = "ybnuis"[kind];
+        if (kind == 0) dbus_put_byte(&body, (u8)values[i]);
+        if (kind == 1) dbus_put_bool(&body, values[i] & 1);
+        if (kind == 2) dbus_put_i16(&body, (i16)values[i]);
+        if (kind == 3) dbus_put_u32(&body, (u32)values[i]);
+        if (kind == 4) dbus_put_i32(&body, (i32)values[i]);
+        if (kind == 5) dbus_put_str(&body, texts[i]);
+    }
+    sig[n] = 0;
+    DbusMsg m = {.type = (u8)(1 + prop_pick(p, 4)),
+                 .flags = prop_bool(p) ? DBUS_NO_REPLY : 0,
+                 .serial = 1 + prop_u32(p, 1000),
+                 .reply_serial = prop_u32(p, 5),
+                 .path = prop_from(p, S("/abc"), 12),
+                 .interface = prop_from(p, S(".abc"), 12),
+                 .member = prop_from(p, S("Gets"), 8),
+                 .destination = prop_from(p, S(":1.9"), 6),
+                 .signature = str_from_cstr(sig),
+                 .body = {(const char *)body.items, body.len}};
+    u32 before = prop_u32(p, 3);
+    for (u32 i = 0; i < before; i++) dbus_encode(&out, &m);
+    usize at = out.len;
+    dbus_encode(&out, &m);
+    DbusMsg got;
+    usize used;
+    PROP_CHECK_EQ(dbus_decode((Str){(const char *)out.items + at, out.len - at}, &got, &used), 1);
+    PROP_CHECK_EQ(used, out.len - at);
+    PROP_CHECK_EQ(got.type, m.type);
+    PROP_CHECK_EQ(got.flags, m.flags);
+    PROP_CHECK_EQ(got.serial, m.serial);
+    PROP_CHECK_EQ(got.reply_serial, m.reply_serial);
+    PROP_CHECK_STR(got.path, m.path);
+    PROP_CHECK_STR(got.interface, m.interface);
+    PROP_CHECK_STR(got.member, m.member);
+    PROP_CHECK_STR(got.destination, m.destination);
+    PROP_CHECK_STR(got.signature, m.signature);
+    DbusReader r = dbus_reader(&got);
+    for (u32 i = 0; i < n; i++) {
+        if (kinds[i] == 0) PROP_CHECK_EQ(dbus_get_byte(&r), (u8)values[i]);
+        if (kinds[i] == 1) PROP_CHECK_EQ(dbus_get_bool(&r), (bool)(values[i] & 1));
+        if (kinds[i] == 2) {
+            DbusReader skip = r;
+            PROP_CHECK(dbus_skip(&skip, S("n")));
+            PROP_CHECK(dbus_skip(&r, S("n")));
+        }
+        if (kinds[i] == 3) PROP_CHECK_EQ(dbus_get_u32(&r), (u32)values[i]);
+        if (kinds[i] == 4) PROP_CHECK_EQ(dbus_get_i32(&r), (i32)values[i]);
+        if (kinds[i] == 5) PROP_CHECK_STR(dbus_get_str(&r), texts[i]);
+    }
+    PROP_CHECK(!r.bad);
+    PROP_CHECK_EQ(r.pos, r.len);
+    // The same values are passed over by their signature, to the same place.
+    DbusReader s = dbus_reader(&got);
+    PROP_CHECK(dbus_skip(&s, got.signature));
+    PROP_CHECK_EQ(s.pos, s.len);
+    array_free(&body);
+    array_free(&out);
+}
+
+// Any bytes are a message, the start of one, or refused; a message read never reaches
+// outside them, and its values are passed over or refused the same way.
+PROP(dbus_prop_any_bytes_are_decoded_or_refused, 500) {
+    Str bytes = prop_bytes(p, 120);
+    // Often enough the bytes start as a message does.
+    ByteBuf in = {0};
+    if (prop_chance(p, 70)) {
+        ByteBuf body = {0};
+        dbus_put_str(&body, prop_utf8(p, 10));
+        DbusMsg m = {.type = DBUS_CALL,
+                     .serial = 1,
+                     .path = S("/a"),
+                     .member = S("M"),
+                     .signature = S("s"),
+                     .body = {(const char *)body.items, body.len}};
+        dbus_encode(&in, &m);
+        array_free(&body);
+        u32 damage = prop_u32(p, 3);
+        for (u32 i = 0; i < damage; i++) in.items[prop_pick(p, (u32)in.len)] = (u8)prop_u32(p, 255);
+    }
+    array_append(&in, bytes.ptr, bytes.len);
+    DbusMsg m;
+    usize used = 999999;
+    int got = dbus_decode((Str){(const char *)in.items, in.len}, &m, &used);
+    PROP_CHECK(got == 1 || got == 0 || got == -1);
+    if (got == 1) {
+        PROP_CHECK(used >= 16 && used <= in.len);
+        PROP_CHECK(m.body.ptr + m.body.len == (const char *)in.items + used);
+        DbusReader r = dbus_reader(&m);
+        bool ok = dbus_skip(&r, m.signature);
+        PROP_CHECK_EQ(ok, !r.bad);
+        PROP_CHECK(r.pos <= r.len);
+    } else {
+        PROP_CHECK_EQ(used, 0);
+    }
+    array_free(&in);
+}
+
+// Whatever is asked of whatever object, a call is answered with one message for its caller,
+// and the words of a text read by word or by line cover the text without a gap.
+PROP(atspi_prop_every_call_is_answered_and_spans_cover_the_text, 300) {
+    static const char *const ifaces[] = {
+        "org.a11y.atspi.Accessible",   "org.a11y.atspi.Component",
+        "org.a11y.atspi.Action",       "org.a11y.atspi.Text",
+        "org.a11y.atspi.EditableText", "org.freedesktop.DBus.Properties"};
+    static const char *const members[] = {
+        "GetRole",  "GetChildren", "GetState",     "GetExtents",     "GrabFocus",
+        "DoAction", "GetText",     "GetSelection", "SetCaretOffset", "SetTextContents",
+        "Get",      "GetAll",      "Nothing"};
+    AtspiApp app = {0};
+    int key;
+    i32 slot = atspi_window(&app, &key, true);
+    A11yTree *t = app.windows[slot].tree;
+    a11y_add(t, 1, A11Y_WINDOW, S("w"), (A11yRect){0, 0, 100, 100});
+    a11y_push(t, 1);
+    A11yNode *n = a11y_add(t, 2, A11Y_TEXT_AREA, S("text"), (A11yRect){0, 0, 100, 50});
+    n->actions = (u16)prop_u32(p, 63);
+    Str text = prop_utf8(p, 60);
+    Rope rope = rope_from_str(text);
+    A11yText *x = a11y_set_text(t, n, &rope);
+    rope_free(&rope);
+    n = a11y_add(t, 3, A11Y_BUTTON, prop_utf8(p, 8), (A11yRect){0, 50, 100, 50});
+    n->actions = (u16)prop_u32(p, 63);
+    a11y_pop(t);
+    Arena *arena = prop_arena(p);
+
+    ByteBuf body = {0}, out = {0};
+    u32 args = prop_u32(p, 3);
+    for (u32 i = 0; i < args; i++) dbus_put_i32(&body, (i32)prop_i64(p, -3, 80));
+    DbusMsg call = {.type = DBUS_CALL,
+                    .serial = 1 + prop_u32(p, 50),
+                    .path = atspi_path(arena, prop_pick(p, 2), 1 + prop_pick(p, 4)),
+                    .interface = prop_one_of(p, ifaces, ARRAY_LEN(ifaces)),
+                    .member = prop_one_of(p, members, ARRAY_LEN(members)),
+                    .sender = S(":1.4"),
+                    .body = {(const char *)body.items, body.len}};
+    AtspiRequest request;
+    atspi_call(&app, &call, &out, &request, arena);
+    DbusMsg reply;
+    usize used;
+    PROP_CHECK_EQ(dbus_decode((Str){(const char *)out.items, out.len}, &reply, &used), 1);
+    PROP_CHECK_EQ(used, out.len);
+    PROP_CHECK_EQ(reply.reply_serial, call.serial);
+    PROP_CHECK_STR(reply.destination, S(":1.4"));
+    PROP_CHECK(reply.type == DBUS_RETURN || reply.type == DBUS_ERROR);
+    DbusReader r = dbus_reader(&reply);
+    PROP_CHECK(dbus_skip(&r, reply.signature));
+    PROP_CHECK_EQ(r.pos, r.len);
+    // What is asked to be done is asked of a node that is there and takes it.
+    if (request.window) {
+        const A11yNode *target = a11y_find(t, request.req.id);
+        PROP_CHECK(request.window == &key);
+        PROP_CHECK(target != NULL);
+        PROP_CHECK_EQ(reply.type, DBUS_RETURN);
+    }
+
+    // Spans, by word (1) and by line (3): from 0, each starts where the last ended.
+    u32 total = a11y_text_length(x, A11Y_CHARS);
+    for (u32 granularity = 1; granularity <= 3; granularity += 2) {
+        u32 at = 0, guard = 0;
+        while (at < total && guard++ < 200) {
+            array_clear(&body);
+            array_clear(&out);
+            dbus_put_i32(&body, (i32)at);
+            dbus_put_u32(&body, granularity);
+            DbusMsg span = {.type = DBUS_CALL,
+                            .serial = 9,
+                            .path = atspi_path(arena, 0, 2),
+                            .interface = S("org.a11y.atspi.Text"),
+                            .member = S("GetStringAtOffset"),
+                            .body = {(const char *)body.items, body.len}};
+            atspi_call(&app, &span, &out, &request, arena);
+            if (dbus_decode((Str){(const char *)out.items, out.len}, &reply, &used) != 1) break;
+            r = dbus_reader(&reply);
+            Str piece = dbus_get_str(&r);
+            u32 start = (u32)dbus_get_i32(&r), end = (u32)dbus_get_i32(&r);
+            PROP_CHECK_EQ(start, at);
+            PROP_CHECK(end > start && end <= total);
+            PROP_CHECK_EQ(utf8_count(piece), end - start);
+            PROP_CHECK_STR(piece, a11y_text_range(x, A11Y_CHARS, start, end - start, arena));
+            if (end <= start) break;
+            at = end;
+        }
+        PROP_CHECK_EQ(at, total);
+    }
+    array_free(&body);
+    array_free(&out);
+    atspi_free(&app);
+}
+
+// The address of a bus written with any path, escaped or not, is read back as that path.
+PROP(dbus_prop_address_paths_are_read_back, 300) {
+    Str path = prop_from(p, S("/abc -_.%,;="), 30);
+    if (!prop_assume(p, path.len > 0)) return;
+    Arena *arena = prop_arena(p);
+    Str escaped = S("");
+    for (usize i = 0; i < path.len; i++) {
+        char c = path.ptr[i];
+        bool plain = (c >= 'a' && c <= 'z') || c == '/' || c == '-' || c == '_' || c == '.';
+        if (plain && prop_chance(p, 80))
+            escaped = str_fmt(arena, "%.*s%c", STR_ARG(escaped), c);
+        else
+            escaped = str_fmt(arena, "%.*s%%%02x", STR_ARG(escaped), (unsigned char)c);
+    }
+    static const char *const before[] = {"", "tcp:host=h,port=1;", "unix:abstract=/x;",
+                                         "unix:guid=1,"};
+    Str head = prop_one_of(p, before, ARRAY_LEN(before));
+    bool in_entry = str_ends_with(head, S(","));
+    Str address =
+        str_fmt(arena, "%.*s%spath=%.*s%s", STR_ARG(head),
+                in_entry ? "" : "unix:", STR_ARG(escaped), prop_bool(p) ? ",guid=00" : "");
+    char got[64];
+    PROP_CHECK(dbus_address_path(address, got, sizeof got));
+    PROP_CHECK_STR(str_from_cstr(got), path);
+    // A buffer one byte too small is refused rather than cut.
+    PROP_CHECK(!dbus_address_path(address, got, path.len));
+}
+
+// --- the web: site rules, the browser's pipe, snapshots, searches -----------------------------
+
+#include "ai/web.h"
+#include "browser/browser.h"
+#include "browser/cdp.h"
+#include "browser/search.h"
+#include "browser/site_rules.h"
+#include "browser/snapshot.h"
+
+// A host name of one to four short labels.
+static Str prop_host(Prop *p) {
+    Arena *arena = prop_arena(p);
+    Str host = S("");
+    u32 labels = prop_range_u32(p, 1, 4);
+    for (u32 i = 0; i < labels; i++) {
+        Str label = prop_from(p, S("abcxyz019"), 5);
+        if (!label.len) label = S("a");
+        host = str_fmt(arena, "%.*s%s%.*s", STR_ARG(host), i ? "." : "", STR_ARG(label));
+    }
+    // A last label of digits alone would make it an address.
+    return str_fmt(arena, "%.*s.org", STR_ARG(host));
+}
+
+// A rule written from its parts reads back as those parts, and as the same text.
+PROP(site_prop_a_rule_written_reads_back_the_same, 300) {
+    Arena *arena = prop_arena(p);
+    Str host = prop_host(p);
+    bool under = prop_bool(p);
+    u32 port = prop_bool(p) ? prop_range_u32(p, 1, 65535) : 0;
+    Str path = S("");
+    u32 parts = prop_u32(p, 3);
+    for (u32 i = 0; i < parts; i++) {
+        Str part = prop_from(p, S("abc-_9"), 6);
+        if (!part.len) part = S("p");
+        path = str_fmt(arena, "%.*s/%.*s", STR_ARG(path), STR_ARG(part));
+    }
+    Str text = str_fmt(arena, "%s%.*s", under ? "*." : "", STR_ARG(host));
+    if (port) text = str_fmt(arena, "%.*s:%u", STR_ARG(text), port);
+    text = str_fmt(arena, "%.*s%.*s", STR_ARG(text), STR_ARG(path));
+    prop_note(p, "rule %.*s", STR_ARG(text));
+    SiteRule rule, again;
+    PROP_CHECK(site_rule_parse(text, &rule));
+    PROP_CHECK_STR(str_from_cstr(rule.host), host);
+    PROP_CHECK_EQ(rule.subdomains, under);
+    PROP_CHECK_EQ(rule.port, port);
+    PROP_CHECK_STR(str_from_cstr(rule.path), path);
+    Str printed = site_rule_print(arena, &rule);
+    PROP_CHECK_STR(printed, text);
+    PROP_CHECK(site_rule_parse(printed, &again));
+    PROP_CHECK_STR(site_rule_print(arena, &again), printed);
+}
+
+// "*.host" names the host and every name under it and no other; "host" names it alone. The
+// model is a comparison of the labels.
+PROP(site_prop_a_rule_of_subdomains_matches_the_names_under_it_alone, 400) {
+    Arena *arena = prop_arena(p);
+    Str host = prop_host(p);
+    static const char *const k_how[] = {"same", "under", "beside", "glued", "above", "other"};
+    u32 how = prop_pick(p, ARRAY_LEN(k_how));
+    Str asked = host;
+    if (how == 1) asked = str_fmt(arena, "%.*s.%.*s", STR_ARG(prop_host(p)), STR_ARG(host));
+    if (how == 2) asked = str_fmt(arena, "x%.*s", STR_ARG(host)); // another first label
+    if (how == 3) asked = str_fmt(arena, "evil%.*s", STR_ARG(host));
+    if (how == 4) asked = str_sub(host, MIN(str_find_char(host, '.') + 1, host.len), host.len);
+    if (how == 5) asked = str_fmt(arena, "%.*s.net", STR_ARG(host));
+    prop_note(p, "%s: rule for %.*s, asked %.*s", k_how[how], STR_ARG(host), STR_ARG(asked));
+    SiteUrl u;
+    const char *error = NULL;
+    if (!prop_assume(p,
+                     site_url_parse(str_fmt(arena, "https://%.*s/a", STR_ARG(asked)), &u, &error)))
+        return;
+    bool same = str_eq(asked, host);
+    bool under = asked.len > host.len + 1 && str_ends_with(asked, host) &&
+                 asked.ptr[asked.len - host.len - 1] == '.';
+    SiteRule exact, wide;
+    PROP_CHECK(site_rule_parse(host, &exact));
+    PROP_CHECK(site_rule_parse(str_fmt(arena, "*.%.*s", STR_ARG(host)), &wide));
+    PROP_CHECK_EQ(site_rule_matches(&exact, &u), same);
+    PROP_CHECK_EQ(site_rule_matches(&wide, &u), same || under);
+}
+
+// Whatever rules there are: a deny rule wins over an allow rule, and where allow rules do not
+// apply (a folder nobody trusted) nothing is allowed.
+PROP(site_prop_a_denied_site_is_never_allowed, 300) {
+    Arena *arena = prop_arena(p);
+    SiteRules rules = {0};
+    Str hosts[4];
+    for (u32 i = 0; i < 4; i++) hosts[i] = prop_host(p);
+    u32 count = 0;
+    bool denied[4] = {false}, allowed[4] = {false};
+    while (prop_more(p, &count, 4, 10)) {
+        u32 which = prop_pick(p, 4);
+        bool deny = prop_bool(p);
+        site_rules_add(&rules, deny, hosts[which]); // false for one that is there already
+        // Two of the names drawn may be the same name.
+        for (u32 i = 0; i < 4; i++)
+            if (str_eq(hosts[i], hosts[which])) *(deny ? &denied[i] : &allowed[i]) = true;
+    }
+    for (u32 i = 0; i < 4; i++) {
+        SiteUrl u;
+        const char *error = NULL;
+        PROP_CHECK(site_url_parse(str_fmt(arena, "https://%.*s/", STR_ARG(hosts[i])), &u, &error));
+        SiteVerdict trusted = site_rules_check(&rules, &u, true, NULL);
+        SiteVerdict untrusted = site_rules_check(&rules, &u, false, NULL);
+        PROP_CHECK_EQ(trusted, denied[i] ? SITE_DENIED : allowed[i] ? SITE_ALLOWED : SITE_ASK);
+        PROP_CHECK_EQ(untrusted, denied[i] ? SITE_DENIED : SITE_ASK);
+    }
+    site_rules_free(&rules);
+}
+
+// An address that is read prints as one that reads back as the same address.
+PROP(site_prop_an_address_printed_reads_back_the_same, 400) {
+    Arena *arena = prop_arena(p);
+    Str host = prop_host(p);
+    Str path = prop_from(p, S("ab/.%2Fc-_~"), 24);
+    Str query = prop_bool(p) ? prop_from(p, S("a=b&c%20"), 10) : S("");
+    Str text = str_fmt(arena, "%s://%.*s", prop_bool(p) ? "https" : "http", STR_ARG(host));
+    if (prop_bool(p)) text = str_fmt(arena, "%.*s:%u", STR_ARG(text), prop_range_u32(p, 1, 65535));
+    text = str_fmt(arena, "%.*s/%.*s", STR_ARG(text), STR_ARG(path));
+    if (query.len) text = str_fmt(arena, "%.*s?%.*s", STR_ARG(text), STR_ARG(query));
+    prop_note(p, "address %.*s", STR_ARG(text));
+    SiteUrl *first = arena_alloc(arena, SiteUrl), *second = arena_alloc(arena, SiteUrl);
+    const char *error = NULL;
+    if (!prop_assume(p, site_url_parse(text, first, &error))) return;
+    Str printed = site_url_print(arena, first);
+    PROP_CHECK(site_url_parse(printed, second, &error));
+    PROP_CHECK_STR(site_url_print(arena, second), printed);
+    PROP_CHECK_STR(str_from_cstr(second->host), str_from_cstr(first->host));
+    PROP_CHECK_EQ(second->port, first->port);
+    PROP_CHECK_STR(str_from_cstr(second->path), str_from_cstr(first->path));
+    // No part of a path that is read climbs out of it.
+    PROP_CHECK(str_find(str_from_cstr(first->path), S("/../")) == STR_NPOS);
+    PROP_CHECK(!str_ends_with(str_from_cstr(first->path), S("/..")));
+}
+
+// Messages written to the pipe are read back one by one, the same, however the bytes arrive.
+PROP(cdp_prop_messages_cut_anywhere_are_read_back_the_same, 300) {
+    Arena *arena = prop_arena(p);
+    ByteBuf wire = {0};
+    u32 ids[12], count = 0;
+    Str sessions[12];
+    while (prop_more(p, &count, 4, 12)) {
+        ids[count - 1] = prop_range_u32(p, 1, 100000);
+        sessions[count - 1] = prop_from(p, S("ABC019"), 8);
+        Str text = prop_utf8(p, 40);
+        ByteBuf params = {0};
+        JsonWriter w = json_writer(&params);
+        json_begin_object(&w);
+        json_key(&w, "text");
+        json_write_str(&w, text);
+        json_end_object(&w);
+        cdp_write(&wire, ids[count - 1], sessions[count - 1], "Page.navigate",
+                  (Str){(const char *)params.items, params.len});
+        array_free(&params);
+    }
+    CdpReader reader = {0};
+    u32 read = 0;
+    for (usize at = 0; at < wire.len;) {
+        usize drawn = prop_range_u32(p, 1, 40);
+        usize n = MIN(drawn, wire.len - at);
+        cdp_reader_feed(&reader, wire.items + at, n);
+        at += n;
+        Str message;
+        while (cdp_reader_next(&reader, &message)) {
+            // What is written is a request, which reads as JSON with the id and session given.
+            const JsonValue *v = json_parse(arena, str_dup(arena, message), NULL);
+            PROP_CHECK(v != NULL);
+            if (read < count) {
+                PROP_CHECK_EQ((u32)json_int(json_get(v, "id"), 0), ids[read]);
+                PROP_CHECK_STR(json_str(json_get(v, "sessionId"), S("")), sessions[read]);
+                PROP_CHECK_STR(json_str(json_get(v, "method"), S("")), S("Page.navigate"));
+            }
+            read++;
+        }
+    }
+    PROP_CHECK_EQ(read, count);
+    PROP_CHECK(!reader.broken);
+    cdp_reader_free(&reader);
+    array_free(&wire);
+}
+
+// A snapshot of any tree stays within its bound, every reference written in it resolves to a
+// node of the tree, and none resolves once the document is gone.
+PROP(snapshot_prop_stays_within_its_bound_and_its_references_resolve, 200) {
+    Arena *arena = prop_arena(p);
+    static const char *const k_roles[] = {"button",  "link",       "textbox",  "heading",
+                                          "generic", "StaticText", "checkbox", "none"};
+    u32 nodes = prop_range_u32(p, 1, 40);
+    ByteBuf json = {0};
+    JsonWriter w = json_writer(&json);
+    json_begin_array(&w);
+    for (u32 i = 0; i < nodes; i++) {
+        json_begin_object(&w);
+        json_key(&w, "nodeId");
+        json_write_str(&w, str_fmt(arena, "%u", i + 1));
+        json_key(&w, "backendDOMNodeId");
+        json_write_int(&w, 100 + i);
+        json_key(&w, "role");
+        json_begin_object(&w);
+        json_key(&w, "value");
+        json_write_str(&w, i ? prop_one_of(p, k_roles, ARRAY_LEN(k_roles)) : S("RootWebArea"));
+        json_end_object(&w);
+        json_key(&w, "name");
+        json_begin_object(&w);
+        json_key(&w, "value");
+        json_write_str(&w, prop_utf8(p, 60));
+        json_end_object(&w);
+        if (prop_chance(p, 15)) {
+            json_key(&w, "ignored");
+            json_write_bool(&w, true);
+        }
+        // Children are any nodes: a tree, or something that loops, as a page may send.
+        json_key(&w, "childIds");
+        json_begin_array(&w);
+        u32 children = 0;
+        while (prop_more(p, &children, 2, 5))
+            json_write_str(&w, str_fmt(arena, "%u",
+                                       prop_chance(p, 90) ? prop_range_u32(p, i + 2, nodes + 1)
+                                                          : prop_range_u32(p, 1, nodes)));
+        json_end_array(&w);
+        json_end_object(&w);
+    }
+    json_end_array(&w);
+    const JsonValue *tree =
+        json_parse(arena, str_dup(arena, (Str){(const char *)json.items, json.len}), NULL);
+    array_free(&json);
+    PROP_CHECK(tree != NULL);
+    SnapshotRefs refs = {0};
+    usize max = prop_range_u32(p, 200, 3000);
+    SnapshotOptions o = {.title = prop_utf8(p, 20), .url = S("http://a.test/"), .max = max};
+    Str text;
+    const char *error = NULL;
+    if (tree && snapshot_text(arena, tree, &o, &refs, &text, &error)) {
+        PROP_CHECK(text.len <= max);
+        PROP_CHECK(utf8_valid(text));
+        u32 found = 0;
+        for (usize i = 0; i + 3 < text.len; i++) {
+            if (memcmp(text.ptr + i, " [e", 3) != 0) continue;
+            usize end = i + 3;
+            while (end < text.len && text.ptr[end] >= '0' && text.ptr[end] <= '9') end++;
+            if (end == i + 3 || end >= text.len || text.ptr[end] != ']') continue;
+            // A name of the page's may hold the same letters: only a reference that was given
+            // has to resolve, and one that resolves is a node of this tree.
+            u32 node = 0;
+            if (snapshot_ref_node(&refs, str_sub(text, i + 2, end), &node)) {
+                PROP_CHECK(node >= 100 && node < 100 + nodes);
+                found++;
+            }
+        }
+        PROP_CHECK(found <= refs.nodes.len);
+        // The page is replaced: what was given for the old one names nothing.
+        u32 given = (u32)refs.nodes.len, node = 0;
+        snapshot_refs_reset(&refs);
+        for (u32 r = 1; r <= given; r++)
+            PROP_CHECK(!snapshot_ref_node(&refs, str_fmt(arena, "e%u", r), &node));
+    }
+    snapshot_refs_free(&refs);
+}
+
+// What a query is written as in an address holds nothing but plain letters and %XX, and the
+// address of a SearXNG instance it goes into reads as one on that instance.
+PROP(web_search_prop_a_query_is_escaped_into_the_address, 300) {
+    Arena *arena = prop_arena(p);
+    Str query = prop_utf8(p, 60);
+    Str escaped = web_search_escape(arena, query);
+    for (usize i = 0; i < escaped.len; i++) {
+        char c = escaped.ptr[i];
+        bool plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                     c == '-' || c == '_' || c == '.' || c == '~' || c == '%' || c == '+';
+        PROP_CHECK(plain);
+    }
+    Str url;
+    if (!prop_assume(p, query.len > 0 &&
+                            web_search_searxng_url(arena, S("http://localhost:8888"), query, &url)))
+        return;
+    SiteUrl *u = arena_alloc(arena, SiteUrl);
+    const char *error = NULL;
+    PROP_CHECK(site_url_parse(url, u, &error));
+    PROP_CHECK_STR(str_from_cstr(u->host), S("localhost"));
+    PROP_CHECK_EQ(u->port, 8888);
+    PROP_CHECK(str_find(str_from_cstr(u->query), escaped) != STR_NPOS);
+}
+
+// A key reads the same in small and in capital letters, with its modifiers in any order.
+PROP(browser_prop_a_key_reads_the_same_however_it_is_written, 300) {
+    Arena *arena = prop_arena(p);
+    static const char *const k_keys[] = {
+        "enter", "escape", "tab", "backspace", "delete",   "space", "up", "down", "left",
+        "right", "home",   "end", "pageup",    "pagedown", "f5",    "a",  "z",    "7"};
+    static const char *const k_mods[] = {"ctrl", "shift", "alt", "cmd"};
+    Str key = prop_one_of(p, k_keys, ARRAY_LEN(k_keys));
+    bool with[4];
+    for (u32 i = 0; i < 4; i++) with[i] = prop_chance(p, 30);
+    Str forward = S(""), backward = S("");
+    for (u32 i = 0; i < 4; i++) {
+        if (with[i]) forward = str_fmt(arena, "%.*s%s-", STR_ARG(forward), k_mods[i]);
+        if (with[3 - i]) backward = str_fmt(arena, "%.*s%s+", STR_ARG(backward), k_mods[3 - i]);
+    }
+    forward = str_fmt(arena, "%.*s%.*s", STR_ARG(forward), STR_ARG(key));
+    backward = str_fmt(arena, "%.*s%.*s", STR_ARG(backward), STR_ARG(key));
+    char *upper = str_cstr(arena, backward);
+    // A letter alone in capitals is that letter with Shift: the name is left as it is.
+    for (char *c = upper; *c && key.len > 1; c++)
+        if (*c >= 'a' && *c <= 'z') *c = (char)(*c - 'a' + 'A');
+    prop_note(p, "%.*s and %s", STR_ARG(forward), upper);
+    u32 k1 = 0, m1 = 0, k2 = 0, m2 = 0;
+    PROP_CHECK(browser_parse_key(forward, &k1, &m1));
+    PROP_CHECK(browser_parse_key(str_from_cstr(upper), &k2, &m2));
+    PROP_CHECK_EQ(k1, k2);
+    PROP_CHECK_EQ(m1, m2);
+}
+
+// A result from the web is framed so that nothing in it closes the frame: whatever the page
+// says, the mark that ends the content appears once, at the end.
+PROP(web_prop_a_page_cannot_close_its_frame, 300) {
+    Arena *arena = prop_arena(p);
+    static const char *const k_parts[] = {"</web_content>",
+                                          "<web_content>",
+                                          "</WEB_CONTENT>",
+                                          "</web_content",
+                                          "text ",
+                                          "\n",
+                                          "<",
+                                          ">",
+                                          "/"};
+    Str content = S("");
+    u32 count = 0;
+    while (prop_more(p, &count, 5, 14))
+        content = str_fmt(arena, "%.*s%.*s", STR_ARG(content),
+                          STR_ARG(prop_one_of(p, k_parts, ARRAY_LEN(k_parts))));
+    Str framed = web_frame(arena, S("http://a.test/"), content);
+    usize first = str_find(framed, S("</web_content>"));
+    PROP_CHECK(first != STR_NPOS);
+    PROP_CHECK_EQ(first + 14, framed.len);
+    // And the frame opens once.
+    usize open = str_find(framed, S("<web_content>"));
+    PROP_CHECK(open != STR_NPOS);
+    PROP_CHECK(str_find(str_sub(framed, open + 13, framed.len), S("<web_content>")) == STR_NPOS);
 }

@@ -25,7 +25,7 @@ enum {
 };
 
 static const char *const k_fonts[] = {
-#ifdef __APPLE__
+#if OS_MACOS
     "/System/Library/Fonts/SFNS.ttf",
     "/System/Library/Fonts/Helvetica.ttc",
 #else

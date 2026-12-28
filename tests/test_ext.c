@@ -1667,3 +1667,335 @@ TEST(wasm_counts_have_a_ceiling) {
     CHECK(!rejected(module_of_globals(1000)));
     CHECK(rejected(module_of_globals(70000)));
 }
+
+// --- search providers ----------------------------------------------------------
+
+#define PROVIDER(more)                                                                             \
+    "{\"id\": \"a\", \"module\": \"m.wasm\", \"search_providers\": [{\"id\": \"find\", "           \
+    "\"title\": \"Find\", \"host\": \"api.example.com\", \"request\": \"req\", "                   \
+    "\"results\": \"res\"" more "}]}"
+
+TEST(extension_search_provider_manifest) {
+    char error[200];
+    Extension *ext = extension_parse(
+        S(PROVIDER(", \"key_header\": \"X-Key\", \"key_env\": \"FIND_KEY\"")), error, sizeof error);
+    CHECK_STR(str_from_cstr(error), S(""));
+    CHECK(ext != NULL);
+    if (!ext) return;
+    CHECK_EQ(ext->search_provider_count, 1);
+    CHECK_STR(ext->search_providers[0].id, S("find"));
+    CHECK_STR(ext->search_providers[0].title, S("Find"));
+    CHECK_STR(ext->search_providers[0].host, S("api.example.com"));
+    CHECK_STR(ext->search_providers[0].key_header, S("X-Key"));
+    CHECK_STR(ext->search_providers[0].key_env, S("FIND_KEY"));
+    CHECK_STR(ext->search_providers[0].request, S("req"));
+    CHECK_STR(ext->search_providers[0].results, S("res"));
+    extension_free(ext);
+
+    // A service that needs no key names neither the header nor the variable.
+    CHECK(manifest_ok(PROVIDER("")));
+    CHECK(!manifest_ok(PROVIDER(", \"key_header\": \"X-Key\"")));
+    CHECK(!manifest_ok(PROVIDER(", \"key_env\": \"FIND_KEY\"")));
+    // The key is never sent as a header the request is made of, nor as two lines.
+    CHECK(!manifest_ok(PROVIDER(", \"key_header\": \"Host\", \"key_env\": \"K\"")));
+    CHECK(!manifest_ok(PROVIDER(", \"key_header\": \"content-length\", \"key_env\": \"K\"")));
+    CHECK(!manifest_ok(PROVIDER(", \"key_header\": \"X-Key: v\", \"key_env\": \"K\"")));
+    CHECK(!manifest_ok(PROVIDER(", \"key_header\": \"X\\r\\nY\", \"key_env\": \"K\"")));
+    CHECK(manifest_ok(PROVIDER(", \"key_header\": \"Hostess\", \"key_env\": \"K\"")));
+    CHECK(!manifest_ok(PROVIDER(", \"key_header\": \"X-Key\", \"key_env\": \"find key\"")));
+    CHECK(!manifest_ok(PROVIDER(", \"key_header\": \"X-Key\", \"key_env\": \"1KEY\"")));
+    CHECK(!manifest_ok(PROVIDER(", \"key_header\": \"X-Key\", \"key_env\": \"A=B\"")));
+}
+
+static bool provider_ok(const char *field, const char *value) {
+    char json[600];
+    const char *id = "find", *title = "Find", *host = "api.example.com", *request = "req",
+               *results = "res";
+    if (!strcmp(field, "id")) id = value;
+    if (!strcmp(field, "title")) title = value;
+    if (!strcmp(field, "host")) host = value;
+    if (!strcmp(field, "request")) request = value;
+    if (!strcmp(field, "results")) results = value;
+    snprintf(json, sizeof json,
+             "{\"id\": \"a\", \"module\": \"m.wasm\", \"search_providers\": [{\"id\": \"%s\", "
+             "\"title\": \"%s\", \"host\": \"%s\", \"request\": \"%s\", \"results\": \"%s\"}]}",
+             id, title, host, request, results);
+    return manifest_ok(json);
+}
+
+TEST(extension_search_provider_fields_are_checked) {
+    CHECK(provider_ok("id", "brave-2"));
+    // The two names ai.web.search has without an extension are not a provider's.
+    CHECK(!provider_ok("id", "none"));
+    CHECK(!provider_ok("id", "searxng"));
+    CHECK(!provider_ok("id", "Brave"));
+    CHECK(!provider_ok("id", ""));
+    CHECK(!provider_ok("id", "a-name-longer-than-twenty-four"));
+    CHECK(!provider_ok("title", ""));
+    CHECK(!provider_ok("title", "two\\nlines"));
+
+    // One host, by name, with a port or not: never an address with a path, a user or a scheme.
+    CHECK(provider_ok("host", "api.example.com:8443"));
+    CHECK(provider_ok("host", "a-b.example.com"));
+    CHECK(provider_ok("host", "127.0.0.1:1"));
+    CHECK(provider_ok("host", "a.example.com:65535"));
+    CHECK(!provider_ok("host", ""));
+    CHECK(!provider_ok("host", "localhost"));
+    CHECK(!provider_ok("host", "https://api.example.com"));
+    CHECK(!provider_ok("host", "api.example.com/path"));
+    CHECK(!provider_ok("host", "user@api.example.com"));
+    CHECK(!provider_ok("host", "API.example.com"));
+    CHECK(!provider_ok("host", ".example.com"));
+    CHECK(!provider_ok("host", "example.com."));
+    CHECK(!provider_ok("host", "a..example.com"));
+    CHECK(!provider_ok("host", "-a.example.com"));
+    CHECK(!provider_ok("host", "a-.example.com"));
+    CHECK(!provider_ok("host", "a.-example.com"));
+    CHECK(!provider_ok("host", "a.example.com:"));
+    CHECK(!provider_ok("host", "a.example.com:0"));
+    CHECK(!provider_ok("host", "a.example.com:65536"));
+    CHECK(!provider_ok("host", "a.example.com:123456"));
+    CHECK(!provider_ok("host", "a.example.com:8a"));
+    CHECK(!provider_ok("host", "a.example.com:80:81"));
+
+    CHECK(provider_ok("request", "Brave_request2"));
+    CHECK(!provider_ok("request", ""));
+    CHECK(!provider_ok("request", "a-b"));
+    CHECK(!provider_ok("results", "a b"));
+    CHECK(!provider_ok("results",
+                       "a_name_that_is_longer_than_the_sixty_four_bytes_a_function_may_have"));
+
+    // Twice, without a module, more than eight, and not a list.
+    CHECK(!manifest_ok("{\"id\": \"a\", \"module\": \"m.wasm\", \"search_providers\": ["
+                       "{\"id\": \"x\", \"title\": \"X\", \"host\": \"a.b\", \"request\": \"q\", "
+                       "\"results\": \"r\"},"
+                       "{\"id\": \"x\", \"title\": \"Y\", \"host\": \"a.b\", \"request\": \"q\", "
+                       "\"results\": \"r\"}]}"));
+    CHECK(!manifest_ok("{\"id\": \"a\", \"search_providers\": [{\"id\": \"x\", \"title\": \"X\", "
+                       "\"host\": \"a.b\", \"request\": \"q\", \"results\": \"r\"}]}"));
+    CHECK(!manifest_ok("{\"id\": \"a\", \"module\": \"m.wasm\", \"search_providers\": {}}"));
+    CHECK(manifest_ok("{\"id\": \"a\", \"search_providers\": []}"));
+}
+
+static Extension *brave(void) {
+    char error[300];
+    Extension *ext = extension_load(WYE_SOURCE_DIR "/extensions/search-brave", error, sizeof error);
+    CHECK_STR(str_from_cstr(error), S(""));
+    CHECK(ext != NULL);
+    return ext;
+}
+
+TEST(extension_search_example_writes_the_request) {
+    Extension *ext = brave();
+    if (!ext) return;
+    CHECK(!ext->native);
+    CHECK_EQ(ext->search_provider_count, 1);
+    CHECK_STR(ext->search_providers[0].host, S("api.search.brave.com"));
+    CHECK_STR(ext->search_providers[0].key_env, S("BRAVE_SEARCH_API_KEY"));
+    Arena *arena = arena_new(0);
+    Str path, error;
+    CHECK(extension_search_request(ext, S("brave"), S("wye editor"), 8, arena, &path, &error));
+    CHECK_STR(error, S(""));
+    CHECK_STR(path, S("/res/v1/web/search?count=8&q=wye%20editor"));
+    // Nothing of a query can end its value or add another.
+    CHECK(extension_search_request(ext, S("brave"), S("a&count=99#x/?=+\"<é>\n"), 20, arena, &path,
+                                   &error));
+    CHECK_STR(path, S("/res/v1/web/search?count=20&q=a%26count%3D99%23x%2F%3F%3D%2B%22%3C%C3%A9%3E"
+                      "%0A"));
+    CHECK(extension_search_request(ext, S("brave"), S("-._~Az09"), 1, arena, &path, &error));
+    CHECK_STR(path, S("/res/v1/web/search?count=1&q=-._~Az09"));
+    CHECK(extension_search_request(ext, S("brave"), S(""), 1, arena, &path, &error));
+    CHECK_STR(path, S("/res/v1/web/search?count=1&q="));
+
+    CHECK(!extension_search_request(ext, S("other"), S("q"), 8, arena, &path, &error));
+    CHECK_STR(error, S("no such search provider"));
+    CHECK_STR(path, S(""));
+    // A query is text, and a thousand bytes of it at most.
+    CHECK(!extension_search_request(ext, S("brave"), S("\xff"), 8, arena, &path, &error));
+    CHECK(error.len > 0);
+    char *big = arena_alloc_n(arena, char, 1001);
+    memset(big, 'a', 1001);
+    CHECK(extension_search_request(ext, S("brave"), (Str){big, 1000}, 8, arena, &path, &error));
+    CHECK_EQ(path.len, strlen("/res/v1/web/search?count=8&q=") + 1000);
+    CHECK(!extension_search_request(ext, S("brave"), (Str){big, 1001}, 8, arena, &path, &error));
+    arena_free(arena);
+    extension_free(ext);
+}
+
+TEST(extension_search_example_reads_the_results) {
+    Extension *ext = brave();
+    if (!ext) return;
+    Arena *arena = arena_new(0);
+    ExtSearchResult *r;
+    u32 n;
+    Str error;
+    Str body = S(
+        "{\"type\": \"search\", \"query\": {\"original\": \"wye\", \"more\": [1, {\"a\": null}]},\n"
+        " \"web\": {\"type\": \"search\", \"results\": [\n"
+        "  {\"title\": \"Wye \\u2014 an editor\", \"url\": \"https:\\/\\/wye.example\\/a?b=1\",\n"
+        "   \"is_source_local\": false, \"description\": \"A <strong>code<\\/strong> editor "
+        "\\ud83d\\ude00 \\\"quoted\\\"\\n2 < 3\", \"profile\": {\"name\": \"x\"}},\n"
+        "  {\"url\": \"http://second.example/\", \"title\": \"Second\", \"age\": 3},\n"
+        "  {\"title\": 7, \"url\": \"https://third.example/\", \"description\": null},\n"
+        "  {}\n"
+        " ]}, \"after\": true}");
+    CHECK(extension_search_results(ext, S("brave"), body, arena, &r, &n, &error));
+    CHECK_STR(error, S(""));
+    CHECK_EQ(n, 4);
+    if (n == 4) {
+        CHECK_STR(r[0].title, S("Wye \xe2\x80\x94 an editor"));
+        CHECK_STR(r[0].url, S("https://wye.example/a?b=1"));
+        CHECK_STR(r[0].extract, S("A code editor \xf0\x9f\x98\x80 \"quoted\"\n2 < 3"));
+        CHECK_STR(r[1].title, S("Second"));
+        CHECK_STR(r[1].url, S("http://second.example/"));
+        CHECK_STR(r[1].extract, S(""));
+        // A field that is not a string is an empty one.
+        CHECK_STR(r[2].title, S(""));
+        CHECK_STR(r[2].url, S("https://third.example/"));
+        CHECK_STR(r[2].extract, S(""));
+        CHECK_STR(r[3].url, S(""));
+    }
+
+    // Half of a pair is no character; a pair that is whole is one.
+    CHECK(extension_search_results(
+        ext, S("brave"),
+        S("{\"web\":{\"results\":[{\"title\":\"a\\ud83dz\\ude00\\u00e9\\u0041\",\"url\":\"\"}]}}"),
+        arena, &r, &n, &error));
+    CHECK_EQ(n, 1);
+    if (n == 1)
+        CHECK_STR(r[0].title, S("a\xef\xbf\xbdz\xef\xbf\xbd\xc3\xa9"
+                                "A"));
+
+    // No results, and answers that are something else: none, and no failure.
+    static const char *const k_none[] = {
+        "{\"web\": {\"results\": []}}",
+        "{\"web\": {}}",
+        "{}",
+        "{\"news\": {\"results\": [{\"title\": \"n\", \"url\": \"https://n.example/\"}]}}",
+        "",
+        "[]",
+        "{\"web\": 3}",
+        "{\"web\": {\"results\": {}}}",
+        "not json",
+        "{\"web\": {\"results\": [",
+    };
+    for (usize i = 0; i < ARRAY_LEN(k_none); i++) {
+        CHECK(extension_search_results(ext, S("brave"), str_from_cstr(k_none[i]), arena, &r, &n,
+                                       &error));
+        CHECK_EQ(n, 0);
+    }
+    // What was read before an answer breaks is kept; the broken result is not.
+    CHECK(extension_search_results(
+        ext, S("brave"),
+        S("{\"web\":{\"results\":[{\"title\":\"one\",\"url\":\"https://a.example/\"},"
+          "{\"title\":\"two\",\"url\":\"https://b.exa"),
+        arena, &r, &n, &error));
+    CHECK_EQ(n, 1);
+    if (n == 1) CHECK_STR(r[0].title, S("one"));
+    // An escape JSON does not have, and a control character in a string.
+    CHECK(extension_search_results(ext, S("brave"),
+                                   S("{\"web\":{\"results\":[{\"title\":\"a\\xb\"}]}}"), arena, &r,
+                                   &n, &error));
+    CHECK_EQ(n, 0);
+    CHECK(extension_search_results(ext, S("brave"),
+                                   S("{\"web\":{\"results\":[{\"title\":\"a\nb\"}]}}"), arena, &r,
+                                   &n, &error));
+    CHECK_EQ(n, 0);
+
+    CHECK(!extension_search_results(ext, S("nobody"), S("{}"), arena, &r, &n, &error));
+    CHECK_STR(error, S("no such search provider"));
+    arena_free(arena);
+    extension_free(ext);
+}
+
+// What a provider hands back is bounded here, whatever the answer holds.
+TEST(extension_search_results_are_bounded) {
+    Extension *ext = brave();
+    if (!ext) return;
+    Arena *arena = arena_new(0);
+    Array(char) body = {0};
+    const char *open = "{\"web\":{\"results\":[";
+    array_append(&body, open, strlen(open));
+    for (u32 i = 0; i < 30; i++) {
+        char item[100];
+        int len = snprintf(item, sizeof item, "%s{\"title\":\"t%u\",\"url\":\"https://e/%u\"}",
+                           i ? "," : "", i, i);
+        array_append(&body, item, (usize)len);
+    }
+    // A last one with a title of 5000 bytes.
+    const char *last = ",{\"url\":\"https://long/\",\"title\":\"";
+    array_append(&body, last, strlen(last));
+    for (u32 i = 0; i < 5000; i++) array_push(&body, 'x');
+    array_append(&body, "\"}]}}", 5);
+
+    ExtSearchResult *r;
+    u32 n;
+    Str error;
+    CHECK(extension_search_results(ext, S("brave"), (Str){body.items, body.len}, arena, &r, &n,
+                                   &error));
+    CHECK_EQ(n, EXT_SEARCH_RESULTS_MAX);
+    if (n) CHECK_STR(r[n - 1].title, S("t19"));
+
+    // The long one alone: its title cut, the rest whole.
+    usize from = 0;
+    for (usize i = 0; i + 6 < body.len; i++)
+        if (!memcmp(body.items + i, ",{\"url", 6)) from = i + 1;
+    Str one =
+        str_fmt(arena, "{\"web\":{\"results\":[%.*s", (int)(body.len - from), body.items + from);
+    CHECK(extension_search_results(ext, S("brave"), one, arena, &r, &n, &error));
+    CHECK_EQ(n, 1);
+    if (n == 1) {
+        CHECK_EQ(r[0].title.len, EXT_SEARCH_FIELD_MAX);
+        CHECK_STR(r[0].url, S("https://long/"));
+    }
+
+    // An answer larger than 2 MiB is not handed to the module at all.
+    usize big_len = (2u << 20) + 1;
+    char *big = malloc(big_len);
+    memset(big, ' ', big_len);
+    CHECK(!extension_search_results(ext, S("brave"), (Str){big, big_len}, arena, &r, &n, &error));
+    CHECK(str_find(error, S("2 MiB")) != STR_NPOS);
+    CHECK(
+        extension_search_results(ext, S("brave"), (Str){big, big_len - 1}, arena, &r, &n, &error));
+    CHECK_EQ(n, 0);
+    free(big);
+    array_free(&body);
+    arena_free(arena);
+    extension_free(ext);
+}
+
+// Nesting deeper than a real answer has stops the reading; it does not run the module out of
+// its stack.
+TEST(extension_search_results_survive_deep_nesting) {
+    Extension *ext = brave();
+    if (!ext) return;
+    Arena *arena = arena_new(0);
+    Array(char) body = {0};
+    const char *open = "{\"web\":{\"results\":[{\"title\":\"a\",\"url\":\"https://a/\"},{\"x\":";
+    array_append(&body, open, strlen(open));
+    for (u32 i = 0; i < 5000; i++) array_push(&body, '[');
+    ExtSearchResult *r;
+    u32 n;
+    Str error;
+    CHECK(extension_search_results(ext, S("brave"), (Str){body.items, body.len}, arena, &r, &n,
+                                   &error));
+    CHECK_STR(error, S(""));
+    CHECK_EQ(n, 1);
+    array_free(&body);
+    arena_free(arena);
+    extension_free(ext);
+}
+
+// A command of a module that also has providers sees no input, and what it writes as a path
+// or a result goes nowhere; a provider that is given a document's API reads an empty one.
+TEST(extension_search_api_is_apart_from_commands) {
+    Extension *ext = extension_load(WYE_SOURCE_DIR "/extensions/example", NULL, 0);
+    CHECK(ext != NULL);
+    if (!ext) return;
+    Arena *arena = arena_new(0);
+    Str path, error;
+    CHECK(!extension_search_request(ext, S("uppercase"), S("q"), 8, arena, &path, &error));
+    CHECK_STR(error, S("no such search provider"));
+    arena_free(arena);
+    extension_free(ext);
+}

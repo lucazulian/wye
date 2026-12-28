@@ -1,0 +1,12 @@
+# "play": "off" silences the sounds even with a screen reader told.
+project code
+open main.c
+settings {"accessibility": {"screen_reader": "on", "sounds": {"play": "off"}}}
+---
+click text 3:5
+action toggle-fold
+click text 1:1
+click text 3:1
+expect a11y.sounds
+expect-match a11y.last-said ^folded
+quit

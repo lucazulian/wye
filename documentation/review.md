@@ -235,6 +235,14 @@ time:
 Removed lines come from the old revision. Added and unchanged lines come from the new side. Both
 are drawn with the file's syntax colors and their own line numbers.
 
+### Coverage of the changed lines
+
+With a coverage report loaded ([Code coverage](coverage.md)), the header of a file says how
+much of the change the tests ran: `changed lines: 18 of 25 covered`, counted over the lines the
+change added or modified that the report speaks of. The lines that did not run are marked in
+the gutter, and Run > Coverage > Next Uncovered Line goes through them, from one file to the
+next. A file whose newer side is not the working tree's has no figure.
+
 ### Layouts
 
 | Layout | What it shows |

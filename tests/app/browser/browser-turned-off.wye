@@ -1,0 +1,12 @@
+# ai.browser.enabled false: no browser tool is offered, whatever is installed.
+project lines
+model
+browser shop
+settings {"ai": {"base_url": "@MODEL@", "browser": {"enabled": false, "program": "@BIN@/fake_browser"}}}
+---
+action agent-panel
+expect-match browser ^browser:none .* why:ai\.browser\.enabled is false
+text which tools
+key enter
+expect-no-match agent.last browser_
+quit

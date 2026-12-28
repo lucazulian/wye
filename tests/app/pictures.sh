@@ -157,7 +157,33 @@ recording() {
     shoot recording "$sources" --no-lsp
 }
 
-all="language_servers terminal data_sources edit_predictions embedded collaboration remote_development voice_input recording"
+# An agent's browser: a real one of the Chromium family on the pages of tests/data/browser/site,
+# served on this machine by browser_check, with tests/fake_model.c as the model.
+agent_browser() {
+    program=$("$bin/browser_check" --find 2> /dev/null) || {
+        echo "pictures.sh: agent-browser skipped, no browser of the Chromium family"
+        return
+    }
+    run=$root/agent-browser
+    mkdir -p "$run/project" "$run/config" "$run/data"
+    cp "$sources/src/text/rope.c" "$run/project/"
+    "$bin/browser_check" --serve "$here/../data/browser/site" "$run/site-port" &
+    site=$!
+    "$bin/fake_model" --stay --port-file "$run/model-port" > /dev/null &
+    model=$!
+    wait_for_file "$run/site-port" && wait_for_file "$run/model-port" || { kill $site $model; exit 1; }
+    port=$(cat "$run/site-port")
+    printf '{ "inline_blame": false, "sidebar_width": 400, "ai": { "base_url": "http://127.0.0.1:%s", "browser": { "program": "%s" }, "web": { "allowed_sites": ["127.0.0.1:%s"] } } }\n' \
+        "$(cat "$run/model-port")" "$program" "$port" > "$run/config/settings.json"
+    sed -e "s|@OUT@|$out|g" -e "s|@PORT@|$port|g" "$here/pictures/agent-browser.script" > "$run/script"
+    ANTHROPIC_API_KEY=test-key WYE_CONFIG_DIR="$run/config" WYE_DATA_DIR="$run/data" \
+        "$bin/wye" --hidden --no-lsp --no-session --script "$run/script" "$run/project" || true
+    kill $site $model
+    wait $site $model 2> /dev/null || true
+    test -s "$out/agent-browser.bmp" || { echo "pictures.sh: agent-browser.bmp was not taken" >&2; exit 1; }
+}
+
+all="language_servers terminal data_sources edit_predictions embedded collaboration remote_development voice_input recording agent_browser"
 [ $# -gt 0 ] || set -- $all
 for picture; do
     "$(echo "$picture" | tr - _)"

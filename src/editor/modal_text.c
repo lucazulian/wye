@@ -316,6 +316,9 @@ static bool paragraph_object(ModalText *t, u32 offset, bool inner, u32 count, Mo
             blank = mt_row_blank(t, last);
         }
         while (last + 1 < rows && mt_row_blank(t, last + 1) == blank) last++;
+        // Around blank lines: those and the paragraph after them.
+        if (!inner && blank)
+            while (last + 1 < rows && !mt_row_blank(t, last + 1)) last++;
         if (!inner && !blank) {
             if (last + 1 < rows && mt_row_blank(t, last + 1)) {
                 last++;
@@ -516,7 +519,6 @@ static bool item_object(Modal *m, ModalText *t, u32 offset, bool inner, ModalRan
 bool modal_text_object(Modal *m, u32 offset, u32 ch, bool inner, u32 count, ModalRange *out) {
     ModalText t;
     mt_init(&t, m->ed);
-    count = MAX(count, 1);
     switch (ch) {
     case 'w':
         return word_object(&t, offset, false, inner, count, out);

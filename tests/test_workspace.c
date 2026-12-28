@@ -462,6 +462,83 @@ TEST(config_telemetry_settings) {
     arena_free(a);
 }
 
+TEST(config_accessibility_settings) {
+    Arena *a = arena_new(0);
+    Settings s;
+    settings_default(&s);
+    Str err = {0};
+    // A screen reader is followed when one runs; everything is announced; Tab indents.
+    CHECK_EQ(s.accessibility.screen_reader, SCREEN_READER_AUTO);
+    CHECK(!s.accessibility.tab_moves_focus);
+    for (u32 i = 0; i < ANNOUNCE_COUNT; i++) CHECK(s.accessibility.announce[i]);
+    CHECK(settings_load(&s,
+                        S("{\"accessibility\": {\"screen_reader\": \"on\", \"tab_moves_focus\": "
+                          "true, \"announce\": {\"save\": false, \"agent\": false}}}"),
+                        a, &err));
+    CHECK_EQ(s.accessibility.screen_reader, SCREEN_READER_ON);
+    CHECK(s.accessibility.tab_moves_focus);
+    CHECK(!s.accessibility.announce[ANNOUNCE_SAVE] && !s.accessibility.announce[ANNOUNCE_AGENT]);
+    CHECK(s.accessibility.announce[ANNOUNCE_FIND] && s.accessibility.announce[ANNOUNCE_TASKS]);
+    CHECK(settings_load(&s, S("{\"accessibility\": {\"screen_reader\": \"off\"}}"), a, &err));
+    CHECK_EQ(s.accessibility.screen_reader, SCREEN_READER_OFF);
+    CHECK(s.accessibility.tab_moves_focus); // a key that is not there keeps its value
+    // A word that is no mode, a value of the wrong type and a section that is no object are
+    // ignored.
+    CHECK(settings_load(&s,
+                        S("{\"accessibility\": {\"screen_reader\": \"loud\", \"announce\": "
+                          "{\"find\": \"no\"}}}"),
+                        a, &err));
+    CHECK_EQ(s.accessibility.screen_reader, SCREEN_READER_OFF);
+    CHECK(s.accessibility.announce[ANNOUNCE_FIND]);
+    CHECK(settings_load(&s, S("{\"accessibility\": \"on\"}"), a, &err));
+    CHECK_EQ(s.accessibility.screen_reader, SCREEN_READER_OFF);
+    CHECK(settings_load(&s, S("{\"accessibility\": {\"announce\": true}}"), a, &err));
+    CHECK(!s.accessibility.announce[ANNOUNCE_SAVE]);
+    arena_free(a);
+}
+
+TEST(config_accessibility_sounds) {
+    Arena *a = arena_new(0);
+    Settings s;
+    settings_default(&s);
+    Str err = {0};
+    // Sounds follow the screen reader, at half volume, every one of them.
+    CHECK_EQ(s.accessibility.sounds, SOUNDS_AUTO);
+    CHECK_EQ(s.accessibility.sound_volume, 50);
+    for (u32 i = 0; i < LINE_SOUND_COUNT; i++) CHECK(s.accessibility.sound[i]);
+    CHECK_STR(str_from_cstr(k_line_sound_names[LINE_SOUND_ERROR]), S("error"));
+    CHECK_STR(str_from_cstr(k_line_sound_names[LINE_SOUND_WARNING]), S("warning"));
+    CHECK_STR(str_from_cstr(k_line_sound_names[LINE_SOUND_BREAKPOINT]), S("breakpoint"));
+    CHECK_STR(str_from_cstr(k_line_sound_names[LINE_SOUND_FOLD]), S("fold"));
+    CHECK(settings_load(&s,
+                        S("{\"accessibility\": {\"sounds\": {\"play\": \"on\", \"volume\": 80, "
+                          "\"warning\": false, \"fold\": false}}}"),
+                        a, &err));
+    CHECK_EQ(s.accessibility.sounds, SOUNDS_ON);
+    CHECK_EQ(s.accessibility.sound_volume, 80);
+    CHECK(s.accessibility.sound[LINE_SOUND_ERROR] && s.accessibility.sound[LINE_SOUND_BREAKPOINT]);
+    CHECK(!s.accessibility.sound[LINE_SOUND_WARNING] && !s.accessibility.sound[LINE_SOUND_FOLD]);
+    CHECK(settings_load(&s, S("{\"accessibility\": {\"sounds\": {\"play\": \"off\"}}}"), a, &err));
+    CHECK_EQ(s.accessibility.sounds, SOUNDS_OFF);
+    CHECK_EQ(s.accessibility.sound_volume, 80); // a key that is not there keeps its value
+    // A volume out of range is brought into it; a word that is no mode, a volume that is no
+    // number and a section that is no object are ignored.
+    CHECK(settings_load(&s, S("{\"accessibility\": {\"sounds\": {\"volume\": 900}}}"), a, &err));
+    CHECK_EQ(s.accessibility.sound_volume, 100);
+    CHECK(settings_load(&s, S("{\"accessibility\": {\"sounds\": {\"volume\": -3}}}"), a, &err));
+    CHECK_EQ(s.accessibility.sound_volume, 0);
+    CHECK(settings_load(&s,
+                        S("{\"accessibility\": {\"sounds\": {\"play\": \"loud\", \"volume\": "
+                          "\"high\", \"error\": 1}}}"),
+                        a, &err));
+    CHECK_EQ(s.accessibility.sounds, SOUNDS_OFF);
+    CHECK_EQ(s.accessibility.sound_volume, 0);
+    CHECK(s.accessibility.sound[LINE_SOUND_ERROR]);
+    CHECK(settings_load(&s, S("{\"accessibility\": {\"sounds\": true}}"), a, &err));
+    CHECK_EQ(s.accessibility.sounds, SOUNDS_OFF);
+    arena_free(a);
+}
+
 TEST(config_zen_mode_settings) {
     Arena *a = arena_new(0);
     Settings s;
@@ -2662,5 +2739,70 @@ TEST(settings_hex_editor_bytes_per_row_read_and_clamped) {
     CHECK(settings_load(&back, (Str){(const char *)out.items, out.len}, a, &err));
     CHECK_EQ(back.hex_bytes_per_row, 24);
     array_free(&out);
+    arena_free(a);
+}
+
+TEST(settings_of_coverage_have_their_defaults_and_are_read) {
+    Arena *a = arena_new(0);
+    Settings s;
+    Str err = {0};
+    settings_default(&s);
+    CHECK(s.gutter_coverage && s.coverage.show && s.coverage.status_bar && s.coverage.branches);
+    CHECK(!s.coverage.highlight_lines && !s.coverage.show_in_tree);
+    CHECK_EQ(s.coverage.warn, 80);
+    CHECK_EQ(s.coverage.bad, 50);
+    CHECK_EQ(s.coverage.stale, COVERAGE_STALE_DIM);
+    CHECK_EQ(s.coverage.file_count, 0);
+    CHECK_EQ(s.coverage.path_map_count, 0);
+    CHECK(settings_load(
+        &s,
+        S("{\"gutter\": {\"coverage\": false},"
+          " \"coverage\": {\"show\": false, \"files\": [\"coverage/lcov.info\", 3, \"\","
+          " \" **/coverage.xml \"], \"highlight_lines\": true, \"show_in_tree\": true,"
+          " \"status_bar\": false, \"branches\": false,"
+          " \"thresholds\": {\"warn\": 150, \"bad\": -4},"
+          " \"path_map\": [[\"/home/ci/work/\", \"\"], [\"only one\"], [\"\", \"x\"], [1, 2],"
+          " [\"/b/\", \"src/\"]], \"stale\": \"hide\"}}"),
+        a, &err));
+    CHECK(!s.gutter_coverage && !s.coverage.show && !s.coverage.status_bar);
+    CHECK(!s.coverage.branches && s.coverage.highlight_lines && s.coverage.show_in_tree);
+    // Thresholds are brought within 0..100.
+    CHECK_EQ(s.coverage.warn, 100);
+    CHECK_EQ(s.coverage.bad, 0);
+    CHECK_EQ(s.coverage.stale, COVERAGE_STALE_HIDE);
+    // What is not a path is left out, and blanks around one are dropped.
+    CHECK_EQ(s.coverage.file_count, 2);
+    CHECK_STR(str_from_cstr(s.coverage.files[0]), S("coverage/lcov.info"));
+    CHECK_STR(str_from_cstr(s.coverage.files[1]), S("**/coverage.xml"));
+    // A pair is two strings, the first not empty.
+    CHECK_EQ(s.coverage.path_map_count, 2);
+    CHECK_STR(str_from_cstr(s.coverage.path_map[0][0]), S("/home/ci/work/"));
+    CHECK_STR(str_from_cstr(s.coverage.path_map[0][1]), S(""));
+    CHECK_STR(str_from_cstr(s.coverage.path_map[1][1]), S("src/"));
+    CHECK(settings_load(&s, S("{\"coverage\": {\"stale\": \"show\"}}"), a, &err));
+    CHECK_EQ(s.coverage.stale, COVERAGE_STALE_SHOW);
+    // An unknown word keeps what was there; the other keys stay as they were.
+    CHECK(settings_load(&s, S("{\"coverage\": {\"stale\": \"blink\"}}"), a, &err));
+    CHECK_EQ(s.coverage.stale, COVERAGE_STALE_SHOW);
+    CHECK_EQ(s.coverage.file_count, 2);
+    // What is written reads back the same.
+    ByteBuf out = {0};
+    JsonWriter w = json_writer(&out);
+    json_begin_object(&w);
+    settings_write(&w, &s);
+    json_end_object(&w);
+    Settings back;
+    settings_default(&back);
+    CHECK(settings_load(&back, (Str){(const char *)out.items, out.len}, a, &err));
+    CHECK(!memcmp(&back.coverage, &s.coverage, sizeof s.coverage));
+    CHECK_EQ(back.gutter_coverage, s.gutter_coverage);
+    array_free(&out);
+    // The three colors follow good, bad and warn in a theme that does not name them.
+    ThemeSpec t;
+    CHECK(theme_builtin(&t, S("wye-dark")));
+    theme_resolve(&t);
+    CHECK_EQ(t.colors[THEME_coverage_covered], t.colors[THEME_good]);
+    CHECK_EQ(t.colors[THEME_coverage_uncovered], t.colors[THEME_bad]);
+    CHECK_EQ(t.colors[THEME_coverage_partial], t.colors[THEME_warn]);
     arena_free(a);
 }

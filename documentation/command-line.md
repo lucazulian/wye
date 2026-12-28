@@ -51,9 +51,9 @@ path to: `wye -w` is then the Wye itself, and ends when it quits.
 
 | Flag | Effect |
 | --- | --- |
-| `--size PT` | Font size in points, 6 to 72. Wins over `font_size` in the settings |
+| `--size PT` | Font size in points, 6 to 72. Wins over `font_size` in the settings. `PT` is a number such as `13` or `13.5`: anything else is said and Wye exits with 2 |
 | `--wrap` | Soft wrap on, whatever the settings say |
-| `--line N` | With a file: put the cursor on line `N` |
+| `--line N` | With a file: put the cursor on line `N`. `N` is a whole number: anything else is said and Wye exits with 2 |
 | `--no-session` | Neither restore nor save the session of the project. Nothing unsaved is kept for the next start either, so quitting asks about unsaved changes (see [Hot exit](hot-exit.md)) |
 | `--no-lsp` | Start no language servers |
 | `--new-window` | Open the path in a window of its own, also when its folder is open already (a second window on that project) |
@@ -67,7 +67,7 @@ path to: `wye -w` is then the Wye itself, and ends when it quits.
 | `--join SOCKET` | Edit the file that another `wye` shares at `SOCKET` |
 | `--diff OLD NEW` | Compare the two files in a tab of their own (see [Compare](compare.md)). The project is the one `NEW` would open, unless a folder is given too; the session is not restored |
 | `--demo-peer` | A simulated second person types in the first file (to see collaboration at work) |
-| `--bench SECONDS` | Scroll through the file for `SECONDS`, print frame statistics, exit. Implies `--no-session` and `--no-lsp` |
+| `--bench SECONDS` | Scroll through the file for `SECONDS` (a number, as for `--size`), print frame statistics, exit. Implies `--no-session` and `--no-lsp` |
 | `--bench-type` | With `--bench`: type in the middle of the file instead of scrolling, and report how often highlighting lagged behind |
 | `--bench-lsp` | With `--bench`: keep the language servers running |
 | `--bench-windows N` | With `--bench`: first open `N` more windows on the project (at most 32) and print when the first window had its first frame and what memory the process held then, and the time and memory each further window took |
@@ -259,9 +259,12 @@ after each command are a test's only.
 | `db-state PATH` | Writes the data sources' state as text to a file |
 | `wait-docker TEXT` | The same as `wait-for`, on the Containers tab's state: boxes, cards with their state and position, links with their kind, the selection, the detail. It never holds an environment value |
 | `docker-state PATH` | Writes that state as text to a file |
+| `wait-browser TEXT` | The same as `wait-for`, on the state of the agents' browsers and of the Browser tab (the query `browser`, see [Testing](testing.md)) |
+| `browser-state PATH` | Writes that state as text to a file |
 | `voice-audio PATH` | A WAV file (8- or 16-bit PCM, 8 to 48 kHz) that stands for the microphone: voice input hears it from its next recording on, a screen recording from its start. A relative path is in the project |
 | `wait-voice TEXT` | The same as `wait-for`, on voice input's state as text (`state`, `setup`, `heard`, `text`, `result` lines) |
 | `wait-tests TEXT` | The same, on the last test run's summary (the query `tests`) |
+| `wait-coverage TEXT` | The same, on the coverage loaded: the queries `coverage.summary` and `coverage.reports`, on two lines |
 | `wait-python TEXT` | The same, on what the Python Console's terminal holds (the query `python.console`) |
 | `wait-notebook TEXT` | The same, on the state of the notebook in front: four lines, `kernel:`, `cells:`, `outputs:` and `input:`, each with the value of its `notebook.` query (see [Testing](testing.md)) |
 | `wait-data TEXT` | The same, on the table of a Python value in the dock (the query `data`) |

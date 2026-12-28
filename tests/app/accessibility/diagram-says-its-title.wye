@@ -1,0 +1,15 @@
+# A Mermaid diagram of the Markdown preview is a picture named by its accTitle line; its
+# accDescr is the description a screen reader reads after it.
+project basic
+open notes.md
+settings {"accessibility": {"screen_reader": "on"}}
+---
+disk-write d.md ```mermaid\nflowchart LR\n  accTitle: Build steps\n  accDescr: From source to binary\n  A --> B\n```\n
+key cmd-p
+text d.md
+key enter
+expect tab d.md
+menu View > Preview
+expect tab Preview d.md
+expect-match a11y.tree \n      Build steps, image, flowchart\n
+quit

@@ -21,6 +21,8 @@ static void check_spans(MdSpans s) {
 // A diagram drawn: every item inside the picture, at numbers that are numbers, its texts valid.
 static void check_scene(Arena *a, Str source) {
     MermaidScene s;
+    Str acc_title, acc_descr;
+    mermaid_accessibility(a, source, &acc_title, &acc_descr);
     if (!mermaid_draw(a, source, (MermaidMetrics){8, 16, 24}, &s)) return;
     ASSERT(s.kind && s.item_count > 0 && s.item_count <= MERMAID_MAX_ITEMS);
     ASSERT(isfinite(s.width) && isfinite(s.height) && s.width >= 0 && s.height >= 0);

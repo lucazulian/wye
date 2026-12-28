@@ -1,0 +1,35 @@
+# The order the tabs were put in comes back when the project is opened again, with the thread
+# that was shown in front.
+project basic
+model
+---
+action agent-panel
+text say hello
+key enter
+expect agent.state idle
+action agent-new-thread
+text slow
+key enter
+expect agent.last slowly does it
+action agent-new-thread
+action agent-rename-thread
+text Third
+key enter
+drag agent thread-3 to agent thread-1
+expect agent.thread:1 Third
+expect agent.thread:2 say hello
+expect agent.thread:3 slow
+restart
+expect agent.threads 3
+expect agent.thread Third
+expect agent.thread:1 Third
+expect agent.thread:2 say hello
+expect agent.thread:3 slow
+action agent-next-thread
+action agent-move-thread-right
+restart
+expect agent.thread say hello
+expect agent.thread:1 Third
+expect agent.thread:2 slow
+expect agent.thread:3 say hello
+quit

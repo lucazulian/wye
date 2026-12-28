@@ -35,6 +35,7 @@ bool tasks_load(Tasks *tasks, Str json, bool project, Arena *arena, Str *error) 
         const JsonValue *v = list->items[i], *args = json_get(v, "args"), *env = json_get(v, "env");
         Task t = {.command = json_str(json_get(v, "command"), S("")),
                   .cwd = json_str(json_get(v, "cwd"), S("")),
+                  .coverage = str_trim(json_str(json_get(v, "coverage"), S(""))),
                   .project = project};
         const JsonValue *flash = json_get(v, "flash"), *monitor = json_get(v, "monitor");
         if (flash && flash->type == JSON_STRING) {

@@ -16,6 +16,7 @@
 #   make smoke-menus  the menu bar, context menus, file commands, switching project
 #   make smoke-preview  the image viewer, the Markdown preview and the SVG preview
 #   make smoke-keycast  the keystrokes overlay: the keys shown, toggled, faded, its settings and font
+#   make smoke-a11y  the panels toured with a screen reader's tree: nothing pressable without a name
 #   make smoke-search  a replacement across 20 files, reviewed in one tab
 #   make smoke-terminal  a shell, vi, find in the output and a task in the dock
 #   make smoke-tests  Go tests run from the gutter: a failure, run again, results (needs go)
@@ -31,6 +32,8 @@
 #   make collab-soak  relay, host and guests as processes typing at each other: DURATION=600
 #   make smoke-agent  a scripted model proposes a change to several files, accepted in parts
 #   make smoke-control  a shell script drives a running Wye with `wye ctl`: a thread in a worktree
+#   make smoke-browser  an agent and `wye ctl browser` drive the scripted browser: a page, a picture, a video
+#   make browser        the same module against a real Chromium and pages served here (not in CI)
 #   make smoke-predict  edit predictions from a scripted local model: ghost text, a box, Tab and undo
 #   make smoke-voice    voice input from a scripted whisper-server: dictation and spoken commands
 #   make smoke-record   screen recording: the window with sound, a pause, a tab; the videos checked
@@ -55,7 +58,8 @@
 #   make format-check  fail if lines changed since BASE (default main) are not clang-formatted
 #   make werror     the debug build with warnings as errors, as CI, in build/werror
 #   make coverage   which lines the tests run: unit tests, application tests and smoke targets
-#                   on a build with clang's coverage, a table per file and build/coverage/html
+#                   on a build with clang's coverage, a table per file, build/coverage/html and
+#                   build/coverage/lcov.info, which Wye shows beside the lines
 #   make check      everything a change must pass: format-check, werror, test, app-test and
 #                   every smoke target (needs a display); stops at the first failure
 #   make ci-linux   the Linux jobs of CI in a container (needs Docker): make test with clang
@@ -70,7 +74,7 @@ BASE ?= main
 WERROR ?= OFF
 CMAKE_FLAGS := -DWYE_WERROR=$(WERROR)
 
-.PHONY: all debug tsan sanopt release test fuzz converge properties mutate app-test screenshots smoke smoke-lsp smoke-share smoke-menus smoke-preview smoke-keycast smoke-search smoke-terminal smoke-tests smoke-git smoke-review smoke-compare smoke-debug smoke-gdb smoke-device smoke-collab smoke-remote collab-soak smoke-agent smoke-control smoke-predict smoke-voice smoke-record smoke-ext smoke-db smoke-containers smoke-kube smoke-notebook smoke-windows smoke-hot-exit pg sqlite docker jupyter lsp dap predict servers app run format format-check werror check ci-linux ci-linux-image ci-linux-shell coverage clean
+.PHONY: all debug tsan sanopt release test fuzz converge properties mutate app-test screenshots smoke smoke-lsp smoke-share smoke-menus smoke-preview smoke-keycast smoke-a11y smoke-search smoke-terminal smoke-tests smoke-git smoke-review smoke-compare smoke-debug smoke-gdb smoke-device smoke-collab smoke-remote collab-soak smoke-agent smoke-control smoke-browser browser smoke-predict smoke-voice smoke-record smoke-ext smoke-db smoke-containers smoke-kube smoke-notebook smoke-windows smoke-hot-exit pg sqlite docker jupyter lsp dap predict servers app run format format-check werror check ci-linux ci-linux-image ci-linux-shell coverage clean
 
 all: debug
 
@@ -99,7 +103,7 @@ test: debug tsan
 
 fuzz: sanopt
 	@for t in utf8 rope ops converge editor regex json diff term sixel syntax lsp snippets preview multi \
-			dap net http wasm pg sql sqlite mysql tds git telemetry docker kube voice icons thread history control http_file testresults bookmarks spell merge3 hosting proposal plan pcb uf2 gdbmi svd code_stats editorconfig emmet html_tags inline_assist html_text rule python_env pip_list python_code notebook zmtp jupyter_msg python_data instance jsonc_edit update encoding hot_exit macro agent_plan zip office import oauth mcp_remote receipt mesh; do \
+			dap net http wasm pg sql sqlite mysql tds git telemetry docker kube voice icons thread history control http_file testresults bookmarks spell merge3 hosting proposal plan pcb uf2 gdbmi svd code_stats editorconfig emmet html_tags inline_assist html_text rule python_env pip_list python_code notebook zmtp jupyter_msg python_data instance jsonc_edit update encoding hot_exit macro agent_plan zip office import oauth mcp_remote receipt mesh a11y dbus coverage site_rules search cdp snapshot; do \
 		echo "== fuzz_$$t ($(FUZZ_SECONDS)s)"; \
 		build/sanopt/fuzz_$$t --seconds $(FUZZ_SECONDS) || exit 1; \
 	done
@@ -149,10 +153,10 @@ screenshots: debug
 		sips -s format png build/screenshots/$$name.bmp \
 			--out documentation/screenshots/review-$$name.png > /dev/null || exit 1; \
 	done
-	@for name in agent-threads agent-threads-overview agent-plan agent-delegate agent-follow markdown-preview mermaid notebook python data-table spreadsheet settings-editor update theme-picker containers podman kubernetes modal-editing 3d-model 3d-model-text circuit-board circuit-board-text debugger http-client merge-conflict; do \
+	@for name in agent-threads agent-threads-overview agent-plan agent-delegate agent-follow markdown-preview mermaid notebook python data-table spreadsheet settings-editor update theme-picker containers podman kubernetes modal-editing accessibility 3d-model 3d-model-text circuit-board circuit-board-text debugger http-client merge-conflict coverage; do \
 		sips -s format png build/screenshots/$$name.bmp \
 			--out documentation/screenshots/$$name.png > /dev/null || exit 1; \
-	done; echo "screenshots: documentation/screenshots/review-*.png, agent-threads*.png, agent-plan.png, agent-delegate.png, agent-follow.png, markdown-preview.png, mermaid.png, notebook.png, python.png, data-table.png, spreadsheet.png, settings-editor.png, update.png, theme-picker.png, containers.png, podman.png, kubernetes.png, modal-editing.png, 3d-model.png, 3d-model-text.png, circuit-board.png, circuit-board-text.png, debugger.png, http-client.png, merge-conflict.png"
+	done; echo "screenshots: documentation/screenshots/review-*.png, agent-threads*.png, agent-plan.png, agent-delegate.png, agent-follow.png, markdown-preview.png, mermaid.png, notebook.png, python.png, data-table.png, spreadsheet.png, settings-editor.png, update.png, theme-picker.png, containers.png, podman.png, kubernetes.png, modal-editing.png, accessibility.png, 3d-model.png, 3d-model-text.png, circuit-board.png, circuit-board-text.png, debugger.png, http-client.png, merge-conflict.png, coverage.png"
 	@rm -rf $(README_SHOTS) && mkdir -p $(README_SHOTS)/project/queries $(README_SHOTS)/project/tests
 	@cp -R documentation extensions icons src AGENTS.md CMakeLists.txt Makefile README.md $(README_SHOTS)/project/
 	@cp -R queries/c $(README_SHOTS)/project/queries/ && cp tests/*.c tests/*.h $(README_SHOTS)/project/tests/
@@ -160,11 +164,11 @@ screenshots: debug
 		&& git -C $(README_SHOTS)/project -c user.name=wye -c user.email=wye@example.com \
 			-c commit.gpgsign=false commit -q -m "Sources"
 	@sh tests/app/pictures.sh build/debug build/screenshots $(README_SHOTS)/project
-	@for name in language-servers terminal data-sources edit-predictions embedded collaboration remote-development voice-input recording; do \
+	@for name in language-servers terminal data-sources edit-predictions embedded collaboration remote-development voice-input recording agent-browser; do \
 		test -f build/screenshots/$$name.bmp || continue; \
 		sips -s format png build/screenshots/$$name.bmp \
 			--out documentation/screenshots/$$name.png > /dev/null || exit 1; \
-	done; echo "screenshots: documentation/screenshots/language-servers.png, terminal.png, data-sources.png, edit-predictions.png, embedded.png, collaboration.png, remote-development.png, voice-input.png, recording.png"
+	done; echo "screenshots: documentation/screenshots/language-servers.png, terminal.png, data-sources.png, edit-predictions.png, embedded.png, collaboration.png, remote-development.png, voice-input.png, recording.png, agent-browser.png"
 	@for name in editor search preview project-statistics hex-editor compare git; do \
 		rm -rf $(README_SHOTS)/config && mkdir -p $(README_SHOTS)/config; \
 		WYE_CONFIG_DIR=$(CURDIR)/$(README_SHOTS)/config build/debug/wye --test tests/app/readme/$$name.wye \
@@ -305,6 +309,17 @@ smoke-keycast: debug
 	@for f in default/commands all/all courier/font missing/font; do test -s $(KEYCAST_RUN)/$$f.bmp || exit 1; done
 	@echo "smoke-keycast: ok"
 
+# The panels toured with the tree a screen reader is given: every control has a name.
+SMOKE_A11Y := build/smoke-a11y
+smoke-a11y: debug
+	@mkdir -p $(SMOKE_A11Y)/project/src $(SMOKE_A11Y)/config
+	@printf '# Notes\n\nSome notes.\n' > $(SMOKE_A11Y)/project/notes.md
+	@printf 'int main(void) { return 0; }\n' > $(SMOKE_A11Y)/project/src/main.c
+	@printf '{ "accessibility": { "screen_reader": "on" } }\n' > $(SMOKE_A11Y)/config/settings.json
+	WYE_CONFIG_DIR=$(CURDIR)/$(SMOKE_A11Y)/config build/debug/wye --hidden --no-lsp --no-session \
+		--script tests/app/a11y.script $(SMOKE_A11Y)/project
+	@echo "smoke-a11y: ok"
+
 # A replacement across 20 files, in one multibuffer.
 SMOKE_SEARCH := build/smoke-search
 smoke-search: debug
@@ -325,7 +340,7 @@ smoke-search: debug
 smoke-terminal: debug
 	$(eval TERM_RUN := build/smoke-terminal/$(shell date +%s))
 	@mkdir -p $(TERM_RUN)/project/.wye $(TERM_RUN)/config
-	@printf '[{"label": "write", "command": "echo task > task.txt"}]\n' > $(TERM_RUN)/project/.wye/tasks.json
+	@cp tests/app/terminal-tasks.json $(TERM_RUN)/project/.wye/tasks.json
 	@sed "s|@DIR@|$(TERM_RUN)|" tests/app/terminal.script > $(TERM_RUN)/script
 	SHELL=/bin/sh WYE_CONFIG_DIR=$(CURDIR)/$(TERM_RUN)/config build/debug/wye --hidden --no-lsp \
 		--no-session --script $(TERM_RUN)/script $(TERM_RUN)/project
@@ -342,7 +357,7 @@ smoke-tests: debug
 		exit 0; fi; \
 	mkdir -p $(TESTS_RUN)/project $(TESTS_RUN)/config $(TESTS_RUN)/gocache && \
 	printf 'module example.com/m\n\ngo 1.21\n' > $(TESTS_RUN)/project/go.mod && \
-	cp tests/data/tests/math_test.go $(TESTS_RUN)/project/ && \
+	cp tests/data/tests/math_test.go tests/data/tests/math.go $(TESTS_RUN)/project/ && \
 	sed "s|@DIR@|$(TESTS_RUN)|" tests/app/tests.script > $(TESTS_RUN)/script && \
 	GOCACHE=$(TESTS_RUN)/gocache GOTOOLCHAIN=local GOFLAGS=-mod=mod SHELL=/bin/sh \
 		WYE_CONFIG_DIR=$(TESTS_RUN)/config build/debug/wye --hidden --no-lsp --no-session \
@@ -575,6 +590,19 @@ smoke-control: debug
 	@seq -f 'line %02g' 1 20 | cmp - $(CTL_RUN)/project/a.txt
 	@test ! -e $(CTL_RUN)/project/c.txt
 	@echo "smoke-control: ok"
+
+# An agent's browser, with the scripted one: tests/app/browser.sh starts the model, Wye and the
+# checks, and says what failed.
+smoke-browser: debug
+	@mkdir -p build/smoke-browser
+	@tests/app/browser.sh $(CURDIR)/build/debug $(CURDIR)/build/smoke-browser/$(shell date +%s)
+
+# browser/browser against a real browser of the Chromium family and the pages of
+# tests/data/browser/site served on this machine. BROWSER names the program; without it the
+# first one found is run. Not part of CI.
+BROWSER ?=
+browser: debug
+	build/debug/browser_check tests/data/browser/site $(BROWSER)
 
 smoke-agent: debug
 	$(eval AGENT_RUN := $(CURDIR)/build/smoke-agent/$(shell date +%s))
@@ -1010,8 +1038,8 @@ werror:
 	@[ -f build/werror/build.ninja ] || cmake --preset debug -B build/werror -DWYE_WERROR=ON
 	cmake --build build/werror
 
-SMOKE_TARGETS := smoke smoke-lsp smoke-menus smoke-preview smoke-keycast smoke-search \
-	smoke-terminal smoke-tests smoke-git smoke-review smoke-compare smoke-share smoke-debug smoke-gdb smoke-device smoke-collab smoke-agent smoke-control \
+SMOKE_TARGETS := smoke smoke-lsp smoke-menus smoke-preview smoke-keycast smoke-a11y smoke-search \
+	smoke-terminal smoke-tests smoke-git smoke-review smoke-compare smoke-share smoke-debug smoke-gdb smoke-device smoke-collab smoke-agent smoke-control smoke-browser \
 	smoke-predict smoke-voice smoke-record smoke-ext smoke-db smoke-containers smoke-kube smoke-remote smoke-notebook \
 	smoke-windows smoke-hot-exit
 
@@ -1091,8 +1119,11 @@ coverage: build/coverage/build.ninja
 	$(call LLVM_TOOL,cov) show $$objects -instr-profile=build/coverage/wye.profdata \
 		-ignore-filename-regex='$(COVERAGE_IGNORE)' -format=html -output-dir=build/coverage/html > /dev/null; \
 	$(call LLVM_TOOL,cov) report $$objects -instr-profile=build/coverage/wye.profdata \
-		-ignore-filename-regex='$(COVERAGE_IGNORE)' | tee build/coverage/report.txt | tail -1
-	@echo "coverage: per file in build/coverage/report.txt, per line in build/coverage/html/index.html"
+		-ignore-filename-regex='$(COVERAGE_IGNORE)' | tee build/coverage/report.txt | tail -1; \
+	$(call LLVM_TOOL,cov) export $$objects -instr-profile=build/coverage/wye.profdata \
+		-ignore-filename-regex='$(COVERAGE_IGNORE)' -format=lcov > build/coverage/lcov.info
+	@echo "coverage: per file in build/coverage/report.txt, per line in build/coverage/html/index.html,"
+	@echo "coverage: as LCOV in build/coverage/lcov.info (Wye shows it: Run > Coverage > Load Report)"
 
 # Only the lines changed since BASE, uncommitted changes included: the tree is not formatted
 # uniformly, so checking whole files would report lines nobody touched. Needs git-clang-format,

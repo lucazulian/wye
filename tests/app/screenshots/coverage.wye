@@ -1,0 +1,20 @@
+# The picture of code coverage in documentation/coverage.md: `make screenshots`. A report read
+# with the project: the marks beside the lines, the lines that did not run tinted and marked
+# on the scroll bar, the percentages in the file tree and the status bar, the Coverage tab.
+project coverage
+open src/calc.c
+settings {"coverage": {"files": ["cov/lcov.info", "cov/second.info"], "show_in_tree": true, "highlight_lines": true}}
+tags screenshot
+window 1440 900
+---
+disk-touch cov/lcov.info
+disk-touch cov/second.info
+click tree "src"
+action coverage-open-summary
+expect tab Coverage
+click text 7:5 in pane 1
+action coverage-show-line
+expect coverage.status 62%
+expect status line 7 ran 3 times, 1 of 2 branches taken; not taken: 0
+shot build/screenshots/coverage.bmp
+quit

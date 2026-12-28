@@ -48,7 +48,7 @@
 #include <string.h>
 
 static const char *const k_font_candidates[] = {
-#ifdef __APPLE__
+#if OS_MACOS
     "/System/Library/Fonts/Menlo.ttc",
     "/System/Library/Fonts/Monaco.ttf",
     "/System/Library/Fonts/Apple Color Emoji.ttc",
@@ -68,7 +68,7 @@ static const char *const k_font_candidates[] = {
 // The interface's font when the settings name none: the system's. The first that
 // exists is taken; with none of them the interface keeps the text's font.
 static const char *const k_ui_font_candidates[] = {
-#ifdef __APPLE__
+#if OS_MACOS
     "/System/Library/Fonts/SFNS.ttf",
     "/System/Library/Fonts/HelveticaNeue.ttc",
 #else
@@ -360,7 +360,8 @@ static bool update_views(App *app, Pane *p, f64 dt, FontMetrics m) {
     if (p->tabs.items[p->active]->kind == TAB_CONTAINERS ||
         p->tabs.items[p->active]->kind == TAB_CONTAINER)
         return containers_update(app, p->tabs.items[p->active]);
-    if (p->tabs.items[p->active]->kind == TAB_STATS) return false; // laid out as it is drawn
+    if (p->tabs.items[p->active]->kind == TAB_STATS) return false;   // laid out as it is drawn
+    if (p->tabs.items[p->active]->kind == TAB_BROWSER) return false; // laid out as it is drawn
     if (p->tabs.items[p->active]->kind == TAB_KUBE ||
         p->tabs.items[p->active]->kind == TAB_KUBE_OBJECT)
         return false; // laid out as it is drawn
@@ -389,8 +390,10 @@ static void draw_frame(App *app) {
     u32 generation = fontset_atlas_generation(app->win->fonts);
     gfx_begin(app->win->renderer, app->win->fb_w, app->win->fb_h, g_theme.background);
     hints_begin(app);
+    a11y_frame_begin(app);
     panels_draw(app);
     hints_draw(app);
+    a11y_draw_focus(app);
     keycast_draw(app);
     Tab *tab = app_active_tab(app);
     if (tab && app->win->focus == FOCUS_EDITOR)
@@ -401,6 +404,7 @@ static void draw_frame(App *app) {
     gfx_atlas_update(app->win->renderer, atlas, aw, ah, y0, y1);
     fontset_atlas_clean(app->win->fonts);
     gfx_end(app->win->renderer);
+    a11y_frame_end(app);
     // The atlas filled up and was reset mid-frame: glyphs queued earlier
     // point at stale texels, so draw again, in every window that draws from it.
     if (fontset_atlas_generation(app->win->fonts) != generation)
@@ -571,6 +575,10 @@ static void dispatch_event(App *app, const Event *ev) {
             stats_scroll(app, pane->tabs.items[pane->active], ev);
             break;
         }
+        if (pane->tabs.items[pane->active]->kind == TAB_BROWSER) {
+            agent_browser_scroll(app, pane->tabs.items[pane->active], ev);
+            break;
+        }
         if (pane->tabs.items[pane->active]->kind == TAB_KUBE ||
             pane->tabs.items[pane->active]->kind == TAB_KUBE_OBJECT) {
             kube_scroll(app, pane->tabs.items[pane->active], ev);
@@ -606,12 +614,15 @@ static void dispatch_event(App *app, const Event *ev) {
         break;
     }
     case EV_KEY_UP:
+        if (agent_browser_key(app, ev, false)) break;
         predict_mods(app, ev->mods);
         tab_switcher_mods(app, ev->mods);
         voice_key_up(app, ev->key);
         break;
     case EV_KEY_DOWN:
         telemetry_input(app);
+        // A page the person took over: the key is the page's, and is shown and kept nowhere.
+        if (agent_browser_key(app, ev, true)) break;
         predict_mods(app, ev->mods);
         if (!ev->repeat) keycast_key_event(app, ev->mods, ev->key);
         if (voice_key_down(app, ev->key, ev->repeat)) break;
@@ -619,6 +630,10 @@ static void dispatch_event(App *app, const Event *ev) {
         // with a character that this layout types with Shift (Cmd+/ on an Italian keyboard is
         // Cmd+Shift+7) is found through that character, if the key itself is not bound.
         // The window is named: the key may bring another one to the front.
+        if (a11y_key(app, ev->mods, ev->key)) {
+            app->dirty = true;
+            break;
+        }
         AppWindow *pressed_in = app->win;
         pressed_in->key_down_mods = ev->mods;
         bool pressed = app_key_press(app, ev->mods, ev->key, ev->key_char);
@@ -631,6 +646,7 @@ static void dispatch_event(App *app, const Event *ev) {
         // Shortcuts arrive as key events; text only when no command key is held, and not the
         // text of a key a sequence of keys took (the w of "ctrl-x w").
         if (ev->mods & (MOD_SUPER | MOD_CTRL)) break;
+        if (agent_browser_text(app, ev)) break;
         if (app->win->chord.eat_text) {
             app->win->chord.eat_text = false;
             break;
@@ -687,6 +703,11 @@ static void dispatch_event(App *app, const Event *ev) {
             stats_mouse_down(app, t, ev);
             break;
         }
+        if (t->kind == TAB_BROWSER) {
+            app->win->drag_tab = t;
+            agent_browser_mouse_down(app, t, ev);
+            break;
+        }
         if (t->kind == TAB_SETTINGS) {
             app->win->drag_tab = t;
             settings_view_mouse_down(app, t, ev);
@@ -714,11 +735,7 @@ static void dispatch_event(App *app, const Event *ev) {
         if (git_peek_click(app, t, ev->x, ev->y)) break;
         if (git_blame_click(app, t, ev->x, ev->y)) break;
         if (ev->button == 1 && color_picker_swatch_click(app, t, ev->x, ev->y)) break;
-#ifdef __APPLE__
-        const u32 cmd = MOD_SUPER;
-#else
-        const u32 cmd = MOD_CTRL;
-#endif
+        const u32 cmd = OS_CMD_MOD;
         if ((ev->mods & cmd) && rect_contains(pane->content, ev->x, ev->y)) {
             editor_set_cursor(t->ed, eview_hit(&t->view, ev->x, ev->y));
             app_run_action(app, "go-to-definition");
@@ -737,6 +754,7 @@ static void dispatch_event(App *app, const Event *ev) {
         if (color_picker_mouse_drag(app, ev->x, ev->y)) break;
         status_bar_mouse_move(app, ev->x, ev->y);
         stats_mouse_move(app, ev->x, ev->y);
+        agent_browser_mouse_move(app, ev->x, ev->y);
         settings_view_mouse_move(app, ev->x, ev->y);
         // The buttons of an update's card light up under the pointer.
         if (app->update_card.open) app->dirty = true;
@@ -843,6 +861,8 @@ static void dispatch_event(App *app, const Event *ev) {
                 kube_mouse_up(app, released, ev->x, ev->y);
             else if (released->kind == TAB_STATS)
                 stats_mouse_up(app, released, ev->x, ev->y);
+            else if (released->kind == TAB_BROWSER)
+                agent_browser_mouse_up(app, released, ev->x, ev->y);
             else if (released->kind == TAB_SETTINGS)
                 settings_view_mouse_up(app, released, ev->x, ev->y);
             else if (released->kind == TAB_NOTEBOOK)
@@ -909,6 +929,10 @@ static void dispatch_event(App *app, const Event *ev) {
         macro_note_action(app, ev->text);
         app_run_action(app, ev->text);
         break;
+    case EV_A11Y:
+        app->dirty = true;
+        a11y_request(app, ev);
+        break;
     case EV_TIMER:
     case EV_WAKE:
     default:
@@ -969,6 +993,8 @@ static void handle_event(App *app, const Event *ev) {
 //   podman-state PATH      write that text to a file
 //   wait-kube TEXT         wait until the Kubernetes tab's state, as text, contains TEXT
 //   kube-state PATH        write that text to a file
+//   wait-browser TEXT      the same for the agents' browsers and the Browser tab
+//   browser-state PATH     write that text to a file
 //   voice-audio PATH       a WAV file that stands for the microphone (voice input, recordings);
 //                          a relative path is in the project
 //   clipboard-image PATH   the bytes of a picture of the project put on the (private)
@@ -976,6 +1002,8 @@ static void handle_event(App *app, const Event *ev) {
 //   wait-voice TEXT        wait until voice input's state, as text, contains TEXT
 //   wait-tests TEXT        wait until the last test run's summary (the query "tests")
 //                          contains TEXT
+//   wait-coverage TEXT     wait until the coverage loaded (the queries "coverage.summary" and
+//                          "coverage.reports", on two lines) contains TEXT
 //   voice-state PATH       write that text to a file
 //   wait-record TEXT       wait until screen recording's state, as text, contains TEXT
 //   record-state PATH      write that text to a file: its state, and the last file written
@@ -1010,9 +1038,11 @@ typedef struct Script {
     bool expect_docker;   // in the Containers tab's state
     bool expect_podman;   // in the Podman tab's state
     bool expect_kube;     // in the Kubernetes tab's state
+    bool expect_browser;  // in the state of the agents' browsers
     bool expect_voice;    // in voice input's state
     bool expect_record;   // in the state of screen recording
     bool expect_tests;    // in the summary of the last test run
+    bool expect_coverage; // in the coverage loaded: its summary and its reports
     bool expect_python;   // in the Python console
     bool expect_notebook; // in the notebook's state: kernel, cells, outputs, input
     bool expect_data;     // in the table of a Python value, in the dock
@@ -1024,6 +1054,17 @@ typedef struct Script {
 } Script;
 
 static int g_exit_status;
+
+void app_click_at(App *app, f32 x, f32 y, u32 button) {
+    Event e = {.kind = EV_MOUSE_MOVE, .window = app->win->window, .x = x, .y = y};
+    dispatch_event(app, &e);
+    e.kind = EV_MOUSE_DOWN;
+    e.button = button;
+    e.clicks = 1;
+    dispatch_event(app, &e);
+    e.kind = EV_MOUSE_UP;
+    dispatch_event(app, &e);
+}
 
 static void script_stop(App *app, Script *s, int status) {
     if (!g_exit_status) g_exit_status = status;
@@ -1076,11 +1117,8 @@ static bool script_key(const char *keys, u32 *mods, u32 *key) {
         const char *dash = strchr(p, '-');
         if (!dash || dash[1] == 0 || dash == p) break;
         usize n = (usize)(dash - p);
-#ifdef __APPLE__
-        if (n == 3 && !memcmp(p, "cmd", 3)) *mods |= MOD_SUPER;
-#else
-        if (n == 3 && !memcmp(p, "cmd", 3)) *mods |= MOD_CTRL;
-#endif
+        if (n == 3 && !memcmp(p, "cmd", 3))
+            *mods |= OS_CMD_MOD;
         else if (n == 4 && !memcmp(p, "ctrl", 4))
             *mods |= MOD_CTRL;
         else if (n == 3 && !memcmp(p, "alt", 3))
@@ -1128,11 +1166,13 @@ static const char *app_pending(App *app, bool animating) {
     if (agent_mcp_starting(app)) return "an MCP server starting";
     if (agent_changing(app)) return "an external agent changing a setting";
     if (http_client_busy(app)) return "an HTTP request on its way";
+    if (coverage_busy(app)) return "a coverage report being read";
     if (inline_assist_busy(app)) return "the inline assistant asking the model";
     if (agent_context_busy(app)) return "a page being fetched for the agent";
     if (git_writing_message(app)) return "a commit message being written";
     if (hosting_busy(app)) return "the hosting service being asked";
     if (record_finishing(app)) return "a recording being written";
+    if (agent_browser_busy(app)) return "an agent's browser at work";
     if (update_busy(app)) return "a check for updates on its way";
     if (containers_busy(app)) return "Docker being asked";
     if (kube_busy(app)) return "the Kubernetes cluster being listed";
@@ -1185,9 +1225,14 @@ static bool script_waits(App *app, Script *s, bool animating) {
         if (s->expect_docker) text = containers_state_text(app, CONTAINER_DOCKER, scratch.arena);
         if (s->expect_podman) text = containers_state_text(app, CONTAINER_PODMAN, scratch.arena);
         if (s->expect_kube) text = kube_state_text(app, scratch.arena);
+        if (s->expect_browser) text = agent_browser_state(app, scratch.arena);
         if (s->expect_voice) text = voice_state_text(app, scratch.arena);
         if (s->expect_record) text = record_script_text(app, scratch.arena);
         if (s->expect_tests) text = tests_summary(app, scratch.arena);
+        if (s->expect_coverage)
+            text = str_fmt(scratch.arena, "%.*s\n%.*s",
+                           STR_ARG(coverage_query(app, S("coverage.summary"), scratch.arena)),
+                           STR_ARG(coverage_query(app, S("coverage.reports"), scratch.arena)));
         if (s->expect_python) text = python_console_text(app, scratch.arena);
         if (s->expect_notebook) text = notebook_state(app, S("all"), scratch.arena);
         if (s->expect_data) text = data_view_text(app, scratch.arena);
@@ -1391,12 +1436,8 @@ static u32 trailing_mods(Str *spec) {
         u32 m = str_eq(word, S("shift"))  ? MOD_SHIFT
                 : str_eq(word, S("alt"))  ? MOD_ALT
                 : str_eq(word, S("ctrl")) ? MOD_CTRL
-#ifdef __APPLE__
-                : str_eq(word, S("cmd")) ? MOD_SUPER
-#else
-                : str_eq(word, S("cmd")) ? MOD_CTRL
-#endif
-                                         : 0;
+                : str_eq(word, S("cmd"))  ? OS_CMD_MOD
+                                          : 0;
         if (!m || sp == 0) {
             *spec = t;
             return mods;
@@ -1566,6 +1607,13 @@ static bool script_step(App *app, Script *s) {
             snprintf(rest, sizeof rest, "%s", at + 7);
             snprintf(at, sizeof buf - (usize)(at - buf), "%s%s", model_url, rest);
         }
+        // And its port alone, to name it as a site: "localhost:@MODELPORT@".
+        const char *model_port = model_url ? strrchr(model_url, ':') : NULL;
+        for (char *at; model_port && (at = strstr(buf, "@MODELPORT@")) != NULL;) {
+            char rest[sizeof buf];
+            snprintf(rest, sizeof rest, "%s", at + 11);
+            snprintf(at, sizeof buf - (usize)(at - buf), "%s%s", model_port + 1, rest);
+        }
         // The folder of the test's project, which is a copy only the run knows the place of.
         for (char *at; s->test && app->wye->opt.path && (at = strstr(buf, "@PROJECT@")) != NULL;) {
             char rest[sizeof buf];
@@ -1733,10 +1781,13 @@ static bool script_step(App *app, Script *s) {
             else
                 app_run_action(app, arg);
         } else if (!strcmp(cmd, "wait")) {
+            u32 number;
             if (s->test)
                 script_error(app, s, "a test does not wait for real time: use advance or settle");
+            else if (!str_to_u32(str_from_cstr(arg), &number))
+                script_error(app, s, "wait: give milliseconds");
             else
-                s->wait_until_ns = app->now_ns + (u64)atoi(arg) * 1000000ull;
+                s->wait_until_ns = app->now_ns + (u64)number * 1000000ull;
         } else if (!strcmp(cmd, "advance")) {
             char *end;
             long ms = strtol(arg, &end, 10);
@@ -1820,16 +1871,19 @@ static bool script_step(App *app, Script *s) {
                    !strcmp(cmd, "wait-podman") || !strcmp(cmd, "wait-kube") ||
                    !strcmp(cmd, "wait-voice") || !strcmp(cmd, "wait-tests") ||
                    !strcmp(cmd, "wait-python") || !strcmp(cmd, "wait-notebook") ||
-                   !strcmp(cmd, "wait-data") || !strcmp(cmd, "wait-record")) {
+                   !strcmp(cmd, "wait-data") || !strcmp(cmd, "wait-record") ||
+                   !strcmp(cmd, "wait-coverage") || !strcmp(cmd, "wait-browser")) {
             snprintf(s->expect, sizeof s->expect, "%s", arg);
             s->expect_debug = !strcmp(cmd, "wait-debug");
             s->expect_db = !strcmp(cmd, "wait-db");
             s->expect_docker = !strcmp(cmd, "wait-docker");
             s->expect_podman = !strcmp(cmd, "wait-podman");
             s->expect_kube = !strcmp(cmd, "wait-kube");
+            s->expect_browser = !strcmp(cmd, "wait-browser");
             s->expect_voice = !strcmp(cmd, "wait-voice");
             s->expect_record = !strcmp(cmd, "wait-record");
             s->expect_tests = !strcmp(cmd, "wait-tests");
+            s->expect_coverage = !strcmp(cmd, "wait-coverage");
             s->expect_python = !strcmp(cmd, "wait-python");
             s->expect_notebook = !strcmp(cmd, "wait-notebook");
             s->expect_data = !strcmp(cmd, "wait-data");
@@ -1858,6 +1912,10 @@ static bool script_step(App *app, Script *s) {
         } else if (!strcmp(cmd, "kube-state")) {
             ArenaMark scratch = scratch_begin(NULL);
             os_write_file(arg, kube_state_text(app, scratch.arena));
+            scratch_end(scratch);
+        } else if (!strcmp(cmd, "browser-state")) {
+            ArenaMark scratch = scratch_begin(NULL);
+            os_write_file(arg, agent_browser_state(app, scratch.arena));
             scratch_end(scratch);
         } else if (!strcmp(cmd, "keycast-state")) {
             ArenaMark scratch = scratch_begin(NULL);
@@ -1916,8 +1974,12 @@ static bool script_step(App *app, Script *s) {
 //                          service, with no token to ask it anything
 //   repo FOLDER FIX BRANCH for the runner: the fixture FIX made a repository on BRANCH beside
 //                          the project, at "@PROJECT@/../FOLDER"
+//   browser NAME           for the runner: WYE_FAKE_BROWSER_SCENARIO names
+//                          tests/data/browser/NAME.json, the pages tests/fake_browser plays
+//                          ("@BIN@/fake_browser" as "ai": {"browser": {"program": …}})
 //   model                  the agent talks to the scripted model whose address the runner
-//                          puts in WYE_TEST_MODEL; "@MODEL@" in settings is that address
+//                          puts in WYE_TEST_MODEL; "@MODEL@" in settings is that address,
+//                          "@MODELPORT@" its port
 // "@BIN@" in settings is the folder of the scripted stand-ins (fake_acp...), which the runner
 // puts in WYE_TEST_BIN.
 
@@ -1952,7 +2014,8 @@ static bool test_header(Script *s, Options *opt, TestSetup *setup) {
                    str_eq(word, S("github")) || str_eq(word, S("gitlab")) ||
                    str_eq(word, S("bitbucket")) || str_eq(word, S("signed-out")) ||
                    str_eq(word, S("repo")) || str_eq(word, S("kube")) ||
-                   str_eq(word, S("docker")) || str_eq(word, S("podman"))) {
+                   str_eq(word, S("docker")) || str_eq(word, S("podman")) ||
+                   str_eq(word, S("browser"))) {
             // the runner's
         } else if (str_eq(word, S("model"))) {
             if (!model_url || !*model_url) {
@@ -1975,6 +2038,10 @@ static bool test_header(Script *s, Options *opt, TestSetup *setup) {
             for (usize at; model_url && (at = str_find(json, S("@MODEL@"))) != STR_NPOS;)
                 json = str_fmt(a, "%.*s%s%.*s", (int)at, json.ptr, model_url,
                                (int)(json.len - at - 7), json.ptr + at + 7);
+            const char *model_port = model_url ? strrchr(model_url, ':') : NULL;
+            for (usize at; model_port && (at = str_find(json, S("@MODELPORT@"))) != STR_NPOS;)
+                json = str_fmt(a, "%.*s%s%.*s", (int)at, json.ptr, model_port + 1,
+                               (int)(json.len - at - 11), json.ptr + at + 11);
             const char *github = getenv("WYE_TEST_GITHUB");
             for (usize at; github && (at = str_find(json, S("@GITHUB@"))) != STR_NPOS;)
                 json = str_fmt(a, "%.*s%s%.*s", (int)at, json.ptr, github, (int)(json.len - at - 8),
@@ -2084,15 +2151,37 @@ static void report_bench(const Options *opt, FontStats fs, GfxStats gs, int fb_w
 
 // --- main ---------------------------------------------------------------------------
 
+// The number an option was given. Says what is wrong with it when it is not one.
+static bool option_number(const char *option, const char *value, u32 *out) {
+    if (str_to_u32(str_from_cstr(value), out)) return true;
+    fprintf(stderr, "wye: %s takes a whole number, not \"%s\"\n", option, value);
+    return false;
+}
+
+// The same for a number that may have a decimal point: digits, and one point at most.
+static bool option_decimal(const char *option, const char *value, f64 *out) {
+    char *end = NULL;
+    bool plain = *value && strspn(value, "0123456789.") == strlen(value);
+    f64 number = plain ? strtod(value, &end) : 0;
+    if (plain && !*end) {
+        *out = number;
+        return true;
+    }
+    fprintf(stderr, "wye: %s takes a number, not \"%s\"\n", option, value);
+    return false;
+}
+
 static bool parse_args(int argc, char **argv, Options *opt) {
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
         bool has_value = i + 1 < argc;
-        if (!strcmp(a, "--size") && has_value)
-            opt->size_pt = (f32)atof(argv[++i]);
-        else if (!strcmp(a, "--bench") && has_value)
-            opt->bench_seconds = atof(argv[++i]);
-        else if (!strcmp(a, "--screenshot") && has_value)
+        if (!strcmp(a, "--size") && has_value) {
+            f64 points;
+            if (!option_decimal(a, argv[++i], &points)) return false;
+            opt->size_pt = (f32)points;
+        } else if (!strcmp(a, "--bench") && has_value) {
+            if (!option_decimal(a, argv[++i], &opt->bench_seconds)) return false;
+        } else if (!strcmp(a, "--screenshot") && has_value)
             opt->screenshot = argv[++i];
         else if (!strcmp(a, "--script") && has_value)
             opt->script = argv[++i];
@@ -2108,9 +2197,9 @@ static bool parse_args(int argc, char **argv, Options *opt) {
             opt->bench_lsp = true;
         else if (!strcmp(a, "--no-lsp"))
             opt->no_lsp = true;
-        else if (!strcmp(a, "--line") && has_value)
-            opt->start_line = (u32)atoi(argv[++i]);
-        else if (!strcmp(a, "--continuous"))
+        else if (!strcmp(a, "--line") && has_value) {
+            if (!option_number(a, argv[++i], &opt->start_line)) return false;
+        } else if (!strcmp(a, "--continuous"))
             opt->continuous = true;
         else if (!strcmp(a, "--no-vsync"))
             opt->no_vsync = true;
@@ -2129,8 +2218,9 @@ static bool parse_args(int argc, char **argv, Options *opt) {
         else if (!strcmp(a, "--bench-record"))
             opt->bench_record = true;
         else if (!strcmp(a, "--bench-windows") && has_value) {
-            int count = atoi(argv[++i]);
-            opt->bench_windows = (u32)CLAMP(count, 0, 32);
+            u32 count;
+            if (!option_number(a, argv[++i], &count)) return false;
+            opt->bench_windows = MIN(count, 32);
         } else if (!strcmp(a, "--new-window"))
             opt->new_window = true;
         else if (!strcmp(a, "--new-process"))
@@ -2282,6 +2372,7 @@ AppWindow *app_open_window(App *app, int width, int height, int x, int y) {
 
 static void window_destroy(App *app, AppWindow *w) {
     app->win = w;
+    a11y_window_free(w);
     app->wye->menus_stale = true;
     winset_close(app->wye->set, w->id);
     app_release_fonts(app);
@@ -2922,7 +3013,9 @@ int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "gdb-adapter")) return gdb_adapter_run(0, 1);
     // wye --write-icon PATH SIZE: export the logo as a PNG (used to build Wye.app).
     if (argc == 4 && !strcmp(argv[1], "--write-icon")) {
-        int size = CLAMP(atoi(argv[3]), 16, 2048);
+        u32 asked;
+        if (!option_number(argv[1], argv[3], &asked)) return 2;
+        int size = (int)CLAMP(asked, 16, 2048);
         u8 *pixels = malloc((usize)size * (usize)size * 4);
         icon_render(pixels, size);
         bool ok = icon_write_png(argv[2], pixels, size, size);

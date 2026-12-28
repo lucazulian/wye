@@ -47,6 +47,35 @@ WYE_IMPORT(message) void wye_message(const char *text, uint32_t len);
 // For the extension's author: goes to Wye's standard error.
 WYE_IMPORT(log) void wye_log(const char *text, uint32_t len);
 
+// --- search providers ---
+//
+// A search provider is two functions, named by "request" and "results" in the
+// manifest's "search_providers". Neither reaches the network: Wye makes the
+// request, to the one host the manifest names.
+//
+// "request" reads the query as its input and writes the path and query string
+// of the request, from "/", in pieces: 4000 bytes at most, printable ASCII with
+// no space. "results" reads the answer's body as its input and calls
+// wye_search_result once for each result. In a command there is no input, and
+// the wye_search_ functions do nothing.
+#define WYE_EXPORT(name) __attribute__((export_name(#name)))
+// Bytes of the input.
+WYE_IMPORT(input_len) uint32_t wye_input_len(void);
+// Copies up to `len` bytes of the input starting at `offset` into `to`. Returns how many.
+WYE_IMPORT(input_read) uint32_t wye_input_read(uint32_t offset, char *to, uint32_t len);
+// Adds bytes to the path as they are.
+WYE_IMPORT(search_path) void wye_search_path(const char *text, uint32_t len);
+// Adds bytes to the path with everything but letters, digits and "-._~" as
+// %XX: what a query, or any text that is not the provider's own, goes through.
+WYE_IMPORT(search_path_escaped) void wye_search_path_escaped(const char *text, uint32_t len);
+// Adds the number of results asked for, 1 to 20, in decimal.
+WYE_IMPORT(search_count) void wye_search_count(void);
+// One result. Wye keeps the first 20, cuts each field at 2 KB and drops a
+// result whose address is not http:// or https://.
+WYE_IMPORT(search_result)
+void wye_search_result(const char *title, uint32_t title_len, const char *url, uint32_t url_len,
+                       const char *extract, uint32_t extract_len);
+
 // Memory that lasts until the command returns. NULL when there is no more
 // (Wye gives a module 16 MiB).
 extern unsigned char __heap_base;
@@ -71,6 +100,17 @@ static inline char *wye_text(uint32_t *len) {
     *len = wye_text_read(0, text, *len);
     text[*len] = 0;
     return text;
+}
+
+// The whole input, in memory from wye_alloc. NULL when there is not enough
+// memory.
+static inline char *wye_input(uint32_t *len) {
+    *len = wye_input_len();
+    char *input = wye_alloc(*len + 1);
+    if (!input) return NULL;
+    *len = wye_input_read(0, input, *len);
+    input[*len] = 0;
+    return input;
 }
 
 static inline uint32_t wye_strlen(const char *s) {

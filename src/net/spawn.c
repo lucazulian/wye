@@ -12,7 +12,7 @@
 #include <unistd.h>
 
 // Pipe whose ends are not inherited and stay clear of the descriptors the
-// child is given (0 to 3).
+// child is given (0 to 4).
 static bool make_pipe(int fds[2]) {
     if (pipe(fds) != 0) return false;
     for (int i = 0; i < 2; i++) {
@@ -37,8 +37,9 @@ bool ai_spawn(const AiSpawn *spec, AiChild *out) {
     char *program = process_find(scratch.arena, spec->argv[0]);
     char **env = process_environment(scratch.arena, spec->env, NULL);
     int in[2] = {-1, -1}, outp[2] = {-1, -1}, err[2] = {-1, -1}, extra[2] = {-1, -1};
-    int status[2] = {-1, -1};
-    *out = (AiChild){.pid = -1, .in_fd = -1, .out_fd = -1, .err_fd = -1, .extra_fd = -1};
+    int extra_out[2] = {-1, -1}, status[2] = {-1, -1};
+    *out = (AiChild){
+        .pid = -1, .in_fd = -1, .out_fd = -1, .err_fd = -1, .extra_fd = -1, .extra_out_fd = -1};
     if (!program) {
         scratch_end(scratch);
         errno = ENOENT;
@@ -46,7 +47,8 @@ bool ai_spawn(const AiSpawn *spec, AiChild *out) {
     }
     process_lock();
     bool ok = make_pipe(in) && make_pipe(outp) && make_pipe(status) &&
-              (!spec->pipe_stderr || make_pipe(err)) && (!spec->extra_input || make_pipe(extra));
+              (!spec->pipe_stderr || make_pipe(err)) && (!spec->extra_input || make_pipe(extra)) &&
+              (!spec->extra_output || make_pipe(extra_out));
     pid_t pid = ok ? fork() : -1;
     if (pid == 0) {
         // Child: only async-signal-safe calls until exec.
@@ -63,6 +65,7 @@ bool ai_spawn(const AiSpawn *spec, AiChild *out) {
             if (log > 2) close(log);
         }
         if (spec->extra_input) fine = fine && dup2(extra[0], 3) >= 0;
+        if (spec->extra_output) fine = fine && dup2(extra_out[1], 4) >= 0;
         if (fine && (!spec->cwd || chdir(spec->cwd) == 0)) execve(program, spec->argv, env);
         int code = errno;
         ssize_t n = write(status[1], &code, sizeof code);
@@ -87,6 +90,7 @@ bool ai_spawn(const AiSpawn *spec, AiChild *out) {
         close_pair(outp);
         close_pair(err);
         close_pair(extra);
+        close_pair(extra_out);
         errno = code ? code : EAGAIN;
         return false;
     }
@@ -94,7 +98,8 @@ bool ai_spawn(const AiSpawn *spec, AiChild *out) {
     close(outp[1]);
     if (err[1] >= 0) close(err[1]);
     if (extra[0] >= 0) close(extra[0]);
-    *out = (AiChild){pid, in[1], outp[0], err[0], extra[1]};
+    if (extra_out[1] >= 0) close(extra_out[1]);
+    *out = (AiChild){pid, in[1], outp[0], err[0], extra[1], extra_out[0]};
     return true;
 }
 

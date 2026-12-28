@@ -15,3 +15,9 @@ func TestSub(t *testing.T) {
 func TestLater(t *testing.T) {
 	t.Skip("not yet")
 }
+
+func TestDouble(t *testing.T) {
+	if Double(2) != 4 {
+		t.Fatal("no")
+	}
+}

@@ -1,0 +1,30 @@
+# What a page wants to save is asked about every time, whatever the site rules say. Refused,
+# nothing is written; accepted, the file goes to the thread's own folder, outside the project.
+project lines
+model
+browser shop
+settings {"ai": {"base_url": "@MODEL@", "browser": {"program": "@BIN@/fake_browser"}, "web": {"allowed_sites": ["shop.test"]}}}
+---
+action agent-panel
+action agent-trust-folder
+key down
+key enter
+text browse this: http://shop.test/
+key enter
+expect-match agent.last button "Report" \[e5\]
+text call this: browser_click {"ref": "e5"}
+key enter
+expect agent.state asking
+expect picker Save report.pdf from shop.test?
+expect picker.items 2
+expect picker.item 1 Refuse
+key enter
+expect-match agent.last the person declined
+text call this: browser_click {"ref": "e5"}
+key enter
+expect picker Save report.pdf from shop.test?
+key down
+key enter
+expect-match agent.last A download was saved: .*/browser/[^/]+/downloads/\d+-report\.pdf
+expect-no-match agent.last @DIR@
+quit

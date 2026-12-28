@@ -135,13 +135,15 @@ where something changed.
 | `make converge DURATION=3600` | The long convergence run of the text buffer, 5 replicas, for `DURATION` seconds (default 3600) | Nothing else |
 | `make properties PROP_SCALE=20` | Every property test (`wye_tests _prop_`) with `PROP_SCALE` times its cases (default 20), on `build/sanopt` | Nothing else |
 | `make mutate SRC=file.c FILTER=words` | Mutation testing of `SRC`: each mutant is tested with `wye_tests FILTER`, in `build/mutate`; `MUTATE_ARGS` passes more options. See [property-and-mutation-tests.md](property-and-mutation-tests.md) | Python 3.8 or later |
-| `make coverage` | Which lines the tests run, on `build/coverage` (clang's coverage, no sanitizers): the unit tests, then `make app-test` and every smoke target where the editor is built. `COVERAGE_SMOKES="smoke-db"` narrows the smoke targets; one that fails is said and left out. Writes `build/coverage/report.txt` (per file) and `build/coverage/html/index.html` (per line) | clang, `llvm-cov` and `llvm-profdata` (through `xcrun` with Xcode) |
+| `make coverage` | Which lines the tests run, on `build/coverage` (clang's coverage, no sanitizers): the unit tests, then `make app-test` and every smoke target where the editor is built. `COVERAGE_SMOKES="smoke-db"` narrows the smoke targets; one that fails is said and left out. Writes `build/coverage/report.txt` (per file), `build/coverage/html/index.html` (per line) and `build/coverage/lcov.info`, which Wye shows beside the lines ([Code coverage](coverage.md); the project's `coverage` task runs it and loads the result) | clang, `llvm-cov` and `llvm-profdata` (through `xcrun` with Xcode) |
 | `make collab-soak DURATION=600` | A relay, a host and three guests as separate processes, typing at each other for `DURATION` seconds | Nothing else |
 
 The fuzz targets are `utf8`, `rope`, `ops`, `converge`, `editor`, `regex`, `json`, `diff`, `term`,
 `syntax`, `lsp`, `snippets`, `preview`, `multi`, `dap`, `net`, `http`, `wasm`, `pg`, `sql`, `git`,
 `telemetry`, `docker`, `voice`, `icons`, `thread`, `history`, `control`, `http_file`, `testresults`,
-`spell`, `instance` and `encoding`. Each is a program `build/sanopt/fuzz_NAME`. Run one with
+`spell`, `instance`, `encoding`, `a11y` (what a screen reader asks) and `dbus` (what the
+accessibility bus sends on Linux), among others: the loop of `fuzz:` in the `Makefile` has them
+all. Each is a program `build/sanopt/fuzz_NAME`. Run one with
 `build/sanopt/fuzz_json --seconds 60`; a failure prints the line that reproduces it
 (`--seed N --iters 1`).
 
@@ -161,10 +163,11 @@ machine. Each prints `NAME: ok` at the end when it passes.
 | `make smoke-preview` | The image viewer, the Markdown preview and the SVG preview |
 | `make smoke-hot-exit` | Wye killed with unsaved changes in a file and in an untitled tab: both back at the next start, again after a quit that asks nothing, and gone once the file is saved and the tab closed |
 | `make smoke-windows` | Two windows on one project: a shared edit and one language server for both, a tab moved to a window of its own, `wye PATH` from a second command opening in the running Wye, every window back after a restart |
+| `make smoke-a11y` | The panels toured with the tree a screen reader is given (`"screen_reader": "on"`): after each stop nothing that can be pressed or focused is without a name |
 | `make smoke-keycast` | The keystrokes overlay: keys shown, toggled, faded, and its settings |
-| `make smoke-tests` | Go tests run from the gutter's ▶: a failure and its excerpt, the failures run again, the results list. Needs `go`; without it, it says so and passes |
+| `make smoke-tests` | Go tests run from the gutter's ▶: a failure and its excerpt, the failures run again, the results list, a test run with coverage and its marks. Needs `go`; without it, it says so and passes |
 | `make smoke-search` | A replacement across 20 files, reviewed in one tab |
-| `make smoke-terminal` | A shell, `vi` and a task in the terminal panel |
+| `make smoke-terminal` | A shell, `vi` and a task in the terminal panel, and a task whose coverage report is read |
 | `make smoke-git` | Staging, commits and branches on a temporary repository |
 | `make smoke-review` | A branch reviewed: files marked, a comment, the guide, an edit through it |
 | `make smoke-share` | Two instances editing one file over a Unix socket |
@@ -176,6 +179,7 @@ machine. Each prints `NAME: ok` at the end when it passes.
 | `make smoke-collab` | A relay, a host and a guest, with the relay hanging up four times |
 | `make smoke-agent` | A scripted model proposes a change to several files, accepted in parts |
 | `make smoke-control` | A shell script (`tests/app/control.sh`) drives a running Wye with `wye ctl`: a thread in a worktree, waited for, its diff |
+| `make smoke-browser` | The agent's browser, against the scripted browser `tests/fake_browser.c`: a thread asks about a site and opens a page, a shell script (`tests/app/browser.sh`) reads it, clicks, types and takes a picture with `wye ctl browser`, records a video that `record_check` reads back, lists and calls the tools through `wye ctl mcp`, and is refused a denied site |
 | `make smoke-predict` | Edit predictions from a scripted local model |
 | `make smoke-voice` | Dictation and spoken commands, from a scripted `whisper-server` and a WAV file |
 | `make smoke-record` | Screen recording with the system's encoder: the window with a WAV file as its sound and a pause, then a tab; `record_check` reads both videos (a picture and a sound track each), then encodes 10 minutes with a pause, with the system's encoder and with `ffmpeg` where installed, and requires picture and sound to end within 100 ms of each other |
@@ -190,6 +194,7 @@ machine. Each prints `NAME: ok` at the end when it passes.
 | `make lsp` | Checks the language server client on Wye's own sources | `clangd` on the `PATH` |
 | `make dap` | Checks the debugger on a program made to crash, then in the editor | `lldb-dap` (Xcode, or LLVM 18 and later) and a window server |
 | `make jupyter` | Checks the notebook's kernel client against a real ipykernel: the handshake, cells run, an interrupt and tables of NumPy, pandas and polars values where those are installed. `JUPYTER_PYTHON=/path/to/python` names an interpreter that has ipykernel; without it a virtual environment is made in `build/jupyter/venv` and ipykernel installed there | `python3`; the network when the environment has to be made |
+| `make browser` | Checks the agent's browser against a real one, on pages of `tests/data/browser/site` served on this machine: a page opened and read, a click, a form filled with its password masked, a picture, the screencast, a request to another site refused. `BROWSER=/path/to/program` names the browser; without it the first one found runs. Not part of CI | Chrome, Chromium, Edge or Brave installed |
 | `make pg` | Checks data sources against a real PostgreSQL started for the run, in `build/pg/cluster`; takes a little over a minute | `initdb`, `pg_ctl` and `postgres` on the `PATH` |
 | `make docker` | Brings up a throwaway Compose project (Postgres, Redis, RabbitMQ, Nginx and two services, `tests/docker/compose.yml`) as `wye-docker-check`, checks the links and the stats the Containers tab's engine finds, then takes it down; pulls the images the first time | Docker running, the `docker` program, network the first time |
 | `make servers` | Downloads every language server Wye knows into `build/servers` (about 600 MB) and checks that each starts | Network |

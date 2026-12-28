@@ -13,6 +13,8 @@
 //   terminal.c     terminals in the dock below the editors, tasks
 //   tests.c        what a ▶ in the gutter runs or debugs, and what a test run reports
 //   bookmarks.c    lines marked to come back to: their mark in the gutter, list and file
+//   coverage.c     which lines the tests ran: reports loaded, marks in the gutter, totals, the
+//                  Coverage tab
 //   color_picker.c a color of the text chosen with a square, a bar of hues and one of opacity
 //   hex_view.c     a file's bytes in a tab of their own, edited a byte at a time (text/hex.h)
 //   python.c       the project's Python interpreter: found, shown, chosen, and given to what runs
@@ -35,6 +37,7 @@
 //                  over ssh and in containers (collab/remote.h)
 //   agent.c        inline completions and the agent panel
 //   control.c      the control socket, and its client `wye ctl`
+//   control_mcp.c  `wye ctl mcp`: the browser's tools as an MCP server for an external agent
 //   predict.c      edit predictions: what a local model would change next
 //   extensions.c   extensions: languages, themes and commands added at run time
 //   outline.c      the symbols of a file: the Outline panel, breadcrumbs
@@ -53,6 +56,9 @@
 //   tags.c         HTML, XML and JSX tags closed and renamed in pairs as they are typed; Emmet
 //   refactor.c     Wye's own Python tools: inspections and their fixes, Extract Method, Change
 //                  Signature, Move, live and postfix templates
+//   agent_web.c    the web for the agents: the rules about sites, the question about one
+//   agent_browser.c  the Browser tab: the page a thread's browser is on, taking it over,
+//                  its pictures and recordings
 //   agent_context.c  @-mentions and slash commands in the agent's message box, the rules
 //                  library, agent profiles, checkpoints
 //   database.c     data sources: the Database panel, connections, passwords, the catalog
@@ -77,6 +83,8 @@
 //   record.c       screen recording: the window or a tab as a video, the status bar's controls
 //   update.c       whether a newer Wye exists: the check, its item of the status bar, its card
 //   query.c        what the application holds and where its parts are, for application tests
+//   a11y.c         what a screen reader is told: the window's tree made as it is drawn, moving
+//                  between regions and controls with the keyboard, announcements, Read as Text
 //
 // One process holds every window, so nothing here lives in a global. State belongs to one
 // of three things: Wye, the process (its windows and projects, the thread pool, the fonts,
@@ -87,6 +95,7 @@
 #ifndef WYE_APP_H
 #define WYE_APP_H
 
+#include "a11y/a11y.h"
 #include "base/array.h"
 #include "base/base.h"
 #include "base/css_color.h"
@@ -114,6 +123,7 @@
 #include "workspace/git.h"
 #include "workspace/rebase.h"
 #include "workspace/review.h"
+#include "workspace/coverage.h"
 #include "workspace/icon_theme.h"
 #include "workspace/ignore.h"
 #include "workspace/project.h"
@@ -211,6 +221,8 @@ typedef struct ViewRun {
     char name[96], parent[96];
     char command[512]; // a shell command; {junit} is still to be filled
     char debug[1024];  // a debug configuration as JSON, or ""
+    // The command of Run with Coverage, or "": {coverage} is still to be filled.
+    char coverage[512];
 } ViewRun;
 
 // What a view of excerpts lets its owner draw (the review, review.c). Offsets are the view's.
@@ -369,15 +381,16 @@ void eview_mouse_drag(EditorView *view, f32 x, f32 y);
 void eview_mouse_up(EditorView *view);
 
 // A one-line text field backed by an Editor (find bar, picker), for a window of this scale.
-// Returns where it drew the cursor and where its text ends, x in pixels.
+// Returns where it drew the cursor and where its text ends, x in pixels. A screen reader is
+// told of it as a text field labelled with its placeholder.
 typedef struct FieldDrawn {
     f32 cursor_x, text_end_x;
 } FieldDrawn;
 // The same with `inset` pixels at the right end left free of text, for buttons drawn there.
-FieldDrawn field_draw_inset(Renderer *r, FontSet *fonts, Editor *ed, RectF box, f32 inset,
-                            bool focused, Str placeholder, f32 scale, u64 now_ns);
-FieldDrawn field_draw(Renderer *r, FontSet *fonts, Editor *ed, RectF box, bool focused,
-                      Str placeholder, f32 scale, u64 now_ns);
+FieldDrawn field_draw_inset(struct App *app, Renderer *r, FontSet *fonts, Editor *ed, RectF box,
+                            f32 inset, bool focused, Str placeholder, f32 scale, u64 now_ns);
+FieldDrawn field_draw(struct App *app, Renderer *r, FontSet *fonts, Editor *ed, RectF box,
+                      bool focused, Str placeholder, f32 scale, u64 now_ns);
 
 // --- frame-time meter ---------------------------------------------------------
 
@@ -491,13 +504,13 @@ typedef struct MarkRange {
 struct OpenDoc {
     struct App *app; // the project it is open in
     Document *doc;
-    Syntax *syntax;  // the document's syntax tree, shared by its views
-    u64 syntax_seen; // generation of the tree last drawn
-    char *path;      // absolute; NULL for a file that was never saved
-    u32 views;       // tabs showing this document
+    Syntax *syntax;      // the document's syntax tree, shared by its views
+    u64 syntax_seen;     // generation of the tree last drawn
+    char *path;          // absolute; NULL for a file that was never saved
+    u32 views;           // tabs showing this document
     struct HexView *hex; // a hex tab's bytes and file (hex_view.c); its document is virtual
-    bool conflict;   // changed on disk while it had unsaved changes
-    bool missing;    // deleted on disk
+    bool conflict;       // changed on disk while it had unsaved changes
+    bool missing;        // deleted on disk
     // Shown, never read as text (preview_is_binary when it opened): the document is empty.
     bool binary;
 
@@ -593,6 +606,7 @@ typedef enum TabKind {
     TAB_KUBE,        // a Kubernetes cluster as a graph, read only (kube.c), one per project
     TAB_KUBE_OBJECT, // the selected Kubernetes object's detail, in the dock (kube.c)
     TAB_HEX,         // a file's bytes, edited one at a time (hex_view.c)
+    TAB_BROWSER,     // the page an agent thread's browser is on (agent_browser.c), one per window
 } TabKind;
 
 typedef struct TermView TermView;
@@ -793,8 +807,9 @@ typedef struct GitScrollMark {
 
 // A diagnostic or a match of the find bar on an editor's scroll bar: where it is, as a
 // fraction of the track. kind: an LspSeverity, or 0 for a match.
+#define SCROLL_MARK_UNCOVERED 5 // a line the tests did not run (coverage.c)
 typedef struct ScrollMark {
-    u8 kind;
+    u8 kind; // 0 a match of the find bar, 1..4 a diagnostic's LspSeverity, or the above
     f32 top;
 } ScrollMark;
 
@@ -1179,6 +1194,12 @@ typedef struct Options {
     bool watch;            // with --test: the real file watchers run (its header says "watcher")
 } Options;
 
+// a11y.c: a text node of the tree, and the editor it was made from.
+typedef struct A11yEditorRef {
+    u64 id;
+    Editor *ed;
+} A11yEditorRef;
+
 // What belongs to one window: what draws it, its panes, tabs and docks, what has the
 // keyboard, its pickers, bars and popups, and where its parts were drawn last. A project
 // (App) is shown by one window or more; App.win is the one being handled or drawn.
@@ -1292,6 +1313,32 @@ struct AppWindow {
         char shown[1024]; // "action keys" of each badge drawn last frame, for the tests
     } hints;              // hints.c
     RectF perf_rect;      // of the last frame
+    // a11y.c: what a screen reader is told. `tree` is made while a frame is drawn, when `on`;
+    // `last` is the frame before's, which the platform layer reads between frames.
+    struct {
+        bool on;       // this frame makes a tree
+        bool keyboard; // the person moved between controls: made even with no screen reader
+        bool building; // between a11y_frame_begin and a11y_frame_end
+        A11yTree *tree, *last;
+        u64 control;      // the control the keyboard is on (focus-next-control); 0 for none
+        i32 pending;      // a move between controls asked for before there was a tree
+        u64 pending_into; // a region to put the keyboard on the first control of, at frame end
+        bool tab_focus;   // Tab moves the focus ("tab_moves_focus", or toggled)
+        bool tab_focus_from_settings; // as the settings said when tab_focus was last set
+        // The editors drawn this frame and their nodes, for what a screen reader asks of them.
+        A11yEditorRef texts[16];
+        u32 text_count;
+        // Announcements made, the newest last, for the tests and Accessibility Help.
+        char said[16][200];
+        u32 said_count;
+        // The sounds played for the lines reached (A11ySound), the newest last, for the tests.
+        u8 sounds[16];
+        u32 sound_count;
+        // What the watchers of a11y_frame_end said last, one per kind, so that it is said once;
+        // the status bar's message by when it was set.
+        char seen[8][200];
+        u64 status_seen;
+    } a11y;
 
     SideDock docks[SIDE_DOCKS];
     RectF panes_rect, status_rect;
@@ -1337,6 +1384,8 @@ struct AppWindow {
 
     char status[256];
     u64 status_until_ns;
+    u32 status_serial;  // counts the messages set, so that the same words twice are two
+    u8 status_category; // AnnounceCategory: what turns off announcing it
     f32 scale;
     int fb_w, fb_h;
 };
@@ -1446,6 +1495,7 @@ struct App {
     struct InlineAssist *ia; // assistant.c: the one rewrite under way
     // What one file keeps for the project, made when first asked for and freed with it.
     struct AgentContext *agent_context;     // agent_context.c
+    struct AgentWeb *agent_web;             // agent_web.c
     struct ControlState *control;           // control.c
     struct ConsoleConfirm *console_confirm; // console.c
     struct HttpClient *http_client;         // http_client.c
@@ -1458,6 +1508,7 @@ struct App {
     struct Device *device;                  // device.c
     struct Tests *tests;                    // tests.c
     struct AppBookmarks *bookmarks;         // bookmarks.c
+    struct AppCoverage *coverage;           // coverage.c
     struct Python *python;                  // python.c
     struct NotebookKernels *kernels;        // notebook_kernel.c
     struct DataViews *data_views;           // data_view.c
@@ -1476,7 +1527,8 @@ struct App {
     u8 containers_last;  // ContainerEngine: whose tab was used last, for actions from elsewhere
     struct Kube *kube;   // kube.c
     struct Stats *stats; // stats_view.c
-    struct SettingsView *settings_view; // settings_view.c
+    struct AgentBrowserView *agent_browser; // agent_browser.c
+    struct SettingsView *settings_view;     // settings_view.c
     FrameMeter meter; // everything from `settings` to here belongs to the open project
     struct {
         Keycast state;
@@ -1631,6 +1683,8 @@ void app_window_title(App *app);
 void app_init_workspace(App *app, const char *path);
 void app_shutdown_workspace(App *app);
 void app_set_status(App *app, const char *fmt, ...) WYE_PRINTF(2, 3);
+// The same, announced under a category of its own (a file saved) rather than as a notification.
+void app_set_status_as(App *app, AnnounceCategory category, const char *fmt, ...) WYE_PRINTF(3, 4);
 Tab *app_active_tab(App *app);
 // The active tab when it holds text to edit, not a preview; NULL otherwise.
 Tab *app_text_tab(App *app);
@@ -1975,6 +2029,8 @@ typedef enum UiIcon {
     UI_PAUSE,
     UI_PLAY,
     UI_STOP,
+    // A pinned tab's.
+    UI_PIN,
 } UiIcon;
 void ui_icon_draw(App *app, UiIcon icon, RectF box, Color color);
 // The same icon drawn size pixels wide with its top left corner at x, y. Sizes are kept in a
@@ -1994,6 +2050,82 @@ void ui_icon_draw_px(App *app, UiIcon icon, f32 x, f32 y, f32 size, Color color)
 #define UI_PANEL_PAD 10.0f     // between a panel's edge and what it holds
 #define UI_CHECKBOX_SIDE 13.0f // the side of a checkbox
 #define UI_CARD_PAD 12.0f      // between the edge of a card, a popup or a menu and what it holds
+
+// --- accessibility (a11y.c) ----------------------------------------------------------
+
+// The tree being made for the frame being drawn, or NULL when none is (no screen reader, and
+// no test or setting asks). Drawing code declares its nodes only when this is not NULL.
+A11yTree *a11y_tree(App *app);
+// A rectangle of the framebuffer in the points the tree counts in.
+A11yRect a11y_rect(const App *app, RectF box);
+// A node under the current parent; NULL when no tree is made. `key` is what the node stands
+// for (a path, an action, a label), unique among its siblings when it can be.
+A11yNode *a11y_node(App *app, Str key, A11yRole role, Str label, RectF box);
+// A node that holds others, until a11y_group_end; returns it, or NULL when no tree is made
+// (a11y_group_end is called either way).
+A11yNode *a11y_group(App *app, Str key, A11yRole role, Str label, RectF box);
+void a11y_group_end(App *app);
+// Gives the node declared last another label: a button whose text is a sign ("+").
+void a11y_label_last(App *app, Str label);
+// A button with a named action: the hint's button (app_hint), unless one is declared at the
+// same place already. Labelled with the action's words.
+void a11y_action_button(App *app, RectF box, const char *action);
+// A text node for an editor: its text, selection and lines on screen. `view` may be NULL for
+// a one-line field.
+A11yNode *a11y_editor(App *app, Str key, A11yRole role, Str label, Editor *ed,
+                      const EditorView *view, RectF box, bool focused);
+// Begins and ends the tree of a frame of App.win; a11y_frame_end compares it with the last,
+// publishes it, and says what changed elsewhere (the watchers).
+void a11y_frame_begin(App *app);
+void a11y_frame_end(App *app);
+// The ring around the control the keyboard is on.
+void a11y_draw_focus(App *app);
+// A key for the controls: Tab when it moves the focus, Enter and Space on a control, Escape.
+// True when it was taken.
+bool a11y_key(App *app, u32 mods, u32 key);
+// What a screen reader asked (EV_A11Y), carried out as a key or a click would.
+void a11y_request(App *app, const Event *ev);
+// Whether a screen reader is told anything: the settings, or the system's word.
+bool a11y_active(App *app);
+// Says something without moving the focus, unless its category is turned off
+// ("accessibility": { "announce" }). ANNOUNCE_COUNT for what is always said (a toggle, help).
+void app_announce(App *app, AnnounceCategory category, Str text);
+void app_announcef(App *app, AnnounceCategory category, const char *fmt, ...) WYE_PRINTF(3, 4);
+// The window closes: its trees go.
+void a11y_window_free(AppWindow *w);
+// For tests: the focused node ("role: label"), the tree as indented lines, what was said.
+Str a11y_focus_text(App *app, Arena *arena);
+Str a11y_tree_text(App *app, Arena *arena);
+Str a11y_said_text(App *app, Arena *arena);
+// The sounds played so far, by name, the newest last: "fold breakpoint".
+Str a11y_sounds_text(App *app, Arena *arena);
+Str a11y_unlabeled_text(App *app, Arena *arena);
+// Synthesizes a click (button 1) or a context click (3) at a point of the framebuffer, as the
+// mouse would: what a press of a node and the context-menu key do.
+void app_click_at(App *app, f32 x, f32 y, u32 button);
+// Actions.
+void act_a11y(App *app, int what, int b);
+// "Project files", "Git"...: what a side panel is called.
+const char *app_panel_name(SidePanel side);
+// The editor if this window still shows it (a tab, a field of a bar or of the picker), else
+// NULL; and the keyboard given to the pane whose tab it is.
+Editor *app_editor_alive(App *app, Editor *ed);
+bool app_focus_editor(App *app, Editor *ed);
+// The agent's last answer in the thread shown, as text; empty when there is none.
+Str agent_last_answer(App *app, Arena *arena);
+// Where each line of the view starts on screen, for the tree's text node (editor_view.c).
+void eview_line_spots(const EditorView *view, A11yTree *t, A11yText *x, f32 scale);
+enum {
+    A11Y_ACT_NEXT_REGION,
+    A11Y_ACT_PREVIOUS_REGION,
+    A11Y_ACT_NEXT_CONTROL,
+    A11Y_ACT_PREVIOUS_CONTROL,
+    A11Y_ACT_TAB_MOVES_FOCUS,
+    A11Y_ACT_CONTEXT_MENU,
+    A11Y_ACT_READ_AS_TEXT,
+    A11Y_ACT_HELP,
+    A11Y_ACT_WHERE,
+};
 
 // Points to framebuffer pixels, whole.
 static inline f32 px(const App *app, f32 points) {
@@ -2027,8 +2159,9 @@ f32 ui_button_width(const App *app, Str label, u32 state);
 void ui_button(App *app, RectF box, Str label, UiButtonKind kind, u32 state);
 // A flat button whose text has a color of the caller's.
 void ui_button_ink(App *app, RectF box, Str label, Color ink, u32 state);
-void ui_icon_button(App *app, RectF box, UiIcon icon, UiButtonKind kind, u32 state);
-void ui_checkbox(App *app, RectF box, bool on, bool partly);
+// `label` says what the icon means, to a screen reader.
+void ui_icon_button(App *app, RectF box, UiIcon icon, Str label, UiButtonKind kind, u32 state);
+void ui_checkbox(App *app, RectF box, Str label, bool on, bool partly);
 // A word or a number in a pill of its color: a state, a count. Lit, the pill is tinted.
 f32 ui_badge_width(const App *app, Str label);
 void ui_badge(App *app, RectF box, Str label, Color color, bool lit);
@@ -2904,6 +3037,102 @@ bool agent_menu_user_note(App *app, u32 *note);
 struct CheckpointFile;
 bool agent_restore_file(App *app, const struct CheckpointFile *f);
 
+// agent_web.c: the web for the agents: the rules about sites, the question about one.
+struct SiteRules;
+struct WebSearchConfig;
+struct WebSearchProvider;
+struct WebEnv;
+void agent_web_configure(App *app, const JsonValue *settings);
+void agent_web_shutdown(App *app);
+// The person's rules and the project's, as the web tools are given them.
+const struct SiteRules *agent_web_rules(App *app);
+// The search service the person chose (ai.web.search) and those the extensions bring.
+const struct WebSearchConfig *agent_web_search(App *app);
+// The choices of the question about a site, "Deny" first; returns how many (4, or 2 in a folder
+// that is not trusted, where no rule is kept). And what the one chosen does: "Always for This
+// Project" and "Always" keep a rule. True when it allows the site.
+u32 agent_web_site_choices(App *app, const char **choices);
+bool agent_web_site_chosen(App *app, Str site, u32 choice);
+// "agent-web-rules": the allowed and denied sites, the one chosen removed.
+void act_agent_web_rules(App *app, int a, int b);
+// For tests: the rules, as "project:a,b allowed:c denied:d".
+Str agent_web_state(App *app, Arena *arena);
+// The search service chosen, "(not there)" when it cannot search, and the providers the
+// extensions bring: "brave providers:brave", for tests.
+Str agent_web_search_state(App *app, Arena *arena);
+// agent.c: whether the person trusted the project's folder, and the web of the thread shown.
+bool agent_trusted(App *app);
+// ai.browser.*: the browser program found on this machine and the size of its pages; NULL when
+// it is turned off or there is none (agent_web_browser_why says which).
+const char *agent_web_browser(App *app, u32 *width, u32 *height);
+const char *agent_web_browser_why(App *app);
+bool agent_web_browser_records(App *app);     // ai.browser.record
+u32 agent_web_browser_idle_close(App *app);   // ai.browser.idle_close, seconds; 0: never
+bool agent_web_browser_offered_out(App *app); // ai.browser.offer_to_external_agents
+
+// A thread that has a browser, for the Browser tab (agent.c).
+struct Browser;
+typedef struct AgentBrowserThread {
+    char id[40];
+    char title[96];
+    struct Browser *browser;
+    const char *dir; // the thread's folder for it
+    bool current;    // the thread shown in the agent panel
+    bool working;    // its agent is at work
+} AgentBrowserThread;
+u32 agent_browser_threads(App *app, AgentBrowserThread *out, u32 cap);
+// The thread's browser is ended and forgotten; its next call starts another.
+void agent_browser_close_of(App *app, const char *id);
+// A line added to a thread's conversation, for the person alone.
+void agent_browser_note(App *app, const char *id, Str text);
+const char *agent_current_thread(App *app); // the id of the thread shown; "" before it has one
+// The environment a thread's tools run in, with its mode and its browser; NULL when no open
+// thread has that id.
+struct ToolEnv;
+const struct ToolEnv *agent_thread_env(App *app, Str id);
+// For a script: a thread's browser recorded or not, and ended. False with why.
+bool agent_browser_record_of(App *app, const char *id, bool on, char *why, usize cap);
+bool agent_browser_close_thread(App *app, const char *id, char *why, usize cap);
+// control_mcp.c: `wye ctl mcp THREAD`, an MCP server on standard input and output that
+// offers the browser's tools to an external agent, each call sent on to the control socket.
+int control_mcp_main(const char *socket, const char *thread);
+bool agent_following(App *app); // the editors follow the thread shown
+
+// agent_browser.c: the Browser tab, and every thread's browser moved on once a frame.
+enum {
+    AGENT_BROWSER_SHOW,
+    AGENT_BROWSER_TAKE_OVER,
+    AGENT_BROWSER_SCREENSHOT,
+    AGENT_BROWSER_RECORD,
+    AGENT_BROWSER_CLOSE,
+};
+void act_agent_browser(App *app, int what, int b);
+bool agent_browser_enabled(App *app, const char *action);
+bool agent_browser_checked(App *app, const char *action);
+bool agent_browser_is(const Tab *t);
+void agent_browser_tick(App *app);
+// A call of a browser, a picture or a recording's file is under way (scripted tests settle).
+bool agent_browser_busy(App *app);
+bool agent_browser_recording(App *app);
+void agent_browser_tab_free(App *app, Tab *t);
+// A thread is being deleted: what the tab and the recording hold of it is let go.
+void agent_browser_thread_gone(App *app, const char *thread);
+void agent_browser_shutdown(App *app);
+void agent_browser_draw(App *app, Tab *t, RectF area);
+void agent_browser_mouse_down(App *app, Tab *t, const Event *ev);
+void agent_browser_mouse_up(App *app, Tab *t, f32 x, f32 y);
+void agent_browser_mouse_move(App *app, f32 x, f32 y);
+void agent_browser_scroll(App *app, Tab *t, const Event *ev);
+// While the person has taken the page over: a key or typed text goes to the page alone.
+bool agent_browser_takes_keys(App *app);
+bool agent_browser_key(App *app, const Event *ev, bool down);
+bool agent_browser_text(App *app, const Event *ev);
+// The browsers of the threads and the tab, as text (scripted tests): the query "browser".
+Str agent_browser_state(App *app, Arena *arena);
+// The targets "browser-take-over", "browser-screenshot", "browser-record", "browser-system"
+// and "browser-page X,Y" (a point of the page, in its points).
+bool agent_browser_target(App *app, Str what, Str arg, RectF *out);
+
 // agent_context.c: @-mentions, slash commands, the rules library, profiles and checkpoints.
 void agent_context_configure(App *app, const JsonValue *settings);
 void agent_context_tick(App *app);
@@ -3272,8 +3501,9 @@ void tests_init(App *app);
 void tests_shutdown(App *app);
 // How the tests a ▶ stands for went in the last run; NONE when it said nothing about them.
 TestMark tests_mark(const OpenDoc *od, const ViewRun *run);
-// Runs a runnable of the file at path in the dock, keeping what it reports.
-void tests_run(App *app, const char *path, const ViewRun *run);
+// Runs a runnable of the file at path in the dock, keeping what it reports. With `coverage`,
+// under the language's coverage tool, whose report is loaded when the run ends.
+void tests_run(App *app, const char *path, const ViewRun *run, bool coverage);
 // Debugs it with its debug configuration, when it has one.
 void tests_debug(App *app, const char *path, const ViewRun *run);
 // The end of a run watched with terminal_watch: its exit code and everything it printed.
@@ -3283,6 +3513,7 @@ Str tests_summary(App *app, Arena *arena);
 bool tests_enabled(App *app, const char *action);
 enum {
     TESTS_RUN_HERE,
+    TESTS_COVERAGE_HERE,
     TESTS_DEBUG_HERE,
     TESTS_AGAIN,
     TESTS_FAILED_AGAIN,
@@ -3309,6 +3540,67 @@ void color_picker_mouse_up(App *app);
 bool color_picker_target(App *app, Str kind, Str arg, f32 *x, f32 *y);
 // "closed", or the field's text and the hue, saturation and value shown (application tests).
 Str color_picker_text(App *app, Arena *arena);
+
+// coverage.c: which lines the tests ran, from coverage reports (workspace/coverage.h).
+void coverage_init(App *app);
+void coverage_shutdown(App *app);
+void coverage_tick(App *app);
+// The disk was looked at: reports written again are read again; `changed` says the watcher
+// saw a change, so the files "coverage.files" names are looked for anew.
+void coverage_disk_changed(App *app, bool changed);
+// The document is about to be freed: its marks go.
+void coverage_doc_dropped(App *app, const OpenDoc *od);
+// Reads a report (a path from the project's folder, or absolute) in the background; what it
+// holds takes the place of what that file gave before. `announce` says so when it is in.
+void coverage_load_file(App *app, const char *path, bool announce);
+// The report of a Run with Coverage: read, then removed; it takes the place of the last
+// run's.
+void coverage_load_run(App *app, const char *path);
+// A report is being looked for or read (tests wait for it).
+bool coverage_busy(App *app);
+// What the text view draws for a document: its marks (NULL for none), and how.
+typedef struct CoverageShown {
+    const CoverageMarks *marks;
+    bool gutter;    // the marks in the gutter ("gutter.coverage")
+    bool dim;       // the file changed after its report
+    bool branches;  // partial lines told from covered ones
+    bool highlight; // the lines' background tinted too
+} CoverageShown;
+CoverageShown coverage_shown(const OpenDoc *od);
+// A mark at the right end of `at`: a thin bar for a line that ran, a wide one for one that
+// did not, a wide one in pieces for one that ran in part.
+void coverage_draw_mark(Renderer *r, CoverageMarkKind kind, RectF at, f32 scale, bool dim);
+Color coverage_line_tint(CoverageMarkKind kind, bool dim);
+// The active file's percentage for the status bar, in the color of the thresholds; false when
+// there is nothing to say.
+bool coverage_status_text(App *app, const OpenDoc *od, char *out, usize cap, Color *color);
+// The same for a file or a folder of the tree, by its path from the project's folder.
+bool coverage_tree_text(App *app, Str rel, char *out, usize cap, Color *color);
+// "changed lines: 18 of 25 covered" for the rows (from 0) of a document that a change added
+// or modified; false when the report says nothing of them. `all`: none is left uncovered.
+bool coverage_changed_text(App *app, const OpenDoc *od, const u32 *rows, u32 count, char *out,
+                           usize cap, bool *all);
+// The Coverage tab's grid: a header was clicked, a row was opened, Refresh was asked.
+void coverage_grid_sorted(App *app, Grid *g);
+void coverage_grid_open(App *app, Grid *g);
+void coverage_grid_reload(App *app);
+bool coverage_enabled(App *app, const char *action);
+enum {
+    COVERAGE_LOAD,
+    COVERAGE_CLEAR,
+    COVERAGE_TOGGLE,
+    COVERAGE_SUMMARY,
+    COVERAGE_NEXT,
+    COVERAGE_PREVIOUS,
+    COVERAGE_SHOW_LINE,
+    COVERAGE_FILTER,
+    COVERAGE_EXPORT,
+};
+void act_coverage(App *app, int what, int b);
+// For application tests: "coverage" (each mark of the text in front, "3:covered:12,
+// 4:uncovered:0, 7:partial:1/2"), "coverage.summary", "coverage.stale" and the others of
+// documentation/testing.md.
+Str coverage_query(App *app, Str what, Arena *arena);
 
 // bookmarks.c: lines marked to come back to (workspace/bookmarks.h), kept per project.
 void bookmarks_init(App *app);
@@ -3747,7 +4039,8 @@ u32 agent_wait_ms(App *app, u32 ms);
 void agent_panel_draw(App *app, RectF area);
 void agent_panel_click(App *app, const Event *ev);
 bool agent_panel_hover(App *app, f32 x, f32 y);
-// A drag that selects text of the conversation; false when none is under way.
+// A drag that selects text of the conversation or moves a thread's tab along the strip;
+// false when none is under way.
 bool agent_panel_drag(App *app, f32 x, f32 y);
 void agent_panel_release(App *app);
 // Adds a text file to what the next message carries. False (and the status
@@ -3809,6 +4102,8 @@ enum {
     AGENT_NEW_THREAD,
     AGENT_CLOSE_THREAD,
     AGENT_NEXT_THREAD,
+    AGENT_MOVE_THREAD_LEFT,
+    AGENT_MOVE_THREAD_RIGHT,
     AGENT_RENAME_THREAD,
     AGENT_THREADS,
     AGENT_NEW_WORKTREE_THREAD,
@@ -3862,6 +4157,8 @@ void act_agent(App *app, int what, int b);
 void control_init(App *app);
 void control_shutdown(App *app);
 void control_tick(App *app);
+// Where the window's control socket is; NULL when it has none.
+const char *control_socket(App *app);
 // `ms`, or less when a wait of a client times out sooner.
 u32 control_wait_ms(App *app, u32 ms);
 // `wye ctl ...`: argv after "ctl". Returns the process's exit status.
@@ -4010,6 +4307,9 @@ void ext_init(App *app);
 void ext_shutdown(App *app);
 void ext_configure(App *app, const JsonValue *settings);
 void ext_tick(App *app);
+// The web search services of the extensions that are on (ext/extension.h), as a search takes
+// them; returns how many, `cap` at most.
+u32 ext_search_providers(App *app, struct WebSearchProvider *out, u32 cap);
 void ext_panel_draw(App *app, RectF area);
 void ext_panel_click(App *app, const Event *ev);
 void ext_panel_scroll(App *app, f64 dy);

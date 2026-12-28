@@ -429,11 +429,7 @@ static CatNode *group_of(Catalog *c, CatNode *n, CatGroup g) {
 
 static u32 parse_u32(Str s) {
     u32 v = 0;
-    for (usize i = 0; i < s.len && i < 10; i++) {
-        if (s.ptr[i] < '0' || s.ptr[i] > '9') return 0;
-        v = v * 10 + (u32)(s.ptr[i] - '0');
-    }
-    return v;
+    return str_to_u32(s, &v) ? v : 0;
 }
 
 static bool schema_shown(const Catalog *c, Str name) {

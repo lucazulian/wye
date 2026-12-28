@@ -401,13 +401,8 @@ static bool ieq(Str s, const char *lit) {
 
 // A positive integer up to EDITORCONFIG_MAX_NUMBER.
 static bool parse_number(Str s, u32 *out) {
-    u32 v = 0;
-    for (usize i = 0; i < s.len; i++) {
-        if (s.ptr[i] < '0' || s.ptr[i] > '9') return false;
-        v = v * 10 + (u32)(s.ptr[i] - '0');
-        if (v > EDITORCONFIG_MAX_NUMBER) return false;
-    }
-    if (v == 0) return false;
+    u32 v;
+    if (!str_to_u32(s, &v) || v == 0 || v > EDITORCONFIG_MAX_NUMBER) return false;
     *out = v;
     return true;
 }

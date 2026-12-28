@@ -1,0 +1,26 @@
+# The agent opens a page in a browser of its own. The site is asked about the first time, as
+# for a page fetched; the page comes back as its snapshot, framed as content from the web.
+project lines
+model
+browser shop
+settings {"ai": {"base_url": "@MODEL@", "browser": {"program": "@BIN@/fake_browser"}}}
+---
+action agent-panel
+expect-match browser ^browser:found viewport:1280x800 tab:closed recording:no$
+text browse this: http://shop.test/welcome
+key enter
+expect agent.state asking
+expect picker.items 2
+expect picker.item 1 Deny
+expect picker.item 2 Allow Once
+key down
+key enter
+expect-match agent.last ^browsed: \[Content from the web, from http://shop\.test/welcome\.
+expect-match agent.last heading "You are in" \[e1\] level=1
+expect-match browser running:yes pages:1 page:1 url:http://shop\.test/welcome title:"Welcome"
+# The thread was told yes: the same site again asks nothing.
+text browse this: http://shop.test/login
+key enter
+expect-match agent.last textbox "Password" \[e\d+\] protected
+expect-no-match agent.last hunter2
+quit

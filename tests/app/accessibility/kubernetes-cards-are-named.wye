@@ -1,0 +1,12 @@
+# The Kubernetes graph is told as its namespaces and its cards: each card a button named after
+# its object, saying its health, the selected one marked.
+project basic
+kube demo
+settings {"kubernetes": {"kubectl": "@BIN@/fake_kube"}, "accessibility": {"screen_reader": "on"}}
+---
+action kube-show
+action kube-select:Deployment/shop/backend
+expect-match a11y.tree \n      shop, group\n
+expect-match a11y.tree \n      backend, button, selected, 
+expect a11y.unlabeled 
+quit

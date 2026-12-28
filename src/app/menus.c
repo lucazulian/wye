@@ -12,11 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#ifdef __APPLE__
-#define REVEAL "Reveal in Finder"
-#else
-#define REVEAL "Reveal in File Manager"
-#endif
+#define REVEAL (OS_MACOS ? "Reveal in Finder" : "Reveal in File Manager")
 
 typedef struct MenuDef {
     u8 level;
@@ -440,11 +436,24 @@ static const MenuDef k_bar[] = {
     {1, "Edit Project Tasks", "edit-tasks"},
     {1, "-", NULL},
     {1, "Run at Cursor", "run-at-cursor"},
+    {1, "Run with Coverage at Cursor", "run-at-cursor-with-coverage"},
     {1, "Debug at Cursor", "debug-at-cursor"},
     {1, "Run Last Tests Again", "test-run-again"},
     {1, "Run Failed Tests Again", "test-run-failed"},
     {1, "Test Results…", "test-results"},
     {1, "Show Test Failures", "test-show-failures"},
+    {1, "Coverage", NULL},
+    {2, "Summary", "coverage-open-summary"},
+    {2, "Load Report…", "coverage-load"},
+    {2, "Clear", "coverage-clear"},
+    {2, "Show in Editor", "coverage-toggle"},
+    {2, "-", NULL},
+    {2, "Next Uncovered Line", "coverage-next-uncovered"},
+    {2, "Previous Uncovered Line", "coverage-previous-uncovered"},
+    {2, "Show Line's Counts", "coverage-show-line"},
+    {2, "-", NULL},
+    {2, "Filter Summary…", "coverage-filter"},
+    {2, "Export as LCOV…", "coverage-export"},
     {1, "-", NULL},
     {1, "Python Interpreter…", "python-choose-interpreter"},
     {1, "Create Python Environment", "python-create-environment"},
@@ -521,6 +530,8 @@ static const MenuDef k_bar[] = {
     {1, "Next Thread Needing You", "agent-next-attention"},
     {1, "-", NULL},
     {1, "Rename Thread…", "agent-rename-thread"},
+    {1, "Move Thread Left", "agent-move-thread-left"},
+    {1, "Move Thread Right", "agent-move-thread-right"},
     {1, "Copy Thread", "agent-copy-thread"},
     {1, "Close Thread", "agent-close-thread"},
     {1, "Delete Thread…", "agent-delete-thread"},
@@ -541,6 +552,12 @@ static const MenuDef k_bar[] = {
     {1, "Profile…", "agent-profile"},
     {1, "Reasoning Effort…", "agent-reasoning"},
     {1, "Let Agents Run Commands Here…", "agent-trust-folder"},
+    {1, "Site Rules…", "agent-web-rules"},
+    {1, "Show Browser", "agent-browser-show"},
+    {1, "Take Over Browser / Hand Back", "agent-browser-take-over"},
+    {1, "Screenshot of Browser", "agent-browser-screenshot"},
+    {1, "Record Browser / Stop", "agent-browser-record"},
+    {1, "Close Browser", "agent-browser-close"},
     {1, "Sign In to Agent…", "agent-sign-in"},
     {1, "MCP Servers…", "mcp-servers"},
     {1, "Sign Out of MCP Server…", "mcp-sign-out"},
@@ -663,6 +680,17 @@ static const MenuDef k_bar[] = {
 
     {0, "Help", NULL},
     {1, "Show All Commands…", "command-palette"},
+    {1, "Accessibility Help", "accessibility-help"},
+    {1, "Accessibility", NULL},
+    {2, "Focus Next Region", "focus-next-region"},
+    {2, "Focus Previous Region", "focus-previous-region"},
+    {2, "Focus Next Control", "focus-next-control"},
+    {2, "Focus Previous Control", "focus-previous-control"},
+    {2, "Tab Moves Focus", "toggle-tab-moves-focus"},
+    {2, "-", NULL},
+    {2, "Context Menu", "context-menu"},
+    {2, "Read as Text", "read-as-text"},
+    {2, "Where Is the Focus", "accessibility-where"},
     {1, "Trust This Folder…", "trust-folder"},
     {1, "Restart Language Servers", "restart-language-servers"},
 };
@@ -673,6 +701,7 @@ typedef struct RowDef {
 } RowDef;
 
 static const RowDef k_editor_menu[] = {
+    {"Read as Text", "read-as-text"},
     {"Open File at This Line", "open-excerpt"},
     {"Go to Definition", "go-to-definition"},
     {"Go to Type Definition", "go-to-type-definition"},
@@ -704,6 +733,7 @@ static const RowDef k_editor_menu[] = {
     {"Run to Cursor", "debug-run-to-cursor"},
     {"Toggle Bookmark", "bookmark-toggle"},
     {"Run This Line's Test or Program", "run-at-cursor"},
+    {"Run This Line's Test with Coverage", "run-at-cursor-with-coverage"},
     {"Debug This Line's Test or Program", "debug-at-cursor"},
     {"-", NULL},
     {"Add to Agent Thread", "agent-add-selection"},
@@ -725,6 +755,13 @@ static const RowDef k_editor_menu[] = {
 };
 
 // Above the editor's own rows when the click is on a misspelled word.
+// On a ▶ of the gutter: what it runs, and how.
+static const RowDef k_run_menu[] = {
+    {"Run", "run-at-cursor"},
+    {"Run with Coverage", "run-at-cursor-with-coverage"},
+    {"Debug", "debug-at-cursor"},
+};
+
 static const RowDef k_spell_menu[] = {
     {"Spelling Suggestions…", "spell-suggest"},
     {"Add to Dictionary", "spell-add-word"},
@@ -1137,6 +1174,14 @@ static const RowDef k_stats_menu[] = {
     {"Up One Folder", "statistics-up"},
 };
 
+static const RowDef k_browser_menu[] = {
+    {"Take Over / Hand Back", "agent-browser-take-over"},
+    {"Screenshot", "agent-browser-screenshot"},
+    {"Record / Stop", "agent-browser-record"},
+    {"Close Browser", "agent-browser-close"},
+    {"Site Rules…", "agent-web-rules"},
+};
+
 static const RowDef k_hex_menu[] = {
     {"Undo", "undo"},
     {"Redo", "redo"},
@@ -1309,8 +1354,9 @@ bool menus_enabled(App *app, const char *action) {
         (hex_view_is(tab) &&
          (!strcmp(action, "undo") || !strcmp(action, "redo") || !strcmp(action, "go-to-line"))))
         return hex_view_enabled(app, action);
+    if (!strncmp(action, "coverage-", 9)) return coverage_enabled(app, action);
     if (!strncmp(action, "test-", 5) || !strcmp(action, "run-at-cursor") ||
-        !strcmp(action, "debug-at-cursor"))
+        !strcmp(action, "run-at-cursor-with-coverage") || !strcmp(action, "debug-at-cursor"))
         return tests_enabled(app, action);
     if (!strncmp(action, "db-", 3) || !strcmp(action, "database-panel"))
         return database_enabled(app, action);
@@ -1384,6 +1430,7 @@ bool menus_enabled(App *app, const char *action) {
     if (!strncmp(action, "statistics-", 11) || !strcmp(action, "project-statistics") ||
         !strcmp(action, "folder-statistics"))
         return stats_enabled(app, action);
+    if (!strncmp(action, "agent-browser-", 14)) return agent_browser_enabled(app, action);
     if (!strncmp(action, "local-history", 13)) return localhist_enabled(app, action);
     if (!strcmp(action, "terminal-copy")) return tab && terminal_has_selection(tab);
     if (!strcmp(action, "open-excerpt")) return tab && tab->od->multi;
@@ -1612,18 +1659,19 @@ void menus_click(App *app, const char *path) {
 
 // "alt-cmd-left" as the platform writes shortcuts.
 static void press_label(const char *keys, char *out, usize cap) {
-#ifdef __APPLE__
-    static const char *const mods[] = {"ctrl", "⌃", "alt", "⌥", "shift", "⇧", "cmd", "⌘"};
-    static const char *const names[] = {
+    static const char *const mac_mods[] = {"ctrl", "⌃", "alt", "⌥", "shift", "⇧", "cmd", "⌘"};
+    static const char *const mac_names[] = {
         "enter", "↩", "tab",   "⇥", "backspace", "⌫", "delete", "⌦", "escape", "⎋",
         "left",  "←", "right", "→", "up",        "↑", "down",   "↓", "space",  "Space"};
-#else
-    static const char *const mods[] = {"cmd", "Ctrl+", "ctrl",  "Ctrl+",
-                                       "alt", "Alt+",  "shift", "Shift+"};
-    static const char *const names[] = {"enter",     "Enter",     "tab",    "Tab",
-                                        "backspace", "Backspace", "delete", "Del",
-                                        "escape",    "Esc",       "space",  "Space"};
-#endif
+    static const char *const other_mods[] = {"cmd", "Ctrl+", "ctrl",  "Ctrl+",
+                                             "alt", "Alt+",  "shift", "Shift+"};
+    static const char *const other_names[] = {"enter",     "Enter",     "tab",    "Tab",
+                                              "backspace", "Backspace", "delete", "Del",
+                                              "escape",    "Esc",       "space",  "Space"};
+    const char *const *mods = OS_MACOS ? mac_mods : other_mods;
+    const char *const *names = OS_MACOS ? mac_names : other_names;
+    usize mod_count = OS_MACOS ? ARRAY_LEN(mac_mods) : ARRAY_LEN(other_mods);
+    usize name_count = OS_MACOS ? ARRAY_LEN(mac_names) : ARRAY_LEN(other_names);
     // The last part is the key, and the key may be "-" itself.
     const char *key = keys;
     for (const char *dash; (dash = strchr(key, '-')) != NULL && dash != key && dash[1];)
@@ -1631,7 +1679,7 @@ static void press_label(const char *keys, char *out, usize cap) {
     usize o = 0;
     out[0] = 0;
     // Modifiers in the order the platform writes them, whatever the keymap's.
-    for (usize m = 0; m < ARRAY_LEN(mods) && o < cap; m += 2) {
+    for (usize m = 0; m < mod_count && o < cap; m += 2) {
         usize n = strlen(mods[m]);
         for (const char *p = keys; p < key; p = strchr(p, '-') + 1) {
             if (strncmp(p, mods[m], n) != 0 || p[n] != '-') continue;
@@ -1641,7 +1689,7 @@ static void press_label(const char *keys, char *out, usize cap) {
         }
     }
     const char *text = NULL;
-    for (usize i = 0; i < ARRAY_LEN(names) && !text; i += 2)
+    for (usize i = 0; i < name_count && !text; i += 2)
         if (!strcmp(key, names[i])) text = names[i + 1];
     char upper[16];
     if (!text) {
@@ -2001,6 +2049,10 @@ void menus_context(App *app, const Event *ev) {
         ctx_open(app, x, y, k_stats_menu, ARRAY_LEN(k_stats_menu));
         return;
     }
+    if (t->kind == TAB_BROWSER) {
+        ctx_open(app, x, y, k_browser_menu, ARRAY_LEN(k_browser_menu));
+        return;
+    }
     if (t->kind == TAB_SETTINGS) {
         ctx_open(app, x, y, k_settings_menu, ARRAY_LEN(k_settings_menu));
         return;
@@ -2044,6 +2096,11 @@ void menus_context(App *app, const Event *ev) {
     // Outside the selections the cursor moves there, so that the commands are
     // about what was clicked.
     u32 offset = eview_hit(&t->view, x, y);
+    if (!t->od->multi && eview_run_at(&t->view, x, y, app->win->scale)) {
+        editor_set_cursor(t->ed, offset);
+        ctx_open(app, x, y, k_run_menu, ARRAY_LEN(k_run_menu));
+        return;
+    }
     bool inside = false;
     for (u32 i = 0; i < editor_sel_count(t->ed); i++) {
         SelRange s = editor_sel(t->ed, i);
@@ -2120,9 +2177,25 @@ void menus_draw(App *app) {
     gfx_rect_styled(r, m->rect, fill, px(app, UI_RADIUS_CARD), ui_hair(app), g_theme.popup_border);
     f32 pad = px(app, UI_CARD_PAD), y = m->rect.y + px(app, 4);
     f32 left = m->rect.x, right = m->rect.x + m->rect.w;
+    A11yNode *menu = a11y_group(app, S("context-menu"), A11Y_MENU, S("Menu"), m->rect);
+    if (menu) menu->state |= A11Y_MODAL;
+    u32 items = 0, item = 0;
+    for (usize i = 0; i < m->rows.len; i++) items += !m->rows.items[i].separator;
     for (usize i = 0; i < m->rows.len; i++) {
         const MenuRow *row = &m->rows.items[i];
         f32 h = row_height(app, row);
+        if (!row->separator) {
+            A11yNode *n = a11y_node(app, S(""), A11Y_MENU_ITEM, str_from_cstr(row->label),
+                                    (RectF){left, y, m->rect.w, h});
+            if (n) {
+                n->actions = A11Y_PRESS;
+                n->index = ++item;
+                n->count = items;
+                n->shortcut = a11y_str(a11y_tree(app), str_from_cstr(row->keys));
+                if (!row->enabled) n->state |= A11Y_DISABLED;
+                if ((i32)i == m->selected) n->state |= A11Y_SELECTED;
+            }
+        }
         if (row->separator) {
             gfx_rect(r,
                      (RectF){left + px(app, 8), roundf(y + h * 0.5f), m->rect.w - px(app, 16),
@@ -2142,4 +2215,5 @@ void menus_draw(App *app) {
         }
         y += h;
     }
+    a11y_group_end(app);
 }

@@ -1,7 +1,8 @@
 // ai/tools: what the built-in agent can do in a project: list files, read
 // one, search them all, propose new text for one, propose deleting or renaming
 // one, in a folder the person trusted run a command, in plan mode write its plan
-// for the person to review, and give a task to a thread of its own. Headless.
+// for the person to review, give a task to a thread of its own, and read a page of the web.
+// Headless.
 //
 // Nothing here writes a file: edits, deletions and renames are proposals. Every
 // path a model names is confined to the project folder, and what a tool reads is
@@ -14,6 +15,7 @@
 
 #include "ai/command_rules.h"
 #include "ai/provider.h"
+#include "ai/web.h"
 #include "platform/command.h"
 #include "workspace/project_search.h"
 
@@ -111,6 +113,9 @@ typedef struct ToolEnv {
     // Who makes pictures for generate_image (AiConfig.image_*); NULL, or one whose provider is
     // none: generate_image is not offered. The app's.
     const AiConfig *images;
+    // The web (ai/web.h): the sites this thread may reach. NULL: no web tool is offered. The
+    // app's.
+    const WebEnv *web;
 } ToolEnv;
 
 // The permission mode of a delegated thread: the one asked for (TOOL_MODE_COUNT: the parent's),
@@ -156,6 +161,24 @@ ToolRun *tool_start(const ToolEnv *env, Str name, const JsonValue *input);
 // True once finished: *result is valid until tool_free.
 bool tool_poll(ToolRun *run, Str *result, bool *is_error);
 void tool_free(ToolRun *run);
+// Whether a call under way waits for the person before it goes on, and what it asks: a web
+// tool at a site no rule names, a script, an upload or a download of the browser's (WebAsk).
+// The answer goes back with tool_answer; a call that is not
+// asking ignores one.
+bool tool_asking(ToolRun *run, WebQuestion *out);
+void tool_answer(ToolRun *run, bool allow);
+// The picture a finished call made for the model to see (browser_screenshot), as a PNG valid
+// until tool_free. False for a call that made none.
+bool tool_picture(const ToolRun *run, Str *png);
+// Where a finished browser_screenshot kept the whole picture; "" for a call that kept none.
+const char *tool_picture_path(const ToolRun *run);
+// The browser's tools as an MCP server lists them: a JSON array of {"name", "description",
+// "inputSchema"}.
+Str tools_browser_list(Arena *arena);
+// Whether a name is one of them, and whether it is one that acts on a page (a click, a key, a
+// script, a file given) rather than reads it.
+bool tool_is_browser(Str name);
+bool tool_acts_on_a_page(Str name);
 // A line for a person: "read_file src/a.c".
 Str tool_summary(Arena *arena, Str name, const JsonValue *input);
 

@@ -1,0 +1,1 @@
+A project for the tests of web search; the folder beside this file is a copy of extensions/search-brave.

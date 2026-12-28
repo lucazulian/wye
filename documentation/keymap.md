@@ -327,6 +327,14 @@ context, an earlier row wins over a later one with the same key.
 | `ctrl-cmd-/` | `toggle-shortcut-hints` | macOS only; elsewhere `alt-shift-cmd-/` (Ctrl+Alt+Shift+/) |
 | `ctrl-cmd-z` | `toggle-zen-mode` | macOS only |
 | `alt-shift-cmd-z` | `toggle-zen-mode` | not on macOS |
+| `alt-f6` | `focus-next-region` | editors, side panels, terminal, status bar; see [Accessibility](accessibility.md) |
+| `alt-shift-f6` | `focus-previous-region` |  |
+| `alt-f7` | `focus-next-control` |  |
+| `alt-shift-f7` | `focus-previous-control` |  |
+| `shift-f10` | `context-menu` | in the Containers tab, `containers-context-menu` |
+| `alt-f1` | `accessibility-help` |  |
+| `alt-f2` | `read-as-text` |  |
+| `ctrl-m` | `toggle-tab-moves-focus` | macOS only; elsewhere `alt-cmd-m` (Ctrl+Alt+M) |
 | `ctrl-q` | `macro-toggle-recording` | macOS only; elsewhere `alt-cmd-q` (Ctrl+Alt+Q) |
 | `ctrl-shift-q` | `macro-play` | macOS only; elsewhere `alt-shift-cmd-q` (Ctrl+Alt+Shift+Q) |
 | `cmd-o` | `open-file` |  |

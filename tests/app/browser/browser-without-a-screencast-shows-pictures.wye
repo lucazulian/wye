@@ -1,0 +1,18 @@
+# A browser that sends no pictures by itself is asked for one after each change: the tab still
+# shows the page.
+project lines
+model
+browser still
+settings {"ai": {"base_url": "@MODEL@", "browser": {"program": "@BIN@/fake_browser"}, "web": {"allowed_sites": ["shop.test"]}}}
+---
+action agent-panel
+action agent-trust-folder
+key down
+key enter
+text browse this: http://shop.test/
+key enter
+expect-match agent.last ^browsed:
+action agent-browser-show
+expect-match browser shown running:yes
+expect-match browser picture:[1-9]\d*x[1-9]
+quit

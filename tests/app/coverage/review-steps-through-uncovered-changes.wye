@@ -1,0 +1,21 @@
+# In a review, Next Uncovered Line goes through the changed lines the tests did not run, from
+# one file to the next, and round.
+project coverage
+git
+open README.md
+---
+disk-write src/util.c int twice(int x) {\n    int y = x;\n    return y * 2;\n}\n\nint never(void) {\n    return 0;\n}\n
+disk-write src/calc.c int add(int a, int b) {\n    return b + a;\n}\n
+disk-write cov/new.info SF:src/util.c\nDA:1,2\nDA:2,2\nDA:3,0\nDA:7,0\nend_of_record\nSF:src/calc.c\nDA:2,0\nend_of_record\n
+action coverage-load:cov/new.info
+action review-compare
+expect review.coverage src/calc.c: changed lines: 0 of 1 covered; src/util.c: changed lines: 1 of 2 covered
+action coverage-next-uncovered
+expect review.file src/calc.c
+action coverage-next-uncovered
+expect review.file src/util.c
+action coverage-next-uncovered
+expect review.file src/calc.c
+action coverage-previous-uncovered
+expect review.file src/util.c
+quit

@@ -26,6 +26,10 @@ usize str_find_char(Str s, char c);
 bool str_starts_with(Str s, Str prefix);
 bool str_ends_with(Str s, Str suffix);
 Str str_trim(Str s);
+// A whole number as text: decimal digits and nothing else, no sign and no spaces. False, with
+// *out as it was, for any other text and for a number that does not fit. For numbers that
+// come from outside: an argument, a file, what a program printed.
+bool str_to_u32(Str s, u32 *out);
 u64 str_hash(Str s);
 
 Str str_dup(Arena *arena, Str s);

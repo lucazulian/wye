@@ -46,6 +46,11 @@ void ai_profiles_default(AiProfiles *p) {
         ASSERT(bit >= 0);
         ask_off |= 1ull << bit;
     }
+    // Nor does Ask act on a page: of the browser it has what reads one.
+    u32 count;
+    const AiTool *tools = tools_builtin(&count);
+    for (u32 i = 0; i < count; i++)
+        if (tool_acts_on_a_page(tools[i].name)) ask_off |= 1ull << i;
     p->items[p->count++] = builtin("write", "Write", 0, false);
     p->items[p->count++] = builtin("ask", "Ask", ask_off, true);
     p->items[p->count++] = builtin("minimal", "Minimal", all_tools(), true);

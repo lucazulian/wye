@@ -159,12 +159,9 @@ static Str tree_row_path(App *app, u32 row) {
 }
 
 static bool parse_index(Str s, u32 *out) {
-    char buf[32];
-    snprintf(buf, sizeof buf, "%.*s", (int)MIN(s.len, sizeof buf - 1), s.ptr);
-    char *end;
-    long v = strtol(buf, &end, 10);
-    if (end == buf || *end || v < 1) return false;
-    *out = (u32)v;
+    u32 v;
+    if (!str_to_u32(s, &v) || v < 1) return false;
+    *out = v;
     return true;
 }
 
@@ -342,6 +339,7 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
             [TAB_CONTAINERS] = "containers",
             [TAB_CONTAINER] = "container",
             [TAB_STATS] = "statistics",
+            [TAB_BROWSER] = "browser",
             [TAB_KUBE] = "kubernetes",
             [TAB_KUBE_OBJECT] = "kubernetes-object",
             [TAB_NOTEBOOK] = "notebook",
@@ -567,6 +565,9 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
     } else if (IS("color-picker")) {
         // The color picker: its field and the hue, saturation and value it shows.
         *out = color_picker_text(app, arena);
+    } else if (IS("coverage") || str_starts_with(name, S("coverage."))) {
+        // The marks of the text in front, the totals and the rest of coverage.c's state.
+        *out = coverage_query(app, name, arena);
     } else if (IS("bookmarks")) {
         // Every bookmark of the project, "path:line; ...".
         *out = bookmarks_text(app, arena);
@@ -761,11 +762,12 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
         usize n = g_look.scrollbar_show != SCROLLBAR_NEVER
                       ? eview_scrollbar_marks(&text_tab->view, marks, ARRAY_LEN(marks))
                       : 0;
-        static const char *const kinds[] = {"match", "error", "warning", "information", "hint"};
+        static const char *const kinds[] = {"match",       "error", "warning",
+                                            "information", "hint",  "uncovered"};
         Str s = S("");
         for (usize i = 0; i < n; i++)
             s = str_fmt(arena, "%.*s%s%s %d%%", STR_ARG(s), i ? ", " : "",
-                        kinds[MIN(marks[i].kind, 4)], (int)(marks[i].top * 100 + 0.5f));
+                        kinds[MIN(marks[i].kind, 5)], (int)(marks[i].top * 100 + 0.5f));
         *out = s;
     } else if (IS("rows")) {
         NEEDS(ed, "the active tab holds no text");
@@ -828,6 +830,25 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
             return true;
         }
         NEEDS(false, "no such setting is known to the tests");
+    } else if (IS("a11y.focus")) {
+        // The node a screen reader is told has the keyboard, as "role: label".
+        *out = a11y_focus_text(app, arena);
+    } else if (IS("a11y.tree")) {
+        // The window's tree as of the last frame, a node per line, indented by depth.
+        *out = a11y_tree_text(app, arena);
+    } else if (IS("a11y.said")) {
+        // The last announcements, a line each, the newest last.
+        *out = a11y_said_text(app, arena);
+    } else if (IS("a11y.last-said")) {
+        u32 n = app->win->a11y.said_count;
+        *out = n ? str_dup(arena, str_from_cstr(app->win->a11y.said[n - 1])) : S("");
+    } else if (IS("a11y.sounds")) {
+        *out = a11y_sounds_text(app, arena);
+    } else if (IS("a11y.unlabeled")) {
+        // The nodes that can be pressed or focused and have no label: none, in a good tree.
+        *out = a11y_unlabeled_text(app, arena);
+    } else if (IS("a11y.tab-moves-focus")) {
+        *out = boolean(app->win->a11y.tab_focus);
     } else if (IS("hints")) {
         *out = app->win->hints.on ? S("on") : S("off");
     } else if (IS("hints.shown")) {
@@ -870,6 +891,10 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
         NEEDS(arg.len, "give an action");
         const char *keys = app_binding_for(app, str_cstr(arena, arg));
         *out = keys ? str_dup(arena, str_from_cstr(keys)) : S("");
+    } else if (IS("agent.site-rules")) {
+        *out = agent_web_state(app, arena);
+    } else if (IS("agent.web-search")) {
+        *out = agent_web_search_state(app, arena);
     } else if (str_starts_with(name, S("agent.")) &&
                agent_context_query(app, name, arg, arena, out)) {
     } else if (str_starts_with(name, S("agent."))) {
@@ -991,6 +1016,8 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
         *out = str_from_cstr(note ? note : "");
     } else if (IS("statistics")) {
         *out = stats_state(app, arena);
+    } else if (IS("browser")) {
+        *out = agent_browser_state(app, arena);
     } else if (IS("settings-editor")) {
         *out = settings_view_state(app, arena);
     } else if (IS("settings-unlisted")) {
@@ -1045,19 +1072,68 @@ static void dump_one(App *app, Arena *arena, Str *out, const char *query) {
 }
 
 Str app_query_dump(App *app, Arena *arena) {
-    static const char *const k_plain[] = {
-        "windows",         "tab",           "tabs",           "panes",        "pane",
-        "layout",          "scrollbars",    "minimap",        "swatches",     "scrollbar.marks",
-        "focus",           "dirty",         "cursor",         "cursors",      "selection",
-        "selections",      "lines",         "rows",           "scroll",       "status",
-        "picker",          "picker.items",  "find",           "find.count",   "find.current",
-        "find.error",      "find.options",  "search.options", "search.rows",  "search.count",
-        "excerpts.folded", "tree.rows",     "tree.problems",  "status.right", "tree.selected",
-        "tree.marked",     "tree.sizes",    "theme",          "icon-theme",   "clipboard",
-        "remote.cursors",  "conflicts",     "about",          "performance",  "telemetry",
-        "device",          "statistics",    "update",         "update.card",  "encoding",
-        "hot-exit",        "bookmarks",     "modal.mode",     "modal.line",   "modal.cursor",
-        "modal.yank",      "modal.numbers", "modal.at"};
+    static const char *const k_plain[] = {"windows",
+                                          "tab",
+                                          "tabs",
+                                          "panes",
+                                          "pane",
+                                          "layout",
+                                          "scrollbars",
+                                          "minimap",
+                                          "swatches",
+                                          "scrollbar.marks",
+                                          "focus",
+                                          "dirty",
+                                          "cursor",
+                                          "cursors",
+                                          "selection",
+                                          "selections",
+                                          "lines",
+                                          "rows",
+                                          "scroll",
+                                          "status",
+                                          "picker",
+                                          "picker.items",
+                                          "find",
+                                          "find.count",
+                                          "find.current",
+                                          "find.error",
+                                          "find.options",
+                                          "search.options",
+                                          "search.rows",
+                                          "search.count",
+                                          "excerpts.folded",
+                                          "tree.rows",
+                                          "tree.problems",
+                                          "status.right",
+                                          "tree.selected",
+                                          "tree.marked",
+                                          "tree.sizes",
+                                          "theme",
+                                          "icon-theme",
+                                          "clipboard",
+                                          "remote.cursors",
+                                          "conflicts",
+                                          "about",
+                                          "performance",
+                                          "telemetry",
+                                          "device",
+                                          "statistics",
+                                          "browser",
+                                          "update",
+                                          "update.card",
+                                          "encoding",
+                                          "hot-exit",
+                                          "bookmarks",
+                                          "modal.mode",
+                                          "modal.line",
+                                          "modal.cursor",
+                                          "modal.yank",
+                                          "modal.numbers",
+                                          "modal.at",
+                                          "coverage",
+                                          "coverage.summary",
+                                          "coverage.stale"};
     Str out = S("");
     for (usize i = 0; i < ARRAY_LEN(k_plain); i++) dump_one(app, arena, &out, k_plain[i]);
     for (usize i = 0; app->win->picker.open && i < MIN(app->win->picker.items.len, 20); i++) {
@@ -1422,6 +1498,9 @@ bool app_target(App *app, Str spec, f32 *x, f32 *y, Arena *arena, Str *error) {
         if (!visible(r)) return fail(arena, error, spec, "that conflict has no such button");
         if (r.y < t->view.area.y || r.y + r.h > t->view.area.y + t->view.area.h)
             return fail(arena, error, spec, "the band is not on screen; scroll first");
+    } else if (str_starts_with(kind, S("browser-"))) {
+        if (!agent_browser_target(app, kind, arg, &r))
+            return fail(arena, error, spec, "no such part of the Browser tab on screen");
     } else if (str_starts_with(kind, S("statistics-"))) {
         Str part = str_sub(kind, 11, kind.len);
         // "statistics-button refresh" names the button; the others are numbered.

@@ -1,0 +1,14 @@
+# With "screen_reader": "on" the window is told to a screen reader as a tree: the window, its
+# regions, the tabs and the file tree's rows, the editor as a text area that has the keyboard.
+project basic
+open notes.md
+settings {"accessibility": {"screen_reader": "on"}}
+---
+expect-match a11y.tree ^project, window\n  Editors, group\n    Pane, group\n
+expect-match a11y.tree \n        notes.md, tab, selected, 1 of 1\n      notes.md, text area\n
+expect-match a11y.tree \n  Project files, group\n
+expect-match a11y.tree \n      sub, tree item, selected, collapsed, 1 of 5\n
+expect-match a11y.tree \n  Status bar, group\n
+expect-match a11y.tree \n    Go to Line, button, 1:1, 
+expect a11y.focus text area: notes.md
+quit

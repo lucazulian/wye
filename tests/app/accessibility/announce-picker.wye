@@ -1,0 +1,11 @@
+# A picker says the item selected, and where it is in the list.
+project basic
+open notes.md
+settings {"accessibility": {"screen_reader": "on"}}
+---
+key cmd-p
+text a.tx
+expect-match a11y.said \na\.txt, 1 of 3\n$
+key down
+expect-match a11y.said \nb\.txt, 2 of 3\n$
+quit

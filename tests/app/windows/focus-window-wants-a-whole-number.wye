@@ -1,0 +1,12 @@
+# focus-window:N takes a whole number: a number with something after it names no window.
+project basic
+open a.txt
+---
+action new-window
+expect-match windows ^2\n1: project, a.txt\n2\*: no folder, 
+action focus-window:1x
+expect-match windows 2\*: no folder, 
+expect status there is no window 1x
+action focus-window:1
+expect-match windows 1\*: project, a.txt
+quit

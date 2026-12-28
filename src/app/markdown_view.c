@@ -28,7 +28,7 @@ typedef struct MdFonts {
 } MdFonts;
 
 static const char *const k_text_fonts[] = {
-#ifdef __APPLE__
+#if OS_MACOS
     "/System/Library/Fonts/HelveticaNeue.ttc",
     "/System/Library/Fonts/Helvetica.ttc",
 #else
@@ -391,7 +391,10 @@ static bool layout_diagram(Flow *f, const MdBlock *b) {
     // Centred in the column when it is narrower.
     f32 x0 = f->x + MAX(pad, roundf((f->w - scene->width) * 0.5f)), y0 = f->y + pad;
     add_op(v, O_RECT, f->x, f->y, f->w, scene->height + 2 * pad)->tone = T_CODE_BG;
-    add_op(v, O_DIAGRAM, x0, y0, scene->width, scene->height)->scene = scene;
+    Op *diagram = add_op(v, O_DIAGRAM, x0, y0, scene->width, scene->height);
+    diagram->scene = scene;
+    // What the diagram says of itself for a screen reader: its title in text, the rest in href.
+    mermaid_accessibility(v->arena, b->code, &diagram->text, &diagram->href);
     for (u32 i = 0; i < scene->item_count; i++) {
         const MermaidItem *it = &scene->items[i];
         if (it->kind != MERMAID_ITEM_TEXT) continue;
@@ -1051,8 +1054,20 @@ void markdown_draw(App *app, Tab *t, RectF area) {
         } else if (op->kind == O_IMAGE) {
             const Image *im = image_get(app, op->text.ptr);
             gfx_image(r, im->texture, (RectF){x, y, op->w, op->h});
+            // No alternative text is kept: the picture is named by its file.
+            usize slash = op->text.len;
+            while (slash > 0 && op->text.ptr[slash - 1] != '/') slash--;
+            a11y_node(app, op->text, A11Y_IMAGE, str_sub(op->text, slash, op->text.len),
+                      (RectF){x, y, op->w, op->h});
         } else if (op->kind == O_DIAGRAM) {
             draw_scene(app, op->scene, x, y);
+            A11yNode *node =
+                a11y_node(app, S(""), A11Y_IMAGE, op->text.len ? op->text : S("Diagram"),
+                          (RectF){x, y, op->w, op->h});
+            if (node) {
+                node->description = a11y_str(a11y_tree(app), op->href);
+                node->value = a11y_str(a11y_tree(app), str_from_cstr(op->scene->kind));
+            }
         } else if (op->kind == O_CHECK) {
             gfx_rect_styled(
                 r, (RectF){x, y, op->w, op->h}, op->checked ? g_theme.accent : g_theme.background,

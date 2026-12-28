@@ -5,7 +5,7 @@ key cmd-p
 text math_test.go
 key enter
 wait 500
-expect runnables 5 TestAdd; 11 TestSub; 15 TestLater
+expect runnables 5 TestAdd; 11 TestSub; 15 TestLater; 19 TestDouble
 # a failing test: its failure opens beside, with its message
 action go-to-line
 text 11\n
@@ -45,5 +45,24 @@ expect picker.items 1
 key enter
 wait 200
 expect cursor 16:1
+# a test run with coverage: the profile go test writes marks the file it ran
+key cmd-p
+text math_test.go
+key enter
+wait 200
+action go-to-line
+text 19\n
+expect coverage.reports
+action run-at-cursor-with-coverage
+wait-tests passed,
+expect tests 1 passed, 0 failed, 0 skipped
+wait-coverage math.go 50% 1/2
+expect coverage.reports test run (go)
+key cmd-p
+text math.go
+key enter
+wait-for func Unused
+expect coverage 4:covered:1, 8:uncovered:0
+expect coverage.status 50%
 shot @DIR@/tests.bmp
 quit

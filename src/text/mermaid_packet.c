@@ -29,13 +29,7 @@ typedef struct Field {
 static bool read_int(Str text, u32 *out) {
     if (!text.len || (text.ptr[0] == '0' && text.len > 1)) return false;
     if (text.len > 9) return false; // mutate: ignore: anything near 9 digits is past MAX_BITS
-    u32 v = 0;
-    for (usize i = 0; i < text.len; i++) {
-        if (text.ptr[i] < '0' || text.ptr[i] > '9') return false;
-        v = v * 10 + (u32)(text.ptr[i] - '0');
-    }
-    *out = v;
-    return true;
+    return str_to_u32(text, out);
 }
 
 // A quoted label, the whole of `text`.

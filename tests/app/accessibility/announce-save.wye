@@ -1,0 +1,9 @@
+# Saving is said; with "announce": {"save": false} it is not.
+project basic
+open notes.md
+settings {"accessibility": {"screen_reader": "on"}}
+---
+text x
+key cmd-s
+expect-match a11y.last-said ^saved
+quit

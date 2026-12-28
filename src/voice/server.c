@@ -140,7 +140,7 @@ static int run(char *const argv[], const char *log_path, atomic_bool *cancel) {
             dup2(log, 1);
             dup2(log, 2);
         }
-        for (int fd = 3; fd < 1024; fd++) close(fd);
+        process_close_inherited();
         execvp(argv[0], argv);
         _exit(127);
     }
@@ -533,7 +533,7 @@ static bool spawn(VoiceServer *s) {
             dup2(log, 1);
             dup2(log, 2);
         }
-        for (int fd = 3; fd < 1024; fd++) close(fd);
+        process_close_inherited();
         execve(argv[0], argv, env);
         _exit(127);
     }

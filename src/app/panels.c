@@ -466,6 +466,7 @@ static void draw_tabbar(App *app, Pane *p) {
     }
     gfx_clip(r, &room);
     ArenaMark scratch = scratch_begin(NULL);
+    a11y_group(app, S("tabs"), A11Y_TAB_LIST, S("Tabs"), room);
     for (usize i = 0; i < p->tabs.len; i++) {
         Tab *t = p->tabs.items[i];
         Str name = base_name(app_display_path(app, t->od, scratch.arena));
@@ -481,6 +482,16 @@ static void draw_tabbar(App *app, Pane *p) {
         RectF rect = {x, p->tabbar.y, w, p->tabbar.h};
         array_push(&p->tab_rects, rect);
         bool active = i == p->active;
+        A11yNode *node = a11y_node(app, S(""), A11Y_TAB, name, rect);
+        if (node) {
+            node->actions = A11Y_PRESS | A11Y_SHOW_MENU;
+            node->index = (u32)i + 1;
+            node->count = (u32)p->tabs.len;
+            if (active) node->state |= A11Y_SELECTED;
+            node->description = a11y_str(a11y_tree(app), dirty       ? S("modified")
+                                                         : t->pinned ? S("pinned")
+                                                                     : S(""));
+        }
         bool hover = rect_contains(rect, app->assist.mouse_x, app->assist.mouse_y);
         gfx_rect(r, rect, active ? g_theme.tab_active : g_theme.tab_inactive);
         // The focused pane's active tab carries the accent.
@@ -517,13 +528,7 @@ static void draw_tabbar(App *app, Pane *p) {
         bool cross = set->tab_close_button == TAB_CLOSE_ALWAYS ||
                      (set->tab_close_button == TAB_CLOSE_HOVER && hover);
         if (t->pinned) {
-            // A pin: a round head on a short needle.
-            f32 d = px(app, 7), mid = cx + close_w * 0.5f, top = p->tabbar.y + p->tabbar.h * 0.3f;
-            gfx_rect_styled(r, (RectF){mid - d * 0.5f, top, d, d}, color, d * 0.5f, 0, color);
-            gfx_rect(
-                r,
-                (RectF){roundf(mid - px(app, 0.75f)), top + d, MAX(1, px(app, 1.5f)), px(app, 5)},
-                color);
+            ui_icon_draw(app, UI_PIN, (RectF){cx, p->tabbar.y, close_w, p->tabbar.h}, color);
         } else if (dirty && !(hover && set->tab_close_button != TAB_CLOSE_HIDDEN)) {
             f32 d = px(app, 7);
             gfx_rect_styled(
@@ -543,6 +548,7 @@ static void draw_tabbar(App *app, Pane *p) {
         gfx_rect(r, (RectF){x + w - 1, p->tabbar.y, ui_hair(app), p->tabbar.h}, g_theme.tab_border);
         x += w;
     }
+    a11y_group_end(app);
     scratch_end(scratch);
     gfx_clip(r, NULL);
     // The line under the bar stops at the active tab, which opens onto its text.
@@ -735,6 +741,23 @@ const char *pane_hint_at(const Pane *p, f32 x, f32 y, Arena *arena) {
     return NULL;
 }
 
+// The tab's name for a screen reader, as its tab says it.
+static Str tab_spoken_name(App *app, Tab *t, Arena *arena) {
+    return base_name(app_display_path(app, t->od, arena));
+}
+
+// What a tab other than a text editor shows, for a screen reader: a group named after it.
+static void declare_tab_content(App *app, Pane *p, Tab *t) {
+    if (!a11y_tree(app)) return;
+    ArenaMark scratch = scratch_begin(NULL);
+    A11yNode *n =
+        a11y_node(app, S("content"), t->kind == TAB_TERMINAL ? A11Y_TEXT_AREA : A11Y_GROUP,
+                  tab_spoken_name(app, t, scratch.arena), p->content);
+    if (p == app->win->active_pane && app->win->focus == FOCUS_EDITOR) n->state |= A11Y_FOCUSED;
+    n->state |= A11Y_READ_ONLY;
+    scratch_end(scratch);
+}
+
 static void draw_pane_content(App *app, Pane *p) {
     Renderer *r = app->win->renderer;
     if (p->split) {
@@ -744,6 +767,11 @@ static void draw_pane_content(App *app, Pane *p) {
         return;
     }
     draw_tabbar(app, p);
+    if (p->tabs.len) {
+        Tab *shown = p->tabs.items[p->active];
+        if (shown->kind != TAB_TEXT || review_is(shown) || compare_is(shown))
+            declare_tab_content(app, p, shown);
+    }
     p->hint_count = 0;
     if (p->tabs.len == 0) {
         draw_empty_pane(app, p);
@@ -771,6 +799,10 @@ static void draw_pane_content(App *app, Pane *p) {
     }
     if (t->kind == TAB_STATS) {
         stats_draw(app, t, p->content);
+        return;
+    }
+    if (t->kind == TAB_BROWSER) {
+        agent_browser_draw(app, t, p->content);
         return;
     }
     if (t->kind == TAB_SETTINGS) {
@@ -814,6 +846,12 @@ static void draw_pane_content(App *app, Pane *p) {
     modal_editing_view(app, t);
     gfx_clip(r, &p->content);
     eview_draw(&t->view, r, app->win->fonts, app->win->scale, app->now_ns);
+    if (a11y_tree(app)) {
+        ArenaMark scratch = scratch_begin(NULL);
+        a11y_editor(app, S("text"), A11Y_TEXT_AREA, tab_spoken_name(app, t, scratch.arena), t->ed,
+                    &t->view, p->content, t->view.focused);
+        scratch_end(scratch);
+    }
     agent_label_draw(app, &t->view, p->content);
     predict_draw(app, t);
     gfx_clip(r, NULL);
@@ -821,7 +859,11 @@ static void draw_pane_content(App *app, Pane *p) {
 }
 
 static void draw_pane(App *app, Pane *p) {
+    // Each pane of tabs is a group; a split is only the panes it holds.
+    bool group = !p->split && a11y_tree(app);
+    if (group) a11y_group(app, S("pane"), A11Y_GROUP, S("Pane"), p->rect);
     draw_pane_content(app, p);
+    if (group) a11y_group_end(app);
     draw_pane_modifiers(app, p);
 }
 
@@ -865,6 +907,22 @@ bool app_dock_header_hover(App *app, SideDock *d, f32 x, f32 y) {
     bool changed = now != d->tab_hovered;
     d->tab_hovered = now;
     return changed;
+}
+
+static void declare_tree_row(App *app, u32 row, const ProjectEntry *e, RectF box) {
+    A11yTree *tree = a11y_tree(app);
+    if (!tree) return;
+    FileTree *t = &app->win->tree;
+    A11yNode *n = a11y_node(app, e->path, A11Y_TREE_ITEM, e->name, box);
+    n->actions = A11Y_PRESS | A11Y_SHOW_MENU;
+    n->level = (row < t->row_depth.len ? t->row_depth.items[row] : e->depth) + 1;
+    n->index = row + 1;
+    n->count = (u32)t->rows.len;
+    if (e->is_dir) n->state |= tree_is_open(app, e) ? A11Y_EXPANDED : A11Y_COLLAPSED;
+    if (row == t->selected && !t->at_root) {
+        n->state |= A11Y_SELECTED;
+        if (app->win->focus == FOCUS_TREE) n->state |= A11Y_FOCUSED;
+    }
 }
 
 static void draw_side_dock(App *app, SideDock *d) {
@@ -949,7 +1007,15 @@ static void draw_side_dock(App *app, SideDock *d) {
             [SIDE_COLLAB] = "collab-panel",    [SIDE_OUTLINE] = "outline-panel",
             [SIDE_DATABASE] = "database-panel"};
         f32 title_w = i ? w : MIN(w, ceilf(text_width(app->win->ui_fonts, titles[i])) + px(app, 4));
-        app_hint(app, (RectF){hx, rect.y, title_w, head_h}, k_side_actions[d->tab_panel[i]]);
+        RectF title = {hx, rect.y, title_w, head_h};
+        A11yNode *node =
+            a11y_node(app, S(""), A11Y_TAB, str_from_cstr(app_panel_name(d->tab_panel[i])), title);
+        if (node) {
+            node->actions = A11Y_PRESS;
+            node->value = a11y_str(a11y_tree(app), titles[i]);
+            if (on) node->state |= A11Y_SELECTED;
+        }
+        app_hint(app, title, k_side_actions[d->tab_panel[i]]);
         hx += w;
     }
     if (d->side != SIDE_FILES) {
@@ -1029,10 +1095,13 @@ static void draw_side_dock(App *app, SideDock *d) {
     LspProblem *problems;
     u32 problem_count = tree_problems_of(app, scratch.arena, &problems);
     f32 dot = px(app, 6), dot_room = problem_count ? dot + pad : 0;
+    // For a screen reader the rows on screen, each saying where it is among all of them.
+    a11y_group(app, S("tree"), A11Y_TREE, S("Files"), t->rect);
     for (u32 row = first; row < t->rows.len; row++) {
         f32 y = t->rect.y + (f32)row * rh - (f32)floor(t->scroll);
         if (y > t->rect.y + t->rect.h) break;
         const ProjectEntry *e = &app->project->entries[t->rows.items[row]];
+        declare_tree_row(app, row, e, (RectF){rect.x, y, rect.w, rh});
         if (dropping && row == drop_row)
             gfx_rect_styled(r, (RectF){rect.x, y, rect.w, rh}, g_theme.line_highlight, 0,
                             ui_hair(app), g_theme.accent);
@@ -1071,9 +1140,20 @@ static void draw_side_dock(App *app, SideDock *d) {
         }
         u32 worst = problem_count ? tree_problem(app, e, problems, problem_count) : 0;
         Str abs = project_abs_path(app->project, app->root, scratch.arena, e->path);
+        // The part of its lines the tests ran ("coverage.show_in_tree"): the name stops
+        // before it.
+        char covered[16];
+        Color covered_color;
+        f32 name_end = names_end - (worst ? dot_room : 0);
+        if (!e->mount &&
+            coverage_tree_text(app, e->path, covered, sizeof covered, &covered_color)) {
+            Str label = str_from_cstr(covered);
+            f32 end = name_end - px(app, UI_INSET);
+            name_end = end - ceilf(text_width(fonts, label)) - px(app, 4);
+            draw_text(r, fonts, label, name_end + px(app, 4), baseline, covered_color, rect.x, end);
+        }
         draw_text(r, fonts, tree_row_name(app, row, scratch.arena), x + icon, baseline,
-                  git_tree_color(app, abs, e->is_dir, g_theme.ui_text), rect.x,
-                  names_end - (worst ? dot_room : 0));
+                  git_tree_color(app, abs, e->is_dir, g_theme.ui_text), rect.x, name_end);
         if (worst) {
             Color c = worst == LSP_ERROR ? g_theme.diagnostic_error : g_theme.diagnostic_warning;
             gfx_rect_styled(r,
@@ -1102,6 +1182,7 @@ static void draw_side_dock(App *app, SideDock *d) {
                       baseline, share >= 0.5f ? g_theme.text : g_theme.dim, col_x, col_x + col_w);
         }
     }
+    a11y_group_end(app);
     scratch_end(scratch);
     scrollbar_draw(app, t, t->rect, t->scroll, max_scroll, t->scroll_x, max_x);
     gfx_clip(r, NULL);
@@ -1240,6 +1321,11 @@ static f32 draw_picker_tabs(App *app, f32 x, f32 y) {
         f32 tw = ceilf(text_width(app->win->ui_fonts, name)) + 2 * gap;
         RectF t = {tx, y + inner, tw, h - 2 * inner};
         p->tab_rects[i] = t;
+        A11yNode *node = a11y_node(app, S(""), A11Y_TAB, name, t);
+        if (node) {
+            node->actions = A11Y_PRESS;
+            if (i == p->tab) node->state |= A11Y_SELECTED;
+        }
         if (i == p->tab)
             gfx_rect_styled(r, t, g_theme.selection, px(app, UI_RADIUS), 0, g_theme.selection);
         draw_text(r, app->win->ui_fonts, name, tx + gap,
@@ -1288,6 +1374,10 @@ static void draw_picker(App *app) {
     }
     p->rect = (RectF){x, y, w, h};
     p->row_h = rh;
+    // A dialog for a screen reader: nothing outside it is reachable while it is open.
+    A11yNode *dialog = a11y_group(app, S("picker"), A11Y_DIALOG,
+                                  str_from_cstr(p->title[0] ? p->title : "Picker"), p->rect);
+    if (dialog) dialog->state |= A11Y_MODAL;
     // Dim what is behind, so it is clear where the keyboard goes; a popup hanging from the
     // title bar shows where it came from instead.
     if (!anchored)
@@ -1324,9 +1414,11 @@ static void draw_picker(App *app) {
         cy += field_h + px(app, 8);
     } else if (has_field) {
         p->field =
-            field_draw(r, app->win->ui_fonts, p->query, (RectF){x + pad, cy, w - 2 * pad, field_h},
-                       app->win->focus == FOCUS_PICKER,
+            field_draw(app, r, app->win->ui_fonts, p->query,
+                       (RectF){x + pad, cy, w - 2 * pad, field_h}, app->win->focus == FOCUS_PICKER,
                        title_line ? S("") : str_from_cstr(p->title), app->win->scale, app->now_ns);
+        // Under a line that says the title the field shows no placeholder: it is still its name.
+        if (title_line && p->title[0]) a11y_label_last(app, str_from_cstr(p->title));
         cy += field_h + px(app, 8);
     }
     if (p->header[0]) {
@@ -1344,11 +1436,22 @@ static void draw_picker(App *app) {
     if (p->selected < p->first_visible) p->first_visible = p->selected;
     if (p->selected >= p->first_visible + rows) p->first_visible = p->selected + 1 - rows;
     f32 icon_w = roundf(m.line_height);
+    a11y_group(app, S("list"), A11Y_LIST, S("Results"), p->list);
     for (u32 i = 0; i < shown; i++) {
         u32 idx = p->first_visible + i;
         if (idx >= p->items.len) break;
         const PickItem *item = &p->items.items[idx];
         f32 ry = cy + (f32)i * rh;
+        A11yNode *node = a11y_node(app, S(""), A11Y_LIST_ITEM, str_from_cstr(item->label),
+                                   (RectF){x, ry, w, rh});
+        if (node) {
+            node->actions = A11Y_PRESS;
+            node->index = idx + 1;
+            node->count = (u32)p->items.len;
+            node->value = a11y_str(a11y_tree(app), str_from_cstr(item->detail));
+            node->description = a11y_str(a11y_tree(app), str_from_cstr(item->sub));
+            if (idx == p->selected) node->state |= A11Y_SELECTED;
+        }
         if (idx == p->selected)
             gfx_rect_styled(r, (RectF){x + px(app, 4), ry, w - px(app, 8), rh}, g_theme.selection,
                             px(app, UI_RADIUS), 0, g_theme.selection);
@@ -1374,11 +1477,17 @@ static void draw_picker(App *app) {
             draw_text(r, app->win->ui_fonts, detail, x + w - pad - px(app, 4) - detail_w, baseline,
                       g_theme.dim, x, x + w);
     }
-    if (!says_none) return;
+    a11y_group_end(app);
+    if (!says_none) {
+        a11y_group_end(app);
+        return;
+    }
+    a11y_node(app, S("none"), A11Y_STATIC_TEXT, S("no matches"), p->none_row);
     if (!p->two_lines) {
         draw_text(r, app->win->ui_fonts, S("no matches"), x + pad + px(app, 4),
                   cy + roundf((rh - m.line_height) * 0.5f) + m.baseline, g_theme.dim, x,
                   x + w - pad);
+        a11y_group_end(app);
         return;
     }
     // Free text that matches nothing is what Enter, or a click here, makes.
@@ -1391,6 +1500,7 @@ static void draw_picker(App *app) {
     draw_text(r, app->win->ui_fonts, say, x + pad + px(app, 4), baseline,
               typed.len && p->create_hint[0] ? g_theme.text : g_theme.dim, x, x + w - pad);
     scratch_end(scratch);
+    a11y_group_end(app);
 }
 
 // --- find bar and status ------------------------------------------------------
@@ -1412,6 +1522,7 @@ static void draw_find_bar(App *app) {
     f32 h = term ? field_h + 2 * pad : 2 * field_h + 3 * pad;
     f32 x = area.x + area.w - w - px(app, 22), y = area.y + pad;
     f->rect = (RectF){x, y, w, h};
+    a11y_group(app, S("find"), A11Y_GROUP, term ? S("Find in terminal") : S("Find"), f->rect);
     gfx_rect_styled(r, f->rect, g_theme.popup, px(app, UI_RADIUS_CARD), ui_hair(app),
                     g_theme.popup_border);
     char info[96];
@@ -1431,18 +1542,22 @@ static void draw_find_bar(App *app) {
     f->field[0] = q;
     f->field[1] = term ? (RectF){0} : rp;
     // The options are inside the field they change the meaning of, at its right end.
-    field_draw_inset(r, app->win->ui_fonts, f->query, q, options_w + inset,
+    field_draw_inset(app, r, app->win->ui_fonts, f->query, q, options_w + inset,
                      app->win->focus == FOCUS_FIND, term ? S("Find in terminal") : S("Find"),
                      app->win->scale, app->now_ns);
     ui_find_options(app, q.x + q.w - options_w - inset, q.y + inset, field_h - 2 * inset, f->flags,
                     f->option);
     if (!term)
-        field_draw(r, app->win->ui_fonts, f->replace, rp, app->win->focus == FOCUS_REPLACE,
+        field_draw(app, r, app->win->ui_fonts, f->replace, rp, app->win->focus == FOCUS_REPLACE,
                    S("Replace"), app->win->scale, app->now_ns);
     f32 tx = q.x + q.w + pad;
     draw_text(r, app->win->ui_fonts, str_from_cstr(info), tx,
               ui_text_base(app->win->ui_fonts, q.y, field_h), f->error ? g_theme.bad : g_theme.dim,
               tx, x + w - pad);
+    A11yNode *said = a11y_node(app, S("matches"), A11Y_STATIC_TEXT, S("Matches"),
+                               (RectF){tx, q.y, x + w - pad - tx, field_h});
+    if (said) said->value = a11y_str(a11y_tree(app), str_from_cstr(info));
+    a11y_group_end(app);
 }
 
 // --- title bar ----------------------------------------------------------------
@@ -1483,6 +1598,12 @@ static void draw_title_bar(App *app) {
     f32 end =
         draw_text(r, fonts, branch, x, baseline, lit ? g_theme.accent : g_theme.dim, x, right);
     app->win->title_branch = (RectF){start, b.y, MIN(end, right) - start, b.h};
+    A11yNode *n =
+        a11y_node(app, S("branch"), A11Y_BUTTON, S("Switch Branch"), app->win->title_branch);
+    if (n) {
+        n->actions = A11Y_PRESS;
+        n->value = a11y_str(a11y_tree(app), branch);
+    }
 }
 
 void panels_draw(App *app) {
@@ -1493,18 +1614,34 @@ void panels_draw(App *app) {
     app->win->bars.seen_count = 0;
     app->win->multi_head_count = 0;
     draw_title_bar(app);
+    // The regions a screen reader moves between, each a group under the window.
     if (app->win->zoom.pane) {
+        a11y_group(app, S("Editors"), A11Y_GROUP, S("Editors"), app->win->zoom.pane->rect);
         draw_pane(app, app->win->zoom.pane);
+        a11y_group_end(app);
     } else {
+        a11y_group(app, S("Editors"), A11Y_GROUP, S("Editors"), app->win->root_pane->rect);
         draw_pane(app, app->win->root_pane);
+        a11y_group_end(app);
         if (app->win->dock_visible) {
             gfx_rect(app->win->renderer, dock_edge(app), g_theme.pane_divider);
+            a11y_group(app, S("Terminal"), A11Y_GROUP, S("Terminal"), app->win->dock->rect);
             draw_pane(app, app->win->dock);
+            a11y_group_end(app);
         }
     }
     // The file tree's rect says whether it is on screen; a zoomed pane covers its dock.
     if (!app_side_shown(app, SIDE_FILES) || app->win->zoom.pane) app->win->tree.rect = (RectF){0};
-    for (u32 i = 0; i < SIDE_DOCKS; i++) draw_side_dock(app, &app->win->docks[i]);
+    for (u32 i = 0; i < SIDE_DOCKS; i++) {
+        SideDock *d = &app->win->docks[i];
+        bool shown = d->visible && d->rect.w > 0 && !app->win->zoom.pane;
+        if (shown) {
+            Str name = str_from_cstr(app_panel_name(d->side));
+            a11y_group(app, name, A11Y_GROUP, name, d->rect);
+        }
+        draw_side_dock(app, d);
+        if (shown) a11y_group_end(app);
+    }
     draw_find_bar(app);
     status_bar_draw(app);
     record_draw(app);
@@ -1803,7 +1940,8 @@ bool panels_mouse_down(App *app, const Event *ev) {
                              : NULL;
     if (run && text->od->path) {
         ViewRun copy = *run; // running may refresh the view's list
-        tests_run(app, text->od->path, &copy);
+        // With Alt, under the coverage tool, when the runnable has one.
+        tests_run(app, text->od->path, &copy, (ev->mods & MOD_ALT) != 0 && copy.coverage[0]);
         return true;
     }
     u32 cell_row;

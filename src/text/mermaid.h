@@ -214,6 +214,11 @@ typedef struct MermaidScene {
 // than the limits above: nothing of *out is then to be used. Everything is in the arena.
 bool mermaid_draw(Arena *arena, Str source, MermaidMetrics m, MermaidScene *out);
 
+// What a diagram says of itself for a screen reader: its `accTitle: ...` line and its
+// `accDescr: ...` line or `accDescr { ... }` block, the block's lines joined by a space.
+// Empty when the source has none. The strings are in the arena.
+void mermaid_accessibility(Arena *arena, Str source, Str *title, Str *description);
+
 // The width of a line of text in pixels, as the scene measures it.
 f32 mermaid_text_width(MermaidMetrics m, Str text);
 

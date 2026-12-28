@@ -1,0 +1,13 @@
+# Show in Editor turns the marks off and on; the report stays loaded.
+project coverage
+settings {"coverage": {"files": ["cov/lcov.info"]}}
+open src/calc.c
+---
+disk-touch cov/lcov.info
+expect coverage.shown yes
+action coverage-toggle
+expect coverage.shown no
+expect coverage.summary total 58% 7/12; src/calc.c 62% 5/8; src/util.c 50% 2/4
+menu Run > Coverage > Show in Editor
+expect coverage.shown yes
+quit

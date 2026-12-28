@@ -1,0 +1,9 @@
+# The file tree gives each file and folder its percentage, colored by the thresholds; a
+# folder's is counted over its lines.
+project coverage
+settings {"coverage": {"files": ["cov/lcov.info"], "show_in_tree": true, "thresholds": {"warn": 60, "bad": 55}}}
+open src/calc.c
+---
+disk-touch cov/lcov.info
+expect coverage.tree src 58% warn; src/calc.c 62% good; src/util.c 50% bad
+quit

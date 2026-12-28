@@ -1,0 +1,5 @@
+[
+    {"label": "write", "command": "echo task > task.txt"},
+    {"label": "cover", "command": "printf 'SF:typed.txt\\nDA:1,3\\nend_of_record\\n' > task.info",
+     "coverage": "task.info"}
+]

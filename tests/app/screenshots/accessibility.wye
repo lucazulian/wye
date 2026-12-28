@@ -1,0 +1,15 @@
+# The picture of documentation/accessibility.md: `make screenshots`. Accessibility Help open in
+# an editor, and the keyboard on a control of the tab bar, ringed in the accent color.
+project code
+open main.c
+settings {"accessibility": {"screen_reader": "on"}}
+tags screenshot
+window 1440 900
+---
+action accessibility-help
+expect tab Accessibility Help
+key alt-f7
+key alt-f7
+expect-match a11y.focus ^button: 
+shot build/screenshots/accessibility.bmp
+quit

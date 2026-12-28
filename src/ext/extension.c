@@ -13,6 +13,8 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -24,6 +26,7 @@ enum {
     MAX_THEMES = 64,
     MAX_ICON_THEMES = 16,
     MAX_COMMANDS = 200,
+    MAX_SEARCH_PROVIDERS = 8,
     MAX_WORDS = 64,
     MAX_ACTION = 47, // "ext:<id>.<command>" fits where actions are kept
     MAX_INSTALL_FILES = 2000,
@@ -31,6 +34,8 @@ enum {
     MAX_EDITS = 100000,
     MAX_MESSAGE = 300,
     MAX_LOG = 4096,
+    MAX_SEARCH_BODY = 2 << 20,
+    MAX_SEARCH_QUERY = 1000,
 };
 static const u64 k_max_install_bytes = 64ull << 20;
 static const u64 k_max_inserted = 64ull << 20;
@@ -267,6 +272,94 @@ static void parse_command(Check *c, Extension *ext, const JsonValue *v, ExtComma
         bad(c, "%s: \"menu\" is not the name of a menu", where);
 }
 
+// A function of the module, as a manifest names it.
+static bool function_ok(Str name) {
+    if (!name.len || name.len > 64) return false;
+    for (usize i = 0; i < name.len; i++)
+        if (!(in_set(name.ptr[i], "_") || (name.ptr[i] >= 'A' && name.ptr[i] <= 'Z'))) return false;
+    return true;
+}
+
+// "name" or "name:port": labels of a-z, 0-9 and -, with a dot between them.
+static bool search_host_ok(Str host) {
+    usize colon = str_find_char(host, ':');
+    Str name = colon == STR_NPOS ? host : str_sub(host, 0, colon);
+    if (colon != STR_NPOS) {
+        Str port = str_sub(host, colon + 1, host.len);
+        u32 value = 0;
+        if (!port.len || port.len > 5) return false;
+        for (usize i = 0; i < port.len; i++) {
+            if (port.ptr[i] < '0' || port.ptr[i] > '9') return false;
+            value = value * 10 + (u32)(port.ptr[i] - '0');
+        }
+        if (!value || value > 65535) return false;
+    }
+    if (!word_ok(name, 253, "-.") || str_find_char(name, '.') == STR_NPOS) return false;
+    for (usize i = 0; i < name.len; i++) {
+        bool edge = i == 0 || i + 1 == name.len || name.ptr[i - 1] == '.' || name.ptr[i + 1] == '.';
+        if (edge && (name.ptr[i] == '.' || name.ptr[i] == '-')) return false;
+    }
+    return true;
+}
+
+// A header a key may be sent as: a name of its own, not one the request is made of.
+static bool key_header_ok(Str name) {
+    static const char *const k_taken[] = {"host",       "content-length", "transfer-encoding",
+                                          "connection", "user-agent",     "accept"};
+    if (!name.len || name.len > 63) return false;
+    for (usize i = 0; i < name.len; i++) {
+        char ch = name.ptr[i];
+        if (!(in_set(ch, "-") || (ch >= 'A' && ch <= 'Z'))) return false;
+    }
+    for (usize i = 0; i < ARRAY_LEN(k_taken); i++)
+        if (name.len == strlen(k_taken[i]) && !strncasecmp(name.ptr, k_taken[i], name.len))
+            return false;
+    return true;
+}
+
+static bool env_name_ok(Str name) {
+    if (!name.len || name.len > 63 || (name.ptr[0] >= '0' && name.ptr[0] <= '9')) return false;
+    for (usize i = 0; i < name.len; i++) {
+        char ch = name.ptr[i];
+        if (!((ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_')) return false;
+    }
+    return true;
+}
+
+static void parse_search_provider(Check *c, const JsonValue *v, ExtSearchProvider *sp) {
+    sp->id = member(c, v, "id", "a search provider", true);
+    if (c->failed) return;
+    // "none" and "searxng" are what ai.web.search means without an extension.
+    if (!extension_id_ok(sp->id) || str_eq(sp->id, S("none")) || str_eq(sp->id, S("searxng"))) {
+        bad(c,
+            "the search provider id \"%.*s\" must be at most 24 of a-z, 0-9 and -, and "
+            "neither none nor searxng",
+            (int)MIN(sp->id.len, 40), sp->id.ptr);
+        return;
+    }
+    char where[64];
+    snprintf(where, sizeof where, "search provider %.*s", STR_ARG(sp->id));
+    sp->title = member(c, v, "title", where, true);
+    sp->host = member(c, v, "host", where, true);
+    sp->key_header = member(c, v, "key_header", where, false);
+    sp->key_env = member(c, v, "key_env", where, false);
+    sp->request = member(c, v, "request", where, true);
+    sp->results = member(c, v, "results", where, true);
+    if (c->failed) return;
+    if (!sp->title.len || !line_ok(sp->title, 60))
+        bad(c, "%s: it needs a title of one line", where);
+    if (!search_host_ok(sp->host))
+        bad(c, "%s: \"host\" must be the name of one host, in lower case", where);
+    if (!sp->key_header.len != !sp->key_env.len)
+        bad(c, "%s: \"key_header\" and \"key_env\" go together", where);
+    if (sp->key_header.len && !key_header_ok(sp->key_header))
+        bad(c, "%s: \"key_header\" is not a header a key can be sent as", where);
+    if (sp->key_env.len && !env_name_ok(sp->key_env))
+        bad(c, "%s: \"key_env\" is not the name of an environment variable", where);
+    if (!function_ok(sp->request) || !function_ok(sp->results))
+        bad(c, "%s: \"request\" and \"results\" must name functions", where);
+}
+
 Extension *extension_parse(Str manifest, char *error, usize error_cap) {
     Check c = {error, error_cap, false};
     if (error && error_cap) error[0] = 0;
@@ -308,6 +401,7 @@ Extension *extension_parse(Str manifest, char *error, usize error_cap) {
     const JsonValue *themes = list(&c, root, "themes", MAX_THEMES);
     const JsonValue *icon_themes = list(&c, root, "icon_themes", MAX_ICON_THEMES);
     const JsonValue *commands = list(&c, root, "commands", MAX_COMMANDS);
+    const JsonValue *providers = list(&c, root, "search_providers", MAX_SEARCH_PROVIDERS);
     if (c.failed) goto failed;
     ext->languages = arena_alloc_n(arena, ExtLanguage, (langs ? langs->item_count : 0) + 1);
     ext->themes = arena_alloc_n(arena, ExtTheme, (themes ? themes->item_count : 0) + 1);
@@ -346,8 +440,19 @@ Extension *extension_parse(Str manifest, char *error, usize error_cap) {
                 bad(&c, "the command %.*s is there twice", STR_ARG(cmd->id));
         ext->command_count = i + 1;
     }
-    if (!c.failed && ext->command_count && !ext->module_path.len)
-        bad(&c, "commands need a \"module\", the WebAssembly file that implements them");
+    ext->search_providers =
+        arena_alloc_n(arena, ExtSearchProvider, (providers ? providers->item_count : 0) + 1);
+    for (u32 i = 0; providers && i < providers->item_count && !c.failed; i++) {
+        ExtSearchProvider *sp = &ext->search_providers[i];
+        parse_search_provider(&c, providers->items[i], sp);
+        for (u32 k = 0; k < i && !c.failed; k++)
+            if (str_eq(ext->search_providers[k].id, sp->id))
+                bad(&c, "the search provider %.*s is there twice", STR_ARG(sp->id));
+        ext->search_provider_count = i + 1;
+    }
+    if (!c.failed && (ext->command_count || ext->search_provider_count) && !ext->module_path.len)
+        bad(&c, "commands and search providers need a \"module\", the WebAssembly file that "
+                "implements them");
     if (c.failed) goto failed;
     return ext;
 failed:
@@ -395,6 +500,12 @@ typedef struct Run {
     bool has_doc;
     Array(Edit) edits;
     u64 inserted;
+    // A search provider's function: what it reads, and what it writes.
+    Str input;
+    u32 count;
+    Array(char) path;
+    Array(ExtSearchResult) results;
+    bool path_long;
 } Run;
 
 static bool guest_text(WasmInstance *inst, u64 ptr, u64 len, u32 max, Str *out, WasmTrap *trap) {
@@ -525,6 +636,99 @@ static WasmTrap host_log(WasmInstance *inst, void *user, const u64 *args, u64 *r
     return say(inst, user, args, MAX_LOG, true);
 }
 
+// --- the search API -----------------------------------------------------------------
+//
+// A command has no input and writes no path or results: there these do nothing.
+
+static WasmTrap host_input_len(WasmInstance *inst, void *user, const u64 *args, u64 *result) {
+    UNUSED(inst);
+    UNUSED(args);
+    Run *run = user;
+    *result = run->input.len;
+    return WASM_OK;
+}
+
+// (offset, pointer, length) -> bytes copied.
+static WasmTrap host_input_read(WasmInstance *inst, void *user, const u64 *args, u64 *result) {
+    Run *run = user;
+    u32 offset = (u32)args[0], len = (u32)args[2];
+    u32 n = offset < run->input.len ? (u32)MIN((usize)len, run->input.len - offset) : 0;
+    u8 *to = wasm_memory(inst, (u32)args[1], n);
+    if (!to) return WASM_TRAP_MEMORY;
+    if (n) memcpy(to, run->input.ptr + offset, n);
+    *result = n;
+    return WASM_OK;
+}
+
+static void path_add(Run *run, const char *bytes, usize len) {
+    if (run->path.len + len > EXT_SEARCH_PATH_MAX) {
+        run->path_long = true;
+        return;
+    }
+    array_append(&run->path, bytes, len);
+}
+
+static WasmTrap host_search_path(WasmInstance *inst, void *user, const u64 *args, u64 *result) {
+    UNUSED(result);
+    Run *run = user;
+    u32 len = (u32)MIN(args[1], (u64)EXT_SEARCH_PATH_MAX + 1);
+    const u8 *bytes = wasm_memory(inst, (u32)args[0], len);
+    if (!bytes) return WASM_TRAP_MEMORY;
+    path_add(run, (const char *)bytes, len);
+    return WASM_OK;
+}
+
+// Everything but letters, digits and "-._~" as %XX, so that no byte of a query
+// can end the value it is written in.
+static WasmTrap host_search_path_escaped(WasmInstance *inst, void *user, const u64 *args,
+                                         u64 *result) {
+    UNUSED(result);
+    Run *run = user;
+    u32 len = (u32)MIN(args[1], (u64)EXT_SEARCH_PATH_MAX + 1);
+    const u8 *bytes = wasm_memory(inst, (u32)args[0], len);
+    if (!bytes) return WASM_TRAP_MEMORY;
+    for (u32 i = 0; i < len; i++) {
+        u8 ch = bytes[i];
+        bool plain = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                     (ch >= '0' && ch <= '9') || ch == '-' || ch == '.' || ch == '_' || ch == '~';
+        char hex[4];
+        snprintf(hex, sizeof hex, "%%%02X", ch);
+        path_add(run, plain ? (const char *)&bytes[i] : hex, plain ? 1 : 3);
+    }
+    return WASM_OK;
+}
+
+// The count asked for, in decimal.
+static WasmTrap host_search_count(WasmInstance *inst, void *user, const u64 *args, u64 *result) {
+    UNUSED(inst);
+    UNUSED(args);
+    UNUSED(result);
+    Run *run = user;
+    char digits[16];
+    int n = snprintf(digits, sizeof digits, "%u", run->count);
+    path_add(run, digits, (usize)n);
+    return WASM_OK;
+}
+
+// (title, length, address, length, extract, length). A field is cut at
+// EXT_SEARCH_FIELD_MAX; results past EXT_SEARCH_RESULTS_MAX are dropped.
+static WasmTrap host_search_result(WasmInstance *inst, void *user, const u64 *args, u64 *result) {
+    UNUSED(result);
+    Run *run = user;
+    Str field[3];
+    for (u32 i = 0; i < 3; i++) {
+        u32 len = (u32)MIN(args[2 * i + 1], (u64)EXT_SEARCH_FIELD_MAX);
+        const u8 *bytes = wasm_memory(inst, (u32)args[2 * i], len);
+        if (!bytes) return WASM_TRAP_MEMORY;
+        field[i] = (Str){(const char *)bytes, len};
+    }
+    if (run->results.len >= EXT_SEARCH_RESULTS_MAX) return WASM_OK;
+    ExtSearchResult r = {str_dup(run->arena, field[0]), str_dup(run->arena, field[1]),
+                         str_dup(run->arena, field[2])};
+    array_push(&run->results, r);
+    return WASM_OK;
+}
+
 static const WasmImport k_api[] = {
     {"wye", "text_len", ":i", host_text_len},
     {"wye", "text_read", "iii:i", host_text_read},
@@ -536,6 +740,12 @@ static const WasmImport k_api[] = {
     {"wye", "replace", "iiii:i", host_replace},
     {"wye", "message", "ii:", host_message},
     {"wye", "log", "ii:", host_log},
+    {"wye", "input_len", ":i", host_input_len},
+    {"wye", "input_read", "iii:i", host_input_read},
+    {"wye", "search_path", "ii:", host_search_path},
+    {"wye", "search_path_escaped", "ii:", host_search_path_escaped},
+    {"wye", "search_count", ":", host_search_count},
+    {"wye", "search_result", "iiiiii:", host_search_result},
 };
 
 static int edit_cmp(const void *pa, const void *pb) {
@@ -612,6 +822,79 @@ bool extension_run(Extension *ext, Str command, const ExtHost *host, const WasmL
 done:
     array_free(&run.edits);
     arena_free(run.arena);
+    return ok;
+}
+
+// --- search providers -------------------------------------------------------------
+
+// Runs one function of a provider on `input`. False, with why.
+static bool search_call(Extension *ext, Str provider, bool results, Run *run, Str *error) {
+    const ExtSearchProvider *sp = NULL;
+    for (u32 i = 0; i < ext->search_provider_count; i++)
+        if (str_eq(ext->search_providers[i].id, provider)) sp = &ext->search_providers[i];
+    if (!sp || !ext->module) {
+        *error = S("no such search provider");
+        return false;
+    }
+    char why[160];
+    WasmInstance *inst =
+        wasm_instantiate(ext->module, k_api, ARRAY_LEN(k_api), run, NULL, why, sizeof why);
+    if (!inst) {
+        *error = str_fmt(run->arena, "%.*s: %s", STR_ARG(sp->title), why);
+        return false;
+    }
+    WasmTrap trap = wasm_call(inst, results ? sp->results : sp->request, NULL, 0, NULL, 0);
+    wasm_instance_free(inst);
+    if (trap)
+        *error = str_fmt(run->arena, "%.*s stopped: %s", STR_ARG(sp->title), wasm_trap_name(trap));
+    return !trap;
+}
+
+bool extension_search_request(Extension *ext, Str provider, Str query, u32 count, Arena *arena,
+                              Str *path, Str *error) {
+    *path = *error = S("");
+    if (query.len > MAX_SEARCH_QUERY || !utf8_valid(query)) {
+        *error = S("the query is too long or is not text");
+        return false;
+    }
+    Run run = {.arena = arena, .input = query, .count = count};
+    bool ok = search_call(ext, provider, false, &run, error);
+    // What goes on a request line: from '/', and nothing that could end the line or start
+    // another header.
+    bool written = run.path.len && run.path.items[0] == '/' && !run.path_long;
+    for (usize i = 0; i < run.path.len; i++)
+        if ((u8)run.path.items[i] <= 0x20 || (u8)run.path.items[i] >= 0x7F) written = false;
+    if (ok && !written) {
+        *error = S("the provider wrote no path a request can be made of");
+        ok = false;
+    }
+    if (ok) *path = str_dup(arena, (Str){run.path.items, run.path.len});
+    array_free(&run.path);
+    array_free(&run.results);
+    array_free(&run.edits);
+    return ok;
+}
+
+bool extension_search_results(Extension *ext, Str provider, Str body, Arena *arena,
+                              ExtSearchResult **out, u32 *count, Str *error) {
+    *out = NULL;
+    *count = 0;
+    *error = S("");
+    if (body.len > MAX_SEARCH_BODY) {
+        *error = S("the answer is larger than 2 MiB");
+        return false;
+    }
+    Run run = {.arena = arena, .input = body};
+    bool ok = search_call(ext, provider, true, &run, error);
+    if (ok) {
+        *count = (u32)run.results.len;
+        *out = arena_alloc_n(arena, ExtSearchResult, run.results.len + 1);
+        if (run.results.len)
+            memcpy(*out, run.results.items, run.results.len * sizeof(ExtSearchResult));
+    }
+    array_free(&run.path);
+    array_free(&run.results);
+    array_free(&run.edits);
     return ok;
 }
 
@@ -698,6 +981,17 @@ Extension *extension_load(const char *dir, char *error, usize error_cap) {
             else if (params || results)
                 bad(&c, "command %.*s: %.*s must take and return nothing",
                     STR_ARG(ext->commands[i].id), STR_ARG(ext->commands[i].function));
+        }
+        for (u32 i = 0; i < 2 * ext->search_provider_count && !c.failed; i++) {
+            const ExtSearchProvider *sp = &ext->search_providers[i / 2];
+            Str function = i % 2 ? sp->results : sp->request;
+            u32 params, results;
+            if (!wasm_exports(ext->module, function, &params, &results))
+                bad(&c, "search provider %.*s: the module does not export %.*s", STR_ARG(sp->id),
+                    STR_ARG(function));
+            else if (params || results)
+                bad(&c, "search provider %.*s: %.*s must take and return nothing", STR_ARG(sp->id),
+                    STR_ARG(function));
         }
         // Linked once here, so that a missing import shows now and not when a
         // command is first run.

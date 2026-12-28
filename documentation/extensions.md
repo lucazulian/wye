@@ -246,8 +246,9 @@ Top-level keys:
 | `languages` | no | A list of languages, at most 32 |
 | `themes` | no | A list of themes, at most 64 |
 | `icon_themes` | no | A list of icon themes, at most 16: each a `name` (letters, digits, spaces, `.`, `-` and `_`, at most 48, not `wye`) and the `path` of its file |
-| `module` | with commands | The path of the WebAssembly module, at most 16 MiB. Required when there are commands |
+| `module` | with commands or search providers | The path of the WebAssembly module, at most 16 MiB. Required when there are commands or search providers |
 | `commands` | no | A list of commands, at most 200 |
+| `search_providers` | no | A list of search services for Wye Agent's `web_search` tool: see [Search providers](#search-providers) |
 
 Keys of a language:
 
@@ -553,8 +554,50 @@ saturating conversions, multiple results, `memory.copy`, `memory.fill`, `memory.
 tail calls, 64-bit memory, or that import memories, tables or globals, are refused at load with
 the offset of the problem.
 
+## Search providers
+
+A search provider teaches Wye Agent's `web_search` tool to ask one search service
+([agent-browser.md](agent-browser.md#searching)). It is two functions of the extension's
+WebAssembly module and a few lines of the manifest:
+
+```jsonc
+"search_providers": [
+    {
+        "id": "brave",                       // what "ai.web.search" names
+        "title": "Brave Search",
+        "host": "api.search.brave.com",      // the only host the request goes to
+        "key_header": "X-Subscription-Token", // the header the key is sent as; optional
+        "key_env": "BRAVE_SEARCH_API_KEY",   // the environment variable it is read from
+        "request": "brave_request",          // the two functions the module exports
+        "results": "brave_results"
+    }
+]
+```
+
+- **`request`** reads the query as its input (`wye_input_len`, `wye_input_read`) and writes the
+  path and query string of the request, from `/`, with `wye_search_path` (bytes as they are),
+  `wye_search_path_escaped` (the query, or any text that is not the provider's own, as `%XX`)
+  and `wye_search_count` (the number of results asked for, 1 to 20): 4000 bytes at most,
+  printable ASCII with no space.
+- **`results`** reads the answer's body as its input and calls `wye_search_result(title, url,
+  extract)` once for each result. Wye keeps the first 20, cuts each field at 2 KB and drops a
+  result whose address is not `http://` or `https://`.
+
+A provider never reaches the network. Wye makes the request, over `https`, to the host the
+manifest names and no other, follows no redirect, and sends the key
+only there. The key comes from the environment, never from a file: start Wye with
+`op run --env-file=.env.tpl -- wye .`, where `.env.tpl` holds a reference such as
+`BRAVE_SEARCH_API_KEY=op://Company/Brave Search/api-key`.
+
+`extensions/search-brave` in Wye's sources is a whole provider, for Brave Search's API:
+`extension.json`, `search.c` and the built `search.wasm` (`build.sh` rebuilds it). Install it
+as any extension, then set `"ai": {"web": {"search": "brave"}}`.
+
 ## Trust and permissions
 
+- **Search providers** run in the same sandbox as commands: they see the query, or the answer
+  of their own service, and nothing of the project. What they return is given to the model as
+  content from the web.
 - **WebAssembly commands** are sandboxed. They can only call the ten functions above. They see
   only the active document, cannot open files, use the network, run programs, or keep state
   between runs.

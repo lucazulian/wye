@@ -325,7 +325,8 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Toggle Keystrokes | `toggle-keystrokes` | `ctrl-alt-cmd-k` |
 | Shortcut Hints | `toggle-shortcut-hints` | `ctrl-cmd-/` |
 | Performance | `toggle-performance` |  |
-| Telemetry | `toggle-telemetry` |  |
+| Telemetry | `toggle-tab-moves-focus` | `ctrl-m` (`alt-cmd-m` outside macOS) | Help > Accessibility > Tab Moves Focus | Makes Tab move between controls instead of indenting, or indent again |
+| `toggle-telemetry` |  |
 | Terminal Panel | `toggle-terminal` | `` ctrl-` `` |
 | Outline Panel | `outline-panel` | `cmd-shift-b` |
 | Git Panel | `git-panel` | `ctrl-shift-g` |
@@ -485,7 +486,17 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Run Last Task Again | `run-last-task` | `alt-cmd-r` |
 | Edit Project Tasks | `edit-tasks` |  |
 | Run at Cursor | `run-at-cursor` | `ctrl-shift-r` |
+| Run with Coverage at Cursor | `run-at-cursor-with-coverage` |  |
 | Debug at Cursor | `debug-at-cursor` | `alt-f5` |
+| Coverage > Summary | `coverage-open-summary` |  |
+| Coverage > Load Report… | `coverage-load` |  |
+| Coverage > Clear | `coverage-clear` |  |
+| Coverage > Show in Editor | `coverage-toggle` |  |
+| Coverage > Next Uncovered Line | `coverage-next-uncovered` |  |
+| Coverage > Previous Uncovered Line | `coverage-previous-uncovered` |  |
+| Coverage > Show Line's Counts | `coverage-show-line` |  |
+| Coverage > Filter Summary… | `coverage-filter` |  |
+| Coverage > Export as LCOV… | `coverage-export` |  |
 | Run Last Tests Again | `test-run-again` |  |
 | Run Failed Tests Again | `test-run-failed` |  |
 | Test Results… | `test-results` |  |
@@ -557,6 +568,8 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Threads… | `agent-threads` |  |
 | Next Thread Needing You | `agent-next-attention` | `alt-cmd-a` |
 | Rename Thread… | `agent-rename-thread` |  |
+| Move Thread Left | `agent-move-thread-left` |  |
+| Move Thread Right | `agent-move-thread-right` |  |
 | Copy Thread | `agent-copy-thread` |  |
 | Close Thread | `agent-close-thread` |  |
 | Delete Thread… | `agent-delete-thread` |  |
@@ -576,6 +589,12 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Profile… | `agent-profile` |  |
 | Reasoning Effort… | `agent-reasoning` |  |
 | Let Agents Run Commands Here… | `agent-trust-folder` |  |
+| Site Rules… | `agent-web-rules` |  |
+| Show Browser | `agent-browser-show` |  |
+| Take Over Browser / Hand Back | `agent-browser-take-over` |  |
+| Screenshot of Browser | `agent-browser-screenshot` |  |
+| Record Browser / Stop | `agent-browser-record` |  |
+| Close Browser | `agent-browser-close` |  |
 | Sign In to Agent… | `agent-sign-in` |  |
 | MCP Servers… | `mcp-servers` |  |
 | Sign Out of MCP Server… | `mcp-sign-out` |  |
@@ -702,6 +721,15 @@ open (macOS), New Window, Open File…, Open Folder…, Open Recent and Quit sti
 | Item | Action | Key on macOS |
 | --- | --- | --- |
 | Show All Commands… | `command-palette` | `cmd-shift-p` |
+| Accessibility Help | `accessibility-help` | `alt-f1` |
+| Accessibility > Focus Next Region | `focus-next-region` | `alt-f6` |
+| Accessibility > Focus Previous Region | `focus-previous-region` | `alt-shift-f6` |
+| Accessibility > Focus Next Control | `focus-next-control` | `alt-f7` |
+| Accessibility > Focus Previous Control | `focus-previous-control` | `alt-shift-f7` |
+| Accessibility > Tab Moves Focus | `toggle-tab-moves-focus` | `ctrl-m` |
+| Accessibility > Context Menu | `context-menu` | `shift-f10` |
+| Accessibility > Read as Text | `read-as-text` | `alt-f2` |
+| Accessibility > Where Is the Focus | `accessibility-where` |  |
 | Trust This Folder… | `trust-folder` |  |
 | Restart Language Servers | `restart-language-servers` |  |
 
@@ -715,7 +743,8 @@ commands are about what was clicked.
 
 | Where you click | The menu holds |
 | --- | --- |
-| A text file | Open File at This Line, Go to Definition, Go to Type Definition, Go to Implementation, Find All References, Show Callers, Show Supertypes; Pick Color…, Rename Symbol…, Format Document, Format Selection, Code Actions…, Code Lens…, Extract Method…, Change Signature…, Move…, Surround With…, Inline Assist…; Show Change, Stage Change, Stage Selected Lines, Revert Change; Toggle Breakpoint, Edit Breakpoint…, Add Logpoint…, Run to Cursor, Toggle Bookmark, Run This Line's Test or Program, Debug This Line's Test or Program; Add to Agent Thread; Toggle Comment, Select All Occurrences, UPPERCASE, lowercase; Cut, Copy, Paste; Preview, Copy Path, Reveal in Finder (Reveal in File Manager outside macOS), Open in Terminal, Reveal in File Tree |
+| A text file | Read as Text, Open File at This Line, Go to Definition, Go to Type Definition, Go to Implementation, Find All References, Show Callers, Show Supertypes; Pick Color…, Rename Symbol…, Format Document, Format Selection, Code Actions…, Code Lens…, Extract Method…, Change Signature…, Move…, Surround With…, Inline Assist…; Show Change, Stage Change, Stage Selected Lines, Revert Change; Toggle Breakpoint, Edit Breakpoint…, Add Logpoint…, Run to Cursor, Toggle Bookmark, Run This Line's Test or Program, Run This Line's Test with Coverage, Debug This Line's Test or Program; Add to Agent Thread; Toggle Comment, Select All Occurrences, UPPERCASE, lowercase; Cut, Copy, Paste; Preview, Copy Path, Reveal in Finder (Reveal in File Manager outside macOS), Open in Terminal, Reveal in File Tree |
+| A ▶ in the gutter (the click also moves the cursor to its line) | Run, Run with Coverage, Debug |
 | A misspelled word in a text file | Spelling Suggestions…, Add to Dictionary, Add to Project Dictionary, then the menu of a text file |
 | A merge conflict in a text file | Use Ours, Use Theirs, Use Both, Use Base, Resolve Conflict with Agent, then the menu of a text file |
 | The Git Log | Show Commit, Cherry-Pick Commit, Copy Commit Hash, Compare Selected Commits, Search Log…, Rebase Interactively from Here, then the menu of a text file |
@@ -739,6 +768,7 @@ commands are about what was clicked.
 | A Kubernetes card, or its detail | Show Detail, Show Logs, Describe, Show YAML; Copy Name |
 | The Kubernetes canvas | Fit, Zoom In, Zoom Out; Choose Context…, Refresh |
 | The Statistics tab | Refresh, Include Ignored Files, Up One Folder |
+| The Browser tab of an agent | Take Over / Hand Back, Screenshot, Record / Stop, Close Browser, Site Rules… |
 | A hex tab (the click also moves the cursor to the byte) | Undo, Redo; Go to Offset…, Switch Column; Save |
 | The Settings tab | Search Settings, Reset to Default, Edit in settings.json, Settings of a Language… |
 | A terminal, or a terminal's tab | Copy, Paste, Find, Clear, Inline Assist…; New Terminal, Rename…, Close |
@@ -768,6 +798,8 @@ is where the action is in the menu bar, when it is there.
 | Action | Default key | Menu | What it does |
 | --- | --- | --- | --- |
 | `about` |  | Wye > About Wye | Shows the About window: version and build |
+| `accessibility-help` | `alt-f1` | Help > Accessibility Help | Opens a text that says where the focus is and the keys that apply there |
+| `accessibility-where` |  | Help > Accessibility > Where Is the Focus | Says what has the keyboard, for a screen reader |
 | `accept-inline-completion` | `tab` |  | Accepts the inline completion shown as grey text |
 | `add-cursor-above` | `alt-cmd-up` | Selection > Add Cursor Above | Adds a cursor on the line above |
 | `add-cursor-below` | `alt-cmd-down` | Selection > Add Cursor Below | Adds a cursor on the line below |
@@ -777,6 +809,11 @@ is where the action is in the menu bar, when it is there.
 | `agent-add-file` |  |  | Adds a file to the agent thread (asks which) |
 | `agent-add-selection` |  |  | Adds the selection to the agent thread |
 | `agent-add-tree-file` |  |  | Adds the file selected in the file tree to the agent thread |
+| `agent-browser-close` |  | Agent > Close Browser; the Browser tab's context menu | Ends the browser of the thread shown; its profile stays. See [The agent on the web](agent-browser.md) |
+| `agent-browser-record` |  | Agent > Record Browser / Stop; the Browser tab's context menu | Starts recording the browser of the thread shown, or stops and writes the video |
+| `agent-browser-screenshot` |  | Agent > Screenshot of Browser; the Browser tab's context menu | Writes a picture of the page to the thread's `screenshots` folder |
+| `agent-browser-show` |  | Agent > Show Browser | Opens the Browser tab on the browser of the thread shown |
+| `agent-browser-take-over` |  | Agent > Take Over Browser / Hand Back; the Browser tab's context menu | Gives the page to you, or back to the agent |
 | `agent-choose-model` |  |  | Chooses the agent's model |
 | `agent-close-thread` |  | Agent > Close Thread | Closes the current agent thread; it is kept and can be opened again |
 | `agent-copy` | `cmd-c` |  | Copies the selected text of the agent's conversation, or of its message box |
@@ -791,6 +828,8 @@ is where the action is in the menu bar, when it is there.
 | `agent-mention-rule` |  |  | The mentions list, at its Rules tab |
 | `agent-mention-symbol` |  |  | The mentions list, at its Symbols tab |
 | `agent-mention-thread` |  |  | The mentions list, at its Threads tab |
+| `agent-move-thread-left` |  | Agent > Move Thread Left | Moves the tab of the agent thread shown one place to the left |
+| `agent-move-thread-right` |  | Agent > Move Thread Right | Moves the tab of the agent thread shown one place to the right |
 | `agent-new-rule` |  | Agent > New Rule… | Makes a rule of your rules library (asks its name) and opens it |
 | `agent-new-thread` |  | Agent > New Thread | Starts a new agent thread |
 | `agent-new-worktree-thread` |  | Agent > New Thread in Worktree… | Starts an agent thread in a git worktree of its own (asks its name) |
@@ -832,6 +871,7 @@ is where the action is in the menu bar, when it is there.
 | `agent-toggle-plan-mode` | `shift-tab` |  | Turns plan mode on or off for the thread shown |
 | `agent-trust-folder` |  | Agent > Let Agents Run Commands Here… | Trusts the project's folder, after asking: agents may run commands |
 | `agent-undo-change` |  | Agent > Undo Agent Change | Takes back the last change of the agent's model, option or permission mode, while nothing was said after it |
+| `agent-web-rules` |  | Agent > Site Rules…; the Browser tab's context menu | Lists the site rules of the agent's web tools; choosing one removes it |
 | `bookmark-clear-all` |  | Go > Bookmarks > Clear All Bookmarks | Removes every bookmark of the project |
 | `bookmark-clear-file` |  | Go > Bookmarks > Clear Bookmarks in File | Removes the bookmarks of the active file |
 | `bookmark-list` | `cmd-f3` | Go > Bookmarks > All Bookmarks… | Lists every bookmark of the project, and goes to the one chosen |
@@ -935,7 +975,17 @@ is where the action is in the menu bar, when it is there.
 | `convert-to-snake-case` |  | Edit > Transform > snake_case | Converts the selection to snake_case |
 | `convert-to-title-case` |  | Edit > Transform > Title Case | Converts the selection to Title Case |
 | `convert-to-uppercase` | `cmd-k cmd-u` | Edit > Transform > UPPERCASE | Converts the selection to UPPERCASE |
+| `context-menu` | `shift-f10` | Help > Accessibility > Context Menu | Opens the context menu of what has the keyboard: at the cursor, on the tree's row, on the control |
 | `copy` | `cmd-c` | Edit > Copy | Copies the selection |
+| `coverage-clear` |  | Run > Coverage > Clear | Forgets the coverage reports loaded by hand, by a task or by a run |
+| `coverage-export` |  | Run > Coverage > Export as LCOV… | Writes the coverage loaded as one LCOV file |
+| `coverage-filter` |  | Run > Coverage > Filter Summary… | Keeps the files of the Coverage tab whose path contains the text |
+| `coverage-load` |  | Run > Coverage > Load Report… | Asks for a coverage report's path and reads it; `coverage-load:PATH` reads PATH |
+| `coverage-next-uncovered` |  | Run > Coverage > Next Uncovered Line | Moves to the next line the tests did not run in full |
+| `coverage-open-summary` |  | Run > Coverage > Summary | Opens the Coverage tab ([Code coverage](coverage.md)) |
+| `coverage-previous-uncovered` |  | Run > Coverage > Previous Uncovered Line | Moves to the line before that the tests did not run in full |
+| `coverage-show-line` |  | Run > Coverage > Show Line's Counts | Says how many times the cursor's line ran and which branches were taken |
+| `coverage-toggle` |  | Run > Coverage > Show in Editor | Hides the coverage marks, or shows them again |
 | `copy-path` | `alt-cmd-c` |  | Copies the full path of the file |
 | `copy-relative-path` |  |  | Copies the path of the file within the project |
 | `cut` | `cmd-x` | Edit > Cut | Cuts the selection |
@@ -1041,7 +1091,11 @@ is where the action is in the menu bar, when it is there.
 | `find-toggle-regex` | `alt-cmd-r` |  | Toggles regular-expression search |
 | `find-toggle-word` | `alt-cmd-w` |  | Toggles whole-word search |
 | `focus-file-tree` | `cmd-shift-e` | View > File Tree | Moves the keyboard to the file tree, or back |
+| `focus-next-control` | `alt-f7` | Help > Accessibility > Focus Next Control | Moves the keyboard to the next control of the region, and says it |
 | `focus-next-pane` | `cmd-k cmd-right` | View > Editor Layout > Focus Next Pane | Moves the keyboard to the next pane |
+| `focus-next-region` | `alt-f6` | Help > Accessibility > Focus Next Region | Moves the keyboard to the next region of the window (editors, side panels, terminal, status bar), and says its name |
+| `focus-previous-control` | `alt-shift-f7` | Help > Accessibility > Focus Previous Control | Moves the keyboard to the previous control of the region |
+| `focus-previous-region` | `alt-shift-f6` | Help > Accessibility > Focus Previous Region | Moves the keyboard to the previous region of the window |
 | `folder-statistics` |  |  | Opens the Statistics tab on the folder selected in the file tree, or the active file's folder. See [Project statistics](project-statistics.md) |
 | `font-bigger` | `cmd-=`, `cmd-shift-=` | View > Zoom In | Makes the text bigger |
 | `font-reset` | `cmd-0` | View > Reset Zoom | Sets the text size back to 13 points |
@@ -1363,6 +1417,7 @@ is where the action is in the menu bar, when it is there.
 | `rebase-reword` | `r` (in the rebase list) |  | Keeps the commit and asks for a new message |
 | `rebase-squash` | `s` (in the rebase list) |  | Melds the commit into the one above, with both messages |
 | `rebase-start` | `cmd-enter` (in the rebase list) | Git > Start Rebase | Rebases as the list says |
+| `read-as-text` | `alt-f2` | Help > Accessibility > Read as Text; an editor's context menu | Opens what has the focus (a hover, a diagnostic, an answer, a terminal's screen, a table, a change) as a read-only text |
 | `record-menu` |  | Status bar record button | The menu of the record button: Record Window, Record Tab, Reveal Last Recording |
 | `record-pause` |  | View > Pause Recording; the status bar's pause button | Pauses the screen recording, or goes on with it. See [Screen recording](recording.md) |
 | `record-reveal` |  | Status bar record button > Reveal Last Recording | Shows the last video written in the file manager |
@@ -1445,6 +1500,7 @@ is where the action is in the menu bar, when it is there.
 | `review-toggle-step-reviewed` |  |  | Marks the step of the guide the cursor is in reviewed, or not |
 | `review-toggle-unchanged` |  | Git > Review: Show Unchanged Lines | Shows every unchanged line of the files, or only those around the changes |
 | `run-at-cursor` | `ctrl-shift-r` | Run > Run at Cursor | Runs what the ▶ of the cursor's line stands for: a test, a program, a target |
+| `run-at-cursor-with-coverage` |  | Run > Run with Coverage at Cursor | Runs the test of the cursor's line with its coverage tool and shows what it ran ([Code coverage](coverage.md)) |
 | `reopen-with-encoding` |  | File > Reopen with Encoding… | Lists the encodings and reads the file's bytes again as the one chosen |
 | `run-last-task` | `alt-cmd-r` | Run > Run Last Task Again | Runs the last task again |
 | `save` | `cmd-s` | File > Save | Saves the file |

@@ -1,0 +1,23 @@
+# Next and Previous Uncovered Line move the caret through the lines that did not run and
+# those whose branches were not all taken, and go round at the ends of the file.
+project coverage
+settings {"coverage": {"files": ["cov/lcov.info"]}}
+open src/calc.c
+---
+disk-touch cov/lcov.info
+expect cursor 1:1
+action coverage-next-uncovered
+expect cursor 7:1
+action coverage-next-uncovered
+expect cursor 8:1
+action coverage-next-uncovered
+expect cursor 11:1
+action coverage-next-uncovered
+expect cursor 12:1
+action coverage-next-uncovered
+expect cursor 7:1
+action coverage-previous-uncovered
+expect cursor 12:1
+menu Run > Coverage > Previous Uncovered Line
+expect cursor 11:1
+quit

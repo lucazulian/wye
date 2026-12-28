@@ -612,6 +612,7 @@ configure_file(tests/data/quill-night.json ${TEST_EXT_DIR}/themes/night.json COP
 add_library(wye_workspace STATIC src/workspace/ignore.c src/workspace/project.c
   src/workspace/config.c src/workspace/settings_schema.c src/workspace/theme_palettes.c src/workspace/icon_theme.c src/workspace/keycast.c src/workspace/project_search.c src/workspace/tasks.c src/workspace/disk_usage.c src/workspace/code_stats.c src/workspace/git.c src/workspace/conflict.c src/workspace/rebase.c src/workspace/spell.c src/workspace/user_snippets.c src/workspace/review.c
   src/workspace/test_results.c src/workspace/js_test.c src/workspace/bookmarks.c
+  src/workspace/coverage.c
   src/workspace/worktree.c
   src/workspace/windows.c
   src/workspace/hot_exit.c
@@ -666,13 +667,27 @@ add_library(wye_office STATIC
   src/office/sheet.c src/office/html_text.c src/office/receipt.c)
 target_link_libraries(wye_office PUBLIC wye_text)
 
+# What a screen reader is told about a window: the tree of its controls, the comparison of two
+# frames, the requests that come back, and texts read through rope clones. Over text for the
+# rope. For Linux, the trees as AT-SPI objects and the D-Bus client that serves them; the
+# sounds of what a line has, as samples.
+add_library(wye_a11y STATIC src/a11y/a11y.c src/a11y/dbus.c src/a11y/atspi.c
+  src/a11y/atspi_bridge.c src/a11y/sounds.c)
+target_link_libraries(wye_a11y PUBLIC wye_text)
+
+# The web for an agent: the sites it may reach, a search service, and a browser of the
+# Chromium family driven as a child process over the Chrome DevTools Protocol. Headless.
+add_library(wye_browser STATIC src/browser/site_rules.c src/browser/search.c src/browser/cdp.c
+  src/browser/snapshot.c src/browser/capture.c src/browser/browser.c)
+target_link_libraries(wye_browser PUBLIC wye_net wye_record)
+
 # Model providers, tools, MCP, the agent loop and ACP.
 add_library(wye_ai STATIC
-  src/ai/provider.c src/ai/gemini.c src/ai/image_gen.c src/ai/tools.c src/ai/mcp.c src/ai/mcp_http.c src/ai/mcp_apps.c src/ai/agent.c src/ai/acp.c
+  src/ai/provider.c src/ai/gemini.c src/ai/image_gen.c src/ai/tools.c src/ai/web.c src/ai/mcp.c src/ai/mcp_http.c src/ai/mcp_apps.c src/ai/agent.c src/ai/acp.c
   src/ai/rules.c src/ai/thread_file.c src/ai/proposal.c src/ai/command_rules.c src/ai/inline_assist.c
   src/ai/follow.c src/ai/checkpoint.c src/ai/rule_library.c src/ai/profile.c
   src/ai/agent_plan.c)
-target_link_libraries(wye_ai PUBLIC wye_net wye_language wye_workspace wye_office)
+target_link_libraries(wye_ai PUBLIC wye_net wye_language wye_workspace wye_office wye_browser)
 
 # The WebAssembly interpreter and the extension loader.
 add_library(wye_ext STATIC
@@ -735,7 +750,7 @@ target_link_libraries(wye_record PUBLIC wye_os)
 # The debugger, collaboration, the agent and the later features, without a window.
 add_library(wye_later INTERFACE)
 target_link_libraries(wye_later INTERFACE wye_collab wye_debug wye_ai wye_ext wye_predict wye_db
-  wye_docker wye_kube wye_voice wye_pcb wye_mesh wye_device wye_record)
+  wye_docker wye_kube wye_voice wye_pcb wye_mesh wye_device wye_record wye_a11y)
 
 add_library(wye_term STATIC src/term/term.c src/term/sixel.c src/term/keys.c)
 target_link_libraries(wye_term PUBLIC wye_base)
@@ -814,6 +829,11 @@ target_link_libraries(fake_docker PRIVATE wye_net)
 # socket, logs. For the tests and make smoke-kube, run as `kubectl` (a link named so).
 add_executable(fake_kube tests/fake_kube.c)
 target_link_libraries(fake_kube PRIVATE wye_net)
+# A scripted browser: the DevTools Protocol on descriptors 3 and 4, playing a scenario file.
+add_executable(fake_browser tests/fake_browser.c)
+target_link_libraries(fake_browser PRIVATE wye_net)
+add_executable(browser_check tests/browser_check.c)
+target_link_libraries(browser_check PRIVATE wye_browser)
 
 # A scripted hosting service (pull requests, checks, review comments) over HTTP.
 add_executable(fake_github tests/fake_github.c)
@@ -855,7 +875,7 @@ target_link_libraries(servers_check PRIVATE wye_language)
 
 add_executable(wye_tests
   tests/test_main.c tests/test_base.c tests/test_utf8.c tests/test_pool.c
-  tests/test_tree.c tests/test_rope.c tests/test_buffer.c tests/test_document.c
+  tests/test_tree.c tests/test_rope.c tests/test_buffer.c tests/test_document.c tests/test_a11y.c tests/test_atspi.c
   tests/test_local_history.c
   tests/test_hot_exit.c
   tests/test_display.c tests/test_editor.c tests/test_modal.c tests/test_emmet.c tests/test_html_tags.c
@@ -863,6 +883,7 @@ add_executable(wye_tests
   tests/test_ignore.c tests/test_term.c tests/test_workspace.c tests/test_windows.c tests/test_language.c tests/test_cells.c tests/test_notebook.c tests/test_jupyter.c
   tests/test_test_results.c
   tests/test_bookmarks.c
+  tests/test_coverage.c
   tests/test_hex.c
   tests/test_editorconfig.c tests/test_encoding.c tests/test_inline_assist.c
   tests/test_macro.c
@@ -874,6 +895,7 @@ add_executable(wye_tests
   tests/test_net.c
   tests/test_ai.c tests/test_mcp_remote.c tests/test_gemini.c tests/test_threads.c tests/test_proposal.c
   tests/test_checkpoint.c tests/test_rule_library.c tests/test_profile.c tests/test_html_text.c
+  tests/test_site_rules.c tests/test_web_search.c tests/test_browser.c tests/test_cdp.c
   tests/test_zip.c tests/test_office.c tests/test_receipt.c tests/test_csv.c
   tests/test_agent_plan.c
   tests/test_ext.c tests/test_registry.c
@@ -918,6 +940,7 @@ target_compile_definitions(wye_tests PRIVATE
   WYE_FAKE_SQLITE3="$<TARGET_FILE:fake_sqlite3>"
   WYE_FAKE_DOCKER="$<TARGET_FILE:fake_docker>"
   WYE_FAKE_KUBE="$<TARGET_FILE:fake_kube>"
+  WYE_FAKE_BROWSER="$<TARGET_FILE:fake_browser>"
   WYE_FAKE_WHISPER="$<TARGET_FILE:fake_whisper>"
   WYE_FAKE_FFMPEG="$<TARGET_FILE:fake_ffmpeg>"
   WYE_FAKE_REMOTE="$<TARGET_FILE:fake_remote>"
@@ -930,7 +953,7 @@ target_compile_definitions(wye_tests PRIVATE
 add_dependencies(wye_tests test_grammar_json test_grammar_quill fake_lsp)
 add_dependencies(wye_tests fake_dap fake_kernel fake_board fake_gdb wye-gdb)
 add_dependencies(wye_tests fake_mysql)
-add_dependencies(wye_tests fake_model fake_mcp fake_mcp_http fake_acp fake_pg fake_docker fake_kube fake_whisper fake_ffmpeg)
+add_dependencies(wye_tests fake_model fake_mcp fake_mcp_http fake_acp fake_pg fake_docker fake_kube fake_whisper fake_ffmpeg fake_browser)
 add_dependencies(wye_tests fake_remote fake_github fake_gitlab fake_bitbucket wye-host)
 add_dependencies(wye_tests fake_sqlite3)
 add_dependencies(wye_tests fake_mssql)
@@ -952,7 +975,7 @@ endif()
 
 foreach(target utf8 rope ops converge editor regex json diff term sixel syntax lsp snippets preview multi
         dap net http wasm pg sql sqlite mysql tds git telemetry docker kube voice icons thread history control http_file testresults bookmarks spell merge3 hosting proposal plan pcb uf2 gdbmi svd code_stats
-        editorconfig emmet html_tags inline_assist html_text rule python_env pip_list python_code notebook zmtp jupyter_msg python_data instance jsonc_edit update encoding hot_exit macro agent_plan zip office import oauth mcp_remote receipt mesh)
+        editorconfig emmet html_tags inline_assist html_text rule python_env pip_list python_code notebook zmtp jupyter_msg python_data instance jsonc_edit update encoding hot_exit macro agent_plan zip office import oauth mcp_remote receipt mesh a11y dbus coverage site_rules search cdp snapshot)
   add_executable(fuzz_${target} fuzz/fuzz_${target}.c)
   target_include_directories(fuzz_${target} PRIVATE fuzz)
   target_link_libraries(fuzz_${target} PRIVATE wye_editor wye_term wye_later)
@@ -1025,14 +1048,18 @@ endif()
 
 if(WYE_BUILD_APP)
   add_library(wye_window STATIC src/platform/window_sdl.c)
-  target_link_libraries(wye_window PUBLIC wye_os PkgConfig::SDL3)
+  target_link_libraries(wye_window PUBLIC wye_os wye_a11y PkgConfig::SDL3)
   if(APPLE)
-    # The menu bar, the Trash and the Finder need Cocoa: one Objective-C file.
+    # The menu bar, the Trash and the Finder need Cocoa: one Objective-C file; what screen
+    # readers are told, NSAccessibility, another.
     enable_language(OBJC)
-    target_sources(wye_window PRIVATE src/platform/cocoa.m)
-    set_source_files_properties(src/platform/cocoa.m PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_sources(wye_window PRIVATE src/platform/cocoa.m src/platform/accessibility_cocoa.m)
+    set_source_files_properties(src/platform/cocoa.m src/platform/accessibility_cocoa.m
+                                PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     target_link_libraries(wye_window PUBLIC "-framework Cocoa" "-framework ImageIO"
                           "-framework QuartzCore" "-framework UserNotifications")
+  else()
+    target_sources(wye_window PRIVATE src/platform/accessibility_atspi.c)
   endif()
 
   # One backend is built: the window has to make what that backend draws to.
@@ -1068,15 +1095,16 @@ if(WYE_BUILD_APP)
   configure_file(${CMAKE_BINARY_DIR}/generated/file_icons.h.tmp
                  ${CMAKE_BINARY_DIR}/generated/file_icons.h COPYONLY)
 
-  add_executable(wye src/app/main.c src/app/ui.c src/app/widgets.c src/app/editor_view.c src/app/workspace.c
+  add_executable(wye src/app/main.c src/app/ui.c src/app/widgets.c src/app/a11y.c src/app/editor_view.c src/app/workspace.c
                  src/app/panels.c src/app/assist.c src/app/lsp_more.c src/app/spell.c src/app/menus.c src/app/files.c src/app/large_files.c
                  src/app/local_history.c
-                 src/app/about.c src/app/defaults.c src/app/preview.c src/app/markdown_view.c src/app/pdf_view.c src/app/pcb_view.c src/app/mesh_view.c src/app/keycast.c src/app/zen.c src/app/modal_editing.c src/app/autosave.c src/app/encoding.c src/app/hot_exit.c src/app/macros.c src/app/tab_switcher.c src/app/assistant.c src/app/agent_context.c src/app/tags.c src/app/refactor.c src/app/multi.c
-                 src/app/terminal.c src/app/tests.c src/app/bookmarks.c src/app/color_picker.c src/app/hex_view.c src/app/python.c src/app/notebook.c src/app/notebook_kernel.c src/app/data_view.c src/app/sheet_view.c src/app/git.c src/app/conflicts.c src/app/merge.c src/app/hosting.c src/app/review.c src/app/review_agent.c src/app/compare.c src/app/hints.c src/app/status_bar.c src/app/telemetry.c
+                 src/app/about.c src/app/defaults.c src/app/preview.c src/app/markdown_view.c src/app/pdf_view.c src/app/pcb_view.c src/app/mesh_view.c src/app/keycast.c src/app/zen.c src/app/modal_editing.c src/app/autosave.c src/app/encoding.c src/app/hot_exit.c src/app/macros.c src/app/tab_switcher.c src/app/assistant.c src/app/agent_context.c src/app/agent_web.c src/app/agent_browser.c src/app/tags.c src/app/refactor.c src/app/multi.c
+                 src/app/terminal.c src/app/tests.c src/app/bookmarks.c src/app/coverage.c src/app/color_picker.c src/app/hex_view.c src/app/python.c src/app/notebook.c src/app/notebook_kernel.c src/app/data_view.c src/app/sheet_view.c src/app/git.c src/app/conflicts.c src/app/merge.c src/app/hosting.c src/app/review.c src/app/review_agent.c src/app/compare.c src/app/hints.c src/app/status_bar.c src/app/telemetry.c
                  src/app/debug.c src/app/device.c
                  src/app/collab.c
                  src/app/agent.c
-                 src/app/control.c ${CMAKE_BINARY_DIR}/embedded_skill.c
+                 src/app/control.c src/app/control_mcp.c
+                 ${CMAKE_BINARY_DIR}/embedded_skill.c
                  src/app/predict.c
                  src/app/voice.c src/app/mic.c src/app/record.c
                  src/app/query.c src/app/update.c

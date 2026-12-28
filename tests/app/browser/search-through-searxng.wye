@@ -1,0 +1,14 @@
+# With a SearXNG instance in the settings the agent has web_search: the results come back
+# numbered, framed as content from the web, and nobody is asked about the service.
+project search
+model
+settings {"ai": {"base_url": "@MODEL@", "web": {"search": "searxng", "search_url": "@MODEL@/searxng"}}}
+---
+action agent-panel
+text which tools\n
+expect-match agent.last web_search
+text search this: wye editor\n
+expect-match agent.last ^searched: \[Content from the web, from the search service SearXNG\.
+expect-match agent.last 1\. Result 1 for wye editor
+expect-match agent.last https://example\.com/searxng/2
+quit

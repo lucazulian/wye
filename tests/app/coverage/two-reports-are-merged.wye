@@ -1,0 +1,11 @@
+# Two reports that speak of one file add up: a line that ran in either is covered.
+project coverage
+settings {"coverage": {"files": ["cov/lcov.info", "cov/second.info"]}}
+open src/util.c
+---
+disk-touch cov/lcov.info
+disk-touch cov/second.info
+expect coverage.reports cov/lcov.info (lcov); cov/second.info (lcov)
+expect coverage 1:covered:2, 2:covered:2, 5:covered:1, 6:covered:1
+expect coverage.summary total 75% 9/12; src/calc.c 62% 5/8; src/util.c 100% 4/4
+quit

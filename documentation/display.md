@@ -69,6 +69,7 @@ holds the git change bars, breakpoints and run marks, described in [Git](git.md)
 | `gutter.line_numbers` | The numbers; wins over `line_numbers`. Without them the gutter keeps a narrow strip for the change bars |
 | `gutter.folds` | The `+` of a folded line (the `...` after its text stays) |
 | `gutter.runnables` | The triangle of a test or `main` that can be run, green or red once a test run said how it went; hidden, it cannot be clicked either (Run > Run at Cursor still runs it) |
+| `gutter.coverage` | The marks of the lines a coverage report says ran or did not ([Code coverage](coverage.md)); the figures stay |
 | `gutter.min_line_number_digits` | The gutter is at least this many digits wide, so it does not widen as a file grows |
 | `git.git_gutter` | `"hide"` removes the bars of lines changed since the last commit |
 
@@ -470,6 +471,7 @@ icons are in [Projects and files](projects-and-files.md); the terminal's font in
         "line_numbers": true,          // wins over line_numbers; default: true
         "folds": true,                 // the + of a folded line; default: true
         "runnables": true,             // the triangle of what can be run; default: true
+        "coverage": true,              // the marks of a coverage report; default: true
         "min_line_number_digits": 3,   // 1..10; default: 3
     },
     "git": {

@@ -36,10 +36,16 @@ TEST(ai_profile_defaults) {
     CHECK_STR(str_from_cstr(p.items[2].name), S("Minimal"));
     CHECK_STR(offered(&p.items[0], scratch.arena),
               S("list_files,read_file,search,edit_file,write_file,delete_file,rename_file,"
-                "run_command,write_plan,delegate,generate_image"));
+                "run_command,write_plan,delegate,generate_image,web_fetch,web_search,"
+                "browser_open,browser_snapshot,browser_click,browser_type,browser_press,"
+                "browser_select,browser_scroll,browser_back,browser_wait,browser_screenshot,"
+                "browser_console,browser_evaluate,browser_upload,browser_pages"));
     // Ask writes a plan for review (in plan mode), and gives nothing to a thread that could
-    // change files, nor makes pictures.
-    CHECK_STR(offered(&p.items[1], scratch.arena), S("list_files,read_file,search,write_plan"));
+    // change files, nor makes pictures. Of the web it has what reads a page.
+    CHECK_STR(offered(&p.items[1], scratch.arena),
+              S("list_files,read_file,search,write_plan,web_fetch,web_search,browser_open,"
+                "browser_snapshot,browser_scroll,browser_back,browser_wait,browser_screenshot,"
+                "browser_console,browser_pages"));
     CHECK_STR(offered(&p.items[2], scratch.arena), S(""));
     // The servers' tools: only with write.
     CHECK(ai_profile_offers(&p.items[0], S("github__search")));
@@ -150,4 +156,28 @@ TEST(ai_profile_limits) {
     CHECK_STR(str_from_cstr(p.items[AI_PROFILES_MAX - 1].id), S("p12"));
     CHECK_EQ(ai_profile_find(&p, S("p13")), -1);
     scratch_end(scratch);
+}
+
+// Ask reads: of the web and the browser it has the tools that read a page, and none that
+// clicks, types, runs a script or gives a file.
+TEST(ai_profile_ask_reads_pages_and_acts_on_none) {
+    AiProfiles p;
+    ai_profiles_default(&p);
+    const AiProfile *ask = &p.items[ai_profile_find(&p, S("ask"))];
+    const AiProfile *write = &p.items[ai_profile_find(&p, S("write"))];
+    static const char *const reads[] = {
+        "web_fetch",    "web_search",   "browser_open",       "browser_snapshot", "browser_scroll",
+        "browser_back", "browser_wait", "browser_screenshot", "browser_console",  "browser_pages"};
+    static const char *const acts[] = {"browser_click",  "browser_type",     "browser_press",
+                                       "browser_select", "browser_evaluate", "browser_upload"};
+    for (usize i = 0; i < ARRAY_LEN(reads); i++) {
+        CHECK(ai_profile_offers(ask, str_from_cstr(reads[i])));
+        CHECK(!tool_acts_on_a_page(str_from_cstr(reads[i])));
+    }
+    for (usize i = 0; i < ARRAY_LEN(acts); i++) {
+        CHECK(!ai_profile_offers(ask, str_from_cstr(acts[i])));
+        CHECK(ai_profile_offers(write, str_from_cstr(acts[i])));
+        CHECK(tool_acts_on_a_page(str_from_cstr(acts[i])));
+    }
+    CHECK(!tool_acts_on_a_page(S("edit_file")));
 }

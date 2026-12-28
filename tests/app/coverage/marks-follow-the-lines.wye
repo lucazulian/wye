@@ -1,0 +1,14 @@
+# The marks are on lines, not on numbers: lines typed above move them down, and a marked
+# line that is edited loses its mark, since the report says nothing of the new text.
+project coverage
+settings {"coverage": {"files": ["cov/lcov.info"]}}
+open src/util.c
+---
+disk-touch cov/lcov.info
+expect coverage 1:covered:2, 2:covered:2, 5:uncovered:0, 6:uncovered:0
+text // one\n// two\n
+expect coverage 3:covered:2, 4:covered:2, 7:uncovered:0, 8:uncovered:0
+click text 4:5
+text x
+expect coverage 3:covered:2, 7:uncovered:0, 8:uncovered:0
+quit

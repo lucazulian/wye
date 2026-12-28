@@ -100,9 +100,9 @@ folder_open.
 
 The interface's own icons can be replaced the same way, through `file_icons`: ui_bolt,
 ui_branch, ui_bug, ui_check, ui_database, ui_error, ui_people, ui_puzzle, ui_search,
-ui_sidebar, ui_spark, ui_tree, ui_warning (status bar and panels); container, database, cache,
-broker, proxy, worker, key, server, lock, fit (the Containers tab); eye and pencil (the
-Markdown preview's button).
+ui_sidebar, ui_spark, ui_tree, ui_warning (status bar and panels); ui_pin (a pinned tab);
+container, database, cache, broker, proxy, worker, key, server, lock, fit (the Containers tab);
+eye and pencil (the Markdown preview's button).
 
 ## The drawings
 

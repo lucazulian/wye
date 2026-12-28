@@ -1,0 +1,10 @@
+# "coverage": { "branches": false }: a line ran or did not; none is partial.
+project coverage
+settings {"coverage": {"files": ["cov/lcov.info"], "branches": false}}
+open src/calc.c
+---
+disk-touch cov/lcov.info
+expect coverage 1:covered:5, 2:covered:5, 5:covered:3, 6:covered:3, 7:covered:3, 8:uncovered:0, 11:uncovered:0, 12:uncovered:0
+action coverage-next-uncovered
+expect cursor 8:1
+quit

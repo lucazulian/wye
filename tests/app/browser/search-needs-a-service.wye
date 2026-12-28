@@ -1,0 +1,11 @@
+# Without a search service chosen there is no web_search to offer; a service that is named and
+# is not there is said in the status bar.
+project search
+model
+settings {"ai": {"base_url": "@MODEL@"}}
+---
+action agent-panel
+text which tools\n
+expect-no-match agent.last web_search
+expect-match agent.last web_fetch
+quit

@@ -6,6 +6,16 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
+
+// A button of the bar for a screen reader: its tip says what it does, its action is run.
+static A11yNode *status_item_node(App *app, const StatusItem *it) {
+    if (!it->action) return NULL;
+    A11yNode *n = a11y_node(app, str_from_cstr(it->action), A11Y_BUTTON,
+                            str_from_cstr(it->tip ? it->tip : it->action), it->rect);
+    a11y_action_button(app, it->rect, it->action);
+    return n;
+}
 
 static StatusItem *add_item(App *app, f32 x, f32 w, const char *action, const char *tip) {
     static StatusItem spare;
@@ -13,6 +23,7 @@ static StatusItem *add_item(App *app, f32 x, f32 w, const char *action, const ch
                          ? &app->win->status_items[app->win->status_count++]
                          : &spare;
     *it = (StatusItem){{x, app->win->status_rect.y, w, app->win->status_rect.h}, action, tip};
+    status_item_node(app, it);
     if (rect_contains(it->rect, app->assist.mouse_x, app->assist.mouse_y) &&
         !app->win->picker.open && !app->win->ctx.open)
         gfx_rect_styled(app->win->renderer,
@@ -37,6 +48,9 @@ static f32 colored_item(App *app, f32 right, f32 min_x, Str text, Color color, c
         x = right - w;
     if (x < min_x) return right; // no room in a narrow window
     if (action) add_item(app, x, w, action, tip);
+    // What the item shows is the button's value: "Ln 12, Col 4" for "Go to Line".
+    A11yTree *t = a11y_tree(app);
+    if (action && t && t->nodes.len) array_last(&t->nodes).value = a11y_str(t, text);
     draw_text(app->win->renderer, app->win->status_fonts, text, x + pad,
               app->win->status_rect.y + px(app, 4) + m.baseline, color, x, right);
     return x;
@@ -173,6 +187,7 @@ void status_bar_draw(App *app) {
     app->win->status_count = 0;
     // Hidden by the settings or by zen mode: no icons hanging at the window's bottom edge.
     if (s.h <= 0) return;
+    a11y_group(app, S("Status bar"), A11Y_GROUP, S("Status bar"), s);
     gfx_rect(r, s, g_theme.status_bar);
     gfx_rect(r, (RectF){s.x, s.y, s.w, ui_hair(app)}, g_theme.status_bar_border);
     ArenaMark scratch = scratch_begin(NULL);
@@ -302,9 +317,9 @@ void status_bar_draw(App *app) {
         right = text_item(app, right, min_x, str_from_cstr(text), "containers-show", "Containers");
     if (containers_status_text(app, CONTAINER_PODMAN, text, sizeof text))
         right = text_item(app, right, min_x, str_from_cstr(text), "podman-show", "Podman");
-    if (tab &&
-        (tab->kind == TAB_GRID || tab->kind == TAB_CONTAINERS || tab->kind == TAB_CONTAINER ||
-         tab->kind == TAB_STATS || tab->kind == TAB_SETTINGS || tab->kind == TAB_NOTEBOOK)) {
+    if (tab && (tab->kind == TAB_GRID || tab->kind == TAB_CONTAINERS ||
+                tab->kind == TAB_CONTAINER || tab->kind == TAB_STATS || tab->kind == TAB_SETTINGS ||
+                tab->kind == TAB_NOTEBOOK || tab->kind == TAB_BROWSER)) {
         // The grid and the graph say what they hold in their own bars.
     } else if (tab && tab->kind == TAB_HEX) {
         if (hex_view_status(app, text, sizeof text))
@@ -327,6 +342,10 @@ void status_bar_draw(App *app) {
         if (!tab->od->multi && console_status_text(app, text, sizeof text))
             right = text_item(app, right, min_x, str_from_cstr(text), "db-choose-source",
                               "Choose Data Source");
+        Color cover_color;
+        if (coverage_status_text(app, tab->od, text, sizeof text, &cover_color))
+            right = colored_item(app, right, min_x, str_from_cstr(text), cover_color,
+                                 "coverage-open-summary", "Coverage of This File");
         if (tab->view.wrap)
             right = text_item(app, right, min_x, S("wrap"), "toggle-wrap", "Toggle Soft Wrap");
         TextPoint p = rope_offset_to_point(buf_text(tab->od->doc->buf),
@@ -371,6 +390,9 @@ void status_bar_draw(App *app) {
             f32 w = MIN(ceilf(text_width(app->win->status_fonts, note)) + 2 * pad, room);
             add_item(app, x, w, "next-problem", "Next Problem");
         }
+        A11yNode *said = a11y_node(app, S("message"), A11Y_STATIC_TEXT, S("Message"),
+                                   (RectF){x, s.y, room, s.h});
+        if (said) said->value = a11y_str(a11y_tree(app), note);
         // A message longer than the room ends in an ellipsis rather than under the next item.
         note = text_fit(scratch.arena, app->win->status_fonts, note, room - 2 * pad);
         f32 end = draw_text(r, app->win->status_fonts, note, x + pad, s.y + px(app, 4) + m.baseline,
@@ -382,6 +404,12 @@ void status_bar_draw(App *app) {
                              MAX(1, roundf(app->win->scale)), m.line_height},
                      g_theme.cursor);
     }
+    // The items written straight into the list, without add_item, are buttons too.
+    for (u32 i = 0; i < app->win->status_count; i++)
+        if (!strcmp(app->win->status_items[i].action, "toggle-performance") ||
+            !strcmp(app->win->status_items[i].action, "toggle-telemetry"))
+            status_item_node(app, &app->win->status_items[i]);
+    a11y_group_end(app);
     scratch_end(scratch);
 }
 

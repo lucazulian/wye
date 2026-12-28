@@ -378,6 +378,52 @@ u32 rope_point_utf16_to_offset(const Rope *rope, TextPointUtf16 point) {
     return end;
 }
 
+typedef struct UnitSeek {
+    u32 target;
+    u32 units;
+    bool utf16; // else code points
+} UnitSeek;
+
+// Steps over chunks that end at or before the target unit.
+static bool seek_units(void *ctx, const void *summary, const void *item) {
+    UNUSED(item);
+    UnitSeek *s = ctx;
+    const TextSummary *t = summary;
+    u32 n = s->utf16 ? t->utf16 : t->chars;
+    if (s->units + n > s->target) return false;
+    s->units += n;
+    return true;
+}
+
+static u32 offset_of_units(const Rope *rope, u32 target, bool utf16) {
+    TextSummary total = rope_summary(rope);
+    if (target >= (utf16 ? total.utf16 : total.chars)) return total.bytes;
+    TreeCursor c;
+    cursor_init(&c, &rope->tree);
+    UnitSeek seek = {target, 0, utf16};
+    cursor_seek(&c, seek_units, &seek);
+    const Chunk *chunk = cursor_item(&c);
+    u32 offset = ((const TextSummary *)cursor_start(&c))->bytes;
+    if (!chunk) return total.bytes;
+    u32 units = seek.units;
+    for (u32 i = 0; i < chunk->len; i++) {
+        u8 b = (u8)chunk->data[i];
+        if (!utf8_is_boundary(b)) continue;
+        u32 n = utf16 ? 1u + (b >= 0xF0) : 1u;
+        if (units + n > target) return offset + i;
+        units += n;
+    }
+    return offset + chunk->len;
+}
+
+u32 rope_offset_of_utf16(const Rope *rope, u32 units) {
+    return offset_of_units(rope, units, true);
+}
+
+u32 rope_offset_of_chars(const Rope *rope, u32 chars) {
+    return offset_of_units(rope, chars, false);
+}
+
 u32 rope_clip(const Rope *rope, u32 offset, bool round_up) {
     u32 len = rope_len(rope);
     if (offset >= len) return len;

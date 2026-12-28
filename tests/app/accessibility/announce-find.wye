@@ -1,0 +1,11 @@
+# Find says which match is selected among how many: "1 of 2".
+project basic
+open notes.md
+settings {"accessibility": {"screen_reader": "on"}}
+---
+key cmd-f
+text otes
+expect-match a11y.said (^|\n)1 of 2\n
+key enter
+expect-match a11y.said \n2 of 2\n
+quit

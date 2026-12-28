@@ -1,0 +1,28 @@
+# While the agent is followed, the Browser tab comes forward when the agent starts browsing,
+# as an editor does for a file it reads. The keyboard stays where it was. Not followed, the
+# agent browses behind whatever the person looks at.
+project lines
+open a.txt
+model
+browser shop
+settings {"ai": {"base_url": "@MODEL@", "browser": {"program": "@BIN@/fake_browser"}, "web": {"allowed_sites": ["shop.test"]}}}
+---
+action agent-panel
+action agent-trust-folder
+key down
+key enter
+expect agent.following false
+text browse this: http://shop.test/
+key enter
+expect-match agent.last ^browsed:
+expect tab.kind text
+expect-match browser tab:closed
+action agent-follow
+expect agent.following true
+text browse this: http://shop.test/login
+key enter
+expect-match agent.last ^browsed:
+expect tab.kind browser
+expect-match browser shown running:yes pages:1 page:1 url:http://shop\.test/login
+expect focus agent
+quit

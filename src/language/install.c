@@ -27,7 +27,7 @@
 #define KEEP_VERSIONS 2           // another Wye may still be running the older one
 #define NODE_MIN 22
 
-#ifdef __APPLE__
+#if OS_MACOS
 #define OS_CLANGD "mac"
 #define OS_ELP "macos"
 #define OS_TRIPLE "apple-darwin"
@@ -62,7 +62,7 @@ typedef enum Source {
 
 // Claude Agent, the ACP adapter of Claude Code: one archive per system, named
 // exactly, so that the musl builds are never taken for the usual ones.
-#ifdef __APPLE__
+#if OS_MACOS
 #define CLAUDE_ACP_ASSET "claude-agent-acp-darwin-" ARCH_NODE ".zip"
 #else
 #define CLAUDE_ACP_ASSET "claude-agent-acp-linux-" ARCH_NODE ".tar.gz"
@@ -100,7 +100,7 @@ static const Recipe k_recipes[] = {
      .args = "--log=error",
      .check = "--version",
      .repo = "clangd/clangd",
-#if defined(__linux__) && defined(__aarch64__)
+#if !OS_MACOS && defined(__aarch64__)
      .prefix = NULL,
 #else
      .prefix = "clangd-" OS_CLANGD "-",
@@ -142,7 +142,7 @@ static const Recipe k_recipes[] = {
      .args = "stdio",
      .check = "--version",
      .repo = "neocmakelsp/neocmakelsp",
-#ifdef __APPLE__
+#if OS_MACOS
      .prefix = "neocmakelsp-universal-apple-darwin",
 #else
      .prefix = "neocmakelsp-" ARCH "-unknown-linux-gnu",
@@ -621,7 +621,9 @@ static bool find_node(Installer *in, Arena *arena, Node *out) {
     if (run(in, arena, ask, in->data_dir, 20, NULL, 0, &reply) && process_find(arena, "npm")) {
         reply = str_trim(reply);
         usize space = MIN(str_find_char(reply, ' '), reply.len);
-        if (atoi(str_cstr(arena, reply)) >= NODE_MIN && space < reply.len) {
+        u32 major = 0;
+        str_to_u32(str_sub(reply, 0, str_find_char(reply, '.')), &major);
+        if (major >= NODE_MIN && space < reply.len) {
             *out = (Node){str_cstr(arena, str_sub(reply, space + 1, reply.len)), NULL};
             return true;
         }
@@ -879,14 +881,12 @@ static bool in_path(Installer *in, Arena *arena) {
         return false; // to check the downloads
     char *program = r->program ? process_find(arena, r->program) : NULL;
     if (!program) return false;
-#ifdef __APPLE__
-    // Without the developer tools, the programs in /usr/bin are stubs that
+    // On macOS without the developer tools, the programs in /usr/bin are stubs that
     // open a dialog asking to install them.
-    if (str_starts_with(str_from_cstr(program), S("/usr/bin/"))) {
+    if (OS_MACOS && str_starts_with(str_from_cstr(program), S("/usr/bin/"))) {
         char *select[] = {"/usr/bin/xcode-select", "-p", NULL};
         if (!run(in, arena, select, NULL, 10, NULL, 0, NULL)) return false;
     }
-#endif
     if (r->check && !run(in, arena, split(arena, program, NULL, r->check), NULL, 20, NULL, 0, NULL))
         return false;
     ready(in, split(arena, program, NULL, r->args));

@@ -1,0 +1,17 @@
+# Run with Coverage on a test's ▶: the test runs with its coverage tool, which is told where
+# to write its report. What can be run but is no test has no such command.
+project python
+open test_sums.py
+---
+key down
+key enter
+expect runnables 5 test_add; 9 __name__
+rclick run 5
+expect menu Run, Run with Coverage, Debug
+click menu-item "Run with Coverage"
+expect cursor 5:1
+expect status running tests: python -m pytest --cov --cov-branch --cov-report=lcov:{coverage} test_sums.py::test_add --junitxml={junit}
+click text 9:1
+action run-at-cursor-with-coverage
+expect status __name__ has no command that measures coverage
+quit

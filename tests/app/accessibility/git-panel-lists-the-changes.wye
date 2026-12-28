@@ -1,0 +1,15 @@
+# The git panel is a list of the changed files, each saying what happened to it and whether
+# it is staged, with the commit message as a text area.
+project lines
+git
+open a.txt
+settings {"accessibility": {"screen_reader": "on"}}
+---
+text X
+action save
+action git-panel
+expect-match a11y.tree \n    Changed files, list\n      a\.txt, list item, selected, modified, not staged, 1 of 1\n      Stage a\.txt, checkbox\n    Commit message, text area\n
+action git-stage-all
+expect-match a11y.tree \n      a\.txt, list item, selected, modified, staged, 1 of 1\n      Stage a\.txt, checkbox, checked\n
+expect a11y.unlabeled 
+quit

@@ -26,7 +26,9 @@
 // and nothing to answer for it, as on a machine where `gh` was never signed in (a test's
 // window looks for no token of the person's); `kube NAME`: FAKE_KUBE_SCENARIO names
 // tests/data/kube/NAME.json, the cluster tests/fake_kube plays ("@BIN@/fake_kube" as
-// "kubernetes": {"kubectl": …}); `docker NAME`: the runner starts a tests/fake_docker for that
+// "kubernetes": {"kubectl": …}); `browser NAME`: WYE_FAKE_BROWSER_SCENARIO names
+// tests/data/browser/NAME.json, the pages tests/fake_browser plays ("@BIN@/fake_browser" as
+// "ai": {"browser": {"program": …}}); `docker NAME`: the runner starts a tests/fake_docker for that
 // test alone, on a socket in its folder, with tests/data/docker/NAME.json, and gives it as
 // DOCKER_HOST; `podman NAME`: the runner puts a `podman`, a link to tests/fake_docker, in a folder
 // first on the PATH, with FAKE_PODMAN_SCENARIO naming tests/data/docker/NAME.json, and unsets
@@ -87,6 +89,7 @@ typedef struct AppTest {
     char docker[128]; // the scenario of tests/fake_docker, under tests/data/docker; empty: none
     pid_t docker_pid;
     char docker_dir[64]; // a short folder in /tmp for its socket: a socket's path is short
+    char browser[128];   // the pages tests/fake_browser plays; empty for none
     char podman[128];    // the scenario `podman system service` serves; empty for none
     char podman_dir[64]; // the folder of the `podman` link, first on the PATH
     // "repo FOLDER FIXTURE BRANCH": a second repository beside the project; empty for none.
@@ -127,6 +130,7 @@ static void read_header(AppTest *t) {
         if (!strcmp(line, "signed-out")) t->git = t->signed_out = true;
         if (!strncmp(line, "kube ", 5)) snprintf(t->kube, sizeof t->kube, "%s", line + 5);
         if (!strncmp(line, "docker ", 7)) snprintf(t->docker, sizeof t->docker, "%s", line + 7);
+        if (!strncmp(line, "browser ", 8)) snprintf(t->browser, sizeof t->browser, "%s", line + 8);
         if (!strncmp(line, "podman ", 7)) snprintf(t->podman, sizeof t->podman, "%s", line + 7);
         if (!strncmp(line, "repo ", 5) &&
             sscanf(line + 5, "%127s %127s %127s", t->repo[0], t->repo[1], t->repo[2]) != 3)
@@ -515,6 +519,12 @@ static bool start(AppTest *t) {
             char scenario[1400];
             snprintf(scenario, sizeof scenario, "%s/../data/kube/%s.json", g_tests_dir, t->kube);
             setenv("FAKE_KUBE_SCENARIO", scenario, 1);
+        }
+        if (t->browser[0]) {
+            char scenario[1400];
+            snprintf(scenario, sizeof scenario, "%s/../data/browser/%s.json", g_tests_dir,
+                     t->browser);
+            setenv("WYE_FAKE_BROWSER_SCENARIO", scenario, 1);
         }
         int fd = open(output, O_WRONLY | O_CREAT | O_TRUNC, 0644);
         if (fd >= 0) {

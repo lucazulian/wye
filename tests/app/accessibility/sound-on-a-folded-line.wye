@@ -1,0 +1,21 @@
+# With sounds on, a line that hides folded lines makes the fold's sound when the cursor
+# reaches it, once, and a plain line makes none.
+project code
+open main.c
+settings {"accessibility": {"sounds": {"play": "on"}}}
+---
+click text 3:5
+expect a11y.sounds
+action toggle-fold
+click text 1:1
+expect a11y.sounds
+key down
+expect a11y.sounds
+key down
+expect a11y.sounds fold
+key right
+expect a11y.sounds fold
+key down
+key up
+expect a11y.sounds fold fold
+quit

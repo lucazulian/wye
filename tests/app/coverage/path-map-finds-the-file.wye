@@ -1,0 +1,10 @@
+# coverage.path_map replaces the prefix of a path of another machine: what was not found is
+# then a file of the project.
+project coverage
+settings {"coverage": {"files": ["cov/second.info"], "path_map": [["/ci/work/lib", "other"]]}}
+open other/util.c
+---
+disk-touch cov/second.info
+expect coverage.not_found /ci/work/gone/missing.c
+expect coverage 1:covered:4, 2:covered:4
+quit

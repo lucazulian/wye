@@ -24,11 +24,19 @@ id=$("$wye" ctl new --worktree smoke "edit three")
 "$wye" ctl diff "$id" > "$run/diff.txt"
 "$wye" ctl threads > "$run/threads.txt"
 "$wye" ctl query agent.mode > "$run/mode.txt"
+# A file opened at a line, written as a compiler writes a place: the column is let go.
+"$wye" ctl open a.txt:7:3
+[ "$("$wye" ctl query cursor)" = "7:1" ] || { echo "control.sh: open a.txt:7:3 did not go to line 7" >&2; exit 1; }
 # Mistakes are said, with their exit status.
 set +e
 "$wye" ctl send no-such-thread hello 2> "$run/refused.txt"
 echo "send: $?" >> "$run/refused.txt"
 "$wye" ctl --socket "$run/nobody.sock" ping 2>> "$run/refused.txt"
 echo "nobody: $?" >> "$run/refused.txt"
+# A timeout that is not a whole number of seconds is refused, not read as none.
+for seconds in 60s abc -5; do
+    "$wye" ctl wait "$id" --timeout "$seconds" > /dev/null 2>&1
+    [ $? = 2 ] || { echo "control.sh: --timeout $seconds was accepted" >&2; exit 1; }
+done
 "$wye" ctl --skill | head -3 > "$run/skill.txt"
 exit 0

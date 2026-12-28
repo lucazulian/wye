@@ -126,7 +126,7 @@ static int run(char *const argv[], atomic_bool *cancel, void (*progress)(void *)
             dup2(null, 1);
             dup2(null, 2);
         }
-        for (int fd = 3; fd < 1024; fd++) close(fd);
+        process_close_inherited();
         execvp(argv[0], argv);
         _exit(127);
     }
@@ -480,7 +480,7 @@ static pid_t spawn_server(char *const argv[], const char *log_path) {
                 dup2(log, 1);
                 dup2(log, 2);
             }
-            for (int fd = 3; fd < 1024; fd++) close(fd);
+            process_close_inherited();
             execv(argv[0], argv);
             _exit(127);
         }

@@ -42,6 +42,37 @@ TEST(arena_scratch_avoids_conflict) {
     scratch_end(s1);
 }
 
+TEST(str_to_u32_reads_whole_numbers_only) {
+    u32 n = 7;
+    CHECK(str_to_u32(S("0"), &n) && n == 0);
+    CHECK(str_to_u32(S("42"), &n) && n == 42);
+    CHECK(str_to_u32(S("007"), &n) && n == 7);
+    CHECK(str_to_u32(S("4294967295"), &n) && n == UINT32_MAX);
+    // What atoi would take for a number, or for 0.
+    n = 7;
+    static const char *const k_refused[] = {
+        "",
+        " 12",
+        "12 ",
+        "12abc",
+        "abc",
+        "-1",
+        "+1",
+        "1.5",
+        "0x10",
+        "4294967296",
+        "99999999999999999999",
+        "1\n",
+    };
+    for (usize i = 0; i < ARRAY_LEN(k_refused); i++) {
+        CHECK(!str_to_u32(str_from_cstr(k_refused[i]), &n));
+        CHECK_EQ(n, 7); // left as it was
+    }
+    // The length says where the text ends, not a NUL.
+    CHECK(str_to_u32((Str){"123", 2}, &n) && n == 12);
+    CHECK(!str_to_u32((Str){"1\0002", 3}, &n));
+}
+
 TEST(str_basics) {
     Arena *a = arena_new(0);
     Str s = S("  hello world\n");

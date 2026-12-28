@@ -8,6 +8,8 @@
 #include "app/app.h"
 
 #include "ai/thread_file.h"
+#include "ai/tools.h"
+#include "ai/web.h"
 #include "base/utf8.h"
 #include "net/control.h"
 #include "platform/os.h"
@@ -31,9 +33,27 @@ typedef struct Wait {
     u64 deadline_ns; // 0: none
 } Wait;
 
+#define CALLS_MAX 16
+
+// A browser.call not answered yet: a tool of the browser run for a thread, as its agent
+// would run it.
+typedef struct Call {
+    u32 client;
+    char request[220]; // its id, as JSON
+    char thread[40];
+    const ToolEnv *env; // the thread's, as it was when the call began
+    ToolRun *run;
+    u64 serial;
+} Call;
+
 struct ControlState {
     ControlServer *server;
+    char path[1100]; // the socket's, while it is listened at
     Array(Wait) waits;
+    Array(Call) calls;
+    u64 call_serial;
+    u64 asking;        // the call whose question the person has in front of them; 0: none
+    WebQuestion asked; // that question
 };
 
 static struct ControlState *control_of(App *app) {
@@ -59,7 +79,13 @@ void control_init(App *app) {
     Str why = S("its folder is not a private folder of yours");
     if (path[0]) cs->server = control_listen(path, wake, app, &why, scratch.arena);
     if (!cs->server) app_set_status(app, "no control socket: %.*s", STR_ARG(why));
+    snprintf(cs->path, sizeof cs->path, "%s", cs->server ? path : "");
     scratch_end(scratch);
+}
+
+const char *control_socket(App *app) {
+    struct ControlState *cs = control_of(app);
+    return cs->server && cs->path[0] ? cs->path : NULL;
 }
 
 void control_shutdown(App *app) {
@@ -68,6 +94,9 @@ void control_shutdown(App *app) {
     control_close(cs->server);
     cs->server = NULL;
     array_free(&cs->waits);
+    for (usize i = 0; i < cs->calls.len; i++) tool_free(cs->calls.items[i].run);
+    array_free(&cs->calls);
+    cs->asking = 0;
 }
 
 // --- answers ---------------------------------------------------------------------------------
@@ -119,6 +148,110 @@ static void reply_state(App *app, const ControlRequest *r, int state, bool timed
         json_write_bool(&o.w, true);
     }
     out_reply(app, &o, r);
+}
+
+// --- the browser, for a script or an external agent ------------------------------------------
+
+// browser.call: one of the browser's tools, on the thread's browser, in the thread's mode and
+// under its site rules. It is answered when the call is: after the person's answer if it asks.
+static void browser_call(App *app, const ControlRequest *r, Arena *arena) {
+    struct ControlState *cs = control_of(app);
+    Str id = param(r, "id"), tool = param(r, "tool");
+    const JsonValue *input = json_get(r->params, "input");
+    const ToolEnv *env = id.len < 40 ? agent_thread_env(app, id) : NULL;
+    if (!tool_is_browser(tool)) {
+        fail(app, r, CONTROL_INVALID_PARAMS, S("tool has to be one of the browser's tools"));
+    } else if (!env) {
+        fail(app, r, CONTROL_FAILED, S("no open thread has that id"));
+    } else if (cs->calls.len >= CALLS_MAX || r->id.len >= sizeof((Call *)0)->request) {
+        fail(app, r, CONTROL_FAILED, S("too many calls at once"));
+    } else {
+        Call c = {.client = r->client, .env = env, .serial = ++cs->call_serial};
+        memcpy(c.request, r->id.ptr, r->id.len);
+        snprintf(c.thread, sizeof c.thread, "%.*s", STR_ARG(id));
+        c.run = tool_start(env, tool, input ? input : json_parse(arena, S("{}"), NULL));
+        array_push(&cs->calls, c);
+        app->dirty = true;
+    }
+}
+
+static Call *call_asking(struct ControlState *cs) {
+    for (usize i = 0; cs->asking && i < cs->calls.len; i++)
+        if (cs->calls.items[i].serial == cs->asking) return &cs->calls.items[i];
+    return NULL;
+}
+
+static void call_answered(App *app, const PickItem *item, Str text) {
+    UNUSED(text);
+    struct ControlState *cs = control_of(app);
+    Call *c = call_asking(cs);
+    cs->asking = 0;
+    if (!c) return;
+    bool yes = cs->asked.kind == WEB_ASK_SITE
+                   ? agent_web_site_chosen(app, str_from_cstr(cs->asked.site), item->ref)
+                   : item->ref >= 1;
+    tool_answer(c->run, yes);
+}
+
+// The question of a call, asked as a thread's own is: "Refuse" first.
+static void call_ask(App *app, Call *c, const WebQuestion *q) {
+    struct ControlState *cs = control_of(app);
+    char title[300];
+    web_question_title(q, title, sizeof title);
+    cs->asking = c->serial;
+    cs->asked = *q;
+    if (q->kind == WEB_ASK_SITE) {
+        const char *choices[4];
+        u32 count = agent_web_site_choices(app, choices);
+        app_ask(app, title, choices, count, call_answered);
+        return;
+    }
+    const char *choices[] = {"Refuse", q->kind == WEB_ASK_EVALUATE ? "Run"
+                                       : q->kind == WEB_ASK_UPLOAD ? "Give the File"
+                                                                   : "Save"};
+    app_ask(app, title, choices, 2, call_answered);
+}
+
+static void calls_tick(App *app) {
+    struct ControlState *cs = control_of(app);
+    Call *asking = call_asking(cs);
+    if (cs->asking && (!asking || !app->win->picker.open)) {
+        // Closed without an answer, or the call went: a no.
+        if (asking) tool_answer(asking->run, false);
+        cs->asking = 0;
+    }
+    for (usize i = cs->calls.len; i-- > 0;) {
+        Call *c = &cs->calls.items[i];
+        ControlRequest r = {.client = c->client, .id = str_from_cstr(c->request)};
+        Str text;
+        bool failed, done = true;
+        WebQuestion q;
+        if (agent_thread_env(app, str_from_cstr(c->thread)) != c->env) {
+            // Its environment went with the thread: nothing of the call is looked at again.
+            if (control_client_alive(cs->server, c->client))
+                fail(app, &r, CONTROL_FAILED, S("the thread was closed"));
+        } else if (!control_client_alive(cs->server, c->client)) {
+            ; // gone: nobody to tell, and the call is given up
+        } else if (tool_poll(c->run, &text, &failed)) {
+            Out o;
+            out_begin(&o);
+            out_str(&o, "text", text);
+            json_key(&o.w, "failed");
+            json_write_bool(&o.w, failed);
+            if (tool_picture_path(c->run)[0])
+                out_str(&o, "file", str_from_cstr(tool_picture_path(c->run)));
+            out_reply(app, &o, &r);
+        } else {
+            done = false;
+            if (!cs->asking && !app->win->picker.open && tool_asking(c->run, &q))
+                call_ask(app, c, &q);
+        }
+        if (!done) continue;
+        if (cs->asking == c->serial) cs->asking = 0;
+        tool_free(c->run);
+        array_remove(&cs->calls, i);
+        app->dirty = true;
+    }
 }
 
 // --- requests --------------------------------------------------------------------------------
@@ -271,6 +404,22 @@ static void handle(App *app, const ControlRequest *r, Arena *arena) {
             ok(app, r);
         else
             fail(app, r, CONTROL_FAILED, why);
+    } else if (IS("browser.call")) {
+        browser_call(app, r, arena);
+    } else if (IS("browser.record") || IS("browser.close")) {
+        char said[240] = "", thread[40];
+        const JsonValue *on = json_get(r->params, "on");
+        snprintf(thread, sizeof thread, "%.*s", (int)MIN(id.len, 39), id.ptr);
+        if (agent_thread_state(app, id) < 0)
+            fail(app, r, CONTROL_FAILED, S("no open thread has that id"));
+        else if (IS("browser.record") && (!on || on->type != JSON_BOOL))
+            fail(app, r, CONTROL_INVALID_PARAMS, S("on has to be true or false"));
+        else if (IS("browser.record")
+                     ? agent_browser_record_of(app, thread, on->boolean, said, sizeof said)
+                     : agent_browser_close_thread(app, thread, said, sizeof said))
+            ok(app, r);
+        else
+            fail(app, r, CONTROL_FAILED, str_from_cstr(said));
     } else if (IS("thread.mode")) {
         if (agent_thread_set_mode(app, id, param(r, "mode"), arena, &why))
             ok(app, r);
@@ -308,8 +457,10 @@ void control_tick(App *app) {
             done = false;
         if (done) array_remove(&cs->waits, i);
     }
+    usize calls = cs->calls.len;
+    calls_tick(app);
     // What was answered goes out now rather than at the next request.
-    if (n || cs->waits.len) control_poll(cs->server, scratch.arena, &reqs);
+    if (n || cs->waits.len || calls) control_poll(cs->server, scratch.arena, &reqs);
     scratch_end(scratch);
 }
 
@@ -333,6 +484,9 @@ static int usage(void) {
             "  wait ID [--until STATE] [--timeout SECONDS] | read ID [--transcript] | diff ID\n"
             "  answer ID yes|no | mode ID ask|auto|plan | stop ID\n"
             "  action NAME | actions | query QUERY... | open PATH[:LINE] | ping\n"
+            "  browser ID open URL | snapshot | click REF | type REF TEXT... | screenshot PATH\n"
+            "             | record on|off | close\n"
+            "  mcp ID   (an MCP server on standard input and output: the browser's tools)\n"
             "  call METHOD [JSON] | --skill\n");
     return 2;
 }
@@ -409,6 +563,12 @@ int control_main(int argc, char **argv) {
     Str id_json = json_string(arena, str_from_cstr(id));
     u32 timeout_ms = 30000;
     bool wait_cmd = false;
+    const char *save_to = NULL; // where a screenshot is to be copied
+    if (!strcmp(cmd, "mcp") && nargs == 1) {
+        int status = control_mcp_main(socket, id);
+        arena_free(arena);
+        return status;
+    }
 #define IS(name) !strcmp(cmd, name)
     if (IS("ping") || IS("actions")) {
         method = str_from_cstr(cmd);
@@ -439,9 +599,8 @@ int control_main(int argc, char **argv) {
         for (int k = 1; k + 1 < nargs; k += 2) {
             if (!strcmp(args[k], "--until"))
                 until = str_from_cstr(args[k + 1]);
-            else if (!strcmp(args[k], "--timeout"))
-                seconds = (u32)MAX(atoi(args[k + 1]), 0);
-            else
+            else if (strcmp(args[k], "--timeout") != 0 ||
+                     !str_to_u32(str_from_cstr(args[k + 1]), &seconds))
                 return usage();
         }
         method = S("thread.wait");
@@ -474,19 +633,50 @@ int control_main(int argc, char **argv) {
         params = str_fmt(arena, "{\"query\":%.*s}",
                          STR_ARG(json_string(arena, joined(arena, nargs, args))));
     } else if (IS("open") && nargs == 1) {
-        Str path = str_from_cstr(args[0]);
-        usize colon = str_find_char(path, ':');
-        long line = 0;
-        if (colon != STR_NPOS && colon + 1 < path.len) {
-            line = atol(path.ptr + colon + 1);
-            if (line > 0) path = str_sub(path, 0, colon);
-        }
+        u32 line, col;
+        Str path = project_split_location(str_from_cstr(args[0]), &line, &col);
         char cwd[PATH_MAX], *abs = NULL;
         if (path.ptr[0] != '/' && getcwd(cwd, sizeof cwd))
             abs = str_cstr(arena, str_fmt(arena, "%s/%.*s", cwd, STR_ARG(path)));
         method = S("file.open");
-        params = str_fmt(arena, "{\"path\":%.*s,\"line\":%ld}",
+        params = str_fmt(arena, "{\"path\":%.*s,\"line\":%u}",
                          STR_ARG(json_string(arena, abs ? str_from_cstr(abs) : path)), line);
+    } else if (IS("browser") && nargs >= 2) {
+        const char *what = args[1];
+        Str tool = S(""), input = S("{}");
+        Str first = json_string(arena, str_from_cstr(nargs > 2 ? args[2] : ""));
+        timeout_ms = 0; // a call may wait for the person's answer
+        if (!strcmp(what, "open") && nargs == 3) {
+            tool = S("browser_open");
+            input = str_fmt(arena, "{\"url\":%.*s}", STR_ARG(first));
+        } else if (!strcmp(what, "snapshot") && nargs == 2) {
+            tool = S("browser_snapshot");
+        } else if (!strcmp(what, "click") && nargs == 3) {
+            tool = S("browser_click");
+            input = str_fmt(arena, "{\"ref\":%.*s}", STR_ARG(first));
+        } else if (!strcmp(what, "type") && nargs >= 4) {
+            tool = S("browser_type");
+            input = str_fmt(arena, "{\"ref\":%.*s,\"text\":%.*s}", STR_ARG(first),
+                            STR_ARG(json_string(arena, joined(arena, nargs - 3, args + 3))));
+        } else if (!strcmp(what, "screenshot") && nargs == 3) {
+            tool = S("browser_screenshot");
+            save_to = args[2];
+        } else if (!strcmp(what, "record") && nargs == 3 &&
+                   (!strcmp(args[2], "on") || !strcmp(args[2], "off"))) {
+            method = S("browser.record");
+            params = str_fmt(arena, "{\"id\":%.*s,\"on\":%s}", STR_ARG(id_json),
+                             !strcmp(args[2], "on") ? "true" : "false");
+        } else if (!strcmp(what, "close") && nargs == 2) {
+            method = S("browser.close");
+            params = str_fmt(arena, "{\"id\":%.*s}", STR_ARG(id_json));
+        } else {
+            return usage();
+        }
+        if (tool.len) {
+            method = S("browser.call");
+            params = str_fmt(arena, "{\"id\":%.*s,\"tool\":\"%.*s\",\"input\":%.*s}",
+                             STR_ARG(id_json), STR_ARG(tool), STR_ARG(input));
+        }
     } else if (IS("call") && nargs >= 1) {
         method = str_from_cstr(args[0]);
         params = nargs > 1 ? str_from_cstr(args[1]) : S("{}");
@@ -505,7 +695,16 @@ int control_main(int argc, char **argv) {
         return failed;
     }
     const JsonValue *v = json_parse(arena, result, NULL);
-    int status = 0;
+    int status = json_bool(json_get(v, "failed"), false) ? 1 : 0;
+    if (save_to && !status) {
+        // The picture Wye kept, copied where the script wants it.
+        Str kept = json_str(json_get(v, "file"), S("")), png;
+        if (!kept.len || !os_read_file(arena, str_cstr(arena, kept), &png) ||
+            !os_write_file(save_to, png)) {
+            fprintf(stderr, "wye ctl: the picture could not be written to %s\n", save_to);
+            status = 1;
+        }
+    }
     if (json) {
         printf("%.*s\n", STR_ARG(result));
     } else if (str_eq(method, S("thread.list"))) {

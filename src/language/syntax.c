@@ -1525,6 +1525,7 @@ void syntax_runnables(const Syntax *syn, Arena *arena, Runnables *out) {
                       .command = command,
                       .results = info->run_results,
                       .debug = info->debug_config,
+                      .coverage = info->run_coverage,
                       .row = ts_node_start_point(item).row};
         TSNode parent;
         if (capture_node(&m, query->cap_parent, &parent)) {

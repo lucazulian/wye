@@ -110,6 +110,12 @@ typedef struct HttpRequest {
     // A Unix socket to connect to instead of the URL's host and port (http:// only); the
     // host still goes in the Host header. NULL or empty: none.
     const char *unix_socket;
+    // Asked of every address the host's name resolves to, on the request's own thread, before
+    // anything connects to it: `bytes` holds 4 bytes, or 16 when `v6`. An address it refuses is
+    // not connected to, and a name with no other fails the request. With curl the name is
+    // resolved here and curl is told the address, so the one checked is the one reached.
+    // NULL: any address.
+    bool (*address_ok)(const u8 *bytes, bool v6);
 } HttpRequest;
 
 typedef struct HttpCall HttpCall;

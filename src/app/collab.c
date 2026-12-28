@@ -44,6 +44,8 @@ typedef struct Collab {
     bool hosting_live;
     char note[200]; // why the last session ended, for the panel
     SessionState state_seen;
+    u32 online[32]; // the replicas of the others online, as last announced
+    u32 online_count;
     u64 revision_seen, files_seen;
 
     // Host.
@@ -864,6 +866,8 @@ static void publish_one(App *app, Tab *t) {
         editor_set_publish_selections(t->ed, true);
 }
 
+static void announce_people(App *app, Collab *c);
+
 void collab_tick(App *app) {
     Collab *c = app->collab;
     if (c) remote_tick(app);
@@ -921,6 +925,7 @@ void collab_tick(App *app) {
     }
     if (session_revision(c->session) != c->revision_seen) {
         c->revision_seen = session_revision(c->session);
+        announce_people(app, c);
         app->dirty = true;
     }
     if (c->host) {
@@ -935,6 +940,31 @@ void collab_tick(App *app) {
     Tab *t;
     session_set_location(c->session, my_location(app, scratch.arena, &t), c->following);
     scratch_end(scratch);
+}
+
+static bool replica_in(const u32 *list, u32 count, u32 replica) {
+    for (u32 i = 0; i < count; i++)
+        if (list[i] == replica) return true;
+    return false;
+}
+
+// Somebody who joined or left, for a screen reader.
+static void announce_people(App *app, Collab *c) {
+    const Participant *people;
+    u32 n = session_participants(c->session, &people);
+    u32 now[ARRAY_LEN(c->online)], count = 0;
+    for (u32 i = 0; i < n && count < ARRAY_LEN(now); i++) {
+        if (people[i].self || !people[i].online) continue;
+        now[count++] = people[i].replica;
+        if (!replica_in(c->online, c->online_count, people[i].replica))
+            app_announcef(app, ANNOUNCE_COLLABORATION, "%s joined", people[i].name);
+    }
+    for (u32 i = 0; i < n; i++)
+        if (!people[i].self && !replica_in(now, count, people[i].replica) &&
+            replica_in(c->online, c->online_count, people[i].replica))
+            app_announcef(app, ANNOUNCE_COLLABORATION, "%s left", people[i].name);
+    memcpy(c->online, now, count * sizeof now[0]);
+    c->online_count = count;
 }
 
 // --- the panel ------------------------------------------------------------------------------

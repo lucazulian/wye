@@ -16,7 +16,7 @@ _Static_assert(KC_SHIFT == MOD_SHIFT && KC_CTRL == MOD_CTRL && KC_ALT == MOD_ALT
 // after it for the symbols (⌘ ⇧ ⎋ ...) and emoji. A font of the settings goes
 // before them all, and these still give it the symbols it lacks.
 static const char *const k_bubble_fonts[] = {
-#ifdef __APPLE__
+#if OS_MACOS
     "/System/Library/Fonts/SFNS.ttf",
     "/System/Library/Fonts/HelveticaNeue.ttc",
     "/System/Library/Fonts/Apple Symbols.ttf",
@@ -43,11 +43,7 @@ static BubbleFont *bubble_font(App *app) {
 
 static KeycastSettings settings_of(const App *app) {
     KeycastSettings s = app->settings.keystrokes;
-#ifdef __APPLE__
-    s.mac = true;
-#else
-    s.mac = false;
-#endif
+    s.mac = OS_MACOS;
     return s;
 }
 

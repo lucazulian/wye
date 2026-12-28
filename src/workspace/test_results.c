@@ -199,13 +199,8 @@ static f64 parse_seconds(Str s) {
 }
 
 static u32 parse_u32(Str s) {
-    u64 v = 0;
-    if (!s.len || s.len > 9) return 0;
-    for (usize i = 0; i < s.len; i++) {
-        if (s.ptr[i] < '0' || s.ptr[i] > '9') return 0;
-        v = v * 10 + (u64)(s.ptr[i] - '0');
-    }
-    return (u32)v;
+    u32 v = 0;
+    return s.len <= 9 && str_to_u32(s, &v) ? v : 0;
 }
 
 bool test_results_junit(Str xml, Arena *arena, TestResults *out) {

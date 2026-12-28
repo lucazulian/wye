@@ -1,0 +1,17 @@
+# With no browser to run, the browser's tools are not offered, and the tab says what is missing.
+project lines
+model
+settings {"ai": {"base_url": "@MODEL@", "browser": {"program": "/nowhere/chromium"}}}
+---
+expect-match status ai\.browser\.program names /nowhere/chromium, which is not a program here
+action agent-panel
+expect-match browser ^browser:none
+text which tools
+key enter
+expect-no-match agent.last browser_open
+expect-match agent.last web_fetch
+action agent-browser-show
+expect tab.kind browser
+action agent-browser-take-over
+expect-match status no browser for the agents: ai\.browser\.program names
+quit

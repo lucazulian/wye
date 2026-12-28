@@ -1,0 +1,29 @@
+# An extension brings a search service: once installed its id can be named by ai.web.search,
+# and web_search is offered. Its key comes from the environment alone: without the variable
+# the agent is told which one is missing, and no request is made.
+project search
+model
+settings {"ai": {"base_url": "@MODEL@", "web": {"search": "brave"}}}
+---
+expect status ai.web.search: ai.web.search names a search service no extension brings
+expect agent.web-search brave (not there)
+action agent-panel
+text which tools\n
+expect-no-match agent.last web_search
+action install-extension:search-brave
+expect status installed search-brave
+expect extensions search-brave 1.0.0
+expect agent.web-search brave providers:brave
+# The list of extensions took the keyboard.
+action agent-panel
+expect focus agent
+text which tools\n
+expect-match agent.last web_search
+text search this: wye editor\n
+expect-match agent.last ^failed: Brave Search needs a key: the environment variable BRAVE_SEARCH_API_KEY is not set
+# Turned off, its service goes with it.
+action extensions
+action toggle-extension
+expect status turned search-brave off
+expect agent.web-search brave (not there)
+quit

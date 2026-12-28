@@ -1,0 +1,13 @@
+# A report of coverage.files written again, as by a new run of the tests, is read again: the
+# marks and the figures are those of the new one.
+project coverage
+settings {"coverage": {"files": ["cov/lcov.info"]}}
+open src/util.c
+---
+disk-touch cov/lcov.info
+expect coverage 1:covered:2, 2:covered:2, 5:uncovered:0, 6:uncovered:0
+disk-write cov/lcov.info SF:src/util.c\nDA:1,7\nDA:2,7\nDA:5,1\nDA:6,1\nend_of_record\n
+expect coverage 1:covered:7, 2:covered:7, 5:covered:1, 6:covered:1
+expect coverage.summary total 100% 4/4; src/util.c 100% 4/4
+expect coverage.status 100%
+quit

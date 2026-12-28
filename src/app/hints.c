@@ -8,6 +8,8 @@
 #include <string.h>
 
 void app_hint(App *app, RectF rect, const char *action) {
+    // Whatever has a hint runs an action: a screen reader gets it as a button.
+    a11y_action_button(app, rect, action);
     if (!app->win->hints.on || !action || rect.w <= 0 || app->win->hints.count >= HINT_SPOTS)
         return;
     HintSpot *s = &app->win->hints.spots[app->win->hints.count++];

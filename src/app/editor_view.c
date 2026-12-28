@@ -103,6 +103,7 @@ void eview_fill_run(const Runnable *f, const char *path, ViewRun *v) {
     v->results = (u8)test_format_named(f->results);
     fill(v->command, sizeof v->command, f->command, values, false);
     if (f->debug.len) fill(v->debug, sizeof v->debug, f->debug, values, true);
+    if (f->coverage.len) fill(v->coverage, sizeof v->coverage, f->coverage, values, false);
     scratch_end(scratch);
     // The file make reads anyway needs no -f.
     static const char *const usual[] = {"make -f GNUmakefile ", "make -f makefile ",
@@ -1187,6 +1188,16 @@ usize eview_scrollbar_marks(EditorView *view, ScrollMark *out, usize max) {
             out[n++] = (ScrollMark){(u8)diags[i].severity, (f32)(line_y(view, rope, row) / total)};
         }
     }
+    // The lines the tests did not run, one mark for those that fall on the same place.
+    CoverageShown cover = view->od ? coverage_shown(view->od) : (CoverageShown){0};
+    for (usize i = 0; cover.marks && i < cover.marks->items.len && n < max; i++) {
+        const CoverageMark *cm = &cover.marks->items.items[i];
+        if (cm->line.hits) continue;
+        f32 top = (f32)(line_y(view, rope, cm->row) / total);
+        if (n && out[n - 1].kind == SCROLL_MARK_UNCOVERED && fabsf(out[n - 1].top - top) < 0.004f)
+            continue;
+        out[n++] = (ScrollMark){SCROLL_MARK_UNCOVERED, top};
+    }
     scratch_end(scratch);
     return n;
 }
@@ -1198,12 +1209,20 @@ static void draw_scrollbar_marks(EditorView *view, Renderer *r, RectF track, f32
     usize max = 2048;
     ScrollMark *marks = arena_alloc_n(scratch.arena, ScrollMark, max);
     usize n = eview_scrollbar_marks(view, marks, max);
+    bool cover_dim = view->od && coverage_shown(view->od).dim;
     f32 h = MAX(2, roundf(2 * scale)), half = roundf(track.w * 0.5f);
     for (usize i = 0; i < n; i++) {
         bool match = marks[i].kind == 0;
+        f32 y = CLAMP(track.y + marks[i].top * track.h, track.y, track.y + track.h - h);
+        if (marks[i].kind == SCROLL_MARK_UNCOVERED) {
+            // In the middle of the track, between the matches and the diagnostics.
+            f32 third = MAX(2, roundf(track.w / 3));
+            gfx_rect(r, (RectF){track.x + roundf((track.w - third) * 0.5f), roundf(y), third, h},
+                     color_alpha(g_theme.coverage_uncovered, alpha * (cover_dim ? 0.4f : 1)));
+            continue;
+        }
         Color c = match ? g_theme.find_current : severity_color((LspSeverity)marks[i].kind);
         c.a = 1;
-        f32 y = CLAMP(track.y + marks[i].top * track.h, track.y, track.y + track.h - h);
         gfx_rect(r, (RectF){match ? track.x : track.x + track.w - half, roundf(y), half, h},
                  color_alpha(c, alpha));
     }
@@ -1338,6 +1357,9 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
     f32 agent_tint = agent_marked ? agent->tint : 0;
     view->agent_label_shown = false;
     gfx_clip(r, &text_clip);
+    // What the coverage reports say of this text's lines; excerpts ask for each row's file.
+    CoverageShown cover =
+        !excerpts && !view->plain && view->od ? coverage_shown(view->od) : (CoverageShown){0};
     for (u32 k = 0; k < nrows; k++) {
         const DisplayRow *row = &drows[k];
         g.y = ROW_Y(k);
@@ -1371,6 +1393,15 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
                     fill_span(r, &g, c0, c1,
                               added ? g_theme.diff_word_added : g_theme.diff_word_removed);
             }
+        }
+        // A line the tests did not run, or ran in part, when the settings ask for its tint.
+        if (cover.marks && cover.highlight) {
+            const CoverageMark *cm = coverage_marks_on_row(cover.marks, row->buffer_row);
+            CoverageMarkKind ck =
+                cm ? coverage_mark_kind(&cm->line, cover.branches) : COVERAGE_MARK_COVERED;
+            if (ck != COVERAGE_MARK_COVERED)
+                gfx_rect(r, (RectF){area.x, g.y, area.w, g.line_h},
+                         coverage_line_tint(ck, cover.dim));
         }
         Color side;
         if (conflicts && conflict_row_color(conflicts, nconflicts, row->start, &side))
@@ -1469,6 +1500,8 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
         gfx_rect(r, (RectF){area.x + view->gutter_w, area.y, MAX(1, roundf(scale)), area.h},
                  g_theme.gutter_line);
     refresh_runs(view);
+    OpenDoc *cover_od = NULL;
+    CoverageShown cover_row = {0};
     for (u32 k = 0; k < nrows; k++) {
         const DisplayRow *row = &drows[k];
         if (row->segment != 0 || view->plain) continue;
@@ -1548,6 +1581,21 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
         if (debug_marks)
             debug_draw_marks(r, debug_marks, (RectF){area.x, y, area.w, m.line_height},
                              view->gutter_w - view->blame_w, scale);
+        // Coverage: a bar at the gutter's right edge, beside the text. A tab of excerpts, such
+        // as a review, marks only the lines that did not run.
+        if (od != cover_od) {
+            cover_od = od;
+            cover_row = od == view->od ? cover : coverage_shown(od);
+        }
+        if (cover_row.marks && cover_row.gutter) {
+            const CoverageMark *cm = coverage_marks_on_row(cover_row.marks, line);
+            CoverageMarkKind ck =
+                cm ? coverage_mark_kind(&cm->line, cover_row.branches) : COVERAGE_MARK_NONE;
+            if (excerpts && ck == COVERAGE_MARK_COVERED) ck = COVERAGE_MARK_NONE;
+            coverage_draw_mark(
+                r, ck, (RectF){area.x, y, view->gutter_w - MAX(1, roundf(scale)), m.line_height},
+                scale, cover_row.dim);
+        }
         // A bookmark: a ribbon between the number and the text, on the line's first row.
         if (od == view->od && row->segment == 0 && !row->fold_marker && bookmark_on_row(od, line))
             bookmark_draw_mark(
@@ -1909,15 +1957,39 @@ void eview_mouse_up(EditorView *view) {
     view->drag = 0;
 }
 
-// --- one-line field -----------------------------------------------------------
-
-FieldDrawn field_draw(Renderer *r, FontSet *fonts, Editor *ed, RectF box, bool focused,
-                      Str placeholder, f32 scale, u64 now_ns) {
-    return field_draw_inset(r, fonts, ed, box, 0, focused, placeholder, scale, now_ns);
+// Where the first row of each buffer line on screen is, in points, for a screen reader to
+// place a range of text. Wrapped rows after the first and folded lines have no spot.
+void eview_line_spots(const EditorView *view, A11yTree *t, A11yText *x, f32 scale) {
+    DisplayMap *dm = editor_display(view->ed);
+    f64 scroll = floor(view->scroll_y);
+    u32 first = eview_row_at(view, scroll, NULL);
+    u32 visible = view->line_h > 0 ? (u32)(view->area.h / view->line_h) + 2 : 0;
+    u32 last = MIN(dmap_row_count(dm), first + visible);
+    x->spots = arena_push(t->arena, (last - first + 1) * sizeof *x->spots, _Alignof(A11yLineSpot));
+    x->spot_count = 0;
+    ArenaMark scratch = scratch_begin(t->arena);
+    f32 left = (view->text_x - (f32)floor(view->scroll_x)) / scale;
+    for (u32 row = first; row < last; row++) {
+        DisplayRow d;
+        if (!dmap_row(dm, row, scratch.arena, &d) || d.segment != 0) continue;
+        if (x->spot_count && x->spots[x->spot_count - 1].line >= d.buffer_row) continue;
+        f32 y = (view->area.y + (f32)(eview_row_y(view, row) - scroll)) / scale;
+        x->spots[x->spot_count++] = (A11yLineSpot){d.buffer_row, y, left};
+    }
+    scratch_end(scratch);
 }
 
-FieldDrawn field_draw_inset(Renderer *r, FontSet *fonts, Editor *ed, RectF box, f32 inset,
+// --- one-line field -----------------------------------------------------------
+
+FieldDrawn field_draw(App *app, Renderer *r, FontSet *fonts, Editor *ed, RectF box, bool focused,
+                      Str placeholder, f32 scale, u64 now_ns) {
+    return field_draw_inset(app, r, fonts, ed, box, 0, focused, placeholder, scale, now_ns);
+}
+
+FieldDrawn field_draw_inset(App *app, Renderer *r, FontSet *fonts, Editor *ed, RectF box, f32 inset,
                             bool focused, Str placeholder, f32 scale, u64 now_ns) {
+    a11y_editor(app, placeholder, A11Y_TEXT_FIELD, placeholder.len ? placeholder : S("Text"), ed,
+                NULL, box, focused);
     FontMetrics m = fontset_metrics(fonts);
     f32 line = MAX(1, roundf(scale));
     gfx_rect_styled(r, box, g_theme.background, roundf(UI_RADIUS * scale), line,

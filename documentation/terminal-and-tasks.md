@@ -140,6 +140,7 @@ Right-click in a terminal for Copy, Paste, Find, Clear, New Terminal, Rename… 
 | `run-last-task` | Alt+Cmd+R | Run > Run Last Task Again | Runs the last task again |
 | `edit-tasks` | | Run > Edit Project Tasks | Opens the project's `tasks.json` |
 | `run-at-cursor` | Ctrl+Shift+R in the editor | Run > Run at Cursor; editor menu | Runs what the ▶ of the cursor's line stands for (see below) |
+| `run-at-cursor-with-coverage` | Alt+click on the ▶ | Run > Run with Coverage at Cursor; the ▶'s menu; editor menu | Runs the test with its coverage tool, and shows the lines it ran ([Code coverage](coverage.md)) |
 | `debug-at-cursor` | Alt+F5 in the editor | Run > Debug at Cursor; editor menu | Debugs it, when it can be debugged |
 | `test-run-again` | | Run > Run Last Tests Again | Runs the last test run again |
 | `test-run-failed` | | Run > Run Failed Tests Again | Runs only the tests that failed in the last run |
@@ -204,6 +205,10 @@ The file is a JSON list. Comments and trailing commas are allowed.
         "cwd": "",
         // Optional: environment variables for this task, as strings. Default: none.
         "env": { "CI": "1" },
+        // Optional: the coverage report the command writes (LCOV, Cobertura XML or a Go
+        // cover profile), read when the task ends and shown beside the lines. A relative
+        // path starts at the project folder. Default: none.
+        "coverage": "build/coverage/lcov.info",
     },
     {
         "label": "format this file",
@@ -211,6 +216,9 @@ The file is a JSON list. Comments and trailing commas are allowed.
     },
 ]
 ```
+
+A task with `"coverage"` has the report it names read when its command ends, whatever its exit
+code; when there is no such file the status bar says so. See [Code coverage](coverage.md).
 
 A task can also write a UF2 firmware file to a board over USB and open a serial monitor, with
 `"flash"` and `"monitor"`; such a task needs no `command`. See

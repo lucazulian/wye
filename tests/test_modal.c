@@ -2088,3 +2088,192 @@ TEST(modal_increment_finds_the_number_and_keeps_the_primary) {
     CHECK_EQ(editor_sel_count(r.ed), 1);
     rig_close(&r);
 }
+
+// One case of a table: the text, the keys typed from its start, the text they leave.
+typedef struct VimCase {
+    const char *text;
+    const char *keys;
+    const char *want;
+} VimCase;
+
+static void check_vim_cases(const VimCase *cases, usize count) {
+    for (usize i = 0; i < count; i++) {
+        Rig r;
+        vim(&r, cases[i].text);
+        keys(&r, cases[i].keys);
+        bool ok = text_is(&r, cases[i].want);
+        if (!ok) fprintf(stderr, "    after %s\n", cases[i].keys);
+        CHECK(ok);
+        rig_close(&r);
+    }
+}
+
+TEST(modal_vim_word_objects) {
+    static const VimCase k_cases[] = {
+        // aw takes the blanks after the word, or those before it when none follow.
+        {"foo bar", "wdaw", "foo"},
+        {"ab  \ncd", "ldaw", "\ncd"},
+        {"one two three", "d2aw", "three"},
+        // On blanks: iw is the blanks, aw the blanks and the word after them.
+        {"a   b", "ldiw", "ab"},
+        {"a   b c", "ldaw", "a c"},
+        // A count of iw counts the blanks between words too.
+        {"one two three", "d2iw", "two three"},
+        {"one two three", "d3iw", " three"},
+        // W is what blanks separate; w stops at punctuation.
+        {"x foo-bar y", "wdiW", "x  y"},
+        {"x foo-bar y", "wdiw", "x -bar y"},
+        {"x foo-bar y", "wdaW", "x y"},
+    };
+    check_vim_cases(k_cases, ARRAY_LEN(k_cases));
+}
+
+TEST(modal_vim_paragraph_objects) {
+    const char *text = "a\nb\n\n\nc\nd\n\ne\n";
+    const VimCase cases[] = {
+        {text, "4jdip", "a\nb\n\n\n\ne\n"},
+        // ap takes the blank lines after the paragraph, or those before it at the end.
+        {text, "4jdap", "a\nb\n\n\ne\n"},
+        {text, "Gdap", "a\nb\n\n\nc\nd\n"},
+        // On blank lines: ip is the blank lines, ap those and the paragraph after them.
+        {text, "2jdip", "a\nb\nc\nd\n\ne\n"},
+        {text, "2jdap", "a\nb\n\ne\n"},
+        {text, "6jdap", "a\nb\n\n\nc\nd\n"},
+        // A count of ip counts a run of blank lines as a paragraph.
+        {text, "d2ip", "c\nd\n\ne\n"},
+        {text, "d2ap", "e\n"},
+        {text, "d9ap", ""},
+    };
+    check_vim_cases(cases, ARRAY_LEN(cases));
+}
+
+TEST(modal_vim_sentence_objects) {
+    const char *text = "One two. Three four!  Five? Six";
+    const VimCase cases[] = {
+        {text, "dis", " Three four!  Five? Six"},
+        {text, "das", "Three four!  Five? Six"},
+        {text, "fTdis", "One two.   Five? Six"},
+        {text, "fTdas", "One two. Five? Six"},
+        {text, "fFdis", "One two. Three four!   Six"},
+        // The last one has no mark to end it.
+        {text, "$dis", "One two. Three four!  Five? "},
+        // An empty line ends a sentence as a mark does, and a mark inside a word does not.
+        {"a b\n\nc d. e", "Gdis", "a b\n\n e"},
+        {"a b\n\nc d. e", "Gdas", "a b\n\ne"},
+        {"v1.2 is out. Next", "dis", " Next"},
+        {"So\tit ends.\tNext", "$dis", "So\tit ends.\t"},
+    };
+    check_vim_cases(cases, ARRAY_LEN(cases));
+}
+
+TEST(modal_vim_bracket_objects) {
+    static const VimCase k_cases[] = {
+        {"a <b c> d", "fbdi<", "a <> d"},
+        {"a <b c> d", "fbdi>", "a <> d"},
+        {"a <b c> d", "fbda>", "a  d"},
+        {"x [a] {b}", "fadi]", "x [] {b}"},
+        {"x [a] {b}", "fbdiB", "x [a] {}"},
+        {"x (a)", "fadab", "x "},
+        // On the closing bracket, its own pair; a pair closed before the cursor is passed over.
+        {"f(a)", "f)di(", "f()"},
+        {"f(a, (b), c)", "fcdi(", "f()"},
+        // A count goes out that many pairs; with fewer around, nothing is done.
+        {"f(a, (b))", "fbd2i(", "f()"},
+        {"f(a, (b))", "fbd3i(", "f(a, (b))"},
+        // Nothing without both brackets around the cursor.
+        {"f(a", "fadi(", "f(a"},
+        {"f(a) x", "$di(", "f(a) x"},
+        // Brackets on lines of their own: the lines between them, unless there are none.
+        {"f {\n  a\n}\n", "jdi{", "f {\n}\n"},
+        {"f {\n}\n", "f{di{", "f {}\n"},
+        {"f {\n  a }\n", "jdi{", "f {}\n"},
+    };
+    check_vim_cases(k_cases, ARRAY_LEN(k_cases));
+}
+
+TEST(modal_vim_quote_objects) {
+    static const VimCase k_cases[] = {
+        {"x 'a' y", "fadi'", "x '' y"},
+        {"x `a` y", "fadi`", "x `` y"},
+        // An escaped quote is part of the text.
+        {"say \"a \\\" b\" x", "fadi\"", "say \"\" x"},
+        // Before the first pair of the line the object is that pair; after the last, none.
+        {"x \"a\" y", "di\"", "x \"\" y"},
+        {"\"a\" x", "$di\"", "\"a\" x"},
+        {"\"a\" mid \"b\"", "fmdi\"", "\"a\" mid \"\""},
+        {"x \"a", "di\"", "x \"a"},
+        // a" takes the blanks after the closing quote, or those before the opening one.
+        {"x \"a\"  y", "fada\"", "x y"},
+        {"x  \"a\"", "fada\"", "x"},
+        // Quotes pair within their line.
+        {"\"a\nb\" c", "jdi\"", "\"a\nb\" c"},
+    };
+    check_vim_cases(k_cases, ARRAY_LEN(k_cases));
+}
+
+TEST(modal_vim_indent_objects) {
+    static const VimCase k_cases[] = {
+        // ii: the lines around as indented as this one or more, blank lines between them too.
+        {"if x:\n    a\n\n    b\nend\n", "jdii", "if x:\nend\n"},
+        {"if x:\n    a\n      deeper\n    b\nend\n", "jdii", "if x:\nend\n"},
+        // ai: the line above them as well.
+        {"if x:\n    a\n\n    b\nend\n", "jdai", "end\n"},
+        {"  a\n  b\n", "dai", ""},
+        // Blank lines at either end are left; from a blank line, the lines after it decide.
+        {"x\n  a\n\ny\n", "jdii", "x\n\ny\n"},
+        {"x\n\n  a\ny\n", "2jdii", "x\n\ny\n"},
+        {"x\n  a\n\n  b\ny\n", "jjdii", "x\ny\n"},
+        {"a\n  b\n    c\n  d\ne\n", "2jdii", "a\n  b\n  d\ne\n"},
+        // From the first line of the text.
+        {"  a\n  b\nc\n", "jdii", "c\n"},
+    };
+    check_vim_cases(k_cases, ARRAY_LEN(k_cases));
+}
+
+// What an object yanks is put back as lines only when the object is made of lines.
+TEST(modal_vim_objects_of_lines_and_of_characters) {
+    static const struct {
+        const char *text, *keys, *yanked;
+        bool linewise;
+    } k_cases[] = {
+        {"x \"a b\" y", "fayi\"", "a b", false},  {"f(a, b)", "fayi(", "a, b", false},
+        {"f(a, b)", "faya(", "(a, b)", false},    {"<p>text</p>", "feyit", "text", false},
+        {"one two", "yaw", "one ", false},        {"One. Two.", "yis", "One.", false},
+        {"a\nb\n\nc\n", "yip", "a\nb\n", true},   {"x\n  a\n  b\ny\n", "jyii", "  a\n  b\n", true},
+        {"f {\n  a\n}\n", "jyi{", "  a\n", true},
+    };
+    for (usize i = 0; i < ARRAY_LEN(k_cases); i++) {
+        Rig r;
+        vim(&r, k_cases[i].text);
+        keys(&r, k_cases[i].keys);
+        bool ok = reg_is(&r, '"', k_cases[i].yanked, k_cases[i].linewise);
+        if (!ok) fprintf(stderr, "    after %s\n", k_cases[i].keys);
+        CHECK(ok);
+        rig_close(&r);
+    }
+}
+
+TEST(modal_vim_motions_over_long_characters_and_empty_lines) {
+    static const VimCase k_cases[] = {
+        // A character of several bytes is one step.
+        {"a😀b", "lx", "ab"},
+        {"a😀b", "$X", "ab"},
+        {"éa", "x", "a"},
+        {"€a", "x", "a"},
+        // ge: the end of the word before; an empty line is a word of its own.
+        {"one two", "$gex", "on two"},
+        {"a b", "wgex", " b"},
+        {"one\n\ntwo", "Ggeix<Esc>", "one\nx\ntwo"},
+        // w goes over the end of a line, and stops on an empty one.
+        {"one two\nthree", "wwx", "one two\nhree"},
+        {"one  \n  two", "wx", "one  \n  wo"},
+        {"one\n\ntwo", "wix<Esc>", "one\nx\ntwo"},
+        // } and {: the empty line after or before, or the end of the text.
+        {"a\n\nb\n\nc", "}ix<Esc>", "a\nx\nb\n\nc"},
+        {"a\nb", "}x", "a\n"},
+        {"\n\na\nb\n\nc", "}ix<Esc>", "\n\na\nb\nx\nc"},
+        {"a\nb\n\n\nc", "G{ix<Esc>", "a\nb\n\nx\nc"},
+        {"a\nb", "G{ix<Esc>", "xa\nb"},
+    };
+    check_vim_cases(k_cases, ARRAY_LEN(k_cases));
+}

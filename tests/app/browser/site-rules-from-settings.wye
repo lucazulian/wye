@@ -1,0 +1,28 @@
+# The person's settings allow some sites without asking and refuse others for good: a page
+# that redirects to a denied site is not followed there, and nobody is asked.
+project lines
+model
+settings {"ai": {"base_url": "@MODEL@", "web": {"allowed_sites": ["127.0.0.1:@MODELPORT@"], "denied_sites": ["localhost:@MODELPORT@"]}}}
+---
+action agent-panel
+action agent-trust-folder
+key down
+key enter
+expect agent.site-rules project: allowed:127.0.0.1:@MODELPORT@ denied:localhost:@MODELPORT@
+text fetch this: @MODEL@/page
+key enter
+expect-match agent.last ^fetched:
+text fetch this: http://localhost:@MODELPORT@/page
+key enter
+expect-match agent.last ^failed: the person's rules refuse localhost:@MODELPORT@
+text fetch this: @MODEL@/web/redirect?to=http://localhost:@MODELPORT@/page
+key enter
+expect-match agent.last ^failed: the person's rules refuse localhost:@MODELPORT@
+# A redirect to a site no rule names is asked about, by that site's name.
+text fetch this: @MODEL@/web/redirect?to=http://127.0.0.2:@MODELPORT@/page
+key enter
+expect agent.state asking
+expect-match picker 127\.0\.0\.2:@MODELPORT@
+key enter
+expect-match agent.last ^failed: The person declined to let you reach 127\.0\.0\.2
+quit

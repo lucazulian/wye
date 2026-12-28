@@ -138,11 +138,21 @@ void outline_panel_draw(App *app, RectF area) {
     p->scroll = CLAMP(p->scroll, 0, MAX((f64)p->rows.len * rh - list.h, 0));
     gfx_clip(r, &list);
     bool indent = !p->filter[0];
+    a11y_group(app, S("symbols"), A11Y_TREE, S("Symbols"), list);
     for (u32 i = (u32)(p->scroll / rh); i < p->rows.len; i++) {
         f32 y = list.y + (f32)((f64)i * rh - p->scroll);
         if (y > list.y + list.h) break;
         const OutlineItem *it = &o->items[p->rows.items[i]];
         RectF row = {list.x, y, list.w, rh};
+        A11yNode *node = a11y_node(app, S(""), A11Y_TREE_ITEM, it->name, row);
+        if (node) {
+            node->actions = A11Y_PRESS;
+            node->level = it->depth + 1;
+            node->index = i + 1;
+            node->count = (u32)p->rows.len;
+            if (i == p->selected)
+                node->state |= focused ? A11Y_SELECTED | A11Y_FOCUSED : A11Y_SELECTED;
+        }
         if (i == p->selected)
             gfx_rect(r, row, focused ? g_theme.selection : g_theme.line_highlight);
         if ((i64)p->rows.items[i] == current)
@@ -158,6 +168,7 @@ void outline_panel_draw(App *app, RectF area) {
             draw_text(r, app->win->ui_fonts, (Str){line, (usize)n}, list.x + list.w - pad - w, base,
                       g_theme.dim, list.x, list.x + list.w);
     }
+    a11y_group_end(app);
     scrollbar_draw(app, p, list, p->scroll, MAX((f64)p->rows.len * rh - list.h, 0), 0, 0);
     gfx_clip(r, NULL);
 }

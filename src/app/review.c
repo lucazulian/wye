@@ -1994,6 +1994,19 @@ static Color name_color(const RvFile *f) {
     return f->f.status == 'A' ? g_theme.good : f->f.status == 'D' ? g_theme.bad : g_theme.text;
 }
 
+// "changed lines: 18 of 25 covered" for a file whose newer side is the working tree's: the
+// coverage of the rows its changes added or modified. False when no report says anything.
+static bool changed_coverage(Review *rv, const RvFile *f, char *out, usize cap, bool *all) {
+    if (!f->live || !f->after || !f->hunks.len) return false;
+    U32s rows = {0};
+    for (usize i = 0; i < f->hunks.len; i++)
+        for (u32 k = 0; k < f->hunks.items[i].new_count && rows.len < 100000; k++)
+            array_push(&rows, f->hunks.items[i].new_start + k);
+    bool any = coverage_changed_text(rv->app, f->after, rows.items, (u32)rows.len, out, cap, all);
+    array_free(&rows);
+    return any;
+}
+
 static void draw_file_header(Review *rv, RvFile *f, RectF row, bool sticky) {
     App *app = rv->app;
     Renderer *r = app->win->renderer;
@@ -2019,14 +2032,20 @@ static void draw_file_header(Review *rv, RvFile *f, RectF row, bool sticky) {
     }
     x = ui_file_title(app, app->win->fonts, f->f.path, x, row, name_color(f), limit);
     if (file_stale(rv, f))
-        draw_text(r, app->win->ui_fonts, S("changed since reviewed"), x + px(app, 10), base,
-                  g_theme.warn, row.x, limit + px(app, 80));
+        x = draw_text(r, app->win->ui_fonts, S("changed since reviewed"), x + px(app, 10), base,
+                      g_theme.warn, row.x, limit + px(app, 80));
+    // How much of what the change added or modified the tests ran, with a report loaded.
+    char covered[64];
+    bool all_covered;
+    if (changed_coverage(rv, f, covered, sizeof covered, &all_covered))
+        draw_text(r, app->win->ui_fonts, str_from_cstr(covered), x + px(app, 10), base,
+                  all_covered ? g_theme.dim : g_theme.warn, row.x, limit + px(app, 80));
     draw_counts(app, f, h.counts_x, base, h.name.x);
     bool done = file_reviewed(rv, f);
     bool partly = false;
     for (usize i = 0; !done && i < f->hunks.len; i++)
         partly |= review_is_reviewed(&rv->store, f->hunks.items[i].key);
-    ui_checkbox(app, h.check, done, partly);
+    ui_checkbox(app, h.check, S("Reviewed"), done, partly);
     draw_text(r, app->win->ui_fonts, S("Reviewed"), h.check.x + h.check.w + px(app, 6), base,
               done ? g_theme.text : g_theme.dim, row.x, row.x + row.w);
     draw_text(r, app->win->ui_fonts, S("⋯"), h.menu.x + px(app, 4), base, g_theme.dim, row.x,
@@ -2352,7 +2371,7 @@ static void draw_hunk_row(Review *rv, EditorView *view, FontSet *fonts, Row *row
     }
     if (h.check.w <= 0) return;
     bool done = hunks_reviewed(rv, f, row->h0, row->h1);
-    ui_checkbox(app, h.check, done, false);
+    ui_checkbox(app, h.check, S("Mark as reviewed"), done, false);
     draw_text(r, app->win->ui_fonts, done ? S("Reviewed") : S("Mark as reviewed"),
               h.check.x + h.check.w + px(app, 6), ui, done ? g_theme.text : g_theme.dim, full.x,
               full.x + full.w);
@@ -2918,7 +2937,7 @@ static void draw_files(Review *rv) {
     f32 y = side.y + px(app, 8);
     rv->filter_rect = (RectF){side.x + pad, y, side.w - 2 * pad, um.line_height + px(app, 10)};
     bool typing = app->win->focus == FOCUS_REVIEW && rv->focus == FOCUS_FILTER;
-    field_draw(r, app->win->ui_fonts, rv->f_ed, rv->filter_rect, typing, S("Filter files"),
+    field_draw(app, r, app->win->ui_fonts, rv->f_ed, rv->filter_rect, typing, S("Filter files"),
                app->win->scale, app->now_ns);
     y += rv->filter_rect.h + px(app, 8);
     rv->list_rect = (RectF){side.x, y, side.w, side.y + side.h - y};
@@ -3001,7 +3020,7 @@ static void draw_files(Review *rv) {
                             (RectF){box.x + (box.w - d) * 0.5f, box.y + (box.h - d) * 0.5f, d, d},
                             g_theme.warn, d * 0.5f, 0, g_theme.warn);
         } else if (rect_contains(rowr, app->assist.mouse_x, app->assist.mouse_y)) {
-            ui_checkbox(app, box, false, false);
+            ui_checkbox(app, box, S("Viewed"), false, false);
         }
     }
     gfx_clip(r, NULL);
@@ -3055,7 +3074,7 @@ static StepLayout step_text(Review *rv, u32 s, f32 x, f32 y, f32 w, bool draw) {
         (RectF){nx + px(app, 12), cy + roundf((um.line_height - px(app, UI_CHECKBOX_SIDE)) * 0.5f),
                 px(app, UI_CHECKBOX_SIDE), px(app, UI_CHECKBOX_SIDE)};
     if (draw) {
-        ui_checkbox(app, l.check, done, partly);
+        ui_checkbox(app, l.check, S("Reviewed"), done, partly);
         draw_text(r, app->win->ui_fonts, S("Reviewed"), l.check.x + l.check.w + px(app, 6),
                   cy + um.baseline, done ? g_theme.text : g_theme.dim, x, x + w);
     }
@@ -5153,6 +5172,17 @@ bool review_query(App *app, Str name, Str arg, Arena *arena, Str *out, Str *erro
             const RvFile *f = &rv->files.items[i];
             *out = str_fmt(arena, "%.*s%s%c %.*s +%u -%u", STR_ARG(*out), i ? ", " : "",
                            f->f.status, STR_ARG(f->f.path), f->added, f->removed);
+        }
+    } else if (str_eq(name, S("review.coverage"))) {
+        // What each file's header says of its changed lines: "a.c: changed lines: 1 of 2 covered".
+        *out = S("");
+        for (usize i = 0; i < rv->files.len; i++) {
+            const RvFile *f = &rv->files.items[i];
+            char text[64];
+            bool all;
+            if (!changed_coverage(rv, f, text, sizeof text, &all)) continue;
+            *out = str_fmt(arena, "%.*s%s%.*s: %s", STR_ARG(*out), out->len ? "; " : "",
+                           STR_ARG(f->f.path), text);
         }
     } else if (str_eq(name, S("review.hidden"))) {
         // Each row of hidden lines as the view has them now: how many, and what the row says

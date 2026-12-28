@@ -1,0 +1,19 @@
+# Alt+F6 moves the keyboard to the next region of the window (editors, a side panel, the
+# terminal, the status bar), says its name; Alt+Shift+F6 goes back.
+project basic
+open notes.md
+settings {"accessibility": {"screen_reader": "on"}}
+---
+key alt-f6
+expect focus tree
+expect a11y.focus tree item: sub
+expect-match a11y.said Project files\n
+key alt-f6
+expect-match a11y.said Status bar\n
+expect-match a11y.focus ^button: 
+key alt-shift-f6
+expect focus tree
+key alt-shift-f6
+expect focus editor
+expect a11y.focus text area: notes.md
+quit

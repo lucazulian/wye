@@ -1,0 +1,28 @@
+# /fetch and an address after '@' read a page as the agent's web_fetch does: the site typed
+# needs no question, a denied one is refused, and a redirect to another site is asked about.
+project lines
+model
+settings {"ai": {"base_url": "@MODEL@", "web": {"denied_sites": ["localhost:@MODELPORT@"]}}}
+---
+action agent-panel
+action agent-trust-folder
+key down
+key enter
+text @
+text @MODEL@/page
+key enter
+expect-match agent.attached /page$
+expect-match agent.attached-text \[Content from the web, from @MODEL@/page\.
+expect-match agent.attached-text A page & its text\.
+text @
+text http://localhost:@MODELPORT@/page
+key enter
+expect-match status the person's rules refuse localhost:@MODELPORT@
+text @
+text @MODEL@/web/redirect?to=http://127.0.0.2:@MODELPORT@/page
+key enter
+expect-match picker The page leads to 127\.0\.0\.2:@MODELPORT@
+expect picker.item 1 Deny
+key enter
+expect-match status The person declined to let you reach 127\.0\.0\.2
+quit

@@ -106,8 +106,9 @@ description in brackets.
 
 The first word of the block says which kind of diagram it is. Before it may come a front matter
 between two lines of `---`, whose `title:` is drawn above the diagram, directives
-(`%%{init: ...}%%`) and comments (`%%`), which are passed over, as are `accTitle` and
-`accDescr`.
+(`%%{init: ...}%%`) and comments (`%%`), which are passed over. `accTitle` and `accDescr` are not
+drawn: they are the name and the description a screen reader is given for the diagram
+([Accessibility](accessibility.md)).
 
 | Kind | First word | What is drawn |
 | --- | --- | --- |

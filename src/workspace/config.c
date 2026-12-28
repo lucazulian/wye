@@ -82,6 +82,9 @@ void settings_default(Settings *s) {
     s->tree_indent_guides = true;
     s->tree_auto_fold = true;
     keycast_settings_default(&s->keystrokes);
+    for (u32 i = 0; i < ANNOUNCE_COUNT; i++) s->accessibility.announce[i] = true;
+    s->accessibility.sound_volume = 50;
+    for (u32 i = 0; i < LINE_SOUND_COUNT; i++) s->accessibility.sound[i] = true;
     // Field by field: a compound literal may bring its padding from the stack, over the zeros
     // above, and settings are compared whole.
     s->modal.highlight_yank_ms = 200;
@@ -141,6 +144,13 @@ void settings_default(Settings *s) {
     s->gutter_folds = true;
     s->gutter_runnables = true;
     s->git_gutter = true;
+    s->gutter_coverage = true;
+    s->coverage = (CoverageSettings){.show = true,
+                                     .status_bar = true,
+                                     .branches = true,
+                                     .warn = 80,
+                                     .bad = 50,
+                                     .stale = COVERAGE_STALE_DIM};
     s->scrollbar_git_diff = true;
     s->scrollbar_diagnostics = SCROLLBAR_DIAG_ALL;
     s->scrollbar_search_results = true;
@@ -308,6 +318,39 @@ static void read_zen(const JsonValue *v, ZenSettings *z) {
     z->center_layout = json_bool(json_get(v, "center_layout"), z->center_layout);
     z->max_width = (u32)setting_read(SETTING_zen_max_width, json_get(v, "max_width"), z->max_width);
     z->full_screen = json_bool(json_get(v, "full_screen"), z->full_screen);
+}
+
+const char *const k_announce_names[ANNOUNCE_COUNT] = {
+#define X(name, key) key,
+    ANNOUNCE_CATEGORIES(X)
+#undef X
+};
+
+const char *const k_line_sound_names[LINE_SOUND_COUNT] = {
+#define X(name, key) key,
+    LINE_SOUNDS(X)
+#undef X
+};
+
+// The values of "screen_reader" and of "sounds.play", in the order of their enums.
+static const char *const k_auto_on_off[] = {"auto", "on", "off"};
+
+// "accessibility": { "screen_reader": "auto", "tab_moves_focus": false, "announce": { ... },
+//                    "sounds": { "play": "auto", "volume": 50, "error": true, ... } }
+static void read_accessibility(const JsonValue *v, AccessibilitySettings *a) {
+    if (!v || v->type != JSON_OBJECT) return;
+    a->screen_reader = pick(json_get(v, "screen_reader"), k_auto_on_off, 3, a->screen_reader);
+    a->tab_moves_focus = json_bool(json_get(v, "tab_moves_focus"), a->tab_moves_focus);
+    const JsonValue *announce = json_get(v, "announce");
+    for (u32 i = 0; announce && announce->type == JSON_OBJECT && i < ANNOUNCE_COUNT; i++)
+        a->announce[i] = json_bool(json_get(announce, k_announce_names[i]), a->announce[i]);
+    const JsonValue *sounds = json_get(v, "sounds");
+    if (!sounds || sounds->type != JSON_OBJECT) return;
+    a->sounds = pick(json_get(sounds, "play"), k_auto_on_off, 3, a->sounds);
+    a->sound_volume =
+        (u32)setting_read(SETTING_a11y_sounds_volume, json_get(sounds, "volume"), a->sound_volume);
+    for (u32 i = 0; i < LINE_SOUND_COUNT; i++)
+        a->sound[i] = json_bool(json_get(sounds, k_line_sound_names[i]), a->sound[i]);
 }
 
 // "record": { "fps": 30, "audio": true, "device": "", "folder": "", "cursor": true, ... }
@@ -492,6 +535,48 @@ static void read_review(const JsonValue *v, ReviewSettings *r) {
     r->split = pick(json_get(v, "layout"), layouts, 2, r->split) != 0;
 }
 
+// "coverage": { "show": true, "files": [], "thresholds": { "warn": 80, "bad": 50 }, ... }
+static void read_coverage(const JsonValue *v, CoverageSettings *c) {
+    if (!v || v->type != JSON_OBJECT) return;
+    c->show = json_bool(json_get(v, "show"), c->show);
+    c->highlight_lines = json_bool(json_get(v, "highlight_lines"), c->highlight_lines);
+    c->show_in_tree = json_bool(json_get(v, "show_in_tree"), c->show_in_tree);
+    c->status_bar = json_bool(json_get(v, "status_bar"), c->status_bar);
+    c->branches = json_bool(json_get(v, "branches"), c->branches);
+    const JsonValue *thresholds = json_get(v, "thresholds");
+    c->warn = (u32)setting_read(SETTING_coverage_warn, json_get(thresholds, "warn"), c->warn);
+    c->bad = (u32)setting_read(SETTING_coverage_bad, json_get(thresholds, "bad"), c->bad);
+    static const char *const stale[] = {"dim", "hide", "show"};
+    c->stale = pick(json_get(v, "stale"), stale, 3, c->stale);
+    const JsonValue *files = json_get(v, "files");
+    if (files && files->type == JSON_ARRAY) {
+        c->file_count = 0;
+        for (u32 i = 0; i < files->item_count && c->file_count < COVERAGE_FILES_MAX; i++) {
+            const JsonValue *f = files->items[i];
+            Str t = f->type == JSON_STRING ? str_trim(f->string) : S("");
+            if (t.len && t.len < sizeof c->files[0])
+                copy_str(c->files[c->file_count++], sizeof c->files[0], t);
+        }
+    }
+    // [["/home/ci/work/", ""], ...]: a pair that is not two strings that fit is left out.
+    const JsonValue *map = json_get(v, "path_map");
+    if (map && map->type == JSON_ARRAY) {
+        c->path_map_count = 0;
+        for (u32 i = 0; i < map->item_count && c->path_map_count < COVERAGE_PATH_MAP_MAX; i++) {
+            const JsonValue *pair = map->items[i];
+            if (pair->type != JSON_ARRAY || pair->item_count != 2) continue;
+            const JsonValue *from = pair->items[0], *to = pair->items[1];
+            if (from->type != JSON_STRING || to->type != JSON_STRING || !from->string.len ||
+                from->string.len >= sizeof c->path_map[0][0] ||
+                to->string.len >= sizeof c->path_map[0][0])
+                continue;
+            copy_str(c->path_map[c->path_map_count][0], sizeof c->path_map[0][0], from->string);
+            copy_str(c->path_map[c->path_map_count][1], sizeof c->path_map[0][0], to->string);
+            c->path_map_count++;
+        }
+    }
+}
+
 // An address of a service's API that may be asked, with a token or without: https anywhere,
 // plain http to this machine only.
 static bool api_address_ok(Str url) {
@@ -641,6 +726,7 @@ static void read_areas(const JsonValue *root, Settings *s) {
         s->line_numbers = json_bool(json_get(gutter, "line_numbers"), s->line_numbers);
         s->gutter_folds = json_bool(json_get(gutter, "folds"), s->gutter_folds);
         s->gutter_runnables = json_bool(json_get(gutter, "runnables"), s->gutter_runnables);
+        s->gutter_coverage = json_bool(json_get(gutter, "coverage"), s->gutter_coverage);
         s->min_line_number_digits =
             (u32)setting_read(SETTING_gutter_digits, json_get(gutter, "min_line_number_digits"),
                               s->min_line_number_digits);
@@ -868,6 +954,7 @@ bool settings_load(Settings *s, Str json, Arena *arena, Str *error) {
     s->modal_editing = pick(json_get(root, "modal_editing"), modal_editing, 3, s->modal_editing);
     read_modal(json_get(root, "modal"), &s->modal);
     read_zen(json_get(root, "zen_mode"), &s->zen);
+    read_accessibility(json_get(root, "accessibility"), &s->accessibility);
     read_record(json_get(root, "record"), &s->record);
     read_spell(json_get(root, "spell_check"), &s->spell);
     const JsonValue *registry = json_get(root, "extension_registry");
@@ -875,6 +962,7 @@ bool settings_load(Settings *s, Str json, Arena *arena, Str *error) {
         registry->string.len < sizeof s->extension_registry)
         copy_str(s->extension_registry, sizeof s->extension_registry, registry->string);
     read_review(json_get(root, "review"), &s->review);
+    read_coverage(json_get(root, "coverage"), &s->coverage);
     read_compare(json_get(root, "compare"), &s->compare);
     read_telemetry(json_get(root, "telemetry"), &s->telemetry);
     read_updates(json_get(root, "updates"), &s->updates);
@@ -1086,6 +1174,7 @@ void settings_write(JsonWriter *w, const Settings *s) {
     key_bool(w, "line_numbers", s->line_numbers);
     key_bool(w, "folds", s->gutter_folds);
     key_bool(w, "runnables", s->gutter_runnables);
+    key_bool(w, "coverage", s->gutter_coverage);
     key_u32(w, "min_line_number_digits", s->min_line_number_digits);
     json_end_object(w);
     json_key(w, "git");
@@ -1385,6 +1474,24 @@ void settings_write(JsonWriter *w, const Settings *s) {
     key_bool(w, "full_screen", z->full_screen);
     json_end_object(w);
 
+    // Accessibility
+    const AccessibilitySettings *ax = &s->accessibility;
+    json_key(w, "accessibility");
+    json_begin_object(w);
+    key_name(w, "screen_reader", k_auto_on_off, 3, ax->screen_reader);
+    key_bool(w, "tab_moves_focus", ax->tab_moves_focus);
+    json_key(w, "announce");
+    json_begin_object(w);
+    for (u32 i = 0; i < ANNOUNCE_COUNT; i++) key_bool(w, k_announce_names[i], ax->announce[i]);
+    json_end_object(w);
+    json_key(w, "sounds");
+    json_begin_object(w);
+    key_name(w, "play", k_auto_on_off, 3, ax->sounds);
+    key_u32(w, "volume", ax->sound_volume);
+    for (u32 i = 0; i < LINE_SOUND_COUNT; i++) key_bool(w, k_line_sound_names[i], ax->sound[i]);
+    json_end_object(w);
+    json_end_object(w);
+
     // Screen recording
     const RecordSettings *rec = &s->record;
     static const char *const encoders[] = {"auto", "ffmpeg"};
@@ -1429,6 +1536,38 @@ void settings_write(JsonWriter *w, const Settings *s) {
     key_bool(w, "comments", r->comments);
     key_bool(w, "guide", r->guide);
     key_str(w, "layout", r->split ? "split" : "unified");
+    json_end_object(w);
+
+    // Coverage
+    const CoverageSettings *cov = &s->coverage;
+    json_key(w, "coverage");
+    json_begin_object(w);
+    key_bool(w, "show", cov->show);
+    json_key(w, "files");
+    json_begin_array(w);
+    for (u32 i = 0; i < cov->file_count && i < COVERAGE_FILES_MAX; i++)
+        json_write_str(w, str_from_cstr(cov->files[i]));
+    json_end_array(w);
+    key_bool(w, "highlight_lines", cov->highlight_lines);
+    key_bool(w, "show_in_tree", cov->show_in_tree);
+    key_bool(w, "status_bar", cov->status_bar);
+    key_bool(w, "branches", cov->branches);
+    json_key(w, "thresholds");
+    json_begin_object(w);
+    key_u32(w, "warn", cov->warn);
+    key_u32(w, "bad", cov->bad);
+    json_end_object(w);
+    json_key(w, "path_map");
+    json_begin_array(w);
+    for (u32 i = 0; i < cov->path_map_count && i < COVERAGE_PATH_MAP_MAX; i++) {
+        json_begin_array(w);
+        json_write_str(w, str_from_cstr(cov->path_map[i][0]));
+        json_write_str(w, str_from_cstr(cov->path_map[i][1]));
+        json_end_array(w);
+    }
+    json_end_array(w);
+    static const char *const stale_names[] = {"dim", "hide", "show"};
+    key_name(w, "stale", stale_names, 3, cov->stale);
     json_end_object(w);
 
     // Compare
@@ -1754,6 +1893,9 @@ static const struct {
     {THEME_git_added, THEME_good, 100},
     {THEME_git_modified, THEME_warn, 100},
     {THEME_git_deleted, THEME_bad, 100},
+    {THEME_coverage_covered, THEME_good, 100},
+    {THEME_coverage_uncovered, THEME_bad, 100},
+    {THEME_coverage_partial, THEME_warn, 100},
     {THEME_conflict_ours, THEME_good, 16},
     {THEME_conflict_theirs, THEME_accent, 16},
     {THEME_conflict_base, THEME_dim, 22},

@@ -57,6 +57,7 @@
         "line_numbers": true,           // default: true
         "folds": true,                  // the + of a folded line; default: true
         "runnables": true,              // the triangle of a test or main that runs; default: true
+        "coverage": true,               // the marks of a coverage report; default: true
         "min_line_number_digits": 3,    // the gutter is at least this wide, 1..10; default: 3
     },
     "git": {
@@ -496,6 +497,33 @@
         "full_screen": false,           // the window goes full screen, and back; default: false
     },
 
+    // Accessibility (documentation/accessibility.md): what a screen reader is told.
+    "accessibility": {
+        "screen_reader": "auto",        // "auto" (while a screen reader runs), "on" or "off";
+                                        // default: "auto"
+        "tab_moves_focus": false,       // Tab and Shift+Tab move between controls instead of
+                                        // indenting; default: false
+        "announce": {                   // what is said when it happens; default: all true
+            "diagnostics": true,        // the diagnostic of the line the cursor reaches
+            "completion": true,         // the completion selected
+            "find": true,               // "3 of 17" while finding
+            "save": true,               // a file saved
+            "notifications": true,      // the messages of the status bar
+            "tasks": true,              // a task or a run of tests ending
+            "agent": true,              // an agent's answer ending, or waiting for permission
+            "collaboration": true,      // somebody joining or leaving
+        },
+        "sounds": {                     // short sounds for what the line reached has
+            "play": "auto",             // "auto" (while a screen reader is told), "on" or
+                                        // "off"; default: "auto"
+            "volume": 50,               // 0 to 100; default: 50
+            "error": true,              // a line with an error; default: true
+            "warning": true,            // a line with a warning and no error; default: true
+            "breakpoint": true,         // a line with a breakpoint; default: true
+            "fold": true,               // a line that hides folded lines; default: true
+        },
+    },
+
     // Screen recording (documentation/recording.md): View > Record Window, Record Tab.
     "record": {
         "fps": 30,                      // the most frames a second, 10 to 60; default: 30
@@ -730,6 +758,36 @@
 
     // --- Review ----------------------------------------------------------------------
 
+    // Code coverage: reports written by the language's tools (LCOV, Cobertura XML, Go cover
+    // profiles) shown beside the lines. See documentation/coverage.md.
+    "coverage": {
+        "show": true,              // marks, tints and scroll bar marks when a report is
+                                   // loaded; default: true
+        "files": [],               // reports read with the project and again when they
+                                   // change: paths or patterns relative to the project, such
+                                   // as "build/coverage/lcov.info" or "**/coverage.xml", 16
+                                   // at most; default: none
+        "highlight_lines": false,  // also tints the lines that did not run or ran in part;
+                                   // default: false
+        "show_in_tree": false,     // percentages beside files and folders in the tree;
+                                   // default: false
+        "status_bar": true,        // the percentage of the file in front in the status bar;
+                                   // default: true
+        "branches": true,          // partial marks when the report has branches; false: a
+                                   // line ran or did not; default: true
+        "thresholds": {
+            "warn": 80,            // 0..100: a figure under it is in the warning color;
+                                   // default: 80
+            "bad": 50,             // 0..100: a figure under it is in the error color;
+                                   // default: 50
+        },
+        "path_map": [],            // [["/home/ci/work/", ""], ...]: prefixes of the reports'
+                                   // paths replaced before the files are looked for, 16 at
+                                   // most; default: none
+        "stale": "dim",            // "dim", "hide" or "show": the marks of a file written
+                                   // after its report; default: "dim"
+    },
+
     // The review of a change (Git > Review Changes). Reviewed marks and comments are kept
     // in the data folder, per repository and per base, never in the repository.
     "review": {
@@ -859,13 +917,46 @@
         // Delegated threads (the delegate tool) one thread may have at work at once, 0..8;
         // 0 takes the tool away; default: 4
         "max_delegates": 4,
+        // The web for the agents (documentation/agent-browser.md). Read from your own settings
+        // only.
+        "web": {
+            // The search service of the web_search tool: "none" (the tool is not offered),
+            // "searxng", or the id of a search provider an extension brings, such as "brave".
+            // Default: "none"
+            "search": "none",
+            // Where the SearXNG instance is, for "searxng". Default: ""
+            "search_url": "http://localhost:8888",
+            // Sites the agents reach without asking, in a folder you trusted: a host
+            // ("docs.python.org"), a host and the names under it ("*.readthedocs.io"), with a
+            // port ("localhost:5173") or the start of a path ("github.com/owner/"). Default: []
+            "allowed_sites": ["localhost:5173", "docs.python.org", "*.readthedocs.io"],
+            // Sites never reached, by any request of any tool. Default: []
+            "denied_sites": [],
+        },
+        // The browser a thread of an agent drives: one of the Chromium family that is
+        // installed (Chrome, Chromium, Edge, Brave), with a profile of its own.
+        "browser": {
+            "enabled": true,         // offer the browser tools; default: true
+            "program": "",           // a path or a name on the PATH; "" finds one; default: ""
+            // The size of its pages in points, width then height: 320..3840 by 240..2160.
+            // Default: [1280, 800]
+            "viewport": [1280, 800],
+            "record": false,         // record every session as a video; default: false
+            // Seconds without a call after which a thread's browser is ended, 60..86400.
+            // Default: 600
+            "idle_close": 600,
+            // Name the browser's tools to external agents, as an MCP server (wye ctl mcp).
+            // Default: true
+            "offer_to_external_agents": true,
+        },
         // Profiles: the tools Wye Agent is offered. Built in: "write" (every tool), "ask"
-        // (list_files, read_file, search) and "minimal" (none). The panel's Profile… picks one
+        // (list_files, read_file, search and the web tools that read) and "minimal" (none). The panel's Profile… picks one
         // for the run; this is the one a run starts with. Default: "write"
         "default_profile": "write",
         // Profiles of your own, or a built-in one replaced: the tools set to true are offered
         // (list_files, read_file, search, edit_file, write_file, delete_file, rename_file,
-        // run_command), and the MCP servers' tools when enable_all_context_servers is true
+        // run_command, web_fetch, web_search, the browser_ tools), and the MCP servers' tools
+        // when enable_all_context_servers is true
         // (default: false). Default: {}
         "profiles": {
             "review": {

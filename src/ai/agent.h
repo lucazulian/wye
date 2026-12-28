@@ -233,7 +233,15 @@ typedef enum AiQuestionKind {
     AI_ASK_COMMAND, // run_command in ask mode (ai/tools.h)
     AI_ASK_MCP,     // a tool of an MCP server whose permission is "ask"
     AI_ASK_IMAGE,   // generate_image in ask mode
+    AI_ASK_SITE,    // a web tool at a site no rule names, in any mode (ai/web.h)
+    // What the browser asks every time, in any mode; `site` is the page's site.
+    AI_ASK_SCRIPT,   // browser_evaluate, the first time on a site: `command` is the script
+    AI_ASK_UPLOAD,   // browser_upload: `command` is the file's path
+    AI_ASK_DOWNLOAD, // a page wants to save a file: `command` is its name
 } AiQuestionKind;
+
+// A question a call under way asks (the web's), not one a call waits on before it starts.
+bool ai_question_of_a_call(u8 kind);
 
 // A call that waits for the person's yes.
 typedef struct AiQuestion {
@@ -245,7 +253,13 @@ typedef struct AiQuestion {
     bool unconfined;    // it would run without the sandbox
     char server[64];    // AI_ASK_MCP: the server, and the tool by its own name
     char tool[129];
+    char site[300]; // AI_ASK_SITE: the site, as a rule for it would be written; `command`
+                    // holds the address
 } AiQuestion;
+
+// A line the application adds to the conversation as the person reads it (a NOTE_INFO): the
+// model is not told.
+void ai_agent_note(AiAgent *a, Str text);
 
 const AiQuestion *ai_agent_question(const AiAgent *a);
 // The person's answer to the question with this request number; anything else is ignored.

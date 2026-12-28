@@ -20,5 +20,5 @@ expect agent.parent:1
 action agent-next-thread
 action agent-next-thread
 text which tools\n
-expect agent.last tools: list_files,read_file,search,edit_file,write_file,delete_file,rename_file
+expect agent.last tools: list_files,read_file,search,edit_file,write_file,delete_file,rename_file,web_fetch
 quit

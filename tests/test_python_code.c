@@ -782,3 +782,65 @@ TEST(templates_python_builtin_and_contexts) {
     CHECK(str_find(last->body, S("$TM_SELECTED_TEXT")) < last->body.len);
     user_snippets_free(&set);
 }
+
+TEST(pyinspect_names_bound_and_read_in_less_common_ways) {
+    Arena *a = arena_new(0);
+    PyFinding *f;
+    // The type a function returns is a use of its name.
+    CHECK_EQ(inspect(a, "from t import T\ndef f() -> T: pass\n", PY_INSPECT_UNUSED_IMPORT, &f), 0);
+    CHECK_EQ(inspect(a, "from t import T\ndef f(): pass\n", PY_INSPECT_UNUSED_IMPORT, &f), 1);
+    // Targets in brackets and behind a star are bound like plain ones.
+    CHECK_EQ(inspect(a, "def f():\n    (a, b) = g()\n    [c, d] = g()\n    return 0\n",
+                     PY_INSPECT_UNUSED_VARIABLE, &f),
+             4);
+    CHECK_EQ(inspect(a, "def f():\n    (a, b) = g()\n    [c, d] = g()\n    return a + b + c + d\n",
+                     PY_INSPECT_UNUSED_VARIABLE, &f),
+             0);
+    CHECK_EQ(inspect(a, "def f():\n    x = 1\n    *a, b = g()\n    return 0\n",
+                     PY_INSPECT_UNUSED_VARIABLE, &f),
+             3);
+    // What a loop or a `with` binds is not reported.
+    CHECK_EQ(inspect(a,
+                     "def f():\n    for a, b in g():\n        pass\n"
+                     "    with h() as (c, d):\n        pass\n",
+                     PY_INSPECT_UNUSED_VARIABLE, &f),
+             0);
+    // del reads the names it deletes.
+    CHECK_EQ(inspect(a, "def f():\n    x = 1\n    del x\n", PY_INSPECT_UNUSED_VARIABLE, &f), 0);
+    CHECK_EQ(inspect(a, "def f():\n    x = 1\n    y = 2\n    del x, y\n",
+                     PY_INSPECT_UNUSED_VARIABLE, &f),
+             0);
+    // Code that reads names no one can see: nothing is said to be unused.
+    CHECK_EQ(
+        inspect(a, "def f():\n    x = 1\n    exec 'print x'\n", PY_INSPECT_UNUSED_VARIABLE, &f), 0);
+    CHECK_EQ(
+        inspect(a, "def f():\n    x = 1\n    exec('print(x)')\n", PY_INSPECT_UNUSED_VARIABLE, &f),
+        0);
+    CHECK_EQ(
+        inspect(a, "def f():\n    x = 1\n    return locals()\n", PY_INSPECT_UNUSED_VARIABLE, &f),
+        0);
+    arena_free(a);
+}
+
+// A fix that adds a block indents it as the file does: by the first indented line of code.
+TEST(pyinspect_fixes_indent_as_the_file_does) {
+    Arena *a = arena_new(0);
+    CHECK_STR(fixed(a, "def f(b=[]):\n  return b\n", PY_INSPECT_MUTABLE_DEFAULT, 0),
+              S("def f(b=None):\n  if b is None:\n    b = []\n  return b\n"));
+    CHECK_STR(fixed(a, "def f(b=[]):\n\treturn b\n", PY_INSPECT_MUTABLE_DEFAULT, 0),
+              S("def f(b=None):\n\tif b is None:\n\t\tb = []\n\treturn b\n"));
+    CHECK_STR(
+        fixed(a, "class C:\n  def f(self, b=[]):\n    return b\n", PY_INSPECT_MUTABLE_DEFAULT, 0),
+        S("class C:\n  def f(self, b=None):\n    if b is None:\n      b = []\n"
+          "    return b\n"));
+    // A comment and a line of blanks do not say how the file indents.
+    CHECK_STR(fixed(a, "if x:\n        # note\n   \n\ndef f(b=[]):\n  return b\n",
+                    PY_INSPECT_MUTABLE_DEFAULT, 0),
+              S("if x:\n        # note\n   \n\ndef f(b=None):\n  if b is None:\n    b = []\n"
+                "  return b\n"));
+    // No more than eight columns a level.
+    CHECK_STR(fixed(a, "def f(b=[]):\n            return b\n", PY_INSPECT_MUTABLE_DEFAULT, 0),
+              S("def f(b=None):\n            if b is None:\n                    b = []\n"
+                "            return b\n"));
+    arena_free(a);
+}

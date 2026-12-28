@@ -1,0 +1,20 @@
+# Load Report reads a file chosen by hand, of any of the three formats; Clear forgets what
+# was loaded by hand.
+project coverage
+open src/calc.c
+---
+expect coverage
+disk-touch cov/cobertura.xml
+action coverage-load
+text cov/cobertura.xml
+key enter
+expect coverage.reports cov/cobertura.xml (cobertura)
+expect coverage 1:covered:2, 2:covered:2, 6:partial:1/2, 11:uncovered:0
+expect coverage.status 75%
+action coverage-load:cov/go.out
+expect coverage.reports cov/cobertura.xml (cobertura); cov/go.out (go)
+expect coverage.summary total 85% 6/7; pkg/half.go 100% 3/3; src/calc.c 75% 3/4
+action coverage-clear
+expect coverage.reports
+expect coverage
+quit

@@ -21,13 +21,8 @@ static bool is_space(char c) {
 }
 
 static bool parse_number(Str s, u32 *out) {
-    if (!s.len || s.len > 7) return false;
-    u32 n = 0;
-    for (usize i = 0; i < s.len; i++) {
-        if (s.ptr[i] < '0' || s.ptr[i] > '9') return false;
-        n = n * 10 + (u32)(s.ptr[i] - '0');
-    }
-    if (n < 1 || n > PROPOSAL_LINE_MAX) return false;
+    u32 n;
+    if (s.len > 7 || !str_to_u32(s, &n) || n < 1 || n > PROPOSAL_LINE_MAX) return false;
     *out = n;
     return true;
 }

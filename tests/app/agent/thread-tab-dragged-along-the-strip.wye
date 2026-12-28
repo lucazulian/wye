@@ -1,0 +1,52 @@
+# A thread's tab dragged along the strip goes where it is let go, in front of the tab under
+# the pointer's left half, and its thread is the one shown. Let go outside the strip, or where
+# it already is, it stays.
+project basic
+model
+---
+action agent-panel
+text say hello
+key enter
+expect agent.state idle
+action agent-new-thread
+text slow
+key enter
+expect agent.last slowly does it
+action agent-new-thread
+action agent-rename-thread
+text Third
+key enter
+expect agent.threads 3
+expect agent.thread:1 say hello
+expect agent.thread:2 slow
+expect agent.thread:3 Third
+# to the front
+drag agent thread-3 to agent thread-1
+expect agent.threads 3
+expect agent.thread Third
+expect agent.thread:1 Third
+expect agent.thread:2 say hello
+expect agent.thread:3 slow
+expect agent.last:2 Hello, wörld ✓
+# to the right: in front of the last one
+drag agent thread-1 to agent thread-3
+expect agent.thread Third
+expect agent.thread:1 say hello
+expect agent.thread:2 Third
+expect agent.thread:3 slow
+# onto the conversation: nothing moves, and the press showed the thread
+drag agent thread-1 by 0 200
+expect agent.thread say hello
+expect agent.thread:1 say hello
+expect agent.thread:2 Third
+expect agent.thread:3 slow
+# onto its own tab: nothing moves
+drag agent thread-2 by 8 0
+expect agent.thread Third
+expect agent.thread:2 Third
+# a click alone only shows the thread
+click agent thread-3
+expect agent.thread slow
+expect agent.thread:3 slow
+expect agent.last slowly does it
+quit

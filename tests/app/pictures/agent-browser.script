@@ -1,0 +1,17 @@
+# The picture of an agent's browser in the README and documentation/agent-browser.md: the
+# agent, followed, opened a page in its own browser; the Browser tab shows the page as the
+# browser draws it, with its address, its title and the buttons that take it over, picture it
+# and record it, and the conversation has what the agent read of it.
+wait 600
+action agent-panel
+action agent-trust-folder
+key down
+key enter
+action agent-follow
+text browse this: http://127.0.0.1:@PORT@/
+key enter
+wait 8000
+expect tab.kind browser
+expect-match browser shown running:yes pages:1 page:1 url:http://127\.0\.0\.1:@PORT@/ title:"Harbour Books"
+shot @OUT@/agent-browser.bmp
+quit

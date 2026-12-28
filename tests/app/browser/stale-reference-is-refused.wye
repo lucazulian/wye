@@ -1,0 +1,29 @@
+# A reference is of the page it was read from. After the page changed, the reference of an
+# older snapshot acts on nothing: the call fails and says to take a new snapshot.
+project lines
+model
+browser shop
+settings {"ai": {"base_url": "@MODEL@", "browser": {"program": "@BIN@/fake_browser"}, "web": {"allowed_sites": ["shop.test"]}}}
+---
+action agent-panel
+action agent-trust-folder
+key down
+key enter
+text browse this: http://shop.test/
+key enter
+expect-match agent.last link "Sign in" \[e2\]
+text call this: browser_click {"ref": "e2"}
+key enter
+expect-match agent.last ^called:(.|\n)*Clicked e2\.
+expect-match agent.last http://shop\.test/login
+# e2 was the link of the first page; this page has other references.
+text call this: browser_click {"ref": "e2"}
+key enter
+expect-match agent.last ^failed:
+expect-match agent.last take a new snapshot
+expect-match browser url:http://shop\.test/login
+# A reference no snapshot ever gave is refused the same way.
+text call this: browser_type {"ref": "e999", "text": "x"}
+key enter
+expect-match agent.last ^failed:
+quit

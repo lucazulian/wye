@@ -79,6 +79,11 @@ TextPointUtf16 rope_offset_to_point_utf16(const Rope *rope, u32 offset);
 // Out-of-range rows map to the end of the text, columns clamp to the line.
 u32 rope_point_to_offset(const Rope *rope, TextPoint point);
 u32 rope_point_utf16_to_offset(const Rope *rope, TextPointUtf16 point);
+// The byte offset with `units` UTF-16 code units (rope_offset_of_chars: code points) of the
+// text before it, in O(log n). Past the end it is the end; inside a surrogate pair it is the
+// start of the pair's code point. The other way is rope_summary_at(...).utf16 or .chars.
+u32 rope_offset_of_utf16(const Rope *rope, u32 units);
+u32 rope_offset_of_chars(const Rope *rope, u32 chars);
 // Offset of the first byte of a row, and of its end (before the '\n').
 u32 rope_line_start(const Rope *rope, u32 row);
 u32 rope_line_end(const Rope *rope, u32 row);

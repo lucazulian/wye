@@ -38,6 +38,7 @@ typedef struct PatternInfo {
     bool injection_combined; // (#set! injection.combined): one tree for all matches
     Str run_command;         // runnables: (#set! run.command "make {name}")
     Str run_results;         // (#set! run.results "junit"): what the run reports, and how
+    Str run_coverage;        // (#set! run.coverage "..."): the command that also measures coverage
     Str debug_config;        // (#set! debug.config "{...}"): a debug configuration, as JSON
     // (#offset! @capture 0 1 0 -1): the capture's text moved by bytes at both ends, as
     // the outline's name without its quotes. Rows must be 0; UINT32_MAX: none.

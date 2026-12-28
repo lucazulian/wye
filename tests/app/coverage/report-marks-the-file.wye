@@ -1,0 +1,14 @@
+# A report named in coverage.files is read with the project: the file it speaks of has its
+# lines marked when it is opened, and the status bar gives the file's figure.
+project coverage
+settings {"coverage": {"files": ["cov/lcov.info"]}}
+open src/calc.c
+---
+disk-touch cov/lcov.info
+expect coverage 1:covered:5, 2:covered:5, 5:covered:3, 6:covered:3, 7:partial:1/2, 8:uncovered:0, 11:uncovered:0, 12:uncovered:0
+expect coverage.shown yes
+expect coverage.stale no
+expect coverage.status 62%
+expect coverage.reports cov/lcov.info (lcov)
+expect coverage.summary total 58% 7/12; src/calc.c 62% 5/8; src/util.c 50% 2/4
+quit

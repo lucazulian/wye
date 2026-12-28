@@ -6,6 +6,17 @@
 
 // Queues an EV_ACTION for the application. Safe from inside the event pump.
 void window_post_action(const char *action);
+// Queues an EV_A11Y for the window: what a screen reader asked (A11yRequestKind), of which
+// node, with a range and a value (may be NULL). Safe from inside the event pump.
+void window_post_a11y(Window *w, u8 request, u64 id, u32 start, u32 len, const char *value);
+// Where the window's content is on the screen, for what a screen reader asks in screen
+// coordinates. False for a hidden window, which has no place there.
+bool window_screen_origin(Window *w, int *x, int *y);
+// Ends what the accessibility bridge keeps for the process (its connection, elsewhere than on
+// macOS). Called by platform_shutdown.
+void platform_a11y_shutdown(void);
+// The system's window: an NSWindow on macOS. NULL for a hidden window, and elsewhere.
+void *window_native(Window *w);
 
 #ifdef __APPLE__
 // nswindow is the application's NSWindow.

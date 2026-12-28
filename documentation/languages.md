@@ -323,7 +323,7 @@ reads and the captures it uses:
 | `folds.scm` | `@fold` | Blocks that Toggle Fold folds. Of the nodes starting on the cursor's line, the one that reaches furthest is folded |
 | `indents.scm` | `@indent` | A new line typed inside such a node (after its first character, before its last) is indented one level deeper than the line where the node starts. The innermost node wins |
 | `outline.scm` | `@item` (the whole symbol), `@name` (its name) | Go to Symbol, the outline panel, breadcrumbs and sticky lines. Nesting comes from items inside items |
-| `runnables.scm` | `@item`, `@name`, optional `@parent`; `(#set! run.command "...")`, optional `(#set! run.results "...")` and `(#set! debug.config "...")` | A ▶ in the gutter that runs the command in the terminal dock, and what its run reports |
+| `runnables.scm` | `@item`, `@name`, optional `@parent`; `(#set! run.command "...")`, optional `(#set! run.results "...")`, `(#set! run.coverage "...")` and `(#set! debug.config "...")` | A ▶ in the gutter that runs the command in the terminal dock, and what its run reports |
 | `cells.scm` | `@cell` | The lines that start a code cell, such as `# %%` in Python: a line across the view and a ▶ at each, and the cells in the outline by their titles. Only a capture at the start of its line counts, and its line must read `# %%` or `#%%`. See [Python](python.md#code-cells) |
 | `locals.scm` | `@definition.KIND` | The names the file defines, as a `KIND` of your choosing, for `#defined?` in the highlights. Recomputed with every parse |
 
@@ -394,6 +394,11 @@ given as `{junit}`; a result's name is the test's title and its class the innerm
 (after `::` or `.`, without `[parameters]` or `/subtests`) is the ▶'s name, and its class is the
 ▶'s `@parent` when there is one; a ▶ whose name is a result's class stands for all its tests.
 
+`run.coverage` is a second command, for Run with Coverage: the same run with the language's
+coverage tool, which writes its report to the file given as `{coverage}`, in any format
+[Code coverage](coverage.md) reads (the format is told from the report's content). It takes the
+placeholders of `run.command`. A ▶ without it has no Run with Coverage.
+
 `debug.config` is a debug configuration in JSON, as in `.wye/debug.json` (see
 [Debugger](debugger.md)), with the same placeholders, written inside JSON strings. Run > Debug
 at Cursor starts it.
@@ -403,6 +408,7 @@ at Cursor starts it.
  (#match? @name "^test")
  (#set! run.command "{python} -m pytest {file}::{name} --junitxml={junit}")
  (#set! run.results "junit")
+ (#set! run.coverage "{python} -m pytest --cov --cov-branch --cov-report=lcov:{coverage} {file}::{name} --junitxml={junit}")
  (#set! debug.config "{\"label\": \"{name}\", \"adapter\": \"debugpy\", \"module\": \"pytest\", \"args\": [\"{file}::{name}\"]}"))
 ```
 

@@ -69,6 +69,35 @@ static const SettingRow k_app_rows[] = {
      "Commands that run without asking, by their first words", 0, 0, SETTING_STRINGS, 0},
     {"ai.denied_commands", "AI agent", NULL, "Commands refused in every mode", 0, 0,
      SETTING_STRINGS, 0},
+    {"ai.web.search", "AI agent", NULL,
+     "The service web_search asks: none, searxng, or the id of a search provider an extension "
+     "brings",
+     0, 0, SETTING_STRING, 0},
+    {"ai.web.search_url", "AI agent", NULL,
+     "Where the SearXNG instance is, such as http://localhost:8888", 0, 0, SETTING_STRING, 0},
+    {"ai.web.allowed_sites", "AI agent", NULL,
+     "Sites the agents reach without asking, such as docs.python.org or localhost:5173", 0, 0,
+     SETTING_STRINGS, 0},
+    {"ai.web.denied_sites", "AI agent", NULL, "Sites never reached, by any request", 0, 0,
+     SETTING_STRINGS, 0},
+    {"ai.browser.enabled", "AI agent", NULL,
+     "The agents drive a browser of this machine (Chrome, Chromium, Edge, Brave) for pages that "
+     "need one",
+     0, 0, SETTING_BOOL, 0},
+    {"ai.browser.program", "AI agent", NULL,
+     "The browser to run, a path or a name on the PATH; empty: the first one found", 0, 0,
+     SETTING_STRING, 0},
+    {"ai.browser.viewport", "AI agent", NULL,
+     "The size of its pages in points, width then height: 320 to 3840 by 240 to 2160", 240, 3840,
+     SETTING_NUMBERS, SETTING_INTEGER},
+    {"ai.browser.record", "AI agent", NULL,
+     "Every browser session of a thread is recorded as a video beside its downloads", 0, 0,
+     SETTING_BOOL, 0},
+    {"ai.browser.idle_close", "AI agent", NULL,
+     "Seconds without a call after which a thread's browser is closed", 60, 86400, SETTING_NUMBER,
+     SETTING_INTEGER},
+    {"ai.browser.offer_to_external_agents", "AI agent", NULL,
+     "External agents are given the browser's tools too, as an MCP server", 0, 0, SETTING_BOOL, 0},
     {"ai.max_delegates", "AI agent", NULL,
      "Delegated threads one thread may have at work at once; 0: no delegation", 0,
      AGENT_DELEGATES_MAX, SETTING_NUMBER, SETTING_INTEGER},
@@ -1290,8 +1319,8 @@ static bool color_of(Str text, Color *out) {
 static void value_box(Draw *d, RectF box, Str text, Str placeholder, bool editing) {
     App *app = d->app;
     if (editing) {
-        field_draw(d->r, d->ui, d->sv->field, box, app->win->focus == FOCUS_EDITOR, placeholder,
-                   app->win->scale, app->now_ns);
+        field_draw(app, d->r, d->ui, d->sv->field, box, app->win->focus == FOCUS_EDITOR,
+                   placeholder, app->win->scale, app->now_ns);
         return;
     }
     gfx_rect_styled(d->r, box, g_theme.background, px(app, UI_RADIUS), ui_hair(app),
@@ -1337,7 +1366,7 @@ static f32 draw_row(Draw *d, i32 index, f32 x, f32 w, f32 y) {
         f32 side = px(app, UI_CHECKBOX_SIDE);
         RectF box = {x, y + (h - side) * 0.5f, side, side};
         bool on = v && v->type == JSON_BOOL && v->boolean;
-        ui_checkbox(app, box, on, false);
+        ui_checkbox(app, box, str_from_cstr(row->key), on, false);
         RectF hit = {x, y, side + gap + text_width(d->ui, S("Off")), h};
         text_at(d, on ? S("On") : S("Off"), x + side + gap, y + px(app, UI_INSET), g_theme.text,
                 clip);
@@ -1513,7 +1542,7 @@ void settings_view_draw(App *app, Tab *t, RectF area) {
     RectF lang_r = {open_r.x - gap - lw, y, lw, h};
     RectF search_r = {area.x + pad, y, MAX(lang_r.x - gap - area.x - pad, px(app, 80)), h};
     bool typing = app->win->focus == FOCUS_EDITOR && sv->search_focus && !sv->field_open;
-    field_draw(r, d.ui, sv->search, search_r, typing, S("Search settings, or @modified"),
+    field_draw(app, r, d.ui, sv->search, search_r, typing, S("Search settings, or @modified"),
                app->win->scale, app->now_ns);
     add_target(&d, search_r, HIT_SEARCH, 0, 0);
     i32 at = add_target(&d, lang_r, HIT_LANGUAGE, 0, 0);
@@ -1827,10 +1856,10 @@ bool settings_view_target(App *app, Str what, Str arg, RectF *out) {
         usize space = str_find_char(arg, ':');
         if (space != STR_NPOS && kind >= HIT_ITEM && kind != HIT_ITEM_ADD) {
             key = str_sub(arg, 0, space);
-            char number[16];
-            snprintf(number, sizeof number, "%.*s", (int)MIN(arg.len - space - 1, 15),
-                     arg.ptr + space + 1);
-            item = atoi(number) - 1;
+            // Items are counted from 1: what is not such a number names none of them.
+            u32 number = 0;
+            bool counted = str_to_u32(str_sub(arg, space + 1, arg.len), &number);
+            item = counted && number <= INT32_MAX ? (i32)number - 1 : -1;
         }
         u32 groups;
         const char *const *names = settings_groups(&groups);

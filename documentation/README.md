@@ -32,6 +32,7 @@ each key with its default and the values it takes. All the keys together are als
 | [Modal editing](modal-editing.md) | Vim's or Helix's keys over Wye's own: modes, operators and motions, selections first, registers, macros, the command line, settings |
 | [Macros](macros.md) | Keys, menus and typed text recorded and played back, macros saved by name, run from a list or a key, the file they are kept in |
 | [Display](display.md) | Soft wrap, folds, inlay hints, panes and tabs, recent tabs (Ctrl+Tab), windows and what they share, docks, the status bar |
+| [Accessibility](accessibility.md) | Screen readers (VoiceOver on macOS, Orca on Linux): what the window says of itself, announcements, regions and controls with the keyboard, Read as Text, sounds for what a line has, settings |
 | [Zen mode](zen-mode.md) | The text alone, in a column in the middle: what it hides, the status bar button, settings |
 | [Screen recording](recording.md) | The window or a tab recorded as a video with the microphone: status bar controls, pauses, encoders, settings |
 | [Keystrokes overlay](keystrokes.md) | The keys you press shown in bubbles over the window, for screencasts: modes, grouping, settings |
@@ -60,6 +61,7 @@ each key with its default and the values it takes. All the keys together are als
 | Page | What it covers |
 | --- | --- |
 | [Terminal and tasks](terminal-and-tasks.md) | The terminal dock, `tasks.json`, the ▶ run buttons in the gutter, test results |
+| [Code coverage](coverage.md) | Coverage reports (LCOV, Cobertura, Go) shown beside the lines, in the tree, the status bar, a summary tab and the review; Run with Coverage |
 | [Git](git.md) | Change marks, staging, the git panel, commits, branches, blame |
 | [Review](review.md) | Reviewing a change against any base: cards, comments, the guide |
 | [Review with the agent](review-agent.md) | The agent explains a change, proposes review comments you accept, discuss or dismiss |
@@ -87,6 +89,7 @@ each key with its default and the values it takes. All the keys together are als
 | [AI agent](ai-agent.md) | Model settings, the agent panel, @-mentions and slash commands, the rules library, profiles, checkpoints, MCP servers, external agents |
 | [Inline assistant](inline-assistant.md) | A selection rewritten as you describe it, a terminal command written from a description |
 | [Agent threads](agent-threads.md) | Threads kept and watched, worktrees, commands and permission modes, `wye ctl` |
+| [The agent on the web](agent-browser.md) | Pages fetched and searched by the agent, a browser it drives and you watch, site rules, recordings, `wye ctl browser` and `wye ctl mcp` |
 | [Edit predictions](edit-predictions.md) | Next-edit suggestions from a local model |
 | [Voice input](voice-input.md) | Dictation and spoken commands, through Whisper on your machine |
 | [Extensions](extensions.md) | Languages, themes and commands brought by WebAssembly extensions |

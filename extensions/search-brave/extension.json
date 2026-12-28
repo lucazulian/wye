@@ -1,0 +1,23 @@
+// Brave Search for Wye Agent's web_search tool. Choose it with
+// "ai": { "web": { "search": "brave" } } and give Wye the key in the
+// environment variable BRAVE_SEARCH_API_KEY.
+{
+    "id": "search-brave",
+    "name": "Brave Search",
+    "version": "1.0.0",
+    "description": "Searches the web with Brave Search's API, for Wye Agent.",
+    "module": "search.wasm",
+    "search_providers": [
+        {
+            "id": "brave",
+            "title": "Brave Search",
+            // The only host Wye sends this provider's request to.
+            "host": "api.search.brave.com",
+            // Sent as this header, from this environment variable.
+            "key_header": "X-Subscription-Token",
+            "key_env": "BRAVE_SEARCH_API_KEY",
+            "request": "brave_request",
+            "results": "brave_results"
+        }
+    ]
+}

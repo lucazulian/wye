@@ -1,0 +1,37 @@
+# A thread's browser is recorded from the Browser tab. When the recording is stopped the video
+# is in the thread's own folder and the conversation shows it as a card, which opens it,
+# reveals it or moves it to the Trash.
+project lines
+model
+browser shop
+tags macos
+settings {"ai": {"base_url": "@MODEL@", "browser": {"program": "@BIN@/fake_browser"}, "web": {"allowed_sites": ["shop.test"]}}}
+---
+action agent-panel
+action agent-trust-folder
+key down
+key enter
+text browse this: http://shop.test/
+key enter
+expect-match agent.last ^browsed:
+expect agent.cards 
+action agent-browser-record
+expect-match browser recording:yes
+advance 500
+text picture this: http://shop.test/
+key enter
+expect-match agent.last ^pictured:
+action agent-browser-record
+expect-match browser recording:no
+expect-match agent.transcript Recorded the browser: .*/browser/[^/]+/recordings/\d+\.mp4
+expect-match agent.cards ^\d+\.mp4: MP4 · 
+# The card asks what to do with the video; the Trash takes it and the card goes.
+click agent card-1
+expect-match picker ^The recording \d+\.mp4$
+expect picker.items 4
+key down
+key down
+key enter
+expect-match status was moved to the Trash$
+expect agent.cards 
+quit

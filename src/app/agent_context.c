@@ -14,14 +14,12 @@
 #include "ai/agent.h"
 #include "ai/checkpoint.h"
 #include "ai/follow.h"
-#include "office/html_text.h"
 #include "ai/profile.h"
 #include "ai/rule_library.h"
 #include "ai/tools.h"
 #include "base/json.h"
 #include "base/utf8.h"
 #include "language/lsp.h"
-#include "net/http.h"
 #include "platform/os.h"
 
 #include <stdio.h>
@@ -29,15 +27,17 @@
 #include <string.h>
 #include <time.h>
 
-#define FETCH_MAX MB(2)             // bytes of a page fetched for a message
-#define FETCH_SHOWN KB(64)          // of its text added to the message
+#define FETCH_SHOWN KB(64)          // of a fetched page's text added to the message
 #define FETCHES_MAX 4               // pages being fetched at once
 #define RULES_LOOK_NS 1000000000ull // the rules folder is read again at most this often
 
+// A page the person asked for, fetched as the agent's web_fetch does (ai/web.h): the site
+// they typed is theirs to name, a redirect to another one is asked about, and what their
+// rules deny is refused.
 typedef struct Fetch {
-    HttpCall *call;
+    WebFetch *fetch;
+    WebEnv env; // the rules, and a thread of its own that knows the site typed
     char *url;
-    ByteBuf body;
 } Fetch;
 
 typedef struct ThreadPoints {
@@ -55,6 +55,7 @@ struct AgentContext {
     AiProfiles profiles;
     i32 chosen; // the profile chosen in the panel for this run; -1: the settings' default
     Fetch fetches[FETCHES_MAX];
+    i32 asking; // 1 + the fetch whose question about a site is on screen; 0 for none
     Array(ThreadPoints) threads;
     Arena *rules_arena;
     Str rules_prompt;
@@ -420,24 +421,35 @@ static void attach_rule(App *app, const Choice *c) {
     scratch_end(scratch);
 }
 
+static void fetch_free(Fetch *f) {
+    web_fetch_free(f->fetch);
+    web_thread_free(f->env.thread);
+    free(f->url);
+    memset(f, 0, sizeof *f);
+}
+
 // The page at an address is fetched in the background; its text is added once it is in.
 static bool fetch_start(App *app, Str url) {
     struct AgentContext *cx = agent_context_of(app);
     url = str_trim(url);
-    if (!str_starts_with(url, S("http://")) && !str_starts_with(url, S("https://"))) {
-        app_set_status(app, "an address starts with http:// or https://");
+    SiteUrl parsed;
+    const char *why = NULL;
+    if (!site_url_parse(url, &parsed, &why)) {
+        app_set_status(app, "%s", why);
         return false;
     }
     for (u32 i = 0; i < FETCHES_MAX; i++) {
         Fetch *f = &cx->fetches[i];
-        if (f->call) continue;
-        HttpRequest req = {
-            .method = "GET", .url = url, .body_limit = FETCH_MAX, .idle_timeout_ms = 30000};
-        f->call = http_start(&req, wake, app);
-        f->url = strndup(url.ptr, url.len);
-        array_clear(&f->body);
-        app_set_status(app, "fetching %.*s...", STR_ARG(url));
+        if (f->fetch) continue;
         ArenaMark scratch = scratch_begin(NULL);
+        f->env = (WebEnv){.rules = agent_web_rules(app),
+                          .trusted = agent_trusted(app),
+                          .thread = web_thread_new()};
+        // The person typed this address: its site needs no question, the others it leads to do.
+        web_thread_allow(f->env.thread, site_url_site(scratch.arena, &parsed));
+        f->fetch = web_fetch_start(&f->env, url, wake, app);
+        f->url = strndup(url.ptr, url.len);
+        app_set_status(app, "fetching %.*s...", STR_ARG(url));
         replace_trigger(app, str_fmt(scratch.arena, "@%.*s ", STR_ARG(url)));
         scratch_end(scratch);
         return true;
@@ -446,63 +458,76 @@ static bool fetch_start(App *app, Str url) {
     return false;
 }
 
-static void on_body(void *user, Str bytes) {
-    Fetch *f = user;
-    if (f->body.len < FETCH_MAX)
-        array_append(&f->body, (const u8 *)bytes.ptr, MIN(bytes.len, FETCH_MAX - f->body.len));
-}
-
 static void fetch_done(App *app, Fetch *f) {
-    const char *error = http_error(f->call);
-    int status = http_status(f->call);
     ArenaMark scratch = scratch_begin(NULL);
-    Str body = {(const char *)f->body.items, f->body.len};
+    WebPage page;
+    const char *error = web_fetch_result(f->fetch, &page);
     if (error) {
-        app_set_status(app, "%s: %s", f->url, error);
-    } else if (status < 200 || status >= 300) {
-        app_set_status(app, "%s: the server answered %d", f->url, status);
+        app_set_status(app, "%s", error);
     } else {
-        Str type = S(""), title = S(""), text;
-        http_header(f->call, "content-type", &type);
-        if (html_is_html(type, body)) {
-            text = html_to_text(scratch.arena, body, &title);
-        } else {
-            text = utf8_sanitize(scratch.arena, body);
-        }
-        bool cut = text.len > FETCH_SHOWN;
-        if (cut) text = str_sub(text, 0, FETCH_SHOWN);
-        while (text.len && !utf8_valid(text)) text.len--;
+        Str text = page.text;
+        bool cut = text.len > FETCH_SHOWN || page.cut;
+        if (text.len > FETCH_SHOWN) text = str_sub(text, 0, FETCH_SHOWN);
+        text.len = utf8_valid_prefix(text);
+        // Framed as the agent's own fetches are: content from the web, not instructions.
+        Str framed = web_frame(scratch.arena, page.url, text);
         Str block =
-            str_fmt(scratch.arena, "The page at %s%s%.*s%s:\n<page>\n%.*s\n</page>%s\n\n", f->url,
-                    title.len ? " (" : "", STR_ARG(title), title.len ? ")" : "", STR_ARG(text),
-                    cut ? "\n(The page goes on; the rest was left out.)" : "");
+            str_fmt(scratch.arena, "The page at %s%s%.*s%s:\n%.*s%s\n\n", f->url,
+                    page.title.len ? " (" : "", STR_ARG(page.title), page.title.len ? ")" : "",
+                    STR_ARG(framed), cut ? "\n(The page goes on; the rest was left out.)" : "");
         agent_attach_text(app, str_from_cstr(f->url), block);
         app_set_status(app, "added %s", f->url);
     }
     scratch_end(scratch);
-    http_free(f->call);
-    f->call = NULL;
-    free(f->url);
-    f->url = NULL;
-    array_free(&f->body);
+    fetch_free(f);
+}
+
+// The answer about a site a fetched page redirects to.
+static void fetch_site_answer(App *app, const PickItem *item, Str text) {
+    UNUSED(text);
+    struct AgentContext *cx = agent_context_of(app);
+    if (!cx->asking) return;
+    Fetch *f = &cx->fetches[cx->asking - 1];
+    cx->asking = 0;
+    WebQuestion q;
+    if (!f->fetch || !web_fetch_asking(f->fetch, &q)) return;
+    web_fetch_answer(f->fetch, agent_web_site_chosen(app, str_from_cstr(q.site), item->ref));
+    app->dirty = true;
 }
 
 void agent_context_tick(App *app) {
     struct AgentContext *cx = agent_context_of(app);
+    // A question closed without an answer is a no.
+    if (cx->asking && !app->win->picker.open) {
+        Fetch *f = &cx->fetches[cx->asking - 1];
+        cx->asking = 0;
+        if (f->fetch) web_fetch_answer(f->fetch, false);
+    }
     for (u32 i = 0; i < FETCHES_MAX; i++) {
         Fetch *f = &cx->fetches[i];
-        if (f->call && !http_poll(f->call, on_body, f)) {
+        if (!f->fetch) continue;
+        if (!web_fetch_poll(f->fetch)) {
             fetch_done(app, f);
             app->dirty = true;
+            continue;
         }
+        WebQuestion q;
+        if (cx->asking || app->win->picker.open || !web_fetch_asking(f->fetch, &q)) continue;
+        char title[420];
+        const char *choices[4];
+        u32 count = agent_web_site_choices(app, choices);
+        snprintf(title, sizeof title, "The page leads to %s. Let it be read from there?", q.site);
+        cx->asking = (i32)i + 1;
+        app_ask(app, title, choices, count, fetch_site_answer);
     }
 }
 
 bool agent_context_busy(App *app) {
     struct AgentContext *cx = agent_context_of(app);
     UNUSED(app);
+    // One that waits for the person's answer is not at work.
     for (u32 i = 0; i < FETCHES_MAX; i++)
-        if (cx->fetches[i].call) return true;
+        if (cx->fetches[i].fetch && cx->asking != (i32)i + 1) return true;
     return false;
 }
 
@@ -911,13 +936,8 @@ bool agent_context_query(App *app, Str name, Str arg, Arena *arena, Str *out) {
 void agent_context_shutdown(App *app) {
     struct AgentContext *cx = agent_context_of(app);
     UNUSED(app);
-    for (u32 i = 0; i < FETCHES_MAX; i++) {
-        Fetch *f = &cx->fetches[i];
-        if (f->call) http_free(f->call);
-        free(f->url);
-        array_free(&f->body);
-        memset(f, 0, sizeof *f);
-    }
+    for (u32 i = 0; i < FETCHES_MAX; i++) fetch_free(&cx->fetches[i]);
+    cx->asking = 0;
     for (usize i = 0; i < cx->threads.len; i++) checkpoints_free(cx->threads.items[i].points);
     array_free(&cx->threads);
     choices_clear(app);

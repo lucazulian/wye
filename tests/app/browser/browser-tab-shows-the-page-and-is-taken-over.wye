@@ -1,0 +1,46 @@
+# The Browser tab shows the page the thread's browser is on. Take Over gives the page to the
+# person: a click in the picture is a click in the page, what is typed goes to the page and to
+# nothing else, and Hand Back gives it to the agent again.
+project lines
+model
+browser shop
+settings {"ai": {"base_url": "@MODEL@", "browser": {"program": "@BIN@/fake_browser"}, "web": {"allowed_sites": ["shop.test"]}}}
+---
+action agent-panel
+action agent-trust-folder
+key down
+key enter
+text shopping
+key enter
+text browse this: http://shop.test/
+key enter
+expect-match agent.last ^browsed:
+action agent-browser-show
+expect tab.kind browser
+expect tab Browser · shopping
+expect-match browser tab:open
+expect-match browser shown running:yes pages:1 page:1 url:http://shop\.test/ title:"Shop" taken-over:no
+expect-match browser picture:1280x800
+expect-visible browser-take-over
+# Before it is taken over a click in the picture does nothing to the page.
+click browser-page 120,55
+expect-match browser url:http://shop\.test/ title:"Shop"
+click browser-take-over
+expect-match browser taken-over:yes
+expect-match status the page is yours
+# The "Sign in" link of the page, then its password field.
+click browser-page 120,55
+expect-match browser url:http://shop\.test/login title:"Sign in · Shop" taken-over:yes
+click browser-page 120,95
+text opensesame
+expect-no-match agent.last opensesame
+expect-no-match agent.transcript opensesame
+expect-no-match agent.draft opensesame
+click browser-take-over
+expect-match browser taken-over:no
+expect-match status the page is the agent's again
+# The agent goes on from where the person left the page.
+action agent-panel
+text read the page
+key enter
+quit

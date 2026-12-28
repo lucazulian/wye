@@ -1,0 +1,19 @@
+# In plan mode a page is opened, read and pictured; nothing in it is clicked or typed.
+project lines
+model
+browser shop
+settings {"ai": {"base_url": "@MODEL@", "browser": {"program": "@BIN@/fake_browser"}}}
+---
+action agent-panel
+action agent-toggle-plan-mode
+expect agent.mode plan
+text which tools
+key enter
+expect-match agent.last browser_open
+expect-match agent.last browser_snapshot
+expect-match agent.last browser_screenshot
+expect-no-match agent.last browser_click
+expect-no-match agent.last browser_type
+expect-no-match agent.last browser_evaluate
+expect-no-match agent.last browser_upload
+quit

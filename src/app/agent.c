@@ -21,6 +21,7 @@
 #include "ai/rules.h"
 #include "ai/thread_file.h"
 #include "base/base64.h"
+#include "browser/browser.h"
 #include "base/utf8.h"
 #include "net/hosting.h"
 #include "platform/command.h"
@@ -127,6 +128,10 @@ typedef struct FileCard {
     u32 first, last;
 } FileCard;
 
+// A line of the conversation that names the video of a browser's session
+// (agent_browser.c writes it); the path follows.
+#define RECORDED_LINE "Recorded the browser: "
+
 #define NO_NOTE UINT32_MAX
 
 // ROW_DAY: the day, or a pause, before the notes that follow, between two rules.
@@ -214,6 +219,9 @@ typedef struct ThreadMeta {
     // What its tools see: the project, or its worktree. Made on first use, owned; it moves
     // with the thread between Agent and its Slot.
     ToolEnv *env;
+    // The web as its tools have it: the rules, and the sites the person said yes to in this
+    // thread. Made with env, owned, and it moves with the thread as env does.
+    WebEnv *web;
     ProjectSnapshot *project;      // its worktree's files; NULL for the project's
     ProjectSnapshot *next_project; // scanned since, taken when the thread is idle
     bool scanning;
@@ -223,7 +231,18 @@ typedef struct ThreadMeta {
     // here for env; NULL until it is first looked up, and for a thread without a worktree.
     Arena *git_arena;
     char git_for[1024]; // the worktree they are of
+    u8 said_state;      // the ThreadState a screen reader was last told of
 } ThreadMeta;
+
+// A thread's web environment as it is allocated: the folder of its browser is kept with it,
+// so that it stays where it is when the thread moves between Agent and its Slot.
+typedef struct ThreadWeb {
+    WebEnv env; // first: ThreadMeta.web points here, and is freed as this
+    char browser_dir[1200];
+    // `wye ctl --socket PATH mcp THREAD`, for an external agent.
+    char self[1100], socket[1100];
+    const char *offer[7];
+} ThreadWeb;
 
 // What a thread's tools are given as their `user`: the application, and whose they are.
 typedef struct ThreadCtx {
@@ -427,6 +446,11 @@ struct Agent {
     u64 spin_step;          // the step of the working marks last drawn
     Array(RectF) slot_tabs; // the tabs drawn, from the first one shown
     u32 first_tab;          // the thread of slot_tabs.items[0]
+    RectF strip;            // where the tabs are drawn
+    // A tab pressed and, once the pointer has gone far enough, on its way to another place
+    // of the strip. It is the tab of the thread shown: the press chose it.
+    bool tab_pressed, tab_moving;
+    f32 tab_x0, tab_y0, tab_x, tab_y;
     // Proposed changes.
     Array(Change) changes;
     bool review_stale;
@@ -466,6 +490,7 @@ struct Agent {
     bool open_apps;
     u64 *signin_opened;
     u64 asked_app;
+    char recording[1300]; // the video whose card was clicked, while the person is asked
     bool asking_app;
 };
 
@@ -1327,6 +1352,10 @@ void agent_attach_text(App *app, Str name, Str block) {
     app->dirty = true;
 }
 
+bool agent_trusted(App *app) {
+    return app->agent && app->agent->trusted;
+}
+
 void agent_shutdown(App *app) {
     Agent *a = app->agent;
     if (!a) return;
@@ -1501,6 +1530,11 @@ static void meta_free(ThreadMeta *m) {
         free(m->env);
         m->env = NULL;
     }
+    if (m->web) {
+        web_thread_free(m->web->thread);
+        free(m->web);
+        m->web = NULL;
+    }
     project_snapshot_free(m->project);
     project_snapshot_free(m->next_project);
     m->project = m->next_project = NULL;
@@ -1510,6 +1544,16 @@ static void meta_free(ThreadMeta *m) {
 }
 
 static void env_apply(App *app, ThreadMeta *m);
+
+// WYE_DATA_DIR/browser/<thread>: the profile, downloads, pictures and recordings of a thread's
+// browser. False when the name does not fit.
+static bool thread_browser_dir(const ThreadMeta *m, char *out, usize cap) {
+    ArenaMark scratch = scratch_begin(NULL);
+    Str data = config_data_dir(scratch.arena);
+    int n = snprintf(out, cap, "%.*s/browser/%s", STR_ARG(data), m->id);
+    scratch_end(scratch);
+    return n > 0 && (usize)n < cap && thread_id_valid(str_from_cstr(m->id));
+}
 
 // What the thread's tools see. Made on first use: the project's folder and files, or those of
 // the thread's worktree.
@@ -1529,6 +1573,12 @@ static ToolEnv *meta_env(App *app, ThreadMeta *m) {
             ASSERT(m->env->root);
             m->env->project = m->project;
         }
+        // With the folder of its browser, whose name the environment points at.
+        ThreadWeb *web = calloc(1, sizeof *web);
+        ASSERT(web);
+        m->web = &web->env;
+        m->web->thread = web_thread_new();
+        m->env->web = m->web;
         env_apply(app, m);
     }
     return m->env;
@@ -1687,6 +1737,38 @@ static void env_apply(App *app, ThreadMeta *m) {
     m->env->timeout_ms = a->command_timeout * 1000;
     m->env->rules = a->project_rules;
     m->env->command_rules = &a->command_rules;
+    if (m->web) {
+        m->web->rules = agent_web_rules(app);
+        m->web->search = agent_web_search(app);
+        m->web->trusted = a->trusted;
+        m->web->wake = wake;
+        m->web->wake_user = app;
+        // A browser of its own, in a folder named after the thread: none before it has a name.
+        ThreadWeb *web = (ThreadWeb *)m->web;
+        const char *program =
+            agent_web_browser(app, &m->web->browser_width, &m->web->browser_height);
+        if (program && m->id[0] &&
+            thread_browser_dir(m, web->browser_dir, sizeof web->browser_dir)) {
+            m->web->browser = program;
+            m->web->browser_dir = web->browser_dir;
+        } else {
+            m->web->browser = NULL;
+        }
+        // An external agent is named a server that drives the same browser.
+        const char *socket = control_socket(app);
+        ArenaMark scratch = scratch_begin(NULL);
+        const char *self = process_self(scratch.arena);
+        m->web->offer = NULL;
+        if (m->web->browser && agent_web_browser_offered_out(app) && socket && self &&
+            strlen(self) < sizeof web->self && strlen(socket) < sizeof web->socket) {
+            snprintf(web->self, sizeof web->self, "%s", self);
+            snprintf(web->socket, sizeof web->socket, "%s", socket);
+            const char *offer[] = {web->self, "ctl", "--socket", web->socket, "mcp", m->id, NULL};
+            memcpy(web->offer, offer, sizeof offer);
+            m->web->offer = web->offer;
+        }
+        scratch_end(scratch);
+    }
     m->env->plan_write = plan_write;
     // A thread that was itself delegated delegates nothing: one level, no chains.
     bool delegates = delegation_offered(app, m);
@@ -2128,6 +2210,13 @@ static void delete_answered(App *app, const PickItem *item, Str text) {
         return;
     }
     if (a->threads_dir) thread_delete(a->threads_dir, a->meta.id);
+    // Its browser goes with it: the profile it signed in with, what it saved and recorded.
+    char browser_dir[1200];
+    if (thread_browser_dir(&a->meta, browser_dir, sizeof browser_dir)) {
+        agent_browser_thread_gone(app, a->meta.id);
+        if (a->meta.web) web_thread_browser_close(a->meta.web->thread);
+        browser_data_remove(browser_dir);
+    }
     a->meta.saved = 0;
     a->meta.id[0] = 0; // nothing is written for it any more
     slot_close(app, a->current);
@@ -2922,6 +3011,48 @@ static void slot_close(App *app, u32 k) {
         (void)keep;
     }
     app->dirty = true;
+}
+
+// Moves the thread at `from` to the place `to`, past the ones between; the thread shown
+// stays shown.
+static void slot_move(App *app, u32 from, u32 to) {
+    Agent *a = app->agent;
+    if (from >= a->slots.len || to >= a->slots.len || from == to) return;
+    // What notify_tick knows of a thread goes with it, or one that asks would say so again.
+    bool watched = a->watched.len >= a->slots.len;
+    for (u32 k = from; k != to;) {
+        u32 next = from < to ? k + 1 : k - 1;
+        Slot slot = a->slots.items[k];
+        a->slots.items[k] = a->slots.items[next];
+        a->slots.items[next] = slot;
+        if (watched) {
+            AiWatch watch = a->watch.items[k];
+            a->watch.items[k] = a->watch.items[next];
+            a->watch.items[next] = watch;
+            const void *who = a->watched.items[k];
+            a->watched.items[k] = a->watched.items[next];
+            a->watched.items[next] = who;
+        }
+        if (a->current == k)
+            a->current = next;
+        else if (a->current == next)
+            a->current = k;
+        k = next;
+    }
+    // A thread's file says where its tab is, for the next start.
+    for (u32 k = MIN(from, to); k <= MAX(from, to); k++) save_slot(app, k, false);
+    app->dirty = true;
+}
+
+// The thread in front of whose tab the one dragged would go, let go at x, y: slots.len for
+// after the last. False outside the strip.
+static bool tab_drop_before(const Agent *a, f32 x, f32 y, u32 *before) {
+    if (!a->tab_moving || !rect_contains(a->strip, x, y)) return false;
+    u32 i = 0;
+    while (i < a->slot_tabs.len && a->slot_tabs.items[i].x + a->slot_tabs.items[i].w * 0.5f < x)
+        i++;
+    *before = a->first_tab + i;
+    return true;
 }
 
 static void renamed(App *app, const PickItem *item, Str text) {
@@ -3946,6 +4077,17 @@ static void mcp_permission_answer(App *app, const PickItem *item, Str text) {
     ai_agent_answer(a->thread, q->request, item->ref >= 1);
 }
 
+// The person's answer about a site: deny, allow for this thread, or keep a rule.
+static void site_permission_answer(App *app, const PickItem *item, Str text) {
+    UNUSED(text);
+    Agent *a = app->agent;
+    a->asking = false;
+    const AiQuestion *q = a->thread ? ai_agent_question(a->thread) : NULL;
+    if (!q || !q->request || q->request != a->asked_ai) return;
+    ai_agent_answer(a->thread, q->request,
+                    agent_web_site_chosen(app, str_from_cstr(q->site), item->ref));
+}
+
 // The question of a thread, with the choices its kind has. "Refuse" comes first: an Enter
 // meant for something else must not say yes.
 static void ask_ai_question(App *app, const AiQuestion *q) {
@@ -3955,6 +4097,20 @@ static void ask_ai_question(App *app, const AiQuestion *q) {
     if (q->kind == AI_ASK_IMAGE) {
         const char *choices[] = {"Refuse", "Generate"};
         app_ask(app, q->title, choices, 2, ai_permission_answer);
+        return;
+    }
+    // What the browser asks has no "always": a script is asked once a site, a file every time.
+    if (q->kind == AI_ASK_SCRIPT || q->kind == AI_ASK_UPLOAD || q->kind == AI_ASK_DOWNLOAD) {
+        const char *choices[] = {"Refuse", q->kind == AI_ASK_SCRIPT   ? "Run"
+                                           : q->kind == AI_ASK_UPLOAD ? "Give the File"
+                                                                      : "Save"};
+        app_ask(app, q->title, choices, 2, ai_permission_answer);
+        return;
+    }
+    if (q->kind == AI_ASK_SITE) {
+        const char *choices[4];
+        u32 count = agent_web_site_choices(app, choices);
+        app_ask(app, q->title, choices, count, site_permission_answer);
         return;
     }
     ArenaMark scratch = scratch_begin(NULL);
@@ -4734,6 +4890,25 @@ void agent_acted(App *app) {
     follow_set(app, false);
 }
 
+// A thread that finished, failed or waits for the person is announced once, by its title.
+static void announce_state(App *app, u32 k) {
+    ThreadMeta *m = meta_at(app->agent, k);
+    Slot s = slot_at(app->agent, k);
+    ThreadState now = slot_state(&s);
+    // The thread on screen is never unseen: from work to idle is its answer having come.
+    if (now == THREAD_IDLE && m->said_state == THREAD_WORKING) now = THREAD_DONE;
+    if (now == m->said_state) return;
+    char title[96];
+    slot_title(&s, title, sizeof title);
+    if (now == THREAD_DONE)
+        app_announcef(app, ANNOUNCE_AGENT, "%s: answer finished", title);
+    else if (now == THREAD_FAILED)
+        app_announcef(app, ANNOUNCE_AGENT, "%s: failed", title);
+    else if (now == THREAD_ASKING)
+        app_announcef(app, ANNOUNCE_AGENT, "%s: waiting for permission", title);
+    m->said_state = (u8)now;
+}
+
 void agent_tick(App *app) {
     Agent *a = app->agent;
     a->env.root = app->root;
@@ -4758,6 +4933,7 @@ void agent_tick(App *app) {
     permission_tick(app);
     mcp_tick(app);
     notify_tick(app);
+    agent_browser_tick(app);
     // Threads in the project's folder see its files as they are now; one in a worktree takes
     // its new scan when idle, its tools reading the old one until then.
     for (u32 k = 0; k < a->slots.len; k++) {
@@ -4782,6 +4958,7 @@ void agent_tick(App *app) {
         a->meta.unseen = false;
         app->dirty = true;
     }
+    for (u32 k = 0; k < a->slots.len; k++) announce_state(app, k);
     threads_tick(app);
     const Transcript *t = transcript(a);
     if (t != a->seen || (t && t->revision != a->seen_revision)) {
@@ -5298,6 +5475,10 @@ static void layout_rows(App *app, u32 cols) {
                                          is_busy && i + 1 == t->notes.len, a->rows_arena);
         rich_rows(app, text, width, &row, &offset);
         if (user) attached_rows(app, text, width, &row, &offset);
+        // The video of a browser's session, as a card while its file is there.
+        if (n->kind == NOTE_INFO && str_starts_with(text, S(RECORDED_LINE)) &&
+            card_rows(app, str_sub(text, sizeof RECORDED_LINE - 1, text.len), row, &offset))
+            row.first = false;
         if (tool && n->detail.len)
             rich_rows(app, (Str){(const char *)n->detail.items, n->detail.len}, width, &row,
                       &offset);
@@ -5536,7 +5717,16 @@ static void list_press(App *app, const Event *ev) {
 
 bool agent_panel_drag(App *app, f32 x, f32 y) {
     Agent *a = app->agent;
-    if (!a || !a->selecting) return false;
+    if (!a) return false;
+    if (a->tab_pressed) {
+        f32 dx = x - a->tab_x0, dy = y - a->tab_y0;
+        if (!a->tab_moving && dx * dx + dy * dy < px(app, 6) * px(app, 6)) return false;
+        a->tab_moving = true;
+        a->tab_x = x;
+        a->tab_y = y;
+        return true;
+    }
+    if (!a->selecting) return false;
     // Past the edge of the list it scrolls, a line per move.
     if (y < a->list.y) {
         a->scroll -= a->row_h;
@@ -5551,7 +5741,13 @@ bool agent_panel_drag(App *app, f32 x, f32 y) {
 
 void agent_panel_release(App *app) {
     Agent *a = app->agent;
-    if (!a || !a->selecting) return;
+    if (!a) return;
+    u32 before;
+    if (tab_drop_before(a, a->tab_x, a->tab_y, &before))
+        slot_move(app, a->current, before > a->current ? before - 1 : before);
+    if (a->tab_moving) app->dirty = true;
+    a->tab_pressed = a->tab_moving = false;
+    if (!a->selecting) return;
     a->selecting = false;
     if (a->sel_anchor.note == a->sel_head.note && a->sel_anchor.offset == a->sel_head.offset) {
         a->selected = false;
@@ -5970,12 +6166,41 @@ static int card_at(const Agent *a, f32 x, f32 y) {
     return -1;
 }
 
-// Opens the file of a card, its lines selected when it is of lines.
+static void recording_answer(App *app, const PickItem *item, Str text) {
+    UNUSED(text);
+    Agent *a = app->agent;
+    const char *name = strrchr(a->recording, '/') ? strrchr(a->recording, '/') + 1 : a->recording;
+    if (item->ref == 0) {
+        window_open_file(app->win->window, a->recording);
+    } else if (item->ref == 1) {
+        window_reveal(app->win->window, a->recording);
+    } else if (item->ref == 2) {
+        if (platform_trash(a->recording))
+            app_set_status(app, "%s was moved to the Trash", name);
+        else
+            app_set_status(app, "%s could not be moved to the Trash", name);
+        a->rows_of = NULL; // its card goes with it
+        app->dirty = true;
+    }
+}
+
+// Opens the file of a card, its lines selected when it is of lines. A video is the system's
+// player's to show: the person chooses between that, its folder and the Trash.
 static void open_card(App *app, int which) {
     Agent *a = app->agent;
     if (which < 0 || (u32)which >= a->cards_shown) return;
     // The card is the rows', which opening a tab may lay out again.
     const FileCard *card = a->cards[which].card;
+    if (str_ends_with(card->name, S(".mp4"))) {
+        static const char *const choices[] = {"Open in the System's Player",
+                                              "Reveal in File Manager", "Move to Trash", "Cancel"};
+        char title[300];
+        snprintf(title, sizeof title, "The recording %.*s", (int)MIN(card->name.len, 200),
+                 card->name.ptr);
+        snprintf(a->recording, sizeof a->recording, "%s", card->path);
+        app_ask(app, title, choices, 4, recording_answer);
+        return;
+    }
     char *path = strdup(card->path);
     ASSERT(path);
     u32 first = card->first, last = card->last;
@@ -6069,6 +6294,7 @@ void agent_panel_draw(App *app, RectF area) {
     }
     f32 right_edge = a->top_button.x;
     RectF room = {area.x, area.y, right_edge - area.x, head_h};
+    a->strip = room;
     gfx_clip(r, &room);
     f32 tx = area.x, close_w = px(app, 18), tpad = px(app, 10);
     f32 base = area.y + roundf((head_h - um.line_height) * 0.5f) + um.baseline;
@@ -6092,7 +6318,7 @@ void agent_panel_draw(App *app, RectF area) {
         RectF b = {tx, area.y, w, head_h};
         array_push(&a->slot_tabs, b);
         // Its title in full and where it works, under the pointer.
-        if (ui_hot(app, b)) {
+        if (ui_hot(app, b) && !a->tab_moving) {
             char title[96];
             slot_title(&s, title, sizeof title);
             int n = snprintf(tip, sizeof tip, "%s \xc2\xb7 ", title);
@@ -6141,6 +6367,15 @@ void agent_panel_draw(App *app, RectF area) {
     }
     gfx_clip(r, NULL);
     gfx_rect(r, (RectF){area.x, area.y + head_h - hair, area.w, hair}, g_theme.gutter_line);
+    // Where the tab dragged would go, when that is another place.
+    u32 drop_before;
+    if (tab_drop_before(a, a->tab_x, a->tab_y, &drop_before) && drop_before != a->current &&
+        drop_before != a->current + 1) {
+        u32 i = drop_before - a->first_tab;
+        f32 at = i < a->slot_tabs.len ? a->slot_tabs.items[i].x
+                                      : a->slot_tabs.items[i - 1].x + a->slot_tabs.items[i - 1].w;
+        gfx_rect(r, (RectF){at - px(app, 1), area.y, MAX(2, px(app, 2)), head_h}, g_theme.accent);
+    }
     const char *busy_installing = installing(a);
 
     // Bottom: one frame with the field and, under the text, a row of
@@ -6896,6 +7131,20 @@ void agent_panel_draw(App *app, RectF area) {
                   roundf(lit.y + lit.h * 0.4f) + um.baseline, g_theme.accent, lit.x,
                   lit.x + lit.w - pad);
     }
+    // The title of a tab dragged follows the pointer.
+    if (a->tab_moving) {
+        char label[120];
+        tab_label(a, a->current, label, sizeof label);
+        Str name = str_from_cstr(label);
+        f32 w = ceilf(text_width(app->win->ui_fonts, name)) + 2 * px(app, UI_PAD);
+        RectF box = {a->tab_x + px(app, 10), a->tab_y + px(app, 10), w,
+                     um.line_height + px(app, 8)};
+        Color bg = g_theme.tab_active;
+        bg.a = 1;
+        gfx_rect_styled(r, box, bg, px(app, UI_RADIUS), ui_hair(app), g_theme.popup_border);
+        draw_text(r, app->win->ui_fonts, name, box.x + px(app, UI_PAD),
+                  box.y + px(app, 4) + um.baseline, g_theme.tab_active_text, box.x, box.x + box.w);
+    }
     // An icon says its name and its state, the branch where the thread works and a tab where
     // its thread works, in a small box above the control or under the tab.
     snprintf(a->tip_shown, sizeof a->tip_shown, "%s", tip);
@@ -7034,6 +7283,12 @@ void agent_panel_click(App *app, const Event *ev) {
         } else {
             slot_switch(app, (u32)tab);
             if (ev->clicks == 2) act_agent(app, AGENT_RENAME_THREAD, 0);
+            // It may be on its way to another place of the strip: see agent_panel_drag.
+            if (ev->button == 1 && ev->clicks == 1) {
+                a->tab_pressed = true;
+                a->tab_x0 = x;
+                a->tab_y0 = y;
+            }
         }
     } else if (rect_contains(a->top_button, x, y)) {
         act_agent(app, AGENT_NEW_THREAD, 0);
@@ -7119,6 +7374,8 @@ void agent_panel_context(App *app, const Event *ev) {
         {"Review Thread's Branch", "agent-review-worktree"},
         {"Take Thread's Work...", "agent-take-work"},
         {"Next Thread", "agent-next-thread"},
+        {"Move Thread Left", "agent-move-thread-left"},
+        {"Move Thread Right", "agent-move-thread-right"},
         {"Threads...", "agent-threads"},
         {"Next Thread Needing You", "agent-next-attention"},
         {"Rename Thread...", "agent-rename-thread"},
@@ -7291,6 +7548,8 @@ Editor *agent_editor(App *app) {
 
 bool agent_enabled(App *app, const char *action) {
     Agent *a = app->agent;
+    if (!strcmp(action, "agent-move-thread-left")) return a->current > 0;
+    if (!strcmp(action, "agent-move-thread-right")) return a->current + 1 < a->slots.len;
     if (!strcmp(action, "agent-plan-open")) return a->meta.plan.text && a->chosen < 0;
     if (!strcmp(action, "agent-plan-revise"))
         return plan_open_now(app, busy(a)) && a->meta.plan.comments.len > 0;
@@ -7388,6 +7647,12 @@ void act_agent(App *app, int what, int b) {
         break;
     case AGENT_NEXT_THREAD:
         slot_switch(app, (a->current + 1) % a->slots.len);
+        break;
+    case AGENT_MOVE_THREAD_LEFT:
+        if (a->current > 0) slot_move(app, a->current, a->current - 1);
+        break;
+    case AGENT_MOVE_THREAD_RIGHT:
+        slot_move(app, a->current, a->current + 1);
         break;
     case AGENT_RENAME_THREAD:
         app_show_side(app, SIDE_AGENT);
@@ -8868,6 +9133,16 @@ static void delegations_tick(App *app) {
     }
 }
 
+Str agent_last_answer(App *app, Arena *arena) {
+    const Transcript *t = app->agent ? transcript(app->agent) : NULL;
+    for (usize i = t ? t->notes.len : 0; i-- > 0;) {
+        const Note *n = &t->notes.items[i];
+        if (n->kind == NOTE_ASSISTANT)
+            return str_dup(arena, (Str){(const char *)n->text.items, n->text.len});
+    }
+    return S("");
+}
+
 void agent_focus_field(App *app) {
     app_show_side(app, SIDE_AGENT);
     app->win->focus = FOCUS_AGENT;
@@ -8920,4 +9195,64 @@ bool agent_restore_file(App *app, const CheckpointFile *f) {
     app->dirty = true;
     scratch_end(scratch);
     return true;
+}
+
+// --- the threads' browsers (agent_browser.c) ---------------------------------------------------
+
+const ToolEnv *agent_thread_env(App *app, Str id) {
+    Agent *a = app->agent;
+    i32 k = a ? slot_of(a, id) : -1;
+    if (k < 0) return NULL;
+    ThreadMeta *m = meta_at(a, (u32)k);
+    ToolEnv *env = meta_env(app, m);
+    env_apply(app, m);
+    return env;
+}
+
+u32 agent_browser_threads(App *app, AgentBrowserThread *out, u32 cap) {
+    Agent *a = app->agent;
+    u32 n = 0;
+    for (u32 k = 0; a && k < a->slots.len && n < cap; k++) {
+        ThreadMeta *m = meta_at(a, k);
+        Browser *b = m->web ? web_thread_browser_peek(m->web->thread) : NULL;
+        if (!b) continue;
+        Slot s = slot_at(a, k);
+        AgentBrowserThread *t = &out[n++];
+        *t = (AgentBrowserThread){.browser = b,
+                                  .current = k == a->current,
+                                  .working = slot_busy(&s),
+                                  .dir = m->web->browser_dir};
+        snprintf(t->id, sizeof t->id, "%s", m->id);
+        slot_title(&s, t->title, sizeof t->title);
+    }
+    return n;
+}
+
+void agent_browser_close_of(App *app, const char *id) {
+    ThreadMeta *m = app->agent ? meta_of_id(app->agent, id) : NULL;
+    if (m && m->web) web_thread_browser_close(m->web->thread);
+}
+
+void agent_browser_note(App *app, const char *id, Str text) {
+    Agent *a = app->agent;
+    for (u32 k = 0; a && k < a->slots.len; k++) {
+        if (strcmp(meta_at(a, k)->id, id) != 0) continue;
+        Slot s = slot_at(a, k);
+        if (s.thread) {
+            ai_agent_note(s.thread, text);
+        } else if (s.acp) {
+            Transcript *t = acp_transcript(s.acp);
+            transcript_add(t, NOTE_INFO, text);
+            t->revision++;
+        }
+        app->dirty = true;
+    }
+}
+
+const char *agent_current_thread(App *app) {
+    return app->agent ? app->agent->meta.id : "";
+}
+
+bool agent_following(App *app) {
+    return app->agent && app->agent->following;
 }

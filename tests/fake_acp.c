@@ -31,6 +31,7 @@
 
 static Arena *g_arena;
 static char g_cwd[4096];
+static char g_servers[2048]; // the MCP servers the session was opened with: "name: command args"
 
 static void say(Str json) {
     fwrite(json.ptr, 1, json.len, stdout);
@@ -231,6 +232,14 @@ static void prompt(const JsonValue *id, Str text) {
                              : "cd .claude/worktrees/rec/.. && cd ../.. && git status");
         update("{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\","
                "\"text\":\"ran it\"}}");
+        respond(id, "{\"stopReason\":\"end_turn\"}");
+        return;
+    }
+    if (str_find(text, S("which servers")) != STR_NPOS) {
+        update(str_cstr(g_arena, str_fmt(g_arena,
+                                         "{\"sessionUpdate\":\"agent_message_chunk\",\"content\":"
+                                         "{\"type\":\"text\",\"text\":\"servers: %s\"}}",
+                                         g_servers[0] ? g_servers : "none")));
         respond(id, "{\"stopReason\":\"end_turn\"}");
         return;
     }
@@ -581,6 +590,19 @@ int main(int argc, char **argv) {
                 exit(4);
             memcpy(g_cwd, cwd.ptr, cwd.len);
             g_cwd[cwd.len] = 0;
+            g_servers[0] = 0;
+            for (u32 k = 0; k < servers->item_count; k++) {
+                const JsonValue *server = servers->items[k], *args = json_get(server, "args");
+                usize at = strlen(g_servers);
+                snprintf(g_servers + at, sizeof g_servers - at, "%s%.*s: %.*s", k ? "; " : "",
+                         STR_ARG(json_str(json_get(server, "name"), S("?"))),
+                         STR_ARG(json_str(json_get(server, "command"), S("?"))));
+                for (u32 n = 0; args && args->type == JSON_ARRAY && n < args->item_count; n++) {
+                    at = strlen(g_servers);
+                    snprintf(g_servers + at, sizeof g_servers - at, " %.*s",
+                             STR_ARG(json_str(args->items[n], S("?"))));
+                }
+            }
             respond(id, str_cstr(g_arena,
                                  str_fmt(g_arena, "{\"sessionId\":\"sess_1\",\"configOptions\":%s}",
                                          config_options())));

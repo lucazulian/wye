@@ -95,19 +95,37 @@ static void button_draw(App *app, RectF box, Str label, UiIcon icon, bool has_ic
     if (state & UI_DROPDOWN) dropdown_mark(app, box, g_theme.dim);
 }
 
+// The button's node: pressed by a click in its middle, as the code that drew it expects.
+static void button_node(App *app, RectF box, Str label, u32 state) {
+    A11yNode *n = a11y_node(app, label, A11Y_BUTTON, label, box);
+    if (!n) return;
+    n->actions = A11Y_PRESS;
+    if (state & UI_DISABLED) n->state |= A11Y_DISABLED;
+    if (state & UI_ON) n->state |= A11Y_SELECTED;
+    if (state & UI_DROPDOWN) n->description = S("opens a menu");
+}
+
 void ui_button(App *app, RectF box, Str label, UiButtonKind kind, u32 state) {
     button_draw(app, box, label, 0, false, kind, state, NULL);
+    button_node(app, box, label, state);
 }
 
 void ui_button_ink(App *app, RectF box, Str label, Color ink, u32 state) {
     button_draw(app, box, label, 0, false, UI_BUTTON_FLAT, state, &ink);
+    button_node(app, box, label, state);
 }
 
-void ui_icon_button(App *app, RectF box, UiIcon icon, UiButtonKind kind, u32 state) {
+void ui_icon_button(App *app, RectF box, UiIcon icon, Str label, UiButtonKind kind, u32 state) {
     button_draw(app, box, S(""), icon, true, kind, state, NULL);
+    button_node(app, box, label, state);
 }
 
-void ui_checkbox(App *app, RectF box, bool on, bool partly) {
+void ui_checkbox(App *app, RectF box, Str label, bool on, bool partly) {
+    A11yNode *n = a11y_node(app, label, A11Y_CHECKBOX, label, box);
+    if (n) {
+        n->actions = A11Y_PRESS;
+        n->state |= on ? A11Y_CHECKED : partly ? A11Y_MIXED : 0;
+    }
     Renderer *r = app->win->renderer;
     gfx_rect_styled(r, box, on ? g_theme.accent : color_alpha(g_theme.background, 0),
                     px(app, UI_RADIUS_MARK), ui_hair(app), on ? g_theme.accent : g_theme.dim);

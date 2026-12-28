@@ -1,0 +1,9 @@
+# "tab_moves_focus": true starts with Tab moving between controls.
+project basic
+open notes.md
+settings {"accessibility": {"screen_reader": "on", "tab_moves_focus": true}}
+---
+expect a11y.tab-moves-focus true
+key tab
+expect a11y.focus button: markdown preview
+quit

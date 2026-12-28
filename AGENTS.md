@@ -112,13 +112,13 @@ Everything goes through the Makefile, a thin wrapper around CMake presets.
 | `make check` | `format-check`, `werror`, `test`, `app-test` and every `smoke-*`, in turn, stopping at the first failure. Needs a display |
 | `build/debug/wye_tests [filter]` | Only the tests whose name contains `filter` (fastest loop) |
 | `make app-test` | The application tests `tests/app/<area>/*.wye`, in parallel, under ASan/UBSan; `TESTS="undo find"` filters, `TAGS=slow`, `JOBS=n`, `ALL=1`. Needs a display |
-| `make screenshots` | macOS: the README's pictures of the review, of agent threads, of a plan to review, of delegated threads, of an agent followed, of Mermaid diagrams, of a notebook, of Python, of a value viewed as a table, of a spreadsheet, of the Settings tab, of an update's card, of the list of themes, of the Containers tab, of the Podman tab, of the Kubernetes tab, of Vim mode, of a 3D model, of a circuit board, of the debugger, of the HTTP client and of a merge conflict again, from `tests/app/screenshots/*.wye` (tagged `screenshot`, so `make app-test` skips them) into `documentation/screenshots/review-*.png`, `agent-threads*.png`, `agent-plan.png`, `agent-delegate.png`, `agent-follow.png`, `markdown-preview.png`, `mermaid.png`, `notebook.png`, `python.png`, `data-table.png`, `spreadsheet.png`, `settings-editor.png`, `update.png`, `theme-picker.png`, `containers.png`, `podman.png`, `kubernetes.png`, `modal-editing.png`, `3d-model.png`, `3d-model-text.png`, `circuit-board.png`, `circuit-board-text.png`, `debugger.png`, `http-client.png` and `merge-conflict.png`; then `editor.png`, `search.png`, `preview.png`, `project-statistics.png`, `hex-editor.png`, `compare.png` and `git.png` from `tests/app/readme/*.wye`, on a copy of Wye's sources in `build/readme-shots`, and from `tests/app/pictures.sh` those that need a program beside Wye: `language-servers.png`, `terminal.png`, `data-sources.png`, `edit-predictions.png`, `embedded.png`, `collaboration.png`, `remote-development.png`, `voice-input.png`, `recording.png` |
+| `make screenshots` | macOS: the README's pictures of the review, of agent threads, of a plan to review, of delegated threads, of an agent followed, of Mermaid diagrams, of a notebook, of Python, of a value viewed as a table, of a spreadsheet, of the Settings tab, of an update's card, of the list of themes, of the Containers tab, of the Podman tab, of the Kubernetes tab, of Vim mode, of the keyboard on a control with Accessibility Help, of a 3D model, of a circuit board, of the debugger, of the HTTP client, of a merge conflict and of code coverage again, from `tests/app/screenshots/*.wye` (tagged `screenshot`, so `make app-test` skips them) into `documentation/screenshots/review-*.png`, `agent-threads*.png`, `agent-plan.png`, `agent-delegate.png`, `agent-follow.png`, `markdown-preview.png`, `mermaid.png`, `notebook.png`, `python.png`, `data-table.png`, `spreadsheet.png`, `settings-editor.png`, `update.png`, `theme-picker.png`, `containers.png`, `podman.png`, `kubernetes.png`, `modal-editing.png`, `accessibility.png`, `3d-model.png`, `3d-model-text.png`, `circuit-board.png`, `circuit-board-text.png`, `debugger.png`, `http-client.png`, `merge-conflict.png` and `coverage.png`; then `editor.png`, `search.png`, `preview.png`, `project-statistics.png`, `hex-editor.png`, `compare.png` and `git.png` from `tests/app/readme/*.wye`, on a copy of Wye's sources in `build/readme-shots`, and from `tests/app/pictures.sh` those that need a program beside Wye: `language-servers.png`, `terminal.png`, `data-sources.png`, `edit-predictions.png`, `embedded.png`, `collaboration.png`, `remote-development.png`, `voice-input.png`, `recording.png`, and `agent-browser.png` with an installed Chrome, Chromium, Edge or Brave |
 | `cmake --build build/debug --target wye_tests` | Build one target |
 | `make fuzz` | Every fuzz target for `FUZZ_SECONDS` (default 30) on `build/sanopt` |
 | `make converge DURATION=3600` | The long CRDT convergence run, 5 replicas |
 | `make properties PROP_SCALE=20` | Every property test with 20 times its cases, on `build/sanopt` |
 | `make mutate SRC=file.c FILTER=words` | Mutation testing of one file with `wye_tests FILTER` (`tools/mutate.py`, Python 3) |
-| `make coverage` | Which lines the tests run, on `build/coverage` (clang's coverage, no sanitizers): unit tests, then application tests and smoke targets where there is a display; `build/coverage/report.txt` per file, `build/coverage/html` per line. `COVERAGE_SMOKES="smoke-db"` narrows the smoke targets |
+| `make coverage` | Which lines the tests run, on `build/coverage` (clang's coverage, no sanitizers): unit tests, then application tests and smoke targets where there is a display; `build/coverage/report.txt` per file, `build/coverage/html` per line, `build/coverage/lcov.info` for Wye's own gutter. `COVERAGE_SMOKES="smoke-db"` narrows the smoke targets |
 | `make release` / `make run FILE=path` | Optimised build without sanitizers, `build/release/wye` |
 | `make app` | macOS: `build/Wye.app` |
 | `make format` | `clang-format -i` on every `.c`/`.h` under `src`, `tests`, `fuzz`; rewrites the whole tree, so only when asked (see C conventions) |
@@ -137,9 +137,10 @@ Smoke checks, each driving the real editor hidden, with a scripted input file fr
 | `make smoke-windows` | Two windows on one project: a shared edit and one language server, a tab moved, `wye PATH` from a second command reaching the running process, a restart (`tests/app/windows.sh`) |
 | `make smoke-hot-exit` | Hot exit with real processes: Wye killed with unsaved changes in a file and an untitled tab, both back at the next start, again after a quit that asks nothing, gone once saved and closed (`tests/app/hot_exit.sh`) |
 | `make smoke-keycast` | Keystrokes overlay: keys shown, toggled from action, key and menu, faded, its settings |
+| `make smoke-a11y` | The panels toured with the tree a screen reader is given: nothing that can be pressed or focused without a name |
 | `make smoke-search` | Replace across 20 files in one multibuffer |
-| `make smoke-terminal` | A shell, vi, find in the output and a task |
-| `make smoke-tests` | Go tests run from the gutter's ▶: a failure and its excerpt, the failures again, the results list (needs `go`) |
+| `make smoke-terminal` | A shell, vi, find in the output, a task, and a task whose coverage report is read |
+| `make smoke-tests` | Go tests run from the gutter's ▶: a failure and its excerpt, the failures again, the results list, a run with coverage and its marks (needs `go`) |
 | `make smoke-git` | Staging, commits, branches on a temporary repository |
 | `make smoke-review` | A branch reviewed against `main`: files marked, a comment, the guide, an edit |
 | `make smoke-share` | Two instances editing one file over a Unix socket |
@@ -151,6 +152,7 @@ Smoke checks, each driving the real editor hidden, with a scripted input file fr
 | `make smoke-remote` | Open Remote Project over a scripted ssh and in a scripted container, against `tests/fake_remote.c` and the real `wye-host --stdio` |
 | `make smoke-agent` | A scripted model proposes a multi-file change, against `tests/fake_model.c` |
 | `make smoke-control` | A shell script (`tests/app/control.sh`) drives a running Wye with `wye ctl`: a thread in a worktree, waited for, its diff |
+| `make smoke-browser` | An agent's browser, against `tests/fake_browser.c`: a site asked about, a page read, clicked and typed into with `wye ctl browser` (`tests/app/browser.sh`), a picture, a video read back by `record_check`, the tools through `wye ctl mcp`, a denied site refused |
 | `make smoke-predict` | Edit predictions from a scripted local model, started as `llama-server` |
 | `make smoke-voice` | Dictation and spoken commands, against `tests/fake_whisper.c` started as `whisper-server`, with a WAV file for the microphone |
 | `make smoke-record` | Screen recording with the system's encoder: the window with a WAV file as sound and a pause, a tab; both videos read back by `record_check`, and 10 minutes encoded in step |
@@ -171,6 +173,7 @@ Checks that need something outside the repository:
 | `make pg` | `initdb`, `pg_ctl` and `postgres` on the PATH; a throwaway cluster in `build/pg/cluster`, about 70 s |
 | `make sqlite` | `sqlite3` 3.37 or later on the PATH (macOS has it); a database made in `build/sqlite`. Runs `sqlite_check`: the catalog, table pages, values, an atomic rollback, a cancel and read-only and safe mode, through the real program |
 | `make jupyter` | An interpreter that has `ipykernel`, named by `JUPYTER_PYTHON`; without it, `python3` and the network, to make one in `build/jupyter/venv`. Runs `jupyter_check`: the kernel client against the real kernel, and tables of NumPy, pandas and polars values where they are installed |
+| `make browser` | Chrome, Chromium, Edge or Brave installed (`BROWSER=program` names one); runs `browser_check`: the agent's browser against the real one, on pages of `tests/data/browser/site` served on this machine |
 | `make docker` | Docker running and the `docker` program; brings up the throwaway Compose project `wye-docker-check` (`tests/docker/compose.yml`), checks it with `docker_check`, takes it down |
 | `make ci-linux` | Docker running; the Linux jobs of CI in a container of Ubuntu 24.04 (`packaging/ci/Dockerfile`): `make test` with clang and `-Werror`, then with gcc, each in `build/ci-linux/<compiler>`. `CI_CC=gcc` runs one; `make ci-linux-shell` opens a shell there |
 
@@ -215,9 +218,22 @@ formatted with it (`brew install clang-format`; `clang-format` on Debian and Ubu
    installed, `make sqlite` when sqlite3 is.
    For `src/docker`: `make smoke-containers`, `build/sanopt/fuzz_docker --seconds 60`, and
    `make docker` when Docker is running.
+   For `src/a11y`, `src/app/a11y.c` or `src/platform/accessibility*`:
+   `build/sanopt/fuzz_a11y --seconds 60`, `make app-test TESTS=accessibility/` and
+   `make smoke-a11y`; for `dbus.c`, `atspi.c` or `atspi_bridge.c` also
+   `build/sanopt/fuzz_dbus --seconds 60`, `build/debug/wye_tests atspi` and `dbus` (the runner takes one filter), and
+   `make ci-linux`, where they are what Orca would talk to.
+   For `src/workspace/coverage.c` or `src/app/coverage.c`:
+   `build/sanopt/fuzz_coverage --seconds 60`, `build/debug/wye_tests coverage`,
+   `make app-test TESTS=coverage/`, `make smoke-tests` and `make smoke-terminal`.
    For `src/kube` or `src/app/kube.c`: `make smoke-kube`, `make app-test TESTS=kubernetes/`
    and `build/sanopt/fuzz_kube --seconds 60`.
    For `src/voice` or `src/app/voice.c`: `make smoke-voice` and `fuzz_voice`.
+   For `src/browser`, `src/ai/web.c`, `src/app/agent_web.c`, `src/app/agent_browser.c` or
+   `src/app/control_mcp.c`: `fuzz_site_rules`, `fuzz_search`, `fuzz_cdp` and `fuzz_snapshot`,
+   `build/debug/wye_tests browser_`, `web_`, `site_`, `cdp_` and `snapshot_`,
+   `make app-test TESTS=browser/`, `make smoke-browser`, and `make browser` where a
+   Chromium-family browser is installed.
    For `src/record`, `src/platform/record*`, `src/app/record.c` or `src/app/mic.c`:
    `make smoke-record`, `make app-test TESTS=record/`, and `make smoke-voice` (the microphone
    is shared).
@@ -269,6 +285,9 @@ src/platform   os.c files/clock, process.c, pty.c, socket.c, watch.c, channel.c,
                tls.c: the only file that includes OpenSSL
                window_sdl.c: the only file that includes SDL
                cocoa.m: Objective-C (macOS menu bar, Trash)
+               accessibility.h: what a screen reader is given and asks; accessibility_cocoa.m
+               (Objective-C, NSAccessibility) on macOS, accessibility_atspi.c elsewhere (the
+               glue to a11y/atspi_bridge.h)
                record_avf.m: Objective-C, the system's video encoder (AVFoundation); record.c
                is the same interface where there is none
 src/text       metric tree, rope, CRDT buffer, operation codec, documents, the encodings
@@ -300,8 +319,16 @@ src/workspace  project scan, .gitignore rules, settings, keymap, themes, project
                windows (windows.c), the texts of unsaved files kept for the next start
                (hot_exit.c), a macro's steps and its file (macro.c), the bookmarks of a project
                and their file (bookmarks.c), the Jest or Vitest a package.json names and the
-               command that runs it (js_test.c), what test runners report (test_results.c)
+               command that runs it (js_test.c), what test runners report (test_results.c),
+               coverage reports read, added up, found in the project and kept on their
+               lines (coverage.c)
 src/term       terminal core: escape sequences, cell grid, scrollback, keys
+src/a11y       what a window says of itself to a screen reader: the tree of roles, labels,
+               states and actions, its comparison with the last one as events, the queries on
+               a text, the requests checked before they are carried out (a11y.c); for Linux,
+               the D-Bus wire format (dbus.c), the trees as AT-SPI objects, their answers and
+               signals (atspi.c), the thread that holds the connection (atspi_bridge.c); the
+               sounds of what a line has, as samples (sounds.c)
 src/debug      DAP client and launch configurations; for boards behind a probe, the adapter
                that drives gdb (gdb_adapter.c; gdb_main.c -> wye-gdb), gdb's records (gdbmi.c)
                and chip descriptions, CMSIS-SVD (svd.c)
@@ -324,6 +351,10 @@ src/ai         model providers, tools, MCP, agent loop, ACP, Gemini (gemini.c), 
                MCP Apps served to the browser (mcp_apps.c),
                threads kept on disk (thread_file.c), what following an agent through the
                files needs (follow.c), the plan written in plan mode for review (agent_plan.c)
+src/browser    the agent on the web: which sites it may reach (site_rules.c), search services
+               and their answers (search.c), the Chrome DevTools Protocol on a pipe (cdp.c), a
+               page as a numbered outline (snapshot.c), a thread's browser and what its tools
+               do (browser.c), its screencast written as a video (capture.c)
 src/office     documents and archives made into Markdown for the agent (office.c; Office Open
                XML in office_ooxml.c, OpenDocument in office_odf.c, Office 97-2003 and RTF in
                office_legacy.c; HTML as text in html_text.c), and workbooks and CSV files read
@@ -380,10 +411,12 @@ exact graph:
 wye_base <- wye_os <- wye_text <- wye_language <- wye_display <- wye_editor
 wye_text <- wye_workspace (also holds src/ui/layout.c)
 wye_base <- wye_term
+wye_text <- wye_a11y <- wye_window (the tree's texts are ropes)
 wye_language + wye_workspace <- wye_collab, wye_ext
 wye_os <- wye_net
 wye_text <- wye_office
-wye_net + wye_language + wye_workspace + wye_office <- wye_ai
+wye_net + wye_record <- wye_browser
+wye_net + wye_language + wye_workspace + wye_office + wye_browser <- wye_ai
 wye_ai <- wye_predict <- wye_voice (which reuses predict_fetch for its downloads)
 wye_net <- wye_docker
 wye_net <- wye_kube
@@ -495,9 +528,14 @@ installed) so the two agree.
   colors are static tables or X-macros (`THEME_COLORS(X)`, `FILE_ICONS(X)`). Extend the table.
 - **Comments** say why, or what the reader cannot see from the code, in plain sentences. No
   banners, no restating the line below, no names of people, tickets or dates.
-- **Platform code** stays in `src/platform`. `#ifdef __APPLE__` elsewhere is a smell; SDL only
+- **Platform code** stays in `src/platform`. The compiler's own macros (`__APPLE__`,
+  `__linux__`) are asked only there: elsewhere code asks `if (OS_MACOS)` from
+  `platform/os.h`, which keeps both branches compiled on every system, and `#if OS_MACOS`
+  only chooses between tables of constants (default keys, font paths, the names of
+  downloads). The exceptions are `gfx/gl.h` and the feature-test macro at the top of
+  `language/install.c`, which must come before every include; SDL only
   in `window_sdl.c`, OpenGL only in `gfx/renderer.c`, Metal only in `gfx/renderer_metal.m`,
-  Objective-C only in `cocoa.m`, `renderer_metal.m` and `record_avf.m`. The application never asks which
+  Objective-C only in `cocoa.m`, `accessibility_cocoa.m`, `renderer_metal.m` and `record_avf.m`. The application never asks which
   backend it has: a change to what is drawn goes in both, and is checked on both
   (`-DWYE_RENDERER=OPENGL` builds the OpenGL one on macOS).
 
@@ -524,7 +562,7 @@ TEST(rope_insert_at_end) {
   person's configuration. Protocols are tested against the scripted stand-ins in `tests/`
   (`fake_lsp`, `fake_dap`, `fake_gdb`, `fake_board`, `fake_model`, `fake_mcp`, `fake_mcp_http`, `fake_acp`,
   `fake_pg`, `fake_docker`, `fake_kube`, `fake_whisper`, `fake_remote`, `fake_github`,
-  `fake_gitlab`, `fake_bitbucket`, `fake_kernel`,
+  `fake_gitlab`, `fake_bitbucket`, `fake_kernel`, `fake_browser`,
   `fake_ffmpeg`), which
   run as real
   child processes; their paths reach the tests as compile
@@ -552,7 +590,7 @@ TEST(rope_insert_at_end) {
 
 One behaviour per file: a header (`project FIXTURE`, `open PATH`, `settings JSON`, `keymap
 JSON`, `window W H`, `tags ...`, `watcher`, `exits N`, `model` for the scripted model, `git` for
-a project that is a repository, `github` (`gitlab`, `bitbucket`) for one with a scripted GitHub (GitLab, Bitbucket Cloud) of its own, `stash FILE` for one with a stashed change to `FILE`, `docker NAME` and `kube NAME` for a scripted Docker or kubectl playing `tests/data/docker/NAME.json` or `tests/data/kube/NAME.json`, `podman NAME` for a scripted podman program that serves `tests/data/docker/NAME.json`), a line `---`, then script commands, ending
+a project that is a repository, `github` (`gitlab`, `bitbucket`) for one with a scripted GitHub (GitLab, Bitbucket Cloud) of its own, `stash FILE` for one with a stashed change to `FILE`, `docker NAME` and `kube NAME` for a scripted Docker or kubectl playing `tests/data/docker/NAME.json` or `tests/data/kube/NAME.json`, `browser NAME` for a scripted browser playing `tests/data/browser/NAME.json`, `podman NAME` for a scripted podman program that serves `tests/data/docker/NAME.json`), a line `---`, then script commands, ending
 with `quit`. `make app-test` runs them (`build/debug/wye_app_test`), each as
 `wye --test FILE --no-lsp PROJECT` with its own copy of `tests/app/fixtures/FIXTURE` and its own
 `WYE_CONFIG_DIR` under `build/app-test/`. In a test the clock moves only with `advance MS`, the
@@ -586,8 +624,10 @@ too, plus those of the previous section):
 | `wait-docker TEXT` | The same on the Containers tab's state text (boxes, cards, links, detail) |
 | `wait-podman TEXT` | The same on the Podman tab's state text |
 | `wait-kube TEXT` | The same on the Kubernetes tab's state text (engine, boxes, cards, links, detail) |
+| `wait-browser TEXT` | The same on the state text of the agents' browsers and the Browser tab |
 | `wait-voice TEXT` | The same on voice input's state text |
 | `wait-tests TEXT` | The same on the last test run's summary (`running`, `N passed, N failed, N skipped`) |
+| `wait-coverage TEXT` | The same on the coverage loaded (the queries `coverage.summary` and `coverage.reports`) |
 | `wait-python TEXT` | The same on what the Python Console's terminal holds |
 | `wait-notebook TEXT` | The same on the notebook's state text (kernel, cells, outputs, input) |
 | `wait-data TEXT` | The same on the table of a Python value in the dock (the query `data`) |
@@ -595,7 +635,7 @@ too, plus those of the previous section):
 | `clipboard-image PATH` | A picture of the project on the hidden window's private clipboard, as if copied |
 | `voice-audio PATH` | A WAV file voice input and screen recording hear instead of the microphone (a hidden window never opens the microphone) |
 | `wait-record TEXT` | The same on screen recording's state text (`state`, `finished`, `file`, `frames`, `dropped`, `error`) |
-| `debug-state PATH`, `db-state PATH`, `docker-state PATH`, `podman-state PATH`, `kube-state PATH`, `voice-state PATH`, `record-state PATH`, `keycast-state PATH`, `dump-syntax PATH` | Write state to a file for the Makefile to check |
+| `debug-state PATH`, `db-state PATH`, `docker-state PATH`, `podman-state PATH`, `kube-state PATH`, `browser-state PATH`, `voice-state PATH`, `record-state PATH`, `keycast-state PATH`, `dump-syntax PATH` | Write state to a file for the Makefile to check |
 | `shot PATH` | Screenshot (BMP) |
 | `expect QUERY VALUE`, `expect-not`, `expect-match`, `expect-no-match`, `expect-visible TARGET`, `expect-hidden`, `dump [PATH]` | Checks and the state (see above); a failure exits with 1 |
 | `click TARGET [mods]`, `double-click`, `triple-click`, `middle-click`, `rclick`, `hover`, `drag T to T`, `drag T by DX DY`, `scroll T by DX DY` | Mouse on named targets: `tab "a.c"`, `tab-close`, `tree "src"`, `picker N`, `pane N`, `divider N`, `sidebar-edge`, `status`, `text ROW:COL [in pane N]`, `gutter N`, `run N` (the ▶ beside line N), `cell N` and `cell-prompt N` (a notebook's), `grid-column NAME` |

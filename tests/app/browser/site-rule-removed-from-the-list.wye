@@ -1,0 +1,46 @@
+# Site Rules lists the allowed and denied sites; the one chosen is removed, and its site is
+# asked about again.
+project lines
+model
+settings {"ai": {"base_url": "@MODEL@", "web": {"allowed_sites": ["docs.python.org"], "denied_sites": ["ads.example.com"]}}}
+---
+action agent-panel
+action agent-trust-folder
+key down
+key enter
+text fetch this: @MODEL@/page
+key enter
+key down
+key down
+key enter
+expect-match agent.last ^fetched:
+menu Agent > Site Rules…
+expect picker.items 3
+expect picker.item 1 127.0.0.1:@MODELPORT@
+expect picker.detail 1 allowed in this project
+expect picker.item 2 docs.python.org
+expect picker.detail 2 allowed everywhere
+expect picker.item 3 ads.example.com
+expect picker.detail 3 denied everywhere
+key enter
+expect-match status 127\.0\.0\.1:@MODELPORT@ is asked about again in this project
+expect agent.site-rules project: allowed:docs.python.org denied:ads.example.com
+action agent-new-thread
+text fetch this: @MODEL@/page
+key enter
+expect agent.state asking
+key enter
+# One of the settings goes from the settings.
+action agent-web-rules
+key down
+key enter
+expect-match status ads\.example\.com is no longer denied
+expect agent.site-rules project: allowed:docs.python.org denied:
+action agent-web-rules
+key enter
+expect agent.site-rules project: allowed: denied:
+action agent-web-rules
+expect picker.items 1
+expect picker.item 1 No site rules: every site is asked about
+key enter
+quit

@@ -359,6 +359,77 @@ TEST(office_excel_date_serials) {
     arena_free(a);
 }
 
+TEST(office_number_formats_that_are_dates) {
+    static const char *const k_dates[] = {
+        "yyyy-mm-dd", "d/m/yy",     "h:mm",    "mm:ss.0",       "DD.MM.YYYY",
+        "S",          "[$-409]mmm", "[Red]dd", "0.0 \"at\" hh",
+    };
+    // A letter of a date in quotes, in brackets, or after \ _ or * is text, a width or a fill.
+    static const char *const k_others[] = {
+        "",    "General", "0.00", "#,##0", "@",   "\"days\"", "0 \"h\"", "[Red]0",
+        "[h]", "0\\d",    "0_d",  "*d0",   "\"d", "[d",       "0\\",
+    };
+    for (usize i = 0; i < ARRAY_LEN(k_dates); i++)
+        CHECK(office_format_is_date(str_from_cstr(k_dates[i])));
+    for (usize i = 0; i < ARRAY_LEN(k_others); i++)
+        CHECK(!office_format_is_date(str_from_cstr(k_others[i])));
+    // The built-in formats: the four runs that are dates and times, and their neighbours.
+    static const u32 k_first[] = {14, 27, 45, 50}, k_last[] = {22, 36, 47, 58};
+    for (usize i = 0; i < ARRAY_LEN(k_first); i++) {
+        CHECK(!office_builtin_date(k_first[i] - 1));
+        for (u32 id = k_first[i]; id <= k_last[i]; id++) CHECK(office_builtin_date(id));
+        CHECK(!office_builtin_date(k_last[i] + 1));
+    }
+    CHECK(!office_builtin_date(0));
+}
+
+TEST(office_column_names) {
+    Arena *a = arena_new(0);
+    static const struct {
+        u32 col;
+        const char *name;
+    } k_cases[] = {{0, "A"},   {25, "Z"},   {26, "AA"},   {27, "AB"},    {51, "AZ"},
+                   {52, "BA"}, {701, "ZZ"}, {702, "AAA"}, {16383, "XFD"}};
+    for (usize i = 0; i < ARRAY_LEN(k_cases); i++)
+        CHECK_STR(office_column_name(a, k_cases[i].col), str_from_cstr(k_cases[i].name));
+    arena_free(a);
+}
+
+// The first sheet of a workbook made of these rows, as text.
+static Str xlsx_rows_text(Arena *a, const char *rows) {
+    ZipWriter w;
+    Str sheet = str_fmt(a,
+                        "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/"
+                        "2006/main\"><sheetData>%s</sheetData></worksheet>",
+                        rows);
+    Str text = text_of(a, xlsx(a, &w, "0", str_cstr(a, sheet)));
+    zw_free(&w);
+    return str_sub(text, 0, str_find(text, S("\n\n## Sheet: Secret")));
+}
+
+TEST(office_excel_cell_references_and_formats_out_of_range) {
+    Arena *a = arena_new(0);
+    // A reference that names no cell (row 0, a column past XFD, a row past the last, digits
+    // first, small letters) is not followed: the cell comes after the one before it.
+    CHECK_STR(xlsx_rows_text(a, "<row r=\"1\"><c r=\"A1\"><v>1</v></c><c r=\"A0\"><v>2</v></c>"
+                                "<c r=\"1B\"><v>3</v></c><c r=\"XFE1\"><v>4</v></c>"
+                                "<c r=\"B1048577\"><v>5</v></c><c r=\"H1\"><v>6</v></c>"
+                                "<c r=\"b1\"><v>7</v></c></row>"),
+              S("## Sheet: Data & more\n\n| 1 | 2 | 3 | 4 | 5 |  |  | 6 | 7 |\n"
+                "| --- | --- | --- | --- | --- | --- | --- | --- | --- |"));
+    // The last column and the last row there are.
+    CHECK_STR(xlsx_rows_text(a, "<row r=\"1\"><c r=\"XFD1\"><v>1</v></c></row>"),
+              S("## Sheet: Data & more\n\nThe cells start at XFD1.\n\n| 1 |\n| --- |"));
+    CHECK_STR(xlsx_rows_text(a, "<row r=\"1048576\"><c r=\"A1048576\"><v>1</v></c></row>"),
+              S("## Sheet: Data & more\n\nThe cells start at A1048576.\n\n| 1 |\n| --- |"));
+    // A cell format the styles do not have is no date: the number as it is.
+    CHECK_STR(xlsx_rows_text(a, "<row r=\"1\"><c r=\"A1\" s=\"99\"><v>45366</v></c>"
+                                "<c r=\"B1\" s=\"5\"><v>45366</v></c>"
+                                "<c r=\"C1\" s=\"4\"><v>0.5</v></c></row>"),
+              S("## Sheet: Data & more\n\n| 45366 | 45366 | 12:00:00 |\n| --- | --- | --- |"));
+    arena_free(a);
+}
+
 TEST(office_excel_cuts_a_long_sheet) {
     Arena *a = arena_new(0);
     ByteBuf sheet = {0};
@@ -582,6 +653,37 @@ TEST(office_powerpoint_slides_in_order_with_notes) {
                                "Say hello.\n\nThen go on.\n\n"
                                "## Slide 2: First (hidden)\n\n- Point\n  - Sub\n\nNo bullet\n\n"
                                "In a\ngroup\n\n| h1 | h2 |\n| --- | --- |\n| v1 |  |"));
+    zw_free(&w);
+    arena_free(a);
+}
+
+#define NUMBERED(level, text)                                                                      \
+    "<a:p><a:pPr lvl=\"" level "\"><a:buAutoNum type=\"arabicPeriod\"/></a:pPr><a:r><a:t>" text    \
+    "</a:t></a:r></a:p>"
+
+static const char k_slide_lists[] =
+    "<p:sld " P_NS "><p:cSld><p:spTree>" SP("<p:ph type=\"title\"/>", AP("Lists"))
+        SP("",
+           "<a:p><a:pPr><a:buChar char=\"-\"/></a:pPr><a:r><a:t>dash</a:t></a:r></a:p>" NUMBERED(
+               "0", "a") NUMBERED("1", "a1") NUMBERED("1", "a2") NUMBERED("0", "b")
+               NUMBERED("1", "b1") AP("plain") NUMBERED("0", "c") NUMBERED("9", "deep"))
+            SP("<p:ph type=\"body\" idx=\"1\"/>",
+               AP("point") "<a:p><a:pPr><a:buNone/></a:pPr><a:r><a:t>none</a:t></a:r></a:p>" AP(
+                   "  ")) "</p:spTree></p:cSld></p:sld>";
+
+TEST(office_powerpoint_bullets_and_numbers) {
+    Arena *a = arena_new(0);
+    ZipWriter w;
+    Str d = ooxml(a, &w, "ppt/presentation.xml", PPTX_TYPE, "ppt/presentation.xml",
+                  k_pptx_presentation, "ppt/_rels/presentation.xml.rels", k_pptx_rels,
+                  "ppt/slides/slide1.xml", k_slide1, "ppt/slides/slide2.xml", k_slide_lists, NULL);
+    Str text = text_of(a, d);
+    // A bullet a paragraph asks for outside a list; numbers that start again under each item
+    // and after a paragraph that has none; a level past the last is the last; in a list, a
+    // paragraph that refuses its bullet and an empty one are no items.
+    CHECK_STR(str_sub(text, 0, str_find(text, S("\n\n## Slide 2"))),
+              S("## Slide 1: Lists\n\n- dash\n1. a\n  1. a1\n  2. a2\n2. b\n  1. b1\n\nplain\n\n"
+                "1. c\n                1. deep\n\n- point\n\nnone"));
     zw_free(&w);
     arena_free(a);
 }
@@ -1253,6 +1355,40 @@ TEST(office_rtf_paragraphs_lists_tables_notes) {
     CHECK_STR(text_of(a, rtf), S("# Heading\n\nCafé € and ✓ done\nnext\ttab\n\n- Bullet\n"
                                  "2. Numbered\n\n| a | b |\n| --- | --- |\n| c | d |\n\n"
                                  "After[^1].\n\nshown\n\n{braces}\n\n[^1]: Its note."));
+    arena_free(a);
+}
+
+TEST(office_rtf_code_pages_levels_and_hidden_groups) {
+    Arena *a = arena_new(0);
+    // The bytes written \'xx are in the code page the file names; one Wye has no table for is
+    // read as Windows-1252, as a file that names none.
+    CHECK_STR(text_of(a, S("{\\rtf1\\ansi\\ansicpg1250 \\'e8\\par}")), S("č"));
+    CHECK_STR(text_of(a, S("{\\rtf1\\ansi\\ansicpg1251 \\'e6\\par}")), S("ж"));
+    CHECK_STR(text_of(a, S("{\\rtf1\\ansi\\ansicpg10000 \\'8e\\par}")), S("é"));
+    CHECK_STR(text_of(a, S("{\\rtf1\\mac \\'8e\\par}")), S("é"));
+    CHECK_STR(text_of(a, S("{\\rtf1\\ansi\\ansicpg932 \\'e9\\par}")), S("é"));
+    CHECK_STR(text_of(a, S("{\\rtf1\\ansi \\'e9\\par}")), S("é"));
+    // \uN with the characters that stand for it where Unicode is not read: one by default,
+    // as many as \uc says.
+    CHECK_STR(text_of(a, S("{\\rtf1 \\u233? \\uc0\\u233 x\\par}")), S("é éx"));
+    // The level of a list item, the last one for any beyond it; \pard ends the list.
+    CHECK_STR(text_of(a, S("{\\rtf1\\pard{\\listtext -\\tab}a\\par"
+                           "\\pard\\ilvl1{\\listtext -\\tab}b\\par"
+                           "\\pard\\ilvl9{\\listtext -\\tab}c\\par"
+                           "\\pard\\ilvl8{\\listtext -\\tab}d\\par\\pard plain\\par}")),
+              S("- a\n  - b\n                - c\n                - d\n\nplain"));
+    // An outline level is a heading down to the sixth; \pard takes it away.
+    CHECK_STR(text_of(a, S("{\\rtf1\\pard\\outlinelevel1 Two\\par"
+                           "\\pard\\outlinelevel8 Deep\\par\\pard text\\par}")),
+              S("## Two\n\nDeep\n\ntext"));
+    // A group behind \* is left out unless it is a note; an unknown word alone is not.
+    CHECK_STR(text_of(a, S("{\\rtf1 a{\\*\\unknown hidden}b{\\*\\footnote shown}c"
+                           "{\\unknown kept}\\par}")),
+              S("ab[^1]ckept\n\n[^1]: shown"));
+    // A table ends at \pard; \sect and \page end a paragraph as \par does.
+    CHECK_STR(text_of(a, S("{\\rtf1\\pard\\intbl a\\cell\\row\\pard b\\par}")),
+              S("| a |\n| --- |\n\nb"));
+    CHECK_STR(text_of(a, S("{\\rtf1 a\\par\\sect b\\page c}")), S("a\n\nb\n\nc"));
     arena_free(a);
 }
 

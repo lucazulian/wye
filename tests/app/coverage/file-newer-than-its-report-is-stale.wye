@@ -1,0 +1,19 @@
+# A file written after its report may have other lines at the report's numbers: its marks
+# are dimmed and the status bar says the coverage is stale.
+project coverage
+settings {"coverage": {"files": ["cov/lcov.info"]}}
+open src/calc.c
+---
+disk-touch cov/lcov.info
+expect coverage.stale no
+expect coverage.dimmed no
+disk-touch src/calc.c
+expect coverage.stale yes
+expect coverage.dimmed yes
+expect coverage.shown yes
+expect coverage.status coverage: stale
+# a new report makes it current again
+disk-touch cov/lcov.info
+expect coverage.stale no
+expect coverage.status 62%
+quit

@@ -19,6 +19,10 @@ char **process_environment(Arena *arena, char *const a[], char *const b[]);
 // Held while descriptors that a child must not inherit are made, and forking.
 void process_lock(void);
 void process_unlock(void);
+// In a child, between fork and exec: closes every descriptor but the standard three, whatever
+// its number, so that a program started to last holds nothing of this one's. Only makes calls
+// that are safe there.
+void process_close_inherited(void);
 
 typedef struct Process Process;
 

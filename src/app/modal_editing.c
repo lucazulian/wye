@@ -158,12 +158,8 @@ static void after(App *app, ModalMode before, ModalMode now) {
 static u32 key_code(const App *app, u32 mods, u32 key, u32 key_char) {
     if (mods & MOD_SUPER) return 0;
     if (mods & MOD_CTRL) {
-#ifndef __APPLE__
-        // Ctrl is Cmd here: its keys stay the application's unless the settings give them away.
-        if (!app->settings.modal.ctrl_keys) return 0;
-#else
-        UNUSED(app);
-#endif
+        // Where Ctrl is Cmd, its keys stay the application's unless the settings give them away.
+        if (!OS_MACOS && !app->settings.modal.ctrl_keys) return 0;
         if (mods & MOD_ALT) return 0;
         if ((key >= 'a' && key <= 'z') || key == '[' || key == '\\' || key == ']')
             return MODAL_CTRL(key);
