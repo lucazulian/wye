@@ -7,5 +7,7 @@ wait-for from the host, done
 key cmd-shift-s
 text guest.txt
 key enter
+# guest.txt exists (the Makefile made it empty): Save As asks, and Replace is the first choice.
+key enter
 wait 300
 quit
