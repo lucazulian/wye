@@ -380,7 +380,9 @@ Notes:
   again after 1, 2, 4… seconds, with the current text of the open files. After five crashes in
   three minutes Wye stops trying; Restart Language Servers starts it again.
 - Format on save: the file is written when the formatter has answered, or after two seconds
-  without an answer. Quitting does not wait for the formatter.
+  without an answer; an answer after that is ignored. Quitting does not wait for the
+  formatter. A file that changed on disk while the answer was awaited is not written: Save
+  asks about it, as about any change on disk (see [Editing](editing.md#saving)).
 - Semantic colors and inlay hints are asked for a quarter of a second after typing stops. Inlay
   hints are asked for the visible rows and a margin around them. Code lenses, links and folding
   ranges are asked for 0.4 s after typing stops, the uses of a name 0.15 s after the cursor
