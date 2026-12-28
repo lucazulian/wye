@@ -1,0 +1,8 @@
+# A container name docker would not take, or none at all, is refused.
+project basic
+---
+action open-remote-project:docker://-it/src
+expect status no container, or a name with characters docker would not take
+action open-remote-project:docker:///src
+expect status no container, or a name with characters docker would not take
+quit

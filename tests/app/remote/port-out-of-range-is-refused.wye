@@ -1,0 +1,10 @@
+# An ssh port that is not a number from 1 to 65535 is refused before anything starts.
+project basic
+---
+action open-remote-project:ssh://devbox:70000/src
+expect status the port is not a number from 1 to 65535
+action open-remote-project:ssh://devbox:0/src
+expect status the port is not a number from 1 to 65535
+action open-remote-project:ssh://devbox:22a/src
+expect status the port is not a number from 1 to 65535
+quit
