@@ -20,7 +20,9 @@ static u32 take(Reader *r, u32 bytes) {
 }
 
 static Str take_str(Reader *r, u32 max) {
-    u32 n = MIN(take(r, 1) % (max + 1), (u32)(r->size - MIN(r->at, r->size)));
+    // Read before MIN, which would read it twice.
+    u32 want = take(r, 1) % (max + 1);
+    u32 n = MIN(want, (u32)(r->size - MIN(r->at, r->size)));
     Str s = {(const char *)r->data + r->at, n};
     r->at += n;
     return s;

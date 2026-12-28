@@ -62,6 +62,15 @@ TEST(site_url_resolves_the_dots_of_a_path) {
     arena_free(a);
 }
 
+TEST(site_url_parsed_after_dots_is_the_same_as_written_without) {
+    // A part taken back by ".." leaves nothing behind, so two addresses that print the same are
+    // the same bytes.
+    SiteUrl dots, plain;
+    CHECK(parses("http://e/e.A/../", &dots));
+    CHECK(parses("http://e/", &plain));
+    CHECK(!memcmp(&dots, &plain, sizeof dots));
+}
+
 TEST(site_url_reads_an_ipv4_address_however_written) {
     Arena *a = arena_new(0);
     CHECK_STR(normal(a, "http://127.0.0.1:8080/"), S("http://127.0.0.1:8080/"));

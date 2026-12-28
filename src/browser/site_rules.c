@@ -354,9 +354,11 @@ static bool path_normalize(Str path, char *out, usize cap, bool *unclear) {
         u32 dots = dots_of(part);
         folder = dots && !path.len;
         if (dots == 2) {
+            usize was = len;
             while (len > 0 && out[len - 1] != '/') len--;
             if (len > 0) len--;
-            out[len] = 0;
+            // Cleared, not only cut: a SiteUrl is compared byte for byte.
+            memset(out + len, 0, was - len); // mutate: ignore (`+`: more of what is zero)
         }
         if (dots) continue;
         if (len + 2 > cap) return false;
