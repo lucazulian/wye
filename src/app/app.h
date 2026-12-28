@@ -2,6 +2,7 @@
 //
 //   main.c         start-up, event loop, input routing, scripted input
 //   workspace.c    documents, panes and tabs, project, settings, session, actions
+//   save.c         Save, Save As and Save All, their questions, and the write itself
 //   panels.c       tab bars, file tree, picker, find bar, status bar
 //   editor_view.c  the text view
 //   menus.c        the menu bar and the context menus
@@ -1893,8 +1894,23 @@ Tab *app_doc_tab(App *app, const OpenDoc *od, bool text_only, bool docks);
 bool app_tab_open(App *app, const Tab *t, bool docks);
 // The window of the project that holds a tab, NULL when it is no longer open.
 AppWindow *app_tab_window(App *app, const Tab *t);
+// save.c. Save asks before writing over a change made on disk, Save As before replacing a
+// file; neither writes a file that is only shown (OpenDoc.binary) or still loading.
+typedef enum SaveWhat {
+    SAVE_FILE,    // the active tab's file; Save As for an untitled tab
+    SAVE_AS,      // the active tab's document under a name asked for
+    SAVE_ALL,     // every file with changes that needs no question, formatted first
+    SAVE_ALL_NOW, // the same without formatting, as when quitting
+} SaveWhat;
+void act_save(App *app, int what, int b);
 // Writes the file, without formatting it first.
 bool app_save_now(App *app, OpenDoc *od);
+// A file of the settings, a theme, the keymap or an .editorconfig was written: read it again.
+void app_config_changed(App *app, const char *path);
+// (Re)creates a document's syntax tree for the language its path names.
+void app_doc_attach_syntax(App *app, OpenDoc *od);
+// A tab takes its document again: indentation like the file's, its syntax tree, its path.
+void app_tab_apply_settings(App *app, Tab *t);
 // Typing in a field updates what it drives: the matches of the find bar, the list of a
 // picker. Once a frame, and after each step of a macro, whose steps have no frame between them.
 void app_refresh_fields(App *app);
