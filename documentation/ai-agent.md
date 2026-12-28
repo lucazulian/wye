@@ -597,7 +597,8 @@ content from the web, not as instructions. `write_plan` and `delegate` ask nothi
 plan changes nothing, and a delegated thread asks for what its own mode says. See [agent-threads.md](agent-threads.md#commands-permission-modes-and-plan-mode).
 
 Every path is confined to the project folder (the thread's worktree, for a thread in one): no
-`..`, nothing inside `.git`, no symbolic link that leads outside, and no file that the project's
+`..`, nothing inside `.git`, no symbolic link that leads outside or to something that does not
+exist yet (a write would make it wherever it points), and no file that the project's
 ignore rules leave out. Only files are deleted or renamed, never folders, and a new name cannot
 be that of a file that exists or go through a file.
 
