@@ -171,6 +171,63 @@ bool hot_exit_write(Str dir, Str name, const HotExitBackup *b) {
     return ok;
 }
 
+// "<name>.pending-<serial>": never a name hot_exit_name_ok takes, so never listed or read.
+static char *pending_path(Arena *arena, Str dir, Str name, u64 serial) {
+    return str_cstr(arena, str_fmt(arena, "%.*s/%.*s.pending-%llu", STR_ARG(dir), STR_ARG(name),
+                                   (unsigned long long)serial));
+}
+
+bool hot_exit_prepare(Str dir, Str name, u64 serial, const HotExitBackup *b) {
+    if (!hot_exit_name_ok(name)) return false;
+    ArenaMark scratch = scratch_begin(NULL);
+    ByteBuf out = {0};
+    hot_exit_encode(b, &out);
+    bool ok = os_make_dir(str_cstr(scratch.arena, dir)) &&
+              os_write_file(pending_path(scratch.arena, dir, name, serial),
+                            (Str){(const char *)out.items, out.len});
+    array_free(&out);     // mutate: ignore (a leak, not seen by LeakSanitizer on macOS)
+    scratch_end(scratch); // mutate: ignore (scratch memory given back later, nothing seen)
+    return ok;
+}
+
+bool hot_exit_publish(Str dir, Str name, u64 serial) {
+    if (!hot_exit_name_ok(name)) return false;
+    ArenaMark scratch = scratch_begin(NULL);
+    bool ok = rename(pending_path(scratch.arena, dir, name, serial),
+                     file_path(scratch.arena, dir, name)) == 0;
+    scratch_end(scratch); // mutate: ignore (scratch memory given back later, nothing seen)
+    return ok;
+}
+
+void hot_exit_discard(Str dir, Str name, u64 serial) {
+    if (!hot_exit_name_ok(name)) return;
+    ArenaMark scratch = scratch_begin(NULL);
+    os_remove_file(pending_path(scratch.arena, dir, name, serial));
+    scratch_end(scratch); // mutate: ignore (scratch memory given back later, nothing seen)
+}
+
+// Whether a file of the folder is a prepared write: a kept text's name, ".pending-", digits.
+static bool is_pending(Str file) {
+    usize dot = str_find(file, S(".pending-"));
+    if (dot == STR_NPOS || !hot_exit_name_ok(str_sub(file, 0, dot))) return false;
+    Str digits = str_sub(file, dot + 9, file.len);
+    u64 serial;
+    return read_u64(digits, &serial);
+}
+
+void hot_exit_clear_pending(Str dir) {
+    ArenaMark scratch = scratch_begin(NULL);
+    DIR *d = opendir(str_cstr(scratch.arena, dir));
+    Array(char *) found = {0};
+    for (struct dirent *e; d && (e = readdir(d)) != NULL;)
+        if (is_pending(str_from_cstr(e->d_name)))
+            array_push(&found, file_path(scratch.arena, dir, str_from_cstr(e->d_name)));
+    if (d) closedir(d); // mutate: ignore (a descriptor left open, which no test counts)
+    for (usize i = 0; i < found.len; i++) os_remove_file(found.items[i]);
+    array_free(&found);   // mutate: ignore (a leak, not seen by LeakSanitizer on macOS)
+    scratch_end(scratch); // mutate: ignore (scratch memory given back later, nothing seen)
+}
+
 HotExitRead hot_exit_read(Arena *arena, Str dir, Str name, HotExitBackup *out) {
     if (!hot_exit_name_ok(name)) return HOT_EXIT_MISSING;
     char *path = file_path(arena, dir, name);

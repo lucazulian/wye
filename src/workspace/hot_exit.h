@@ -79,6 +79,16 @@ bool hot_exit_decode(Arena *arena, Str data, HotExitBackup *out);
 // Writes the backup as `name` in `dir`, making the folder: to a temporary file renamed over
 // the old one, so a reader sees the old text or the new, never a part.
 bool hot_exit_write(Str dir, Str name, const HotExitBackup *b);
+// A write made away from the main thread, in two steps, so that one that ends late cannot win
+// over a newer one: hot_exit_prepare writes the backup as a file of its own, named after
+// `name` and `serial` (a number the caller gives each write), which nothing reads; the main
+// thread then publishes it as `name`, renamed over the old text, or discards it when the write
+// is no longer the document's latest. A failed prepare leaves the text kept before as it was.
+bool hot_exit_prepare(Str dir, Str name, u64 serial, const HotExitBackup *b);
+bool hot_exit_publish(Str dir, Str name, u64 serial);
+void hot_exit_discard(Str dir, Str name, u64 serial);
+// Removes the prepared writes a crash left in `dir`, before any write of this run starts.
+void hot_exit_clear_pending(Str dir);
 HotExitRead hot_exit_read(Arena *arena, Str dir, Str name, HotExitBackup *out);
 void hot_exit_remove(Str dir, Str name);
 // Moves a file that could not be read aside, as "<name>.damaged", for a person to look at.

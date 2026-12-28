@@ -3,7 +3,10 @@
 // While a file has unsaved changes, or an untitled tab holds text, that text is kept in a
 // folder beside the project's session (workspace/hot_exit.h says how). It is written on the
 // thread pool a moment after an edit, from a snapshot of the buffer, so that a crash loses a
-// few seconds at most; and once more, at once, when the workspace shuts down. A kept text goes
+// few seconds at most; and once more, at once, when the workspace shuts down. A write on the
+// pool goes to a file of its own, which the main thread renames over the kept text only when
+// the write is still the document's latest (keep_done): one that ends late, for a tab closed
+// and opened again, cannot replace or remove the newer text. A kept text goes
 // when its file is saved or its tab is closed. At the next start a file that is opened takes
 // its kept text back, and whatever is still kept after the session's tabs gets a tab too.
 //
@@ -133,7 +136,7 @@ void hot_exit_forget(App *app, OpenDoc *od) {
     if (name.len && od->hot_exit_kept) hot_exit_remove(kept_dir(app, scratch.arena), name);
     scratch_end(scratch);
     // A write under way (hot_exit_job) ends by itself: it finds the document saved, or
-    // under another name, and removes what it wrote.
+    // under another name, and drops what it wrote without publishing it.
     od->hot_exit_kept = od->hot_exit_failed = false;
     od->hot_exit_due_ns = 0;
     od->hot_exit_id = 0;
@@ -178,6 +181,11 @@ static char *dup_str(Str s) {
     return p;
 }
 
+// The write is published only when it is still the document's latest: the document is open,
+// this is the write it waits for (its serial, which no other document's write has), it still
+// wants its text kept, under the same name. Otherwise the document was saved, closed or renamed
+// meanwhile, and the write is dropped: it never touched the text kept under that name, which
+// may be another document's by now.
 static void keep_done(void *arg) {
     KeepJob *j = arg;
     App *app = j->app;
@@ -188,18 +196,14 @@ static void keep_done(void *arg) {
         if (app->docs.items[i] == j->od && j->od->hot_exit_job == j->serial) od = j->od;
     if (od) od->hot_exit_job = 0;
     bool still = od && wanted(app, od) && str_eq(kept_name(od, scratch.arena), name);
-    if (still && j->ok) {
+    if (still && j->ok && hot_exit_publish(dir, name, j->serial)) {
         bool first = !od->hot_exit_kept;
         written(od, j->edits, j->language, &j->header);
         // A tab the session did not list yet is listed, to come back where it is.
         if (first) app_save_session(app);
-    } else if (still) {
-        not_written(app, od);
     } else {
-        // Saved, closed or renamed while the text was being written: nothing is kept under
-        // that name, unless the document that has it now wrote there since.
-        const OpenDoc *owner = doc_kept_as(app, name);
-        if (!owner || !owner->hot_exit_kept) hot_exit_remove(dir, name);
+        hot_exit_discard(dir, name, j->serial);
+        if (still) not_written(app, od);
     }
     scratch_end(scratch);
     snapshot_free(&j->snap);
@@ -213,7 +217,7 @@ static void keep_done(void *arg) {
 static void keep_write(KeepJob *j) {
     ArenaMark scratch = scratch_begin(NULL);
     j->header.text = rope_to_str(&j->snap.text, scratch.arena);
-    j->ok = hot_exit_write(str_from_cstr(j->dir), str_from_cstr(j->name), &j->header);
+    j->ok = hot_exit_prepare(str_from_cstr(j->dir), str_from_cstr(j->name), j->serial, &j->header);
     scratch_end(scratch);
 }
 
@@ -454,9 +458,13 @@ Tab *hot_exit_open_untitled(App *app, u32 id) {
 }
 
 void hot_exit_restore(App *app) {
-    if (!hot_exit_restores(app)) return;
     ArenaMark scratch = scratch_begin(NULL);
     Str dir = kept_dir(app, scratch.arena);
+    hot_exit_clear_pending(dir); // writes a crash stopped before they were published
+    if (!hot_exit_restores(app)) {
+        scratch_end(scratch);
+        return;
+    }
     Str *names;
     u32 count = hot_exit_list(scratch.arena, dir, &names);
     Tab *front = app_active_tab(app); // the session's: it stays in front

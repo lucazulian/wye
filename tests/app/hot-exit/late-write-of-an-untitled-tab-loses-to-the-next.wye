@@ -1,0 +1,19 @@
+# An untitled tab is closed while its text is still being written, and the next untitled tab
+# takes its number: the late write neither replaces nor removes the text of the new one.
+project basic
+---
+hold-hot-exit on
+key cmd-n
+text old draft
+advance 2100
+key cmd-w
+key down
+key enter
+key cmd-n
+text new draft
+advance 2100
+hold-hot-exit off
+expect hot-exit untitled 1
+restart
+expect text new draft
+quit
