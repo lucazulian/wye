@@ -992,38 +992,34 @@ TEST(snapshot_leaves_out_the_roles_that_are_not_for_reading) {
     Arena *a = arena_new(0);
     SnapshotRefs refs = {0};
     SnapshotOptions o = {.title = S("T"), .url = S("http://a.test/x")};
-    Str
-        text =
-            snap(a,
-                 "[" AX("1", "1", "RootWebArea", "T", "",
-                        "\"2\",\"3\",\"4\",\"5\",\"6\",\"7\",\"8\",\"9\",\"10\",\"11\",\"12\","
-                        "\"13\"") "," AX("2", "20", "none", "Named none", "",
-                                         "") "," AX("3", "21", "InlineTextBox", "Named box", "",
-                                                    "") "," AX("4", "22", "LineBreak",
-                                                               "Named break", "",
-                                                               "") "," AX("5", "23", "",
-                                                                          "Named nothing", "", "")
-                 // Not the first of their lists: acted on, and with a value.
-                 "," AX("6", "24", "tab", "", "", "") "," AX("7", "25", "meter", "", "", "") "," AX(
-                     "8", "26", "checkbox", "Off",
-                     ",\"properties\":[" PROP_OF("checked", "false") "]",
-                     "") "," AX("9", "27", "button", "Open",
-                                ",\"properties\":[" PROP_OF("expanded", "true") "]",
-                                "") "," AX("10", "28", "button", "Shut",
-                                           ",\"properties\":[" PROP_OF("expanded", "false") "]",
-                                           "") "," AX("11", "29", "button", "Said",
-                                                      ",\"properties\":[" PROP_OF("expanded",
-                                                                                  "\"true\"") "]",
-                                                      "") "," AX("12", "30",
-                                                                 "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr"
-                                                                 "rrrrrrrrrrrr",
-                                                                 "Long role", "",
-                                                                 "") "," AX("13", "31",
-                                                                            "rrrrrrrrrrrrrrrrrrrrrr"
-                                                                            "rrrrrrrrrrrrrrrrr",
-                                                                            "Role at the bound", "",
-                                                                            "") "]",
-                 &o, &refs);
+    Str text = snap(
+        a,
+        "[" AX("1", "1", "RootWebArea", "T", "",
+               "\"2\",\"3\",\"4\",\"5\",\"6\",\"7\",\"8\",\"9\",\"10\",\"11\",\"12\","
+               "\"13\"") "," AX("2", "20", "none", "Named none", "",
+                                "") "," AX("3", "21", "InlineTextBox", "Named box", "",
+                                           "") "," AX("4", "22", "LineBreak", "Named break", "",
+                                                      "") "," AX("5", "23", "", "Named nothing", "",
+                                                                 "")
+        // Not the first of their lists: acted on, and with a value.
+        "," AX("6", "24", "tab", "", "", "") "," AX("7", "25", "meter", "", "", "") "," AX(
+            "8", "26", "checkbox", "Off", ",\"properties\":[" PROP_OF("checked", "false") "]",
+            "") "," AX("9", "27", "button", "Open",
+                       ",\"properties\":[" PROP_OF("expanded", "true") "]",
+                       "") "," AX("10", "28", "button", "Shut",
+                                  ",\"properties\":[" PROP_OF("expanded", "false") "]",
+                                  "") "," AX("11", "29", "button", "Said",
+                                             ",\"properties\":[" PROP_OF("expanded",
+                                                                         "\"true\"") "]",
+                                             "") "," AX("12", "30",
+                                                        "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr"
+                                                        "rrrrrrrrrrrr",
+                                                        "Long role", "",
+                                                        "") "," AX("13", "31",
+                                                                   "rrrrrrrrrrrrrrrrrrrrrr"
+                                                                   "rrrrrrrrrrrrrrrrr",
+                                                                   "Role at the bound", "", "") "]",
+        &o, &refs);
     CHECK_STR(text, S("page \"T\" http://a.test/x\n"
                       "  tab \"\" [e1]\n"
                       "  meter \"\" [e2] value=\"\"\n"
