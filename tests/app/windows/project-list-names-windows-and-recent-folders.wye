@@ -1,0 +1,22 @@
+# The list of projects has the folders the windows show, this one marked, then the recent
+# folders no window shows, and under them what opens anything else. Typing narrows it.
+project lines
+---
+action open-project:@PROJECT@/sub
+action open-project:@PROJECT@
+action open-recent
+expect picker Search projects…
+expect picker.items 2
+expect picker.item 1 project
+expect picker.detail 1 this window
+expect picker.group 1 Open Windows
+expect picker.item 2 sub
+expect picker.detail 2
+expect picker.group 2 Recent
+expect picker.footer Open Folder… | Open Remote Project… | New Window
+text su
+expect picker.items 1
+expect picker.item 1 sub
+key enter
+expect-match windows ^1\n1\*: sub,
+quit

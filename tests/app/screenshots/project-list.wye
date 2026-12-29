@@ -1,0 +1,13 @@
+# The picture of the list of projects in documentation/projects-and-files.md: `make screenshots`.
+project folders
+tags screenshot
+window 1440 900
+open top.txt
+---
+action open-project:@PROJECT@/docs
+action open-project:@PROJECT@/app
+action open-project:@PROJECT@
+action open-recent
+hover picker 2
+shot build/screenshots/project-list.bmp
+quit

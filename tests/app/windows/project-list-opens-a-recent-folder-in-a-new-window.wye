@@ -1,0 +1,11 @@
+# New Window on a recent folder's row gives it a window of its own; this one keeps its project.
+project lines
+---
+action open-project:@PROJECT@/sub
+action open-project:@PROJECT@
+action open-recent
+hover picker 2
+click picker-alt
+expect picker closed
+expect-match windows ^2\n1: project, [^\n]*\n2\*: sub,
+quit

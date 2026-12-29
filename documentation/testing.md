@@ -338,6 +338,8 @@ An `agent.` query is about the thread shown; `agent.last:2` asks the same of the
 | `picker.sub N` | Second line of item `N` (the branch picker's author, date and subject) |
 | `picker.detail N` | What item `N` shows beside its name (a task's command, what an agent's option is set to) |
 | `picker.tab` | Name of the picker's tab shown, empty when it has none |
+| `picker.group N` | The title of the group item `N` of the picker is in (`Open Windows`, `Recent`); empty for an item in none |
+| `picker.footer` | The buttons under the picker's list, separated by ` \| `; empty when there are none |
 | `picker.header` | The header above the list, empty when there is none |
 | `picker.selected` | Number of the selected item |
 | `picker.text` | What is typed in the picker's field |
@@ -416,6 +418,8 @@ An `agent.` query is about the thread shown; `agent.last:2` asks the same of the
 | `remote.cursors` | Carets of other replicas in the active file |
 | `conflicts` | Number of merge conflicts in the active file |
 | `conflict.hover` | The button above a merge conflict under the pointer: `ours`, `theirs`, `both`, `base` or `agent`; empty for none |
+| `peek.hover` | The button of a change opened in place under the pointer: `stage` (which also names Unstage), `revert` or `close`; empty for none |
+| `conflict.band N` | What the band above the `N`-th merge conflict of the active file says: `Use HEAD, env/prod, Both, Base \| Resolve with Agent \| Conflict 1 of 2`; empty when there is no such conflict |
 | `conflict.note N` | What is written after line `N` when it is a conflict's marker line: `current change (ours)`, `common ancestor (base)` or `incoming change (theirs)`; empty for any other line |
 | `extensions` | The installed extensions with their versions, `example 1.0.0 (off), quill 0.1.0 (update 0.2.0)` |
 | `problems` | The problems of the active file, its language server's and Wye's own inspections, as `row:col message`, separated by `; `, in order |
@@ -513,7 +517,10 @@ the last frame drawn, so it follows the layout, the font size and the window siz
 | `tree "PATH"` | A row of the file tree, by its path in the project |
 | `picker N` | Item `N` of the picker; in the branch picker with nothing matching, `picker 1` is the row that creates the branch |
 | `picker-tab N` | Tab `N` of the picker, from 1 |
+| `picker-footer N` | Button `N` under the picker's list, from 1 |
+| `picker-alt`, `picker-remove` | The buttons of a picker's row, on the one under the pointer or else the selected one: what Enter with Cmd does (New Window), and the cross |
 | `title-branch` | The branch in the title bar (not in a hidden window, which has no title bar) |
+| `title-project` | The project's name in the title bar (not in a hidden window either) |
 | `hint ACTION` | In a pane with no tab, the row that runs `ACTION`, such as `hint find-file`; `hint recent:NAME` is the recent project whose folder is called `NAME` |
 | `pane N` | The middle of pane `N`. Panes are numbered from 1, the first of each split before the second |
 | `scrollbar N` | The right edge of pane `N`, where its scroll bar is drawn; `hover scrollbar 1` shows it. `scrollbar side` is the right edge of the side panel's list, `scrollbar side-bottom` its bottom edge |
@@ -552,6 +559,7 @@ the last frame drawn, so it follows the layout, the font size and the window siz
 | `menu-item "LABEL"` | A row of the open context menu, by its label: `menu-item "Record Tab"` |
 | `update-button "LABEL"` | A button of the card of an update, by its label: `update-button "View Release"` |
 | `record-control NAME` | A control of a screen recording floating at the bottom right when there is no status bar: `mark`, `pause` or `stop`. With a status bar, use `status-item record-stop` and `status-item record-pause` |
+| `peek BUTTON` | A button of the change opened in place: `stage` (Unstage once it is staged), `revert` or `close` |
 | `conflict BUTTON`, `conflict N:BUTTON` | A button above the first (or `N`-th) merge conflict on screen: `ours`, `theirs`, `both`, `base` or `agent` |
 
 `tab`, `text`, `gutter` and `blame` take `in pane N` to look in another pane: `click text 2:1 in pane 2`.

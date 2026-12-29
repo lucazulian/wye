@@ -1,0 +1,14 @@
+# A folder another window shows is in the list of projects of every window; choosing it brings
+# that window to the front.
+project lines
+---
+action open-project-in-new-window:@PROJECT@/sub
+expect-match windows ^2\n1: project, [^\n]*\n2\*: sub,
+action open-recent
+expect picker.items 2
+expect picker.group 1 Open Windows
+expect picker.group 2 Open Windows
+expect picker.detail 2 this window
+click picker 1
+expect-match windows ^2\n1\*: project,
+quit

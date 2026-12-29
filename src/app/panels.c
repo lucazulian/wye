@@ -1298,8 +1298,6 @@ bool tree_update(App *app, f64 dt) {
 
 // --- picker -------------------------------------------------------------------
 
-#define PICKER_ROWS 12
-
 static u32 picker_rows(const Picker *p) {
     return p->two_lines ? PICKER_ROWS * 2 / 3 : PICKER_ROWS;
 }
@@ -1336,6 +1334,66 @@ static f32 draw_picker_tabs(App *app, f32 x, f32 y) {
     return h;
 }
 
+// Whether an item is the first of its group among those listed.
+static bool picker_group_starts(const Picker *p, u32 idx) {
+    u8 group = p->items.items[idx].group;
+    return group && group <= ARRAY_LEN(p->groups) && p->groups[group - 1] &&
+           (idx == 0 || p->items.items[idx - 1].group != group);
+}
+
+// The buttons of one row, at its right: of the row under the pointer, so that a click reaches
+// those of any row, and else of the selected one, for the keyboard.
+static void draw_picker_row_buttons(App *app) {
+    Picker *p = &app->win->picker;
+    if (!p->alt_label && !p->remove) return;
+    u32 on = p->selected;
+    for (u32 i = 0; i < p->row_count; i++)
+        if (ui_hot(app, p->rows[i])) on = p->first_visible + i;
+    RectF row;
+    if (on >= p->items.len || !p->items.items[on].buttons || !picker_row_rect(p, on, &row)) return;
+    p->button_item = on;
+    FontMetrics m = fontset_metrics(app->win->ui_fonts);
+    f32 bh = m.line_height + px(app, 6), by = row.y + roundf((row.h - bh) * 0.5f);
+    f32 right = row.x + row.w - px(app, UI_PANEL_PAD);
+    if (p->remove) {
+        p->remove_rect = (RectF){right - bh, by, bh, bh};
+        bool hot = ui_hot(app, p->remove_rect);
+        if (hot)
+            gfx_rect_styled(app->win->renderer, p->remove_rect, g_theme.line_highlight,
+                            px(app, UI_RADIUS), 0, g_theme.line_highlight);
+        draw_cross(app->win->renderer, roundf(right - bh * 0.5f), roundf(by + bh * 0.5f),
+                   px(app, 4), ui_hair(app), hot ? g_theme.text : g_theme.dim);
+        A11yNode *n =
+            a11y_node(app, S("remove"), A11Y_BUTTON, S("Remove from the list"), p->remove_rect);
+        if (n) n->actions = A11Y_PRESS;
+        right -= bh + px(app, UI_GAP);
+    }
+    if (p->alt_label) {
+        Str label = str_from_cstr(p->alt_label);
+        f32 bw = ui_button_width(app, label, 0);
+        p->alt_rect = (RectF){right - bw, by, bw, bh};
+        ui_button(app, p->alt_rect, label, UI_BUTTON_OUTLINE, 0);
+    }
+}
+
+// The buttons under the list, above a line that sets them apart from it.
+static void draw_picker_footer(App *app, RectF area) {
+    Picker *p = &app->win->picker;
+    memset(p->footer_rects, 0, sizeof p->footer_rects);
+    if (!p->footer_count) return;
+    gfx_rect(app->win->renderer, (RectF){area.x, area.y + px(app, 4), area.w, ui_hair(app)},
+             g_theme.popup_border);
+    f32 bx = area.x + px(app, UI_PANEL_PAD), bh = area.h - px(app, 16);
+    for (u32 i = 0; i < p->footer_count; i++) {
+        Str label = str_from_cstr(p->footer[i].label);
+        RectF box = {bx, area.y + px(app, 12), ui_button_width(app, label, 0), bh};
+        // The first is what the list is most often left for.
+        ui_button(app, box, label, i == 0 ? UI_BUTTON_PRIMARY : UI_BUTTON_OUTLINE, 0);
+        p->footer_rects[i] = box;
+        bx += box.w + px(app, UI_GAP);
+    }
+}
+
 static void draw_picker(App *app) {
     Picker *p = &app->win->picker;
     if (!p->open) return;
@@ -1357,8 +1415,18 @@ static void draw_picker(App *app) {
     bool says_none = !p->items.len && has_field && p->kind != PICK_INPUT && p->kind != PICK_SECRET;
     u32 slots = shown ? shown : p->two_lines || says_none ? 1 : 0;
     f32 color_h = p->color.on ? color_picker_height(app) : 0;
+    if (p->selected < p->first_visible) p->first_visible = p->selected;
+    if (p->selected >= p->first_visible + rows) p->first_visible = p->selected + 1 - rows;
+    // A group's title is above its first row, while the list is in the order it was given.
+    bool grouped = p->groups[0] && rope_len(buf_text(p->buf)) == 0;
+    f32 group_h = m.line_height + px(app, 8);
+    u32 titles = 0;
+    for (u32 i = 0; grouped && i < shown && p->first_visible + i < p->items.len; i++)
+        titles += picker_group_starts(p, p->first_visible + i);
+    f32 footer_h = p->footer_count ? field_h + px(app, 16) : 0;
     f32 h = pad + (title_line ? m.line_height + px(app, 6) : 0) + tabs_h +
-            (has_field ? field_h + px(app, 8) : 0) + header_h + (f32)slots * rh + color_h + pad;
+            (has_field ? field_h + px(app, 8) : 0) + header_h + (f32)slots * rh +
+            (f32)titles * group_h + color_h + footer_h + pad;
     f32 w, x, y;
     if (anchored) {
         // A color picker is narrow, and moves left to stay in the window.
@@ -1431,17 +1499,24 @@ static void draw_picker(App *app) {
         color_picker_draw(app, (RectF){x + pad, cy, w - 2 * pad, color_h - px(app, 8)});
         cy += color_h;
     }
-    p->list = (RectF){x, cy, w, (f32)slots * rh};
+    p->list = (RectF){x, cy, w, (f32)slots * rh + (f32)titles * group_h};
     p->none_row = says_none ? (RectF){x, cy, w, rh} : (RectF){0};
-    if (p->selected < p->first_visible) p->first_visible = p->selected;
-    if (p->selected >= p->first_visible + rows) p->first_visible = p->selected + 1 - rows;
+    p->row_count = 0;
+    p->alt_rect = p->remove_rect = (RectF){0};
     f32 icon_w = roundf(m.line_height);
     a11y_group(app, S("list"), A11Y_LIST, S("Results"), p->list);
-    for (u32 i = 0; i < shown; i++) {
+    f32 ry = cy;
+    for (u32 i = 0; i < shown; i++, ry += rh) {
         u32 idx = p->first_visible + i;
         if (idx >= p->items.len) break;
         const PickItem *item = &p->items.items[idx];
-        f32 ry = cy + (f32)i * rh;
+        if (grouped && picker_group_starts(p, idx)) {
+            draw_text(r, app->win->ui_fonts, str_from_cstr(p->groups[item->group - 1]),
+                      x + pad + px(app, 4), ry + px(app, 6) + m.baseline, g_theme.dim, x,
+                      x + w - pad);
+            ry += group_h;
+        }
+        p->rows[p->row_count++] = (RectF){x, ry, w, rh};
         A11yNode *node = a11y_node(app, S(""), A11Y_LIST_ITEM, str_from_cstr(item->label),
                                    (RectF){x, ry, w, rh});
         if (node) {
@@ -1478,6 +1553,8 @@ static void draw_picker(App *app) {
                       g_theme.dim, x, x + w);
     }
     a11y_group_end(app);
+    draw_picker_row_buttons(app);
+    draw_picker_footer(app, (RectF){x, y + h - pad - footer_h, w, footer_h});
     if (!says_none) {
         a11y_group_end(app);
         return;
@@ -1568,10 +1645,11 @@ void app_title(App *app, Str *project, Str *branch) {
     *branch = !app->no_project && app->git.repo ? app->git.status.branch : S("");
 }
 
-// The folder, then the branch with its icon, after the window's buttons.
+// The folder, then the branch with its icon, after the window's buttons. Each opens a list
+// that hangs from it, and is lit while that list is open.
 static void draw_title_bar(App *app) {
     RectF b = app->win->title_rect;
-    app->win->title_branch = (RectF){0};
+    app->win->title_branch = app->win->title_project = (RectF){0};
     if (b.h <= 0) return;
     Renderer *r = app->win->renderer;
     gfx_rect(r, b, g_theme.status_bar);
@@ -1579,12 +1657,27 @@ static void draw_title_bar(App *app) {
              g_theme.status_bar_border);
     Str project, branch;
     app_title(app, &project, &branch);
-    if (!project.len) project = S("Wye");
+    // A window on no folder says what a click there does.
+    if (!project.len) project = S("Open Recent Project");
     FontSet *fonts = app->win->ui_fonts;
     FontMetrics m = fontset_metrics(fonts);
     f32 right = b.x + b.w - px(app, 12);
     f32 baseline = b.y + roundf((b.h - m.line_height) * 0.5f) + m.baseline;
     f32 x = b.x + MAX(app->win->title_inset, px(app, 70)) + px(app, 12);
+    const Picker *picker = &app->win->picker;
+    f32 pw = MIN(ceilf(text_width(fonts, project)), MAX(right - x, 0));
+    f32 inset = px(app, UI_GAP), bh = MIN(m.line_height + px(app, 8), b.h);
+    RectF name = {x - inset, b.y + roundf((b.h - bh) * 0.5f), pw + 2 * inset, bh};
+    app->win->title_project = name;
+    bool name_open = picker->open && picker->anchor.w > 0 && picker->anchor.x == name.x;
+    if (name_open || ui_hot(app, name))
+        gfx_rect_styled(r, name, g_theme.line_highlight, px(app, UI_RADIUS), 0,
+                        g_theme.line_highlight);
+    A11yNode *pn = a11y_node(app, S("project"), A11Y_BUTTON, S("Open Project"), name);
+    if (pn) {
+        pn->actions = A11Y_PRESS;
+        pn->value = a11y_str(a11y_tree(app), project);
+    }
     x = draw_text(r, fonts, project, x, baseline, g_theme.text, x, right);
     if (!branch.len) return;
     x += px(app, 14);
@@ -1592,7 +1685,7 @@ static void draw_title_bar(App *app) {
     if (x + icon >= right) return;
     f32 start = x;
     // Lit while its picker is open, as the thing the picker hangs from.
-    bool lit = app->win->picker.open && app->win->picker.anchor.w > 0;
+    bool lit = picker->open && picker->anchor.w > 0 && picker->anchor.x == start;
     ui_icon_draw(app, UI_BRANCH, (RectF){x, b.y, icon, b.h}, lit ? g_theme.accent : g_theme.dim);
     x += icon + px(app, 4);
     f32 end =
@@ -1881,10 +1974,28 @@ bool panels_mouse_down(App *app, const Event *ev) {
                 picker_set_tab(app, i);
                 return true;
             }
+        for (u32 i = 0; i < p->footer_count; i++)
+            if (rect_contains(p->footer_rects[i], x, y)) {
+                const char *action = p->footer[i].action;
+                picker_close(app);
+                app_run_action(app, action);
+                return true;
+            }
+        if (rect_contains(p->remove_rect, x, y)) {
+            picker_remove(app, p->button_item);
+            return true;
+        }
+        if (rect_contains(p->alt_rect, x, y)) {
+            p->selected = p->button_item;
+            p->alt = true;
+            picker_accept(app);
+            return true;
+        }
         if (rect_contains(p->list, x, y)) {
-            u32 row = p->first_visible + (u32)((y - p->list.y) / p->row_h);
-            if (row < p->items.len) {
-                p->selected = row;
+            u32 row = 0;
+            while (row < p->row_count && !rect_contains(p->rows[row], x, y)) row++;
+            if (row < p->row_count) {
+                p->selected = p->first_visible + row;
                 picker_accept(app);
             } else if (!p->items.len && p->free_text && p->two_lines) {
                 picker_accept(app); // the row that says what Enter would create
@@ -1897,6 +2008,10 @@ bool panels_mouse_down(App *app, const Event *ev) {
     if (find_bar_click(app, x, y)) return true;
     if (ev->button == 1 && rect_contains(app->win->title_branch, x, y)) {
         app_run_action(app, "git-switch-branch");
+        return true;
+    }
+    if (ev->button == 1 && rect_contains(app->win->title_project, x, y)) {
+        app_run_action(app, "open-recent");
         return true;
     }
     if (perf_mouse_down(app, x, y)) return true;

@@ -506,6 +506,21 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
         *out = app->win->picker.tab_count
                    ? str_dup(arena, str_from_cstr(app->win->picker.tabs[app->win->picker.tab]))
                    : S("");
+    } else if (IS("picker.group")) {
+        // The title of the group item N is in; empty for an item in none.
+        u32 n;
+        const Picker *p = &app->win->picker;
+        NEEDS(p->open, "the picker is closed");
+        NEEDS(parse_index(arg, &n) && n <= p->items.len, "there is no such item");
+        u8 group = p->items.items[n - 1].group;
+        *out = group && p->groups[group - 1] ? str_dup(arena, str_from_cstr(p->groups[group - 1]))
+                                             : S("");
+    } else if (IS("picker.footer")) {
+        const Picker *p = &app->win->picker;
+        NEEDS(p->open, "the picker is closed");
+        *out = S("");
+        for (u32 i = 0; i < p->footer_count; i++)
+            *out = str_fmt(arena, "%.*s%s%s", STR_ARG(*out), i ? " | " : "", p->footer[i].label);
     } else if (IS("picker.header")) {
         NEEDS(app->win->picker.open, "the picker is closed");
         *out = str_dup(arena, str_from_cstr(app->win->picker.header));
@@ -1028,6 +1043,12 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
         *out = number(arena, conflict_count(app));
     } else if (IS("conflict.hover")) {
         *out = str_from_cstr(conflict_hovered(app));
+    } else if (IS("peek.hover")) {
+        *out = str_from_cstr(git_peek_hovered(app));
+    } else if (IS("conflict.band")) {
+        u32 n;
+        NEEDS(parse_index(arg, &n), "give a conflict's number, from 1");
+        *out = conflict_band_text(app, n - 1, arena);
     } else if (IS("conflict.note")) {
         NEEDS(rope, "the active tab holds no text");
         u32 n, count;
@@ -1315,11 +1336,28 @@ bool app_target(App *app, Str spec, f32 *x, f32 *y, Arena *arena, Str *error) {
         bool create_row = !p->items.len && p->two_lines && p->free_text;
         if (!parse_index(arg, &n) || n > MAX(p->items.len, create_row ? 1 : 0))
             return fail(arena, error, spec, "there is no such item");
-        if (n - 1 < p->first_visible) return fail(arena, error, spec, "the item is not on screen");
-        f32 top = p->list.y + (f32)(n - 1 - p->first_visible) * p->row_h;
-        r = (RectF){p->list.x, top, p->list.w, p->row_h};
-        if (top + p->row_h > p->list.y + p->list.h)
+        // The row that says what Enter would create is the list's only one.
+        if (!p->items.len)
+            r = (RectF){p->list.x, p->list.y, p->list.w, p->row_h};
+        else if (!picker_row_rect(p, n - 1, &r))
             return fail(arena, error, spec, "the item is not on screen");
+    } else if (str_eq(kind, S("picker-footer"))) {
+        Picker *p = &app->win->picker;
+        u32 n;
+        if (!p->open) return fail(arena, error, spec, "the picker is closed");
+        if (!parse_index(arg, &n) || n > p->footer_count)
+            return fail(arena, error, spec, "there is no such button under the list");
+        r = p->footer_rects[n - 1];
+    } else if (str_eq(kind, S("picker-remove")) || str_eq(kind, S("picker-alt"))) {
+        // The buttons of the row under the pointer, or of the selected one.
+        Picker *p = &app->win->picker;
+        if (!p->open) return fail(arena, error, spec, "the picker is closed");
+        r = str_eq(kind, S("picker-alt")) ? p->alt_rect : p->remove_rect;
+        if (!visible(r)) return fail(arena, error, spec, "that row has no such button");
+    } else if (str_eq(kind, S("title-project"))) {
+        if (!visible(app->win->title_project))
+            return fail(arena, error, spec, "no title bar is drawn");
+        r = app->win->title_project;
     } else if (str_eq(kind, S("picker-tab"))) {
         Picker *p = &app->win->picker;
         u32 n;
@@ -1565,6 +1603,19 @@ bool app_target(App *app, Str spec, f32 *x, f32 *y, Arena *arena, Str *error) {
         if (sscanf(buf, "%u:%u", &row, &col) != 2 || !compare_left_point(app, row, col, x, y))
             return fail(arena, error, spec, "no such place in the old column on screen");
         centre = false;
+    } else if (str_eq(kind, S("peek"))) {
+        // A button of the change opened in place: "peek stage", "peek revert", "peek close".
+        static const char *const names[] = {"stage", "revert", "close"};
+        Pane *p = pane_no ? panes[pane_no - 1] : app->win->active_pane;
+        Tab *t = p && p->tabs.len ? p->tabs.items[p->active] : NULL;
+        if (!t || t->kind != TAB_TEXT) return fail(arena, error, spec, "the pane shows no text");
+        u32 which = ARRAY_LEN(names);
+        for (u32 i = 0; i < ARRAY_LEN(names); i++)
+            if (str_eq(arg, str_from_cstr(names[i]))) which = i;
+        if (which == ARRAY_LEN(names))
+            return fail(arena, error, spec, "the buttons are stage, revert and close");
+        r = t->view.peek_buttons[which];
+        if (!visible(r)) return fail(arena, error, spec, "no change is open in place");
     } else if (str_eq(kind, S("text")) || str_eq(kind, S("gutter")) || str_eq(kind, S("run")) ||
                str_eq(kind, S("blame"))) {
         Pane *p = pane_no ? panes[pane_no - 1] : app->win->active_pane;

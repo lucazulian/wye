@@ -860,13 +860,16 @@ static void draw_header(EditorView *view, Renderer *r, FontSet *fonts, const Dis
 // An opened change, in the gap above its lines: buttons, then the lines that
 // were there before.
 static void draw_peek(EditorView *view, Renderer *r, FontSet *fonts, const GitPeek *p,
-                      const RowGeometry *g, f32 y, f32 scale) {
+                      const RowGeometry *g, f32 y) {
+    App *app = view->app;
+    // The buttons in the interface's font: they are controls, not a line of the file.
+    FontSet *ui = app->win->ui_fonts;
     FontMetrics m = fontset_metrics(fonts);
     RectF area = view->area;
     f32 lh = m.line_height, right = area.x + area.w;
     // The editor's own background with a hairline above, what changed
-    // at the left in red and green, light buttons at the right.
-    f32 one = MAX(1, roundf(scale));
+    // at the left in red and green, the buttons at the right.
+    f32 one = ui_hair(app);
     gfx_rect(r, (RectF){area.x, y, area.w, lh}, g_theme.background);
     gfx_rect(r, (RectF){area.x, y, area.w, one}, g_theme.panel_border);
     char removed[16], added[16];
@@ -876,45 +879,44 @@ static void draw_peek(EditorView *view, Renderer *r, FontSet *fonts, const GitPe
                       area.x, right);
     x = draw_text(r, fonts, str_from_cstr(added), x + m.space_width, y + m.baseline, g_theme.good,
                   area.x, right);
-    f32 bh = lh - roundf(6 * scale), by = y + roundf((lh - bh) * 0.5f),
-        radius = roundf(UI_RADIUS * scale);
+    f32 bh = lh - px(app, 4), by = y + roundf((lh - bh) * 0.5f), pad = px(app, UI_PAD);
     if (p->hunk.staged) {
-        // A small badge.
-        f32 w = 8 * m.space_width;
-        x += m.space_width * 1.5f;
-        gfx_rect_styled(r, (RectF){x, by, w, bh}, color_alpha(g_theme.good, 0.12f), radius, 0,
-                        g_theme.good);
-        draw_text(r, fonts, S("staged"), x + m.space_width, y + m.baseline, g_theme.good, area.x,
-                  right);
+        RectF badge = {x + pad, by, ui_badge_width(app, S("staged")), bh};
+        ui_badge(app, badge, S("staged"), g_theme.good, true);
     }
-    // Right to left: close, revert, stage.
-    f32 bx = right - roundf(14 * scale);
+    // Right to left: close, revert, stage. None has a frame: each is lit under the pointer.
+    f32 bx = right - px(app, 14);
     view->peek_buttons[2] = (RectF){bx - bh, y, bh, lh};
-    bx -= bh + roundf(6 * scale);
+    bx -= bh + px(app, UI_GAP);
     {
-        // The cross, drawn: the same at every size, whatever the font.
         RectF c = view->peek_buttons[2];
-        f32 cx = roundf(c.x + c.w * 0.5f), cy = roundf(c.y + c.h * 0.5f), d = roundf(4 * scale);
+        bool hot = rect_contains(c, view->pointer_x, view->pointer_y);
+        if (hot)
+            gfx_rect_styled(r, (RectF){c.x, by, c.w, bh}, g_theme.line_highlight,
+                            px(app, UI_RADIUS), 0, g_theme.line_highlight);
+        // The cross, drawn: the same at every size, whatever the font.
+        Color ink = hot ? g_theme.text : g_theme.dim;
+        f32 cx = roundf(c.x + c.w * 0.5f), cy = roundf(c.y + c.h * 0.5f), d = px(app, 4);
         for (i32 i = -4; i <= 4; i++) {
             f32 o = d * (f32)i / 4.0f;
-            gfx_rect(r, (RectF){roundf(cx + o), roundf(cy + o), one, one}, g_theme.dim);
-            gfx_rect(r, (RectF){roundf(cx + o), roundf(cy - o), one, one}, g_theme.dim);
+            gfx_rect(r, (RectF){roundf(cx + o), roundf(cy + o), one, one}, ink);
+            gfx_rect(r, (RectF){roundf(cx + o), roundf(cy - o), one, one}, ink);
         }
     }
     Str labels[2] = {p->hunk.staged ? S("Unstage") : S("Stage"), S("Revert")};
     for (int i = 1; i >= 0; i--) {
-        f32 w = ceilf(text_width(fonts, labels[i])) + 2 * m.space_width;
+        f32 w = ceilf(text_width(ui, labels[i])) + 2 * pad;
         RectF b = {bx - w, by, w, bh};
         view->peek_buttons[i] = (RectF){b.x, y, b.w, lh};
+        bool hot = rect_contains(view->peek_buttons[i], view->pointer_x, view->pointer_y);
+        // Staging is what an opened change is usually for: it alone is filled.
         bool primary = i == 0 && !p->hunk.staged;
-        if (primary)
-            gfx_rect_styled(r, b, color_alpha(g_theme.accent, 0.18f), radius, 0, g_theme.accent);
-        else
-            gfx_rect_styled(r, b, color_alpha(g_theme.background, 0.0f), radius, one,
-                            g_theme.panel_border);
-        draw_text(r, fonts, labels[i], b.x + m.space_width, y + m.baseline,
+        Color fill =
+            primary ? color_alpha(g_theme.accent, hot ? 0.32f : 0.18f) : g_theme.line_highlight;
+        if (primary || hot) gfx_rect_styled(r, b, fill, px(app, UI_RADIUS), 0, fill);
+        draw_text(r, ui, labels[i], b.x + pad, ui_text_base(ui, y, lh),
                   primary ? g_theme.accent : g_theme.text, area.x, right);
-        bx -= w + roundf(6 * scale);
+        bx -= w + px(app, UI_GAP);
     }
     gfx_rect(r, (RectF){area.x, y + lh, area.w, lh * (f32)(view->gap_rows - 1)},
              color_alpha(g_theme.bad, 0.14f));
@@ -1805,12 +1807,15 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
         if (row < first || row > last || view->bands[i].conflict >= nconflicts) continue;
         gfx_clip(r, &area);
         f32 y = area.y + (f32)(eview_row_y(view, row) - m.line_height - scroll);
-        conflict_draw_band(view, r, fonts, view->bands[i].conflict, y, scale);
+        conflict_draw_band(view, r, view->bands[i].conflict, y);
     }
+    // The buttons of an opened change are where this frame draws them, and nowhere when it
+    // draws none.
+    memset(view->peek_buttons, 0, sizeof view->peek_buttons);
     if (peek) {
         gfx_clip(r, &area);
         f32 y = area.y + (f32)(gap_y(view) - scroll);
-        draw_peek(view, r, fonts, &change, &g, y, scale);
+        draw_peek(view, r, fonts, &change, &g, y);
     }
     // The headers of the scopes the top of the view is inside, over the text.
     view->sticky_count = 0;

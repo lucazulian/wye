@@ -767,6 +767,14 @@ static void dispatch_event(App *app, const Event *ev) {
         if (dock_under && app_dock_header_hover(app, dock_under, ev->x, ev->y)) app->dirty = true;
         if (agent_panel_hover(app, ev->x, ev->y)) app->dirty = true;
         if (conflict_hover(app, ev->x, ev->y)) app->dirty = true;
+        if (git_peek_hover(app, ev->x, ev->y)) app->dirty = true;
+        // The project's name in the title bar, and a picker's buttons, light up under the
+        // pointer.
+        bool on_project = rect_contains(app->win->title_project, ev->x, ev->y);
+        if (on_project != app->win->title_project_hot) app->dirty = true;
+        app->win->title_project_hot = on_project;
+        if (app->win->picker.open && rect_contains(app->win->picker.rect, ev->x, ev->y))
+            app->dirty = true;
         if (agent_panel_drag(app, ev->x, ev->y)) app->dirty = true;
         tab_drag_move(app, ev->x, ev->y);
         if (app->win->tree_press) {
@@ -1361,11 +1369,10 @@ static Str first_word(Str *s) {
 // Queries that take one word after their name.
 static bool query_takes_arg(Str name) {
     static const char *const k_with_arg[] = {
-        "line",          "colors",     "picker.item", "picker.sub",    "picker.detail",
-        "tree.row",      "tree.size",  "tree.name",   "folded",        "file",
-        "exists",        "setting",    "binding",     "theme.color",   "lens",
-        "conflict.note", "review.row", "git.blame",   "review.thread", "file.hex",
-        "file.sha256",   "file.link"};
+        "line",       "colors",    "picker.item",   "picker.sub", "picker.detail", "picker.group",
+        "tree.row",   "tree.size", "tree.name",     "folded",     "file",          "exists",
+        "setting",    "binding",   "theme.color",   "lens",       "conflict.band", "conflict.note",
+        "review.row", "git.blame", "review.thread", "file.hex",   "file.sha256",   "file.link"};
     for (usize i = 0; i < ARRAY_LEN(k_with_arg); i++)
         if (str_eq(name, str_from_cstr(k_with_arg[i]))) return true;
     return false;

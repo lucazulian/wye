@@ -490,6 +490,35 @@ static bool peek_toggle(Tab *t, u32 row) {
     return true;
 }
 
+// The button of the change opened in the pane under a point: 0 stage or unstage, 1 revert,
+// 2 close; -1 for none.
+static int peek_button_at(App *app, f32 x, f32 y, RectF *rect) {
+    Pane *p = app_pane_at(app, x, y);
+    Tab *t = p && p->tabs.len ? p->tabs.items[p->active] : NULL;
+    if (!t || t->kind != TAB_TEXT || !t->view.peek) return -1;
+    for (int i = 0; i < 3; i++) {
+        if (!rect_contains(t->view.peek_buttons[i], x, y)) continue;
+        *rect = t->view.peek_buttons[i];
+        return i;
+    }
+    return -1;
+}
+
+bool git_peek_hover(App *app, f32 x, f32 y) {
+    RectF hot = {0};
+    peek_button_at(app, x, y, &hot);
+    if (!memcmp(&hot, &app->win->peek_hot, sizeof hot)) return false;
+    app->win->peek_hot = hot;
+    return true;
+}
+
+const char *git_peek_hovered(App *app) {
+    static const char *const names[] = {"stage", "revert", "close"};
+    RectF rect;
+    int i = peek_button_at(app, app->assist.mouse_x, app->assist.mouse_y, &rect);
+    return i < 0 ? "" : names[i];
+}
+
 bool git_peek_click(App *app, Tab *t, f32 x, f32 y) {
     EditorView *view = &t->view;
     if (t->od->multi || !t->od->git || !rect_contains(view->area, x, y)) return false;

@@ -904,6 +904,8 @@ typedef struct PickItem {
     char detail[64];
     char sub[200]; // a second, dimmer line under the label, in a picker with two_lines
     u8 icon;       // a UiIcon + 1 before the label; 0 for none
+    u8 group;      // the group of rows it is in, an index + 1 into the picker's `groups`; 0: none
+    bool buttons;  // the picker's buttons of a row (`alt_label`, `remove`) are for this one
     i32 score;
     u32 ref; // what the item stands for: action index, entry index, choice number
 } PickItem;
@@ -926,6 +928,14 @@ typedef struct PickerColor {
     Anchor start, end;
     RectF body, square, hue, alpha;
 } PickerColor;
+
+// The most rows a picker shows at once; rows of two lines are two thirds as many.
+#define PICKER_ROWS 12
+
+// A button under a picker's list: its label and the action it runs once the picker is closed.
+typedef struct PickerFooter {
+    const char *label, *action;
+} PickerFooter;
 
 typedef struct Picker {
     bool open;
@@ -956,7 +966,25 @@ typedef struct Picker {
     char header[64];
     char create_hint[64];
     RectF anchor;
+    // More optional parts, cleared by picker_open. The titles of groups of rows: a title is
+    // drawn above the first row of its group while nothing is typed, when the list is in the
+    // order it was given. Buttons under the list. On the row under the pointer, or else the
+    // selected one, of an item that has `buttons`: one that says what Enter with Cmd does (a
+    // click on it sets `alt` and accepts), and a cross that calls `remove`, which takes the
+    // item out of `all`.
+    const char *groups[3];
+    PickerFooter footer[3];
+    u32 footer_count;
+    const char *alt_label;
+    bool alt;
+    void (*remove)(App *app, const PickItem *item);
     RectF rect, list, tab_rects[4];
+    // As drawn in the last frame: the rows, the first of which is item first_visible; the
+    // footer's buttons; the buttons of a row and the item they are on.
+    RectF rows[PICKER_ROWS];
+    u32 row_count;
+    RectF footer_rects[3], alt_rect, remove_rect;
+    u32 button_item;
     f32 row_h;
     FieldDrawn field; // of the last frame
     RectF none_row;   // the row that says nothing matches, in the last frame; empty for none
@@ -1272,6 +1300,8 @@ struct AppWindow {
     } bars;
     // The button of a conflict's band under the pointer, as last seen; empty for none.
     RectF conflict_hot;
+    // The same for the buttons of a change opened in place.
+    RectF peek_hot;
     ContextMenu ctx;
     bool about_open;
     int about_button;       // 0 OK, 1 Copy
@@ -1369,6 +1399,10 @@ struct AppWindow {
     RectF panes_rect, status_rect;
     RectF title_rect;   // the band under the window's buttons; empty when the system draws it
     RectF title_branch; // the branch in it, which opens the branch picker; empty when not drawn
+    // The project's name in it, which opens the list of projects, and whether the pointer was
+    // on it when it last moved.
+    RectF title_project;
+    bool title_project_hot;
     f32 title_inset;    // pixels from its left edge that the buttons take
     StatusItem status_items[STATUS_ITEMS]; // of the last frame
     // The file headers of the tabs of excerpts drawn in the last frame, for clicks.
@@ -1940,6 +1974,13 @@ void picker_open(App *app, PickerKind kind, const char *title, PickAccept accept
 void picker_open_list(App *app, const char *title, PickAccept accept);
 // Chooses one of the picker's tabs, as a click on it does.
 void picker_set_tab(App *app, u32 tab);
+// The row an item of the list was drawn in, in the last frame; false when it is not on screen.
+bool picker_row_rect(const Picker *p, u32 item, RectF *out);
+// Takes an item out of the list through the picker's `remove`; nothing for an item that has no
+// buttons.
+void picker_remove(App *app, u32 item);
+// A path as it is shown: "~/..." under the home folder.
+Str app_home_relative(Arena *arena, const char *path);
 
 // Shows a Markdown document as it reads, in the pane beside it.
 void app_open_preview(App *app, Tab *source);

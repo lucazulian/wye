@@ -356,8 +356,10 @@ it shows the one git looks at, and its branch (see
 [git.md](git.md#several-folders-in-one-project)). Its colors are the status bar's
 (`status_bar` and `status_bar_border`). The window can still be dragged there, and a double
 click does what System Settings > Desktop & Dock > "Double-click a window's title bar to" says:
-zoom (the default), minimize, or nothing. A click on the branch opens the branch picker under
-it (see [git.md](git.md)); the branch is lit while the picker is open. In full screen the bar goes away with the system's. On Linux the window
+zoom (the default), minimize, or nothing. A click on the folder's name opens the list of projects under it
+(see [projects-and-files.md](projects-and-files.md#the-list-of-projects)), and a click on the
+branch the branch picker (see [git.md](git.md)); each is lit while its list is open, and the
+name also under the pointer. A window with no folder says `Open Recent Project` there. In full screen the bar goes away with the system's. On Linux the window
 manager draws the title bar, which says `folder - Wye`.
 
 ### The status bar

@@ -362,6 +362,7 @@ static const DefaultBinding k_default_keymap[] = {
     {"ctrl-p", "picker", "picker-previous"},
     {"ctrl-n", "picker", "picker-next"},
     {"enter", "picker", "picker-confirm"},
+    {"cmd-shift-backspace", "picker", "picker-remove-item"},
     {"tab", "picker", "picker-next-tab"},
     {"shift-tab", "picker", "picker-previous-tab"},
     {"up", "tree", "tree-previous"},

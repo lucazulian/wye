@@ -1,0 +1,17 @@
+# Stage on a change opened in place stages it; the cross closes the gap and its buttons.
+project lines
+git
+open a.txt
+---
+key down
+text X
+action save
+advance 1000
+action git-show-change
+click peek stage
+expect-match git "diff --cached --stat a.txt" 1 insertion
+expect-visible peek stage
+click peek close
+expect-hidden peek stage
+expect peek.hover
+quit

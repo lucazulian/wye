@@ -67,8 +67,10 @@ Put the cursor in a change, then:
 | Alt+Cmd+Z | `git-revert-hunk` | Puts the lines back as they are in the last commit; Cmd+Z brings the change back |
 
 Clicking the bar also opens the change in place. The old lines appear in red at the change,
-in a gap between two rows of the text, with buttons: Stage (Unstage once it is staged), Revert,
-and one to close it. One change is open at a time in each view.
+in a gap between two rows of the text. The gap's first row says how many lines were removed and
+added, and has at its right, in the interface's font, Stage (Unstage once it is staged, with a
+`staged` badge beside the counts), Revert, and a cross that closes it. Stage is filled with the
+accent color; each is lit under the pointer. One change is open at a time in each view.
 
 Staging a change works on the text as it is in the editor, even unsaved. Wye keeps the line
 endings, the byte order mark and the file mode the index has. It refuses when:
@@ -114,15 +116,18 @@ in the same color what the lines below it are: `current change (ours)`, `common 
 not code, so it usually reports errors there) is neither underlined nor colors the line
 number until the region is solved.
 
-A row of buttons above the region's first line chooses. Each button is tinted with the color of
-the lines it keeps (Use Both is neutral) and lights up under the pointer:
+A row above the region's first line chooses, in the interface's font so that it does not read as
+a line of the file. After the word Use come the choices, each with a square in the color of the
+lines it keeps (Both has the two) and lit under the pointer; Resolve with Agent is set apart, in
+the accent color. At the right the row says which conflict of the file it is (`Conflict 1 of 3`),
+where the window is wide enough:
 
-| Button | Action | What it does |
+| Choice | Action | What it does |
 | --- | --- | --- |
-| Use HEAD (the label after `<<<<<<<`, else Ours) | `conflict-use-ours` | Keeps our lines |
-| Use env/prod (the label after `>>>>>>>`, else Theirs) | `conflict-use-theirs` | Keeps their lines |
-| Use Both | `conflict-use-both` | Keeps our lines, then theirs |
-| Use Base | `conflict-use-base` | Keeps the common ancestor's lines; only for a region that has them |
+| HEAD (the label after `<<<<<<<`, else Ours) | `conflict-use-ours` | Keeps our lines |
+| env/prod (the label after `>>>>>>>`, else Theirs) | `conflict-use-theirs` | Keeps their lines |
+| Both | `conflict-use-both` | Keeps our lines, then theirs |
+| Base | `conflict-use-base` | Keeps the common ancestor's lines; only for a region that has them |
 | Resolve with Agent | `conflict-resolve-with-agent` | Opens a new thread of the agent, asked to resolve this region by editing the file. What it writes is marked in the file, and it can be followed ([ai-agent.md](ai-agent.md#following-the-agent)) |
 
 Each choice replaces the whole region, markers included, in one edit: Cmd+Z brings the region
@@ -146,7 +151,7 @@ sides beside it; the same action takes them away again:
 
 ```text
  Ours · HEAD            │ Result · 1 conflict left     │ Theirs · topic
-  5  delay = delay * 3; │  [Use HEAD] [Use topic] ...  │  5  delay = MIN(delay * 2, MAX);
+  5  delay = delay * 3; │  Use ▪ HEAD  ▪ topic  ...    │  5  delay = MIN(delay * 2, MAX);
   6  return delay;      │  <<<<<<< HEAD                │  6  return delay;
 ```
 
@@ -505,10 +510,10 @@ Submit Review… sends the review back. See [hosting.md](hosting.md).
 | `git-show-change` | Cmd+', in the editor | Git > Show Change; editor menu | Opens or closes the change in place |
 | `git-next-change` | F7, in the editor | Git > Next Change | Next change in the file |
 | `git-previous-change` | Shift+F7, in the editor | Git > Previous Change | Previous change in the file |
-| `conflict-use-ours` | | Git > Use Ours; editor menu in a conflict; Use HEAD above a conflict | Keeps our side of the conflict at the cursor |
-| `conflict-use-theirs` | | Git > Use Theirs; editor menu in a conflict; Use (their label) above a conflict | Keeps their side |
-| `conflict-use-both` | | Git > Use Both; editor menu in a conflict; Use Both above a conflict | Keeps our side, then theirs |
-| `conflict-use-base` | | Git > Use Base; editor menu in a conflict; Use Base above a conflict | Keeps the common ancestor's lines (diff3 regions only) |
+| `conflict-use-ours` | | Git > Use Ours; editor menu in a conflict; HEAD (our label) above a conflict | Keeps our side of the conflict at the cursor |
+| `conflict-use-theirs` | | Git > Use Theirs; editor menu in a conflict; (their label) above a conflict | Keeps their side |
+| `conflict-use-both` | | Git > Use Both; editor menu in a conflict; Both above a conflict | Keeps our side, then theirs |
+| `conflict-use-base` | | Git > Use Base; editor menu in a conflict; Base above a conflict | Keeps the common ancestor's lines (diff3 regions only) |
 | `conflict-resolve-with-agent` | | Git > Resolve Conflict with Agent; editor menu in a conflict; Resolve with Agent above a conflict | Asks a new agent thread to resolve the conflict |
 | `conflict-next` | | Git > Next Conflict | Next conflict in the file |
 | `conflict-previous` | | Git > Previous Conflict | Previous conflict in the file |
@@ -641,8 +646,9 @@ Submit Review… sends the review back. See [hosting.md](hosting.md).
   and a region whose markers are longer than seven characters (`conflict-marker-size`) is not
   recognised.
 - Hiding a server's diagnostics inside a region has no automated test: the application tests
-  run without language servers. The colors of the buttons and the notes are drawn, not queried;
-  the tests check which button is under the pointer and what each marker line says.
+  run without language servers. The colors of the choices and the notes are drawn, not queried;
+  the tests check what each band says, which choice is under the pointer and what each marker
+  line says. Whether the band's count is hidden in a narrow window is not tested.
 - Lines are staged, not unstaged: unstage a whole change with Cmd+Shift+Y.
 - The log shows at most 3,000 commits. A search is one of the four kinds, not several at once,
   and does not start an interactive rebase. The graph is drawn with characters, in

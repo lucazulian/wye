@@ -2,6 +2,7 @@
 project merge
 open ledger.ex
 ---
+expect conflict.band 1 Use HEAD, env/prod, Both, Base | Resolve with Agent | Conflict 1 of 1
 expect-visible conflict ours
 expect-visible conflict both
 expect-visible conflict base

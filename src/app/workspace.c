@@ -1197,6 +1197,11 @@ void picker_open(App *app, PickerKind kind, const char *title, PickAccept accept
     p->on_tab = NULL;
     p->header[0] = p->create_hint[0] = 0;
     p->anchor = (RectF){0};
+    memset(p->groups, 0, sizeof p->groups);
+    p->footer_count = 0;
+    p->alt_label = NULL;
+    p->alt = false;
+    p->remove = NULL;
     p->color.on = false;
     array_clear(&p->items);
     p->selected = p->first_visible = 0;
@@ -1344,6 +1349,21 @@ void picker_accept(App *app) {
     picker_close(app);
     if (accept && (has_item || kind == PICK_INPUT || free_text)) accept(app, &item, text);
     scratch_end(scratch);
+}
+
+bool picker_row_rect(const Picker *p, u32 item, RectF *out) {
+    if (item < p->first_visible || item - p->first_visible >= p->row_count) return false;
+    *out = p->rows[item - p->first_visible];
+    return true;
+}
+
+void picker_remove(App *app, u32 item) {
+    Picker *p = &app->win->picker;
+    if (!p->open || !p->remove || item >= p->items.len || !p->items.items[item].buttons) return;
+    PickItem gone = p->items.items[item];
+    p->remove(app, &gone);
+    p->seen_edits = (usize)-1; // the list is built again from what is left
+    app->dirty = true;
 }
 
 void picker_open_list(App *app, const char *title, PickAccept accept) {
@@ -2525,6 +2545,10 @@ static void act_picker_confirm(App *app, int a, int b) {
     picker_accept(app);
 }
 
+static void act_picker_remove(App *app, int a, int b) {
+    picker_remove(app, app->win->picker.selected);
+}
+
 // File tree.
 static void act_tree_move(App *app, int delta, int b) {
     tree_rows(app);
@@ -2849,6 +2873,7 @@ static const Action k_actions[] = {
     {"picker-next", act_picker_move, 1, 0},
     {"picker-previous", act_picker_move, -1, 0},
     {"picker-confirm", act_picker_confirm, 0, 0},
+    {"picker-remove-item", act_picker_remove, 0, 0},
     {"picker-next-tab", act_picker_tab, 1, 0},
     {"picker-previous-tab", act_picker_tab, -1, 0},
     {"tree-next", act_tree_move, 1, 0},

@@ -1,0 +1,14 @@
+# Cmd+Shift+Backspace takes the selected recent folder out of the list of projects, and does
+# nothing on a folder a window shows.
+project lines
+---
+action open-project:@PROJECT@/sub
+action open-project:@PROJECT@
+action open-recent
+key cmd-shift-backspace
+expect picker.items 2
+key down
+key cmd-shift-backspace
+expect picker.items 1
+expect picker.item 1 project
+quit

@@ -1,0 +1,20 @@
+# A change opened in place has its buttons in the gap above it: the one under the pointer is
+# the one a click would choose, and Revert puts the line back as the last commit has it.
+project lines
+git
+open a.txt
+---
+key down
+text X
+action save
+advance 1000
+expect peek.hover
+action git-show-change
+expect-visible peek stage
+hover peek revert
+expect peek.hover revert
+hover peek close
+expect peek.hover close
+click peek revert
+expect line 2 line 02
+quit

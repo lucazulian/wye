@@ -26,7 +26,7 @@ these:
 | --- | --- | --- | --- |
 | `open-folder` | Alt+Cmd+O | File > Open Folder… | Choose a folder with the system's dialog; it becomes the project |
 | `open-file` | Cmd+O | File > Open File… | Choose a file with the system's dialog |
-| `open-recent` | Ctrl+R | File > Open Recent | Pick one of the last twelve folders |
+| `open-recent` | Ctrl+R | File > Open Recent; the project's name in the title bar | Open the list of projects: the open windows and the last twelve folders |
 | `find-file` | Cmd+P | Go > Go to File… | Find a file of the project by a fuzzy name |
 | `new-window` | Cmd+Shift+N | File > New Window | Another window, with no folder |
 | `open-folder-in-new-window` | | File > Open Folder in New Window… | Choose a folder; it opens in a window of its own |
@@ -40,9 +40,32 @@ these:
   another window already has open is not opened twice, its window comes to the front; and a
   window that shares its project with another window keeps it, and the folder opens in a new
   window.
-- In the list of Open Recent, Cmd+Enter or a click with Cmd held opens the folder in a new
-  window instead.
 - The recent folders are kept in `recent.json` in the configuration folder.
+
+### The list of projects
+
+![The list of projects: the folder of this window, a recent folder with its New Window button and its cross, and the three buttons under the list](screenshots/project-list.png)
+
+A click on the project's name in the title bar (macOS), Ctrl+R or File > Open Recent opens the
+list of projects. Opened from the title bar it hangs under the name, which stays lit while the
+list is open; a window with no folder says `Open Recent Project` there. Otherwise it is in the
+middle of the window.
+
+- **Open Windows** lists the folders the windows of Wye show, each once, by name with the path
+  under it; the one of this window says `this window`. Choosing another brings its window to
+  the front.
+- **Recent** lists the recent folders that no window shows. Enter or a click opens one in
+  this window, as Open Folder does. The row under the pointer, or else the selected one, has
+  two buttons: **New Window** opens the folder in a window of its own, as Cmd+Enter and a
+  click with Cmd held do; the cross takes the folder out of the list and of `recent.json`,
+  as Cmd+Shift+Backspace does for the selected row (`picker-remove-item`).
+- Typing narrows the list by the folders' names, best match first; the two titles are shown
+  only while nothing is typed.
+- Under the list, three buttons close it and run an action: **Open Folder…** (`open-folder`),
+  **Open Remote Project…** (`open-remote-project`) and **New Window** (`new-window`).
+
+File > Open Recent in New Window… (`open-recent-in-new-window`) opens the same list, in which
+Enter opens the folder in a new window and Open Folder… asks for one to open the same way.
 - **One click in the file tree** opens a file as a preview tab, which the next file opened
   that way replaces; clicking it again, or Enter, opens a tab to keep
   ([display.md](display.md#panes-and-tabs)).
@@ -508,6 +531,11 @@ Environment variables:
   thousands of files) keeps one thread busy for a while. Sizes are not shown for a project
   shared by someone else. There is no sorting by size. The drawing of the column (the bar,
   the colors, the narrow panel) is checked by eye only: no test reads pixels.
+- The list of projects matches what is typed against the folders' names, not their paths.
+  Its buttons are reached with the pointer; New Window on a row and the cross also have keys,
+  the three under the list are the actions they run. A hidden window has no title bar, so no
+  test clicks the project's name there: that it opens the list under it, and that it is lit,
+  was not checked by a machine.
 - The tree moves and copies one entry at a time. Language servers and git are not told of a
   move. A move between two file systems fails.
 - Only `.gitignore` files and `file_scan_exclusions` hide files. A `file_scan_inclusions`

@@ -1470,7 +1470,7 @@ static bool enabled_cb(void *user, const char *action) {
     return menus_enabled(wye->front, action);
 }
 
-static Str home_relative(Arena *arena, const char *path) {
+Str app_home_relative(Arena *arena, const char *path) {
     const char *home = getenv("HOME");
     usize n = home ? strlen(home) : 0;
     if (n > 1 && !strncmp(path, home, n) && path[n] == '/') return str_fmt(arena, "~%s", path + n);
@@ -1566,7 +1566,7 @@ void menus_build(App *app) {
             for (usize r = 0; r < app->recent.len; r++) {
                 const char *path = app->recent.items[r];
                 MenuItem it = {.level = d->level,
-                               .title = str_cstr(arena, home_relative(arena, path)),
+                               .title = str_cstr(arena, app_home_relative(arena, path)),
                                .action = str_cstr(arena, str_fmt(arena, "open-project:%s", path))};
                 array_push(&items, it);
             }

@@ -43,6 +43,11 @@ typedef struct GitPeek {
 bool git_peek(const OpenDoc *od, u32 row, GitPeek *out);
 // A click on a change's bar or on what it opened; false when it is elsewhere.
 bool git_peek_click(App *app, Tab *t, f32 x, f32 y);
+// The pointer moved: true when it went onto a button of an opened change, or off one, so the
+// frame is drawn again.
+bool git_peek_hover(App *app, f32 x, f32 y);
+// The button of an opened change under the pointer ("stage", "revert", "close"), or "".
+const char *git_peek_hovered(App *app);
 void git_panel_draw(App *app, RectF area);
 void git_panel_click(App *app, f32 x, f32 y, u32 clicks);
 // The color of a file's or a folder's name, from its absolute path: changed, added, in conflict.
@@ -154,7 +159,10 @@ typedef enum ConflictAct {
 // of excerpts.
 const ConflictRegion *conflicts_of(OpenDoc *od, u32 *count);
 // The band above a conflict, at y, its buttons recorded in view->buttons.
-void conflict_draw_band(EditorView *view, Renderer *r, FontSet *fonts, u32 index, f32 y, f32 scale);
+void conflict_draw_band(EditorView *view, Renderer *r, u32 index, f32 y);
+// What the band of a conflict of the active text tab says, for app_query: "Use HEAD, env/prod,
+// Both, Base | Resolve with Agent | Conflict 1 of 2"; "" when there is no such conflict.
+Str conflict_band_text(App *app, u32 index, Arena *arena);
 // The color behind a row of a conflict, or false when the offset is in none.
 bool conflict_row_color(const ConflictRegion *regions, u32 count, u32 offset, Color *out);
 // A click on a band; false when it is elsewhere.

@@ -1,5 +1,5 @@
 // Merge conflicts in a file: the regions git leaves where it could not merge, tinted by side,
-// with a band of buttons above each one: use ours, use theirs, use both,
+// with a band of choices above each one: use ours, use theirs, use both,
 // use the base (diff3), or ask the agent. Each choice is one edit, undone like any other. The
 // regions are found by workspace/conflict.c, again whenever the text changes.
 #include "app/app.h"
@@ -98,75 +98,121 @@ static Color solid(Color c) {
     return c;
 }
 
-// The color of what a button keeps: the tint of that side, white-ish for both.
-static Color act_color(ConflictAct act) {
+// What a band says: its choices in order, then which conflict of the file it is.
+typedef struct BandWords {
+    Str labels[5];
+    ConflictAct acts[5];
+    u32 count;
+    Str position;
+} BandWords;
+
+static BandWords band_words(const Rope *rope, const ConflictRegion *regions, u32 n, u32 index,
+                            Arena *arena) {
+    const ConflictRegion *c = &regions[index];
+    BandWords w = {0};
+    w.labels[w.count] = side_label(rope, c->ours_label, "Ours", arena);
+    w.acts[w.count++] = CONFLICT_ACT_OURS;
+    w.labels[w.count] = side_label(rope, c->theirs_label, "Theirs", arena);
+    w.acts[w.count++] = CONFLICT_ACT_THEIRS;
+    w.labels[w.count] = S("Both");
+    w.acts[w.count++] = CONFLICT_ACT_BOTH;
+    if (c->has_base) {
+        w.labels[w.count] = S("Base");
+        w.acts[w.count++] = CONFLICT_ACT_BASE;
+    }
+    w.labels[w.count] = S("Resolve with Agent");
+    w.acts[w.count++] = CONFLICT_ACT_AGENT;
+    w.position = str_fmt(arena, "Conflict %u of %u", index + 1, n);
+    return w;
+}
+
+Str conflict_band_text(App *app, u32 index, Arena *arena) {
+    Tab *t = app_text_tab(app);
+    u32 n;
+    const ConflictRegion *regions = conflicts_of(t ? t->od : NULL, &n);
+    if (index >= n) return S("");
+    BandWords w = band_words(buf_text(t->od->doc->buf), regions, n, index, arena);
+    Str text = S("Use");
+    for (u32 i = 0; i < w.count; i++) {
+        const char *sep = i == 0 ? " " : w.acts[i] == CONFLICT_ACT_AGENT ? " | " : ", ";
+        text = str_fmt(arena, "%.*s%s%.*s", STR_ARG(text), sep, STR_ARG(w.labels[i]));
+    }
+    return str_fmt(arena, "%.*s | %.*s", STR_ARG(text), STR_ARG(w.position));
+}
+
+// The colors of the squares before a choice, those of the lines it keeps; none for the agent,
+// which keeps no side.
+static u32 choice_colors(ConflictAct act, Color out[2]) {
     switch (act) {
     case CONFLICT_ACT_OURS:
-        return solid(g_theme.conflict_ours);
+        out[0] = solid(g_theme.conflict_ours);
+        return 1;
     case CONFLICT_ACT_THEIRS:
-        return solid(g_theme.conflict_theirs);
+        out[0] = solid(g_theme.conflict_theirs);
+        return 1;
     case CONFLICT_ACT_BASE:
-        return solid(g_theme.conflict_base);
-    case CONFLICT_ACT_AGENT:
-        return g_theme.accent;
+        out[0] = solid(g_theme.conflict_base);
+        return 1;
+    case CONFLICT_ACT_BOTH:
+        out[0] = solid(g_theme.conflict_ours);
+        out[1] = solid(g_theme.conflict_theirs);
+        return 2;
     default:
-        return solid(g_theme.text);
+        return 0;
     }
 }
 
-void conflict_draw_band(EditorView *view, Renderer *r, FontSet *fonts, u32 index, f32 y,
-                        f32 scale) {
+void conflict_draw_band(EditorView *view, Renderer *r, u32 index, f32 y) {
     u32 n;
     const ConflictRegion *regions = conflicts_of(view->od, &n);
     if (index >= n) return;
-    const ConflictRegion *c = &regions[index];
-    const Rope *rope = buf_text(view->od->doc->buf);
-    FontMetrics m = fontset_metrics(fonts);
+    App *app = view->app;
+    // The interface's font: the band is controls, not a line of the file.
+    FontSet *fonts = app->win->ui_fonts;
     RectF area = view->area;
-    f32 lh = view->line_h, right = area.x + area.w, one = MAX(1, roundf(scale));
+    f32 lh = view->line_h, right = view->minimap.w > 0 ? view->minimap.x : area.x + area.w;
     gfx_rect(r, (RectF){area.x, y, area.w, lh}, g_theme.background);
     // The band itself takes clicks, so that they do not move the cursor.
     add_button(view, (RectF){area.x, y, area.w, lh}, index, CONFLICT_ACT_NONE);
 
     ArenaMark scratch = scratch_begin(NULL);
-    Str labels[5];
-    ConflictAct acts[5];
-    u32 count = 0;
-    labels[count] = str_concat(scratch.arena, S("Use "),
-                               side_label(rope, c->ours_label, "Ours", scratch.arena));
-    acts[count++] = CONFLICT_ACT_OURS;
-    labels[count] = str_concat(scratch.arena, S("Use "),
-                               side_label(rope, c->theirs_label, "Theirs", scratch.arena));
-    acts[count++] = CONFLICT_ACT_THEIRS;
-    labels[count] = S("Use Both");
-    acts[count++] = CONFLICT_ACT_BOTH;
-    if (c->has_base) {
-        labels[count] = S("Use Base");
-        acts[count++] = CONFLICT_ACT_BASE;
-    }
-    labels[count] = S("Resolve with Agent");
-    acts[count++] = CONFLICT_ACT_AGENT;
-
-    // Each button a pill in the color of the lines it keeps, lit under the pointer.
-    f32 pad = roundf(m.space_width * 0.8f), gap = roundf(m.space_width * 0.7f);
-    f32 bh = lh - roundf(4 * scale), by = y + roundf((lh - bh) * 0.5f);
-    f32 x = view->text_x + pad;
-    for (u32 i = 0; i < count; i++) {
-        f32 w = ceilf(text_width(fonts, labels[i]));
-        if (acts[i] == CONFLICT_ACT_AGENT) {
+    BandWords words = band_words(buf_text(view->od->doc->buf), regions, n, index, scratch.arena);
+    f32 base = ui_text_base(fonts, y, lh);
+    f32 pad = px(app, UI_GAP), square = px(app, 8), between = px(app, 2), icon = px(app, 12);
+    f32 bh = lh - px(app, 4), by = y + roundf((lh - bh) * 0.5f);
+    f32 x = draw_text(r, fonts, S("Use"), view->text_x, base, g_theme.dim, area.x, right) + pad;
+    for (u32 i = 0; i < words.count; i++) {
+        Color colors[2];
+        u32 squares = choice_colors(words.acts[i], colors);
+        if (!squares) {
             // Apart from the choices: it starts a conversation rather than an edit.
-            gfx_rect(r, (RectF){x, by, one, bh}, g_theme.panel_border);
-            x += gap + one + pad;
+            gfx_rect(r, (RectF){x + pad, by, ui_hair(app), bh}, g_theme.panel_border);
+            x += 2 * pad + ui_hair(app);
         }
-        RectF pill = {x - pad, by, w + 2 * pad, bh};
-        bool hot = rect_contains(pill, view->pointer_x, view->pointer_y);
-        Color tint = act_color(acts[i]);
-        gfx_rect_styled(r, pill, color_alpha(tint, hot ? 0.38f : 0.16f), roundf(UI_RADIUS * scale),
-                        one, color_alpha(tint, hot ? 0.9f : 0.5f));
-        draw_text(r, fonts, labels[i], x, y + m.baseline, g_theme.text, area.x, right);
-        add_button(view, (RectF){pill.x, y, pill.w, lh}, index, acts[i]);
-        x += w + pad + gap + pad;
+        f32 lead = squares ? (f32)squares * square + (f32)(squares - 1) * between : icon;
+        f32 w = ceilf(text_width(fonts, words.labels[i]));
+        RectF box = {x, by, pad + lead + pad + w + pad, bh};
+        // No frame: a choice is lit only under the pointer.
+        if (rect_contains(box, view->pointer_x, view->pointer_y))
+            gfx_rect_styled(r, box, g_theme.line_highlight, px(app, UI_RADIUS), 0,
+                            g_theme.line_highlight);
+        f32 lx = x + pad;
+        for (u32 s = 0; s < squares; s++) {
+            RectF mark = {lx + (f32)s * (square + between), by + roundf((bh - square) * 0.5f),
+                          square, square};
+            gfx_rect_styled(r, mark, colors[s], px(app, UI_RADIUS_MARK), 0, colors[s]);
+        }
+        if (!squares)
+            ui_icon_draw_px(app, UI_SPARK, lx, by + roundf((bh - icon) * 0.5f), icon,
+                            g_theme.accent);
+        draw_text(r, fonts, words.labels[i], lx + lead + pad, base,
+                  squares ? g_theme.text : g_theme.accent, area.x, right);
+        add_button(view, (RectF){box.x, y, box.w, lh}, index, words.acts[i]);
+        x += box.w + between;
     }
+    // Which conflict of the file this is, where the choices leave room.
+    f32 pw = ceilf(text_width(fonts, words.position)), at = right - px(app, UI_CARD_PAD) - pw;
+    if (at >= x + pad) draw_text(r, fonts, words.position, at, base, g_theme.dim, area.x, right);
     scratch_end(scratch);
 }
 

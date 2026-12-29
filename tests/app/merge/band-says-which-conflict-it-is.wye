@@ -1,0 +1,11 @@
+# Each band says which conflict of the file it is above, and offers the base only where git
+# wrote one; the count follows a conflict resolved.
+project merge
+open two.txt
+---
+expect conflict.band 1 Use HEAD, feature, Both | Resolve with Agent | Conflict 1 of 2
+expect conflict.band 2 Use HEAD, feature, Both | Resolve with Agent | Conflict 2 of 2
+click conflict 1:theirs
+expect conflict.band 1 Use HEAD, feature, Both | Resolve with Agent | Conflict 1 of 1
+expect conflict.band 2
+quit

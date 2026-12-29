@@ -1365,6 +1365,7 @@ is where the action is in the menu bar, when it is there.
 | `picker-next-tab` | `tab` |  | Shows the next tab of a picker that has tabs (the branch picker) |
 | `picker-previous` | `up`, `ctrl-p` |  | Selects the previous item of the picker |
 | `picker-previous-tab` | `shift-tab` |  | Shows the previous tab of a picker that has tabs |
+| `picker-remove-item` | `cmd-shift-backspace` |  | Takes the selected item out of a list that lets items go (a recent folder of the list of projects) |
 | `pin-tab` |  | View > Editor Layout > Pin or Unpin Tab | Pins or unpins the tab |
 | `prediction-accept` | `tab`, `alt-tab`, `alt-l` | Edit > Edit Predictions > Accept | Accepts the edit prediction |
 | `prediction-accept-line` | `ctrl-cmd-down` | Edit > Edit Predictions > Accept Line | Accepts the edit prediction up to the end of its line |

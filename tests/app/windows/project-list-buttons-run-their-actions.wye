@@ -1,0 +1,8 @@
+# The buttons under the list of projects close it and run what they say.
+project lines
+---
+action open-recent
+click picker-footer 3
+expect picker closed
+expect-match windows ^2\n1: project, [^\n]*\n2\*: no folder
+quit

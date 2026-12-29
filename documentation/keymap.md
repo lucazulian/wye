@@ -530,6 +530,7 @@ context, an earlier row wins over a later one with the same key.
 | `ctrl-p` | `picker-previous` |  |
 | `ctrl-n` | `picker-next` |  |
 | `enter` | `picker-confirm` |  |
+| `cmd-shift-backspace` | `picker-remove-item` |  |
 | `tab` | `picker-next-tab` |  |
 | `shift-tab` | `picker-previous-tab` |  |
 

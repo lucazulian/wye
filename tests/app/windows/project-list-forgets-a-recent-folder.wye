@@ -1,0 +1,17 @@
+# The cross of a recent folder's row takes it out of the list for good; a folder a window
+# shows has no cross.
+project lines
+---
+action open-project:@PROJECT@/sub
+action open-project:@PROJECT@
+action open-recent
+hover picker 1
+expect-hidden picker-remove
+hover picker 2
+click picker-remove
+expect picker.items 1
+expect picker.item 1 project
+key escape
+action open-recent
+expect picker.items 1
+quit

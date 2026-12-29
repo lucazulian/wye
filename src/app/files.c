@@ -438,6 +438,20 @@ void files_recent_reload(App *app) {
     recent_load(app);
 }
 
+static void recent_write(App *app) {
+    ArenaMark scratch = scratch_begin(NULL);
+    ByteBuf out = {0};
+    JsonWriter w = json_writer(&out);
+    json_begin_array(&w);
+    for (usize i = 0; i < app->recent.len; i++)
+        json_write_str(&w, str_from_cstr(app->recent.items[i]));
+    json_end_array(&w);
+    mkdir(str_cstr(scratch.arena, config_dir(scratch.arena)), 0755);
+    os_write_file(recent_file(scratch.arena), (Str){(const char *)out.items, out.len});
+    array_free(&out);
+    scratch_end(scratch);
+}
+
 void files_recent_add(App *app) {
     files_recent_reload(app);
     // Sessions that leave no trace (screenshots, benchmarks) leave none here.
@@ -453,17 +467,7 @@ void files_recent_add(App *app) {
         app->recent.items[0] = strdup(app->root);
         app->recent.len++;
         while (app->recent.len > RECENT_MAX) free(array_pop(&app->recent));
-        ArenaMark scratch = scratch_begin(NULL);
-        ByteBuf out = {0};
-        JsonWriter w = json_writer(&out);
-        json_begin_array(&w);
-        for (usize i = 0; i < app->recent.len; i++)
-            json_write_str(&w, str_from_cstr(app->recent.items[i]));
-        json_end_array(&w);
-        mkdir(str_cstr(scratch.arena, config_dir(scratch.arena)), 0755);
-        os_write_file(recent_file(scratch.arena), (Str){(const char *)out.items, out.len});
-        array_free(&out);
-        scratch_end(scratch);
+        recent_write(app);
     }
     menus_build(app);
 }
@@ -476,11 +480,22 @@ void files_shutdown(App *app) {
     many_clear(app);
 }
 
-static void recent_answer(App *app, const PickItem *item, Str text) {
+// The groups of the list of projects, as PickItem.group numbers them.
+enum { PROJECT_WINDOW = 1, PROJECT_RECENT };
+
+static void project_answer(App *app, const PickItem *item, Str text) {
     UNUSED(text);
+    if (item->group == PROJECT_WINDOW) {
+        App *other;
+        AppWindow *w = wye_window_at(app->wye, item->ref, &other);
+        if (w) wye_focus_window(app->wye, other, w);
+        return;
+    }
     if (item->ref >= app->recent.len) return;
-    // With Cmd held (Cmd+Enter, Cmd+click) the folder takes a window of its own.
-    bool new_window = app->win->asked.recent_in_new_window || (app->win->key_down_mods & MOD_SUPER);
+    // With Cmd held (Cmd+Enter, Cmd+click) or from its button the folder takes a window of
+    // its own.
+    bool new_window = app->win->asked.recent_in_new_window || app->win->picker.alt ||
+                      (app->win->key_down_mods & MOD_SUPER);
     app->win->asked.recent_in_new_window = false;
     if (new_window) {
         char *path = strdup(app->recent.items[item->ref]);
@@ -492,20 +507,73 @@ static void recent_answer(App *app, const PickItem *item, Str text) {
     app_request_project(app, app->recent.items[item->ref]);
 }
 
-static void pick_recent(App *app, bool new_window) {
-    app->win->asked.recent_in_new_window = new_window;
+// A row of the list: the folder's name, and under it where it is.
+static void project_item(App *app, const char *path, u8 group, u32 ref) {
+    ArenaMark scratch = scratch_begin(NULL);
+    PickItem item = {.ref = ref, .group = group, .buttons = group == PROJECT_RECENT};
+    Str name = base_name(str_from_cstr(path));
+    snprintf(item.label, sizeof item.label, "%.*s", STR_ARG(name));
+    snprintf(item.sub, sizeof item.sub, "%.*s", STR_ARG(app_home_relative(scratch.arena, path)));
+    if (group == PROJECT_WINDOW && !strcmp(path, app->root ? app->root : ""))
+        snprintf(item.detail, sizeof item.detail, "this window");
+    array_push(&app->win->picker.all, item);
+    scratch_end(scratch);
+}
+
+// The folders the windows of the process show, each once, then the recent ones that no
+// window shows.
+static void project_items(App *app) {
+    Array(const char *) open = {0};
     array_clear(&app->win->picker.all);
-    for (usize i = 0; i < app->recent.len; i++) {
-        PickItem item = {.ref = (u32)i};
-        snprintf(item.label, sizeof item.label, "%s", app->recent.items[i]);
-        array_push(&app->win->picker.all, item);
+    App *other;
+    for (u32 n = 1; wye_window_at(app->wye, n, &other); n++) {
+        if (other->no_project || !other->root) continue;
+        bool seen = false;
+        for (usize i = 0; i < open.len; i++) seen = seen || !strcmp(open.items[i], other->root);
+        if (seen) continue;
+        array_push(&open, other->root);
+        project_item(app, other->root, PROJECT_WINDOW, n);
     }
-    if (app->recent.len)
-        picker_open_list(
-            app, new_window ? "Open a recent folder in a new window" : "Open a recent folder",
-            recent_answer);
-    else
-        app_set_status(app, "no recent folders");
+    for (usize i = 0; i < app->recent.len; i++) {
+        bool shown = false;
+        for (usize k = 0; k < open.len; k++)
+            shown = shown || !strcmp(open.items[k], app->recent.items[i]);
+        if (!shown) project_item(app, app->recent.items[i], PROJECT_RECENT, (u32)i);
+    }
+    array_free(&open);
+}
+
+// The cross of a recent folder's row: it leaves the list, and the file that keeps it.
+static void project_forget(App *app, const PickItem *item) {
+    if (item->group != PROJECT_RECENT || item->ref >= app->recent.len) return;
+    free(app->recent.items[item->ref]);
+    array_remove(&app->recent, item->ref);
+    recent_write(app);
+    project_items(app);
+}
+
+// The list of projects, under the project's name in the title bar when there is one: the
+// windows that are open, the recent folders, and under them what opens anything else.
+static void pick_recent(App *app, bool new_window) {
+    files_recent_reload(app);
+    app->win->asked.recent_in_new_window = new_window;
+    project_items(app);
+    picker_open_list(app,
+                     new_window ? "Open a project in a new window" : "Search projects\xe2\x80\xa6",
+                     project_answer);
+    Picker *p = &app->win->picker;
+    p->two_lines = true;
+    p->anchor = app->win->title_project;
+    p->groups[PROJECT_WINDOW - 1] = "Open Windows";
+    p->groups[PROJECT_RECENT - 1] = "Recent";
+    // A recent folder opens here on Enter; its button is for the other way.
+    if (!new_window) p->alt_label = "New Window";
+    p->remove = project_forget;
+    p->footer[0] = (PickerFooter){"Open Folder\xe2\x80\xa6",
+                                  new_window ? "open-folder-in-new-window" : "open-folder"};
+    p->footer[1] = (PickerFooter){"Open Remote Project\xe2\x80\xa6", "open-remote-project"};
+    p->footer[2] = (PickerFooter){"New Window", "new-window"};
+    p->footer_count = 3;
 }
 
 // --- tabs -------------------------------------------------------------------------
