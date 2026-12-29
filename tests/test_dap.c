@@ -103,6 +103,26 @@ static i64 var_named(DapSession *s, const char *name) {
     return -1;
 }
 
+// What settles a test: a request is owed until its answer is in, and nothing is owed after.
+TEST(dap_awaiting_until_every_answer_is_in) {
+    Fixture *f = setup();
+    DapSession *s = f->s;
+    CHECK(!dap_awaiting(s));
+    CHECK(dap_break_toggle(s, PROGRAM, 2));
+    start(f, "");
+    CHECK(dap_awaiting(s));
+    WAIT_FOR(f, settled(f) && !dap_awaiting(s));
+    dap_evaluate(s, S("counter * 2"), on_answer, f);
+    CHECK(dap_awaiting(s));
+    CHECK_EQ(f->answers, 0);
+    WAIT_FOR(f, !dap_awaiting(s));
+    CHECK_EQ(f->answers, 1);
+    dap_stop(s);
+    WAIT_FOR(f, dap_state(s) == DAP_OFF);
+    CHECK(!dap_awaiting(s));
+    teardown(f);
+}
+
 TEST(dap_session_life) {
     Fixture *f = setup();
     DapSession *s = f->s;

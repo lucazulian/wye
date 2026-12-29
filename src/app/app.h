@@ -1,6 +1,8 @@
 // app: the editor executable. Shared declarations for its source files.
 //
-//   main.c         start-up, event loop, input routing, scripted input
+//   main.c         start-up, event loop, input routing, the windows and projects of the process
+//   script.c       scripted input and application tests: their commands and checks (script.h
+//                  is what it shares with main.c)
 //   workspace.c    documents, panes and tabs, project, settings, actions
 //   settings.c     the default keys, key presses parsed, themes and settings.json read
 //   save.c         Save, Save As and Save All, their questions, and the write itself
@@ -33,6 +35,7 @@
 //   pcb_view.c     circuit boards drawn from their Gerber, drill and KiCad files
 //   mesh_view.c    3D models drawn from their STL files, turned with the pointer
 //   about.c        the About panel
+//   tray.c         the icon in the system's menu bar and its menu
 //   defaults.c     the default settings and keys, as read-only tabs
 //   assist.c       what language servers offer: completion (with user snippets), hover...
 //   lsp_more.c     more of it: highlights, code lenses, links, hierarchies, file renames...
@@ -41,8 +44,9 @@
 //   device.c       a board on USB: flashing a UF2 file, choosing a serial monitor's port
 //   collab.c       sharing a project with other people, and joining one; remote projects
 //                  over ssh and in containers (collab/remote.h)
-//   agent.c        inline completions and the agent's threads: models, agents, worktrees,
-//                  the changes they propose (agent.h is what the agent files share)
+//   agent.c        the agent's threads: models, agents, worktrees, the changes they propose
+//                  (agent.h is what the agent files share)
+//   agent_ghost.c  inline completions: the model's next words as ghost text at the cursor
 //   agent_panel.c  the agent panel drawn, and the pointer, keys and text it takes
 //   agent_api.c    what the rest asks of agent threads: queries, control socket, plans,
 //                  delegation, checkpoints, browsers
@@ -78,6 +82,7 @@
 //   http_client.c  request files (.http, .rest): sending one, the answer in the dock
 //   review.c       reviewing a change against any base: files, comments, the guide
 //                  (review.h is what the review files share)
+//   review_cards.c a review's cards built from its files: excerpts, folds, the rows between
 //   review_draw.c  a review's cards, bar, side column and guide drawn
 //   review_pages.c a review's Commits and Discussion pages
 //   review_api.c   what the rest asks of a review: tests, previews, hosting, actions, agent
@@ -1359,6 +1364,9 @@ struct AppWindow {
         char switch_to[4096]; // workspace.c: the folder to open once the unsaved files are dealt
                               // with
         bool recent_in_new_window; // files.c: the list of recent folders opens in a new window
+        // files.c: the recent folders the list of projects shows, as paths (malloc'd), which
+        // a row's PickItem.ref numbers.
+        Array(char *) projects;
     } asked;
     struct {
         bool on;
@@ -1655,8 +1663,17 @@ struct Wye {
     struct ControlServer *instance;
     bool single_instance; // this run listens there
     Array(InstanceWaiter) waiters;
+    // The files wye_keep could not write, each told once: paths, owned.
+    Array(char *) unkept;
     // update.c: the check for a newer Wye and what it found. NULL until it is first needed.
     struct UpdateCheck *update;
+    // tray.c: the icon in the system's menu bar.
+    struct {
+        bool shown;
+        u32 count;    // the number beside it: the threads that want the person
+        Arena *arena; // the texts of the menu as last asked for
+        Array(MenuItem) items;
+    } tray;
     // macros.c: the macro last recorded, played back in whichever window asks.
     struct {
         Macro recorded;
@@ -1684,6 +1701,9 @@ void app_close_window(App *app, AppWindow *w);
 App *wye_open_app(Wye *wye, const char *path, bool empty, int width, int height);
 // Window `n` of the process, from 1, in the order they were opened. NULL past the last.
 AppWindow *wye_window_at(Wye *wye, u32 n, App **app);
+// The window with that id (AppWindow.id, which no other window of the run ever has) and its
+// project; NULL when it was closed.
+AppWindow *wye_window(Wye *wye, u32 id, App **app);
 // The window after `w` in that order, around the end.
 AppWindow *wye_window_after(Wye *wye, AppWindow *w, App **app);
 // The windows of `app` show its folder from now on: after it was opened, or switched to
@@ -1693,6 +1713,13 @@ void wye_app_rooted(App *app);
 // are, which had the keys. Nothing in a run that keeps no session, and nothing while the
 // process is closing its windows to quit, which would leave the list empty.
 void wye_save_windows(Wye *wye);
+// Writes a file Wye keeps for itself between two runs: a session, a list, a choice, a
+// layout. Nobody asked for the write, so nobody is waiting for its answer: one that fails is
+// told in the status bar of the window in front and on stderr, once for each file until a
+// write of it succeeds again (a session is written every half minute). False, with errno,
+// when the file was not written. What a person asked to be written says so itself, every
+// time, where they asked.
+bool wye_keep(Wye *wye, const char *path, Str data);
 // Opens the windows that list names, as "windows.restore" says: every one, the one that had
 // the keys, or none. False when it brought back no window.
 bool wye_restore_windows(Wye *wye);
@@ -2654,6 +2681,24 @@ RectF zen_text_rect(App *app, const Pane *p, RectF content);
 // The status bar hidden by zen mode comes back while the pointer is at the bottom of the window.
 void zen_mouse_move(App *app, f32 x, f32 y);
 
+// tray.c: the icon in the system's menu bar (macOS), "windows.menu_bar_icon".
+// Shows or takes away the icon as the setting of the window in front says, and keeps the
+// number beside it. Once for every turn of the main loop; nothing in a hidden run.
+void tray_tick(Wye *wye);
+// The items of the icon's menu, kept until asked again (a TrayMenu; `user` is the Wye): the
+// threads that are not idle, the windows, what opens another, Quit.
+u32 tray_menu(void *user, const MenuItem **items);
+// How many threads of the process want the person: the number beside the icon.
+u32 tray_count(Wye *wye);
+// Chooses the item of the menu with that title, as a click on it would, for scripted tests;
+// false when the menu has none.
+bool tray_choose(App *app, const char *title);
+// For the documentation's pictures: the icon with its number and its menu open, as the
+// system draws them, saved as a BMP file. In a hidden run the icon is shown for as long as
+// that takes. False where there is no such icon, or the file was not written.
+bool tray_shot(Wye *wye, const char *path);
+void tray_shutdown(Wye *wye);
+
 // about.c
 void act_about(App *app, int a, int b);
 void about_draw(App *app);
@@ -2715,6 +2760,12 @@ void act_file(App *app, int what, int b);
 // The list of recent folders read again from the configuration folder, where every project of
 // the process and every other Wye writes it.
 void files_recent_reload(App *app);
+// A file a command opens for a person to fill in (tasks.json, launch.json, settings.json):
+// made with `text` when it is not there. False, with why in the status bar, when it is not
+// there and cannot be made, so that the command does not open a file that does not exist.
+bool files_make_starter(App *app, const char *path, Str text);
+// Lets go of what the window's list of projects kept (asked.projects).
+void files_project_list_free(App *app);
 // The file a command is about: the file tree's selection while the tree has
 // the focus, the active tab's file otherwise. False when there is none.
 bool files_target(App *app, Arena *arena, Str *abs, bool *is_dir, bool *is_root);

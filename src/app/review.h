@@ -1,10 +1,10 @@
-// app/review: what review.c, review_draw.c, review_pages.c and review_api.c share, and nothing
-// else includes.
+// app/review: what review.c, review_cards.c, review_draw.c, review_pages.c and review_api.c
+// share, and nothing else includes.
 //
 // The review's state (Review, one per review tab), its files, rows and marks, and the helpers the
-// four files call in each other: review.c builds the cards and takes input, review_draw.c draws
-// them, review_pages.c is the Commits and Discussion pages, review_api.c answers the rest of the
-// application (tests, previews, the hosting service, actions, the agent).
+// files call in each other: review.c lists the files and takes input, review_cards.c builds the
+// cards, review_draw.c draws them, review_pages.c is the Commits and Discussion pages, review_api.c
+// answers the rest of the application (tests, previews, the hosting service, actions, the agent).
 #ifndef WYE_APP_REVIEW_H
 #define WYE_APP_REVIEW_H
 
@@ -306,7 +306,23 @@ typedef struct StepLayout {
 } StepLayout;
 enum { ASK_BASE, ASK_NEWER, ASK_OLDER };
 
+// review_cards.c
+// How far the older side's rows are from the newer side's at a row of the newer side that
+// did not change: what the changes above it added and removed.
+i64 review_old_shift(const RvFile *f, u32 new_row);
+// Whether the two sides are shown side by side: asked for, in the Diff, in a tab wide enough
+// for two columns of text.
+bool review_split_wanted(const Review *rv);
+
 // review.c
+// Whether the bar's filter shows a change with this key.
+bool review_key_shown(const Review *rv, const char *key);
+// The mark of a comment, and the row of the text it starts or ends on.
+RvMark *review_mark_of(Review *rv, u64 id);
+u32 review_mark_row(const RvMark *m, bool last);
+// Where the caret goes on a card: its first line of text, past the rows before it (a fold, a
+// note), never over the name of the file. A card with no text keeps it on the header.
+u32 review_card_caret(Review *rv, u32 card);
 Review *review_active_review(App *app);
 Str review_after_text(const RvFile *f, Arena *arena);
 void review_ago(i64 t, char *out, usize cap);

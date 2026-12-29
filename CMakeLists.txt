@@ -1095,14 +1095,14 @@ if(WYE_BUILD_APP)
   configure_file(${CMAKE_BINARY_DIR}/generated/file_icons.h.tmp
                  ${CMAKE_BINARY_DIR}/generated/file_icons.h COPYONLY)
 
-  add_executable(wye src/app/main.c src/app/ui.c src/app/widgets.c src/app/a11y.c src/app/editor_view.c src/app/workspace.c src/app/settings.c src/app/save.c src/app/file_tree.c src/app/session.c
+  add_executable(wye src/app/main.c src/app/script.c src/app/ui.c src/app/widgets.c src/app/a11y.c src/app/editor_view.c src/app/workspace.c src/app/settings.c src/app/save.c src/app/file_tree.c src/app/session.c
                  src/app/panels.c src/app/assist.c src/app/lsp_more.c src/app/spell.c src/app/menus.c src/app/files.c src/app/large_files.c
                  src/app/local_history.c
-                 src/app/about.c src/app/defaults.c src/app/preview.c src/app/markdown_view.c src/app/pdf_view.c src/app/pcb_view.c src/app/mesh_view.c src/app/keycast.c src/app/zen.c src/app/modal_editing.c src/app/autosave.c src/app/encoding.c src/app/hot_exit.c src/app/macros.c src/app/tab_switcher.c src/app/assistant.c src/app/agent_context.c src/app/agent_web.c src/app/agent_browser.c src/app/tags.c src/app/refactor.c src/app/multi.c
-                 src/app/terminal.c src/app/tests.c src/app/bookmarks.c src/app/coverage.c src/app/color_picker.c src/app/hex_view.c src/app/python.c src/app/notebook.c src/app/notebook_kernel.c src/app/data_view.c src/app/sheet_view.c src/app/git.c src/app/conflicts.c src/app/merge.c src/app/hosting.c src/app/review.c src/app/review_draw.c src/app/review_pages.c src/app/review_api.c src/app/review_agent.c src/app/compare.c src/app/hints.c src/app/status_bar.c src/app/telemetry.c
+                 src/app/about.c src/app/tray.c src/app/defaults.c src/app/preview.c src/app/markdown_view.c src/app/pdf_view.c src/app/pcb_view.c src/app/mesh_view.c src/app/keycast.c src/app/zen.c src/app/modal_editing.c src/app/autosave.c src/app/encoding.c src/app/hot_exit.c src/app/macros.c src/app/tab_switcher.c src/app/assistant.c src/app/agent_context.c src/app/agent_web.c src/app/agent_browser.c src/app/tags.c src/app/refactor.c src/app/multi.c
+                 src/app/terminal.c src/app/tests.c src/app/bookmarks.c src/app/coverage.c src/app/color_picker.c src/app/hex_view.c src/app/python.c src/app/notebook.c src/app/notebook_kernel.c src/app/data_view.c src/app/sheet_view.c src/app/git.c src/app/conflicts.c src/app/merge.c src/app/hosting.c src/app/review.c src/app/review_cards.c src/app/review_draw.c src/app/review_pages.c src/app/review_api.c src/app/review_agent.c src/app/compare.c src/app/hints.c src/app/status_bar.c src/app/telemetry.c
                  src/app/debug.c src/app/device.c
                  src/app/collab.c
-                 src/app/agent.c src/app/agent_panel.c src/app/agent_api.c
+                 src/app/agent.c src/app/agent_ghost.c src/app/agent_panel.c src/app/agent_api.c
                  src/app/control.c src/app/control_mcp.c
                  ${CMAKE_BINARY_DIR}/embedded_skill.c
                  src/app/predict.c

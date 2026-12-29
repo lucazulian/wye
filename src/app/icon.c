@@ -44,15 +44,19 @@ static void over(f32 *dst, f32 r, f32 g, f32 b, f32 coverage) {
 
 #define WAVE_STEPS 24 // line segments per Bezier curve
 
-// Maps a coordinate of the 256-unit design to the unit square. macOS icons
-// leave a margin around the rounded square, hence the scale.
-#define TILE 0.804f
-static f32 unit(f32 v) {
-    return 0.5f + (v / 256.0f - 0.5f) * TILE;
+// Maps a coordinate of the 256-unit design to the unit square, `scale` times its size around
+// the middle.
+static f32 unit(f32 v, f32 scale) {
+    return 0.5f + (v / 256.0f - 0.5f) * scale;
 }
 
+// macOS icons leave a margin around the rounded square.
+#define TILE 0.804f
+// The two currents alone, as wide as the picture.
+#define TEMPLATE 1.6f
+
 // Flattens the upper current into points; the lower one is the same, moved down.
-static void wave_points(Vec2 *out) {
+static void wave_points(Vec2 *out, f32 scale) {
     static const Vec2 curve[7] = {{60, 104},  {82, 72},   {106, 72}, {128, 104},
                                   {150, 136}, {174, 136}, {196, 104}};
     for (int i = 0; i <= 2 * WAVE_STEPS; i++) {
@@ -60,8 +64,8 @@ static void wave_points(Vec2 *out) {
         const Vec2 *b = curve + 3 * c;
         f32 t = (f32)(i - c * WAVE_STEPS) / WAVE_STEPS, u = 1 - t;
         f32 w0 = u * u * u, w1 = 3 * u * u * t, w2 = 3 * u * t * t, w3 = t * t * t;
-        out[i].x = unit(w0 * b[0].x + w1 * b[1].x + w2 * b[2].x + w3 * b[3].x);
-        out[i].y = unit(w0 * b[0].y + w1 * b[1].y + w2 * b[2].y + w3 * b[3].y);
+        out[i].x = unit(w0 * b[0].x + w1 * b[1].x + w2 * b[2].x + w3 * b[3].x, scale);
+        out[i].y = unit(w0 * b[0].y + w1 * b[1].y + w2 * b[2].y + w3 * b[3].y, scale);
     }
 }
 
@@ -77,7 +81,7 @@ void icon_render(u8 *rgba, int size) {
     const f32 gap = 48.0f / 256 * TILE;   // between the two currents
     const f32 px = 1.0f / (f32)size;      // one pixel, for antialiasing
     Vec2 wave[2 * WAVE_STEPS + 1];
-    wave_points(wave);
+    wave_points(wave, TILE);
 
     for (int y = 0; y < size; y++) {
         for (int x = 0; x < size; x++) {
@@ -98,6 +102,24 @@ void icon_render(u8 *rgba, int size) {
 
             u8 *out = rgba + ((usize)y * (usize)size + (usize)x) * 4;
             for (int k = 0; k < 4; k++) out[k] = (u8)(clamp01(c[k]) * 255.0f + 0.5f);
+        }
+    }
+}
+
+void icon_render_template(u8 *rgba, int size) {
+    const f32 stroke = 8.0f / 256 * TEMPLATE; // half the line width
+    const f32 gap = 48.0f / 256 * TEMPLATE;   // between the two currents
+    const f32 px = 1.0f / (f32)size;
+    Vec2 wave[2 * WAVE_STEPS + 1];
+    wave_points(wave, TEMPLATE);
+
+    for (int y = 0; y < size; y++) {
+        for (int x = 0; x < size; x++) {
+            Vec2 p = {((f32)x + 0.5f) * px, ((f32)y + 0.5f) * px}, q = {p.x, p.y - gap};
+            f32 d = fminf(sd_wave(p, wave, stroke), sd_wave(q, wave, stroke));
+            u8 *out = rgba + ((usize)y * (usize)size + (usize)x) * 4;
+            out[0] = out[1] = out[2] = 0;
+            out[3] = (u8)(clamp01(0.5f - d / px) * 255.0f + 0.5f);
         }
     }
 }

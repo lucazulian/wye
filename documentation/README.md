@@ -15,6 +15,7 @@ each key with its default and the values it takes. All the keys together are als
 | [Building and running](building.md) | Dependencies, `make` targets, presets, the macOS app, Nix, the checks |
 | [Command line](command-line.md) | Flags of `wye`, `wye-relay` and `wye-host`, environment variables, scripts |
 | [Application tests](testing.md) | `make app-test`, writing a test: header, fixtures, queries, targets, the clock |
+| [Background work](background-work.md) | The thread pool, child processes and other threads: who owns them, how results come back, what closing a project does |
 | [Property tests and mutation testing](property-and-mutation-tests.md) | `tests/prop.h`, generators and shrinking, `make properties`, `make mutate` |
 | [Settings](settings.md) | Where the files are, how they are read, the general settings |
 | [Settings editor](settings-editor.md) | The Settings tab: every setting with a control, search, `@modified`, reset, a language's own values |
@@ -33,6 +34,7 @@ each key with its default and the values it takes. All the keys together are als
 | [Macros](macros.md) | Keys, menus and typed text recorded and played back, macros saved by name, run from a list or a key, the file they are kept in |
 | [Display](display.md) | Soft wrap, folds, inlay hints, panes and tabs, recent tabs (Ctrl+Tab), windows and what they share, docks, the status bar |
 | [Accessibility](accessibility.md) | Screen readers (VoiceOver on macOS, Orca on Linux): what the window says of itself, announcements, regions and controls with the keyboard, Read as Text, sounds for what a line has, settings |
+| [Menu bar icon](menu-bar-icon.md) | macOS: Wye's icon in the system's menu bar, the count of agent threads that want you, its menu of threads, windows and what opens another |
 | [Zen mode](zen-mode.md) | The text alone, in a column in the middle: what it hides, the status bar button, settings |
 | [Screen recording](recording.md) | The window or a tab recorded as a video with the microphone: status bar controls, pauses, encoders, settings |
 | [Keystrokes overlay](keystrokes.md) | The keys you press shown in bubbles over the window, for screencasts: modes, grouping, settings |

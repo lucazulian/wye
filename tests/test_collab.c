@@ -72,8 +72,12 @@ TEST(share_converges_over_a_socket) {
 }
 
 #include "collab/hosting.h"
+#include "text/document.h"
+#include "workspace/hot_exit.h"
 
+#include <limits.h>
 #include <string.h>
+#include <sys/stat.h>
 
 // A folder offered without a window: its files open as buffers, are saved and told dirty
 // through the callbacks a session uses.
@@ -114,10 +118,13 @@ TEST(project_host_serves_a_folder) {
         // Released with changes not saved, it stays until they are.
         buf_edit(buf, 0, 0, S("y"));
         ops.release(ops.user, S("a.txt"), buf);
-        CHECK_EQ(project_host_save_all(p), 1);
+        HostSaved all = project_host_save_all(p, S(""));
+        CHECK_EQ(all.saved, 1);
+        CHECK_EQ(all.kept + all.lost, 0);
         CHECK(os_read_file(a, file, &disk));
         CHECK_STR(disk, S("yxone\n"));
-        CHECK_EQ(project_host_save_all(p), 0);
+        all = project_host_save_all(p, S(""));
+        CHECK_EQ(all.saved + all.kept + all.lost, 0);
         CHECK(project_host_buffer(p, "a.txt") == buf);
         ops.release(ops.user, S("a.txt"), buf); // nobody holds it: nothing happens
     }
@@ -136,4 +143,170 @@ TEST(project_host_serves_a_folder) {
     unlink(file);
     rmdir(dir);
     CHECK(project_host_new("/no/such/folder/for/wye", false) == NULL);
+}
+
+// A folder for a host test with a.txt in it; `file` gets the file's path.
+static ProjectHost *host_with_a_file(char *dir, char *file, usize cap, Str text) {
+    if (!mkdtemp(dir)) return NULL;
+    char resolved[PATH_MAX];
+    if (!realpath(dir, resolved)) return NULL;
+    snprintf(file, cap, "%s/a.txt", resolved);
+    if (!os_write_file(file, text)) return NULL;
+    return project_host_new(dir, false);
+}
+
+// The text kept for `file` in `keep`, empty when there is none.
+static Str kept_text(Arena *a, const char *keep, const char *file, HotExitBackup *b) {
+    Str name = hot_exit_file_name(a, str_from_cstr(file));
+    if (hot_exit_read(a, str_from_cstr(keep), name, b) != HOT_EXIT_OK) return S("");
+    return b->text;
+}
+
+// A guest's save never writes over what a build, git or another program wrote to the file
+// meanwhile: it is refused with why, and both texts stay, one on disk and one in the buffer.
+TEST(project_host_save_keeps_a_change_on_disk) {
+    char dir[] = "/tmp/wye-host-test-XXXXXX", file[PATH_MAX], error[128] = "";
+    ProjectHost *p = host_with_a_file(dir, file, sizeof file, S("one\n"));
+    CHECK(p != NULL);
+    if (!p) return;
+    SessionHostOps ops = project_host_ops(p);
+    Arena *a = arena_new(0);
+    Buffer *buf = ops.open(ops.user, S("a.txt"), error, sizeof error);
+    CHECK(buf != NULL);
+    if (buf) {
+        buf_edit(buf, 0, 0, S("x"));
+        CHECK(os_write_file(file, S("external\n")));
+        CHECK(!ops.save(ops.user, S("a.txt"), buf, error, sizeof error));
+        CHECK(strstr(error, "changed on disk") != NULL);
+        Str disk;
+        CHECK(os_read_file(a, file, &disk));
+        CHECK_STR(disk, S("external\n"));
+        CHECK(ops.dirty(ops.user, S("a.txt"), buf));
+        CHECK_STR(rope_to_str(buf_text(buf), a), S("xone\n"));
+        ops.release(ops.user, S("a.txt"), buf);
+    }
+    project_host_free(p);
+    arena_free(a);
+    unlink(file);
+    rmdir(dir);
+}
+
+// When the host ends, what it cannot write to a file is not called saved: the file stays as
+// it is on disk and the text is kept where the next Wye on the folder finds it.
+TEST(project_host_save_all_keeps_what_it_cannot_write) {
+    char dir[] = "/tmp/wye-host-test-XXXXXX", keep[] = "/tmp/wye-host-keep-XXXXXX";
+    char file[PATH_MAX], error[128] = "";
+    ProjectHost *p = host_with_a_file(dir, file, sizeof file, S("one\n"));
+    CHECK(p != NULL && mkdtemp(keep) != NULL);
+    if (!p) return;
+    SessionHostOps ops = project_host_ops(p);
+    Arena *a = arena_new(0);
+    Buffer *buf = ops.open(ops.user, S("a.txt"), error, sizeof error);
+    CHECK(buf != NULL);
+    if (buf) {
+        // Changed on disk under unsaved changes.
+        buf_edit(buf, 0, 0, S("x"));
+        CHECK(os_write_file(file, S("external\n")));
+        HostSaved all = project_host_save_all(p, str_from_cstr(keep));
+        CHECK_EQ(all.saved, 0);
+        CHECK_EQ(all.kept, 1);
+        CHECK_EQ(all.lost, 0);
+        Str disk;
+        CHECK(os_read_file(a, file, &disk));
+        CHECK_STR(disk, S("external\n"));
+        HotExitBackup b = {0};
+        CHECK_STR(kept_text(a, keep, file, &b), S("xone\n"));
+        CHECK_STR(b.path, str_from_cstr(file));
+        // What the document knew of the disk goes with the text, so that Wye sees the file
+        // is not the one the text was made from.
+        CHECK(b.on_disk);
+        CHECK_EQ(b.disk_size, 4);
+
+        // A text already kept for the file is not written over either.
+        buf_edit(buf, 0, 0, S("y"));
+        all = project_host_save_all(p, str_from_cstr(keep));
+        CHECK_EQ(all.kept, 0);
+        CHECK_EQ(all.lost, 1);
+        CHECK_STR(kept_text(a, keep, file, &b), S("xone\n"));
+        hot_exit_remove(str_from_cstr(keep), hot_exit_file_name(a, str_from_cstr(file)));
+
+        // With nowhere to keep it, it is told as lost, not as saved.
+        all = project_host_save_all(p, S(""));
+        CHECK_EQ(all.saved + all.kept, 0);
+        CHECK_EQ(all.lost, 1);
+        ops.release(ops.user, S("a.txt"), buf);
+    }
+    project_host_free(p);
+
+    // A file that cannot be written: a folder has taken its place.
+    CHECK(os_write_file(file, S("one\n")));
+    p = project_host_new(dir, false);
+    CHECK(p != NULL);
+    if (p) {
+        buf = project_host_buffer(p, "a.txt");
+        CHECK(buf != NULL);
+        if (buf) {
+            buf_edit(buf, 0, 0, S("z"));
+            CHECK(unlink(file) == 0 && mkdir(file, 0700) == 0);
+            HostSaved all = project_host_save_all(p, str_from_cstr(keep));
+            CHECK_EQ(all.saved, 0);
+            CHECK_EQ(all.kept, 1);
+            HotExitBackup b = {0};
+            CHECK_STR(kept_text(a, keep, file, &b), S("zone\n"));
+            hot_exit_remove(str_from_cstr(keep), hot_exit_file_name(a, str_from_cstr(file)));
+        }
+        project_host_free(p);
+    }
+    CHECK(rmdir(file) == 0);
+
+    // A folder nothing can be written in (the administrator can, whatever the folder says).
+    CHECK(os_write_file(file, S("one\n")));
+    p = project_host_new(dir, false);
+    CHECK(p != NULL);
+    if (p && geteuid() != 0) {
+        buf = project_host_buffer(p, "a.txt");
+        CHECK(buf != NULL);
+        if (buf) {
+            buf_edit(buf, 0, 0, S("w"));
+            CHECK(chmod(dir, 0500) == 0);
+            HostSaved all = project_host_save_all(p, str_from_cstr(keep));
+            CHECK(chmod(dir, 0700) == 0);
+            CHECK_EQ(all.saved, 0);
+            CHECK_EQ(all.kept, 1);
+            Str disk;
+            CHECK(os_read_file(a, file, &disk));
+            CHECK_STR(disk, S("one\n"));
+            HotExitBackup b = {0};
+            CHECK_STR(kept_text(a, keep, file, &b), S("wone\n"));
+            hot_exit_remove(str_from_cstr(keep), hot_exit_file_name(a, str_from_cstr(file)));
+        }
+    }
+    if (p) project_host_free(p);
+
+    // A text its encoding cannot write.
+    CHECK(os_write_file(file, S("caf\xE9\n"))); // ISO-8859-1
+    p = project_host_new(dir, false);
+    CHECK(p != NULL);
+    if (p) {
+        buf = project_host_buffer(p, "a.txt");
+        CHECK(buf != NULL);
+        if (buf) {
+            buf_edit(buf, 0, 0, S("\xE6\x97\xA5"));
+            HostSaved all = project_host_save_all(p, str_from_cstr(keep));
+            CHECK_EQ(all.saved, 0);
+            CHECK_EQ(all.kept, 1);
+            Str disk;
+            CHECK(os_read_file(a, file, &disk));
+            CHECK_STR(disk, S("caf\xE9\n"));
+            HotExitBackup b = {0};
+            CHECK_STR(kept_text(a, keep, file, &b), S("\xE6\x97\xA5"
+                                                      "caf\xC3\xA9\n"));
+            hot_exit_remove(str_from_cstr(keep), hot_exit_file_name(a, str_from_cstr(file)));
+        }
+        project_host_free(p);
+    }
+    arena_free(a);
+    unlink(file);
+    rmdir(dir);
+    rmdir(keep);
 }

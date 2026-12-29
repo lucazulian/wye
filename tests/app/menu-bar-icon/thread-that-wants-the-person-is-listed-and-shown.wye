@@ -1,0 +1,22 @@
+# A thread that is not idle is at the top of the menu of the icon in the menu bar, with its
+# state and its project, and the icon counts those that want the person. Choosing it shows the
+# thread, which is then idle and leaves the menu.
+project basic
+model
+---
+action agent-panel
+text slow
+nosettle
+key enter
+nosettle
+expect-match tray ^Working: slow \(project\) \| agent-show-thread:[a-z0-9-]+\n-\n✓ project \|
+action agent-new-thread
+expect agent.states done,*idle
+expect tray.count 1
+expect-match tray ^Done: slow \(project\) \| agent-show-thread:[a-z0-9-]+\n-\n✓ project \|
+tray Done: slow (project)
+expect agent.thread slow
+expect agent.states *idle,idle
+expect tray.count 0
+expect-match tray ^✓ project \|
+quit

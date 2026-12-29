@@ -22,7 +22,6 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "ap
 ALLOWED = {
     ("main.c", "g_wye"): "the process itself: its windows, projects and thread pool",
     ("main.c", "g_between_frames"): "whether the event pump is inside a live resize: one pump",
-    ("main.c", "g_exit_status"): "what main returns",
     ("main.c", "last"): "app_ui_font_path: the font file found for a family name, a cache",
     ("main.c", "path"): "app_ui_font_path: the same cache",
     ("main.c", "found"): "app_ui_font_path: the same cache",

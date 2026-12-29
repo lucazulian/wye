@@ -393,7 +393,8 @@ static void state_save(App *app) {
     ArenaMark scratch = scratch_begin(NULL);
     ByteBuf out = {0};
     dap_save(d->dap, &out);
-    os_write_file(state_path(app, scratch.arena, true), (Str){(const char *)out.items, out.len});
+    wye_keep(app->wye, state_path(app, scratch.arena, true),
+             (Str){(const char *)out.items, out.len});
     array_free(&out);
     scratch_end(scratch);
     d->seen_breaks = dap_breaks_serial(d->dap);
@@ -608,34 +609,35 @@ static void edit_configs(App *app) {
     Str dir = str_fmt(scratch.arena, "%s/.wye", app->root);
     const char *path = project_file(app, scratch.arena);
     os_make_dir(str_cstr(scratch.arena, dir));
-    if (!os_file_info(path).exists)
-        os_write_file(
-            path,
-            S("// Debug configurations of this project: Run > Start Debugging (F5).\n"
-              "//\n"
-              "//   adapter   \"lldb-dap\" (C, C++, Rust, Zig...), \"gdb\", \"debugpy\" (Python),\n"
-              "//             or any other with \"command\": [\"path/to/adapter\", \"arguments\"]\n"
-              "//             \"gdb-mi\" for a board behind a debug probe or an emulator: gdb\n"
-              "//             connects to \"target\" (\"localhost:3333\"), after starting the gdb\n"
-              "//             server named by \"server\"; see documentation/embedded.md\n"
-              "//   request   \"launch\" (the default) or \"attach\" (then give \"pid\")\n"
-              "//   program   what to debug; relative paths start at the project's folder,\n"
-              "//             and so does \"cwd\"\n"
-              "//\n"
-              "// Members not listed here go to the adapter as they are.\n"
-              "[\n"
-              "    {\n"
-              "        \"label\": \"program\",\n"
-              "        \"adapter\": \"lldb-dap\",\n"
-              "        \"program\": \"build/program\",\n"
-              "        \"args\": [],\n"
-              "        \"cwd\": \".\",\n"
-              "        \"env\": {},\n"
-              "        \"stopOnEntry\": false\n"
-              "    }\n"
-              "]\n"));
-    app_open_path(app, path);
-    app->win->focus = FOCUS_EDITOR;
+    bool made = files_make_starter(
+        app, path,
+        S("// Debug configurations of this project: Run > Start Debugging (F5).\n"
+          "//\n"
+          "//   adapter   \"lldb-dap\" (C, C++, Rust, Zig...), \"gdb\", \"debugpy\" (Python),\n"
+          "//             or any other with \"command\": [\"path/to/adapter\", \"arguments\"]\n"
+          "//             \"gdb-mi\" for a board behind a debug probe or an emulator: gdb\n"
+          "//             connects to \"target\" (\"localhost:3333\"), after starting the gdb\n"
+          "//             server named by \"server\"; see documentation/embedded.md\n"
+          "//   request   \"launch\" (the default) or \"attach\" (then give \"pid\")\n"
+          "//   program   what to debug; relative paths start at the project's folder,\n"
+          "//             and so does \"cwd\"\n"
+          "//\n"
+          "// Members not listed here go to the adapter as they are.\n"
+          "[\n"
+          "    {\n"
+          "        \"label\": \"program\",\n"
+          "        \"adapter\": \"lldb-dap\",\n"
+          "        \"program\": \"build/program\",\n"
+          "        \"args\": [],\n"
+          "        \"cwd\": \".\",\n"
+          "        \"env\": {},\n"
+          "        \"stopOnEntry\": false\n"
+          "    }\n"
+          "]\n"));
+    if (made) {
+        app_open_path(app, path);
+        app->win->focus = FOCUS_EDITOR;
+    }
     scratch_end(scratch);
 }
 
@@ -898,6 +900,10 @@ bool debug_running(App *app) {
     if (!app->debug || !app->debug->dap) return false;
     DapState state = dap_state(app->debug->dap);
     return state == DAP_STARTING || state == DAP_RUNNING || state == DAP_STOPPED;
+}
+
+bool debug_awaiting(App *app) {
+    return app->debug && app->debug->dap && dap_awaiting(app->debug->dap);
 }
 
 Color debug_icon_color(App *app, Color normal) {

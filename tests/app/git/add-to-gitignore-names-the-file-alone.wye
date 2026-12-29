@@ -1,0 +1,16 @@
+# Add to .gitignore writes a line that ignores the file chosen and no other: the characters
+# of its name that git reads as a pattern are written with a backslash.
+project basic
+git
+---
+disk-write a[1].txt one
+disk-write a1.txt two
+click tree "a[1].txt"
+action git-ignore-file
+expect status added /a\[1].txt to .gitignore
+# The file is ignored, and the one its name would match as a pattern is not.
+expect-hidden tree "a[1].txt"
+expect-visible tree "a1.txt"
+click tree ".gitignore"
+expect text ignored.txt\n/a\[1].txt\n
+quit

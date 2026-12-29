@@ -99,7 +99,7 @@ static void choice_load(Choice *c) {
     scratch_end(scratch);
 }
 
-static void choice_save(const Choice *c) {
+static void choice_save(App *app, const Choice *c) {
     ArenaMark scratch = scratch_begin(NULL);
     char *dir = data_dir(scratch.arena);
     os_make_dir(dir);
@@ -122,7 +122,7 @@ static void choice_save(const Choice *c) {
     json_key(&w, "offered");
     json_write_bool(&w, c->offered);
     json_end_object(&w);
-    os_write_file(choice_path(scratch.arena), (Str){(const char *)out.items, out.len});
+    wye_keep(app->wye, choice_path(scratch.arena), (Str){(const char *)out.items, out.len});
     array_free(&out);
     scratch_end(scratch);
 }
@@ -746,14 +746,14 @@ static void answered(App *app, const PickItem *item, Str text) {
         p->choice.has_enabled = true;
         p->choice.enabled_over = p->file.enabled;
         p->choice.enabled = true;
-        choice_save(&p->choice);
+        choice_save(app, &p->choice);
         apply(app, false);
     } else if (about == ASK_DELETE) {
         // Nothing can use a model that is going away.
         p->choice.has_enabled = true;
         p->choice.enabled_over = p->file.enabled;
         p->choice.enabled = false;
-        choice_save(&p->choice);
+        choice_save(app, &p->choice);
         apply(app, false);
         ArenaMark scratch = scratch_begin(NULL);
         u64 freed = predict_delete_models(data_dir(scratch.arena));
@@ -763,7 +763,7 @@ static void answered(App *app, const PickItem *item, Str text) {
     } else if (about == ASK_SWEEP) {
         snprintf(p->choice.model, sizeof p->choice.model, "sweep-1.5b");
         snprintf(p->choice.model_over, sizeof p->choice.model_over, "%s", p->file.model);
-        choice_save(&p->choice);
+        choice_save(app, &p->choice);
         apply(app, false);
     }
 }
@@ -787,7 +787,7 @@ static void offer_sweep(App *app) {
     bool slow = st.shown + st.rejected >= SLOW_AFTER && st.median_ms > SLOW_MEDIAN_MS;
     if (!small && !slow) return;
     p->choice.offered = true;
-    choice_save(&p->choice);
+    choice_save(app, &p->choice);
     ask(app, ASK_SWEEP,
         small ? "zeta-2.1 needs more memory than this machine has. Use sweep-1.5b (1.5 GB)?"
               : "zeta-2.1 is slow on this machine. Use sweep-1.5b (1.5 GB)?",
@@ -801,7 +801,7 @@ static void model_chosen(App *app, const PickItem *item, Str text) {
     if (!m) return;
     snprintf(p->choice.model, sizeof p->choice.model, "%s", m->name);
     snprintf(p->choice.model_over, sizeof p->choice.model_over, "%s", p->file.model);
-    choice_save(&p->choice);
+    choice_save(app, &p->choice);
     apply(app, false);
     ArenaMark scratch = scratch_begin(NULL);
     char size[32];
@@ -840,7 +840,7 @@ static void toggle(App *app) {
         p->choice.has_enabled = true;
         p->choice.enabled_over = p->file.enabled;
         p->choice.enabled = false;
-        choice_save(&p->choice);
+        choice_save(app, &p->choice);
         apply(app, false);
         app_set_status(app, "edit predictions are off");
         return;

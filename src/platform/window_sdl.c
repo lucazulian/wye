@@ -754,6 +754,37 @@ int window_menu_click(Window *w, const char *path) {
 #endif
 }
 
+void platform_tray_show(const u8 *rgba, int size, TrayMenu menu, void *user) {
+#ifdef __APPLE__
+    cocoa_tray_show(rgba, size, menu, user);
+#else
+    UNUSED(rgba), UNUSED(size), UNUSED(menu), UNUSED(user);
+#endif
+}
+
+void platform_tray_hide(void) {
+#ifdef __APPLE__
+    cocoa_tray_hide();
+#endif
+}
+
+void platform_tray_set_count(u32 count) {
+#ifdef __APPLE__
+    cocoa_tray_set_count(count);
+#else
+    UNUSED(count);
+#endif
+}
+
+u8 *platform_tray_picture(int *width, int *height) {
+#ifdef __APPLE__
+    return cocoa_tray_picture(width, height);
+#else
+    UNUSED(width), UNUSED(height);
+    return NULL;
+#endif
+}
+
 // May run on another thread: hand the paths to the event queue.
 static void SDLCALL dialog_done(void *userdata, const char *const *files, int filter) {
     UNUSED(filter);

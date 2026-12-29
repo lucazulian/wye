@@ -359,6 +359,123 @@ TEST(os_copy_path_file_and_folder) {
     scratch_end(scratch);
 }
 
+// A copy that fails leaves nothing where it was going: neither the file it had begun nor the
+// folders and files it had already made.
+TEST(os_copy_path_that_fails_leaves_nothing) {
+    char dir[] = "/tmp/wye_copy_XXXXXX";
+    CHECK(mkdtemp(dir) != NULL);
+    ArenaMark scratch = scratch_begin(NULL);
+    Arena *a = scratch.arena;
+    char *src = str_cstr(a, str_fmt(a, "%s/src", dir));
+    char *sub = str_cstr(a, str_fmt(a, "%s/src/a", dir));
+    char *good = str_cstr(a, str_fmt(a, "%s/src/a/good.txt", dir));
+    char *pipe = str_cstr(a, str_fmt(a, "%s/src/z-pipe", dir));
+    CHECK(os_make_dir(src) && os_make_dir(sub));
+    CHECK(os_write_file(good, S("good")));
+    // Something that is not copied, among what is.
+    CHECK(mkfifo(pipe, 0600) == 0);
+
+    char *dst = str_cstr(a, str_fmt(a, "%s/dst", dir));
+    CHECK(!os_copy_path(src, dst));
+    CHECK_EQ(errno, EINVAL);
+    CHECK(!os_file_info(dst).exists);
+    // The folder copied from is as it was.
+    Str got;
+    CHECK(os_read_file(a, good, &got));
+    CHECK_STR(got, S("good"));
+
+    // Without what stopped it, the same copy is whole.
+    CHECK(os_remove_file(pipe));
+    CHECK(os_copy_path(src, dst));
+    CHECK(os_read_file(a, str_cstr(a, str_fmt(a, "%s/dst/a/good.txt", dir)), &got));
+    CHECK_STR(got, S("good"));
+
+    // What was there before a copy that fails is not what the failure removes.
+    char *taken = str_cstr(a, str_fmt(a, "%s/taken", dir));
+    CHECK(os_write_file(taken, S("mine")));
+    CHECK(!os_copy_path(src, taken));
+    CHECK(os_read_file(a, taken, &got));
+    CHECK_STR(got, S("mine"));
+    scratch_end(scratch);
+}
+
+// The rule every save follows: a file that changed on disk since the document read or wrote
+// it is not written over.
+TEST(document_save_if_unchanged_keeps_a_change_on_disk) {
+    Arena *a = arena_new(0);
+    char *path = temp_path(a, "unchanged.txt");
+    CHECK(os_write_file(path, S("one\n")));
+    Document *doc = doc_open(1, path);
+    CHECK(doc != NULL);
+    if (!doc) return;
+    Str disk;
+
+    buf_edit(doc->buf, 0, 0, S("x"));
+    CHECK_EQ(doc_save_if_unchanged(doc), DOC_SAVED);
+    CHECK(!doc_is_dirty(doc));
+    CHECK(os_read_file(a, path, &disk));
+    CHECK_STR(disk, S("xone\n"));
+
+    // Someone else rewrites the file while the document has changes of its own.
+    buf_edit(doc->buf, 0, 0, S("y"));
+    CHECK(os_write_file(path, S("written elsewhere\n")));
+    CHECK_EQ(doc_save_if_unchanged(doc), DOC_SAVE_CHANGED_ON_DISK);
+    CHECK(doc_is_dirty(doc));
+    CHECK(os_read_file(a, path, &disk));
+    CHECK_STR(disk, S("written elsewhere\n"));
+    CHECK_EQ(doc_disk_state(doc), DISK_MODIFIED); // and it is still told as changed
+
+    // Once the file as it is now was accepted, the save writes over it.
+    doc_accept_disk(doc);
+    CHECK_EQ(doc_save_if_unchanged(doc), DOC_SAVED);
+    CHECK(os_read_file(a, path, &disk));
+    CHECK_STR(disk, S("yxone\n"));
+
+    // A file that was removed is written again: nothing is lost by that.
+    buf_edit(doc->buf, 0, 0, S("z"));
+    CHECK(os_remove_file(path));
+    CHECK_EQ(doc_save_if_unchanged(doc), DOC_SAVED);
+    CHECK(os_read_file(a, path, &disk));
+    CHECK_STR(disk, S("zyxone\n"));
+
+    // A write that fails says so, with why in errno, and the file stays.
+    doc_set_encoding(doc, ENCODING_ISO_8859_1, false);
+    buf_edit(doc->buf, 0, 0, S("\xE2\x82\xAC"));
+    errno = 0;
+    CHECK_EQ(doc_save_if_unchanged(doc), DOC_SAVE_FAILED);
+    CHECK_EQ(errno, EILSEQ);
+    CHECK(doc_is_dirty(doc));
+    CHECK(os_read_file(a, path, &disk));
+    CHECK_STR(disk, S("zyxone\n"));
+
+    doc_free(doc);
+    os_remove_file(path);
+    arena_free(a);
+}
+
+// A folder is made with the folders above it that are missing; one that is there is fine.
+TEST(os_make_dirs_makes_the_folders_above) {
+    char dir[] = "/tmp/wye_dirs_XXXXXX";
+    CHECK(mkdtemp(dir) != NULL);
+    ArenaMark scratch = scratch_begin(NULL);
+    Arena *a = scratch.arena;
+    char *one = str_cstr(a, str_fmt(a, "%s/one", dir));
+    char *two = str_cstr(a, str_fmt(a, "%s/one/two", dir));
+    char *three = str_cstr(a, str_fmt(a, "%s/one/two/three", dir));
+    CHECK(os_make_dirs(three));
+    CHECK(os_file_info(three).is_dir);
+    CHECK(os_make_dirs(three)); // again: it is there
+    CHECK(os_make_dirs(one));
+    // Not through a file.
+    char *file = str_cstr(a, str_fmt(a, "%s/one/file", dir));
+    CHECK(os_write_file(file, S("x")));
+    CHECK(!os_make_dirs(str_cstr(a, str_fmt(a, "%s/below/it", file))));
+    CHECK(!os_make_dirs(file));
+    CHECK(os_remove_file(file));
+    CHECK(rmdir(three) == 0 && rmdir(two) == 0 && rmdir(one) == 0 && rmdir(dir) == 0);
+    scratch_end(scratch);
+}
+
 TEST(os_copy_name_is_free) {
     char dir[] = "/tmp/wye_name_XXXXXX";
     CHECK(mkdtemp(dir) != NULL);

@@ -160,8 +160,7 @@ static void kernel_ended(App *app, Kernel *k, const char *why) {
 static void trust_answer(App *app, const PickItem *item, Str text) {
     UNUSED(text);
     if (item->ref == 0) return;
-    config_trust(str_from_cstr(app->root));
-    app_trust_changed(app);
+    app_trust(app, str_from_cstr(app->root));
 }
 
 static bool kernel_start(App *app, Kernel *k) {
@@ -179,7 +178,12 @@ static bool kernel_start(App *app, Kernel *k) {
         return false;
     }
     ArenaMark scratch = scratch_begin(NULL);
-    os_write_file(k->file, jupyter_connection_write(scratch.arena, &conn));
+    // Without the file the kernel would start and never hear where to listen.
+    if (!os_write_file(k->file, jupyter_connection_write(scratch.arena, &conn))) {
+        scratch_end(scratch);
+        kernel_ended(app, k, "the connection file could not be written");
+        return false;
+    }
     // In the notebook's folder, where its code expects to find the files beside it.
     char *cwd = NULL;
     if (k->od->path) {
@@ -384,8 +388,9 @@ static void kernel_tick(App *app, Kernel *k) {
     u64 now = os_now_ns();
     if (k->state == KERNEL_STARTING) {
         // It is there once it has answered and something it published has arrived: a kernel
-        // listens a moment before it publishes, and what it publishes before is lost.
-        if (k->info && k->published) {
+        // listens a moment before it publishes, and what it publishes before is lost. So is
+        // what it asks on a channel that is not connected yet: a cell is not run before all are.
+        if (k->info && k->published && jupyter_connected(k->client)) {
             k->state = KERNEL_IDLE;
         } else if (now - k->started_ns > START_PATIENCE_NS) {
             kernel_ended(app, k, "it did not answer");

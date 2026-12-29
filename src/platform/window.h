@@ -208,6 +208,25 @@ void window_set_menus(Window *window, const MenuItem *items, u32 count, MenuEnab
 // 0: there is no menu bar or no such item, 1: chosen, 2: the item is disabled.
 int window_menu_click(Window *window, const char *path);
 
+// The icon Wye keeps at the right of the system's menu bar, with a menu of its own (macOS;
+// elsewhere these do nothing). `rgba` is a square picture of `size` pixels, straight alpha,
+// top row first, shown at half as many points; only its alpha is used, the system colors it
+// as the bar needs. `menu` is asked (on the main thread) for the items each time the menu
+// opens: levels 1 and 2, as in one menu of the bar, kept by the application until it is asked
+// again. An item chosen arrives as an EV_ACTION, with Wye brought in front of the other
+// applications.
+typedef u32 (*TrayMenu)(void *user, const MenuItem **items);
+void platform_tray_show(const u8 *rgba, int size, TrayMenu menu, void *user);
+void platform_tray_hide(void);
+// A number beside the icon; none for 0.
+void platform_tray_set_count(u32 count);
+// For the documentation's pictures: the icon with its number and, under it, its menu open,
+// each as the system draws it in its dark appearance, on a plain ground instead of the
+// desktop: malloc'd RGBA pixels, top row first. The menu is opened on the screen, away from
+// the pointer, for a third of a second to be drawn. NULL when there is no icon, or the system did
+// not draw it.
+u8 *platform_tray_picture(int *width, int *height);
+
 // Shows the system's dialog to pick files, or a folder. Each choice arrives
 // as an EV_FILE_DROP. Does nothing for a hidden window.
 void window_open_dialog(Window *window, bool folder, const char *start_dir);

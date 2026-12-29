@@ -59,17 +59,8 @@ static char *labels_path(Arena *arena, Str dir) {
     return str_cstr(arena, str_fmt(arena, "%.*s/labels", STR_ARG(dir)));
 }
 
-// Makes a folder and those above it. A folder above that cannot be made leaves the last one
-// impossible to make too, which is the answer.
 static bool make_dirs(Arena *arena, Str path) {
-    char *p = str_cstr(arena, path);
-    for (char *s = p + 1; *s; s++) { // mutate: ignore (from p: making "" fails, harmless)
-        if (*s != '/') continue;
-        *s = 0;
-        os_make_dir(p);
-        *s = '/';
-    }
-    return os_make_dir(p);
+    return os_make_dirs(str_cstr(arena, path));
 }
 
 // --- parsing ------------------------------------------------------------------------------
@@ -545,6 +536,7 @@ void lhist_prune(Str dir, i64 now_ms, const LhistLimits *limits, LhistPruned *ou
                 str_fmt(a, "%lld %.*s\n", (long long)labels[i].time_ms, STR_ARG(labels[i].label));
             array_append(&kept, (const u8 *)line.ptr, line.len);
         }
+        // A rewrite that fails leaves the labels as they were: the next clean-up drops them.
         os_write_file(labels_path(a, dir), (Str){(const char *)kept.items, kept.len});
         array_free(&kept); // mutate: ignore (a leak, not seen by LeakSanitizer on macOS)
     }

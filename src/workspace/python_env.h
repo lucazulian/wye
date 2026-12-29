@@ -146,7 +146,8 @@ bool python_conda_find(Str json, Str name, char *out, usize cap);
 // gives "" (and false) when there is none. The key is the project's folder; the application
 // keeps other answers of a project there under keys of its own ("FOLDER\nnotice").
 bool python_choice_get(Str root, char *out, usize cap);
-void python_choice_set(Str root, Str path);
+// Setting is false, with errno, when python.json could not be written.
+bool python_choice_set(Str root, Str path);
 
 // An answer as JSON, for the far side of a remote project to give (wye-host --python-env),
 // and read back. Reading takes the text as hostile: false unless every member is of its type

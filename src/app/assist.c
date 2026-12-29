@@ -1964,12 +1964,21 @@ void app_trust_changed(App *app) {
     python_refresh(app);
 }
 
+bool app_trust(App *app, Str folder) {
+    if (!config_trust(folder)) {
+        app_set_status(app, "not trusted: the list of trusted folders cannot be written: %s",
+                       strerror(errno));
+        return false;
+    }
+    app_trust_changed(app);
+    return true;
+}
+
 static void trust_answer(App *app, const PickItem *item, Str text) {
     UNUSED(text);
     if (item->ref == 0) return;
     Str root = str_from_cstr(app->root);
-    config_trust(item->ref == 2 ? parent_folder(root) : root);
-    app_trust_changed(app);
+    app_trust(app, item->ref == 2 ? parent_folder(root) : root);
 }
 
 static void ask_trust(App *app) {

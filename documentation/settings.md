@@ -225,6 +225,7 @@ the editors.
 | `windows.restore` | `"all"`, `"last"`, `"none"` | `"all"` | What comes back when Wye starts with no path: every window that was open, the one that was in front, or one empty window. Read from the configuration folder's settings only |
 | `windows.quit_when_last_window_closes` | `"auto"`, `true`, `false` | `"auto"` | Whether Wye ends with its last window. `"auto"` stays in the Dock on macOS and ends elsewhere |
 | `windows.single_instance` | `true`, `false` | `true` | A second `wye` hands its path to the one that runs. `false` makes every `wye` a process of its own. Read from the configuration folder's settings only |
+| `windows.menu_bar_icon` | `true`, `false` | `true` | macOS: Wye's icon in the system's menu bar, with its menu; see [Menu bar icon](menu-bar-icon.md). Elsewhere it does nothing |
 | `large_files.background_kb` | 1 to 4194304 | `2048` | A file of at least this many KB is read in the background: its tab opens at once and shows how far it got, read-only until the text is in; see [Projects and files](projects-and-files.md#large-files) |
 | `large_files.plain_kb` | 1 to 4194304 | `16384` | A file of at least this many KB has no syntax colors, folds, outline or language server |
 | `large_files.read_only_kb` | 1 to 4194304 | `1048576` | A file of at least this many KB opens read-only |
@@ -391,6 +392,7 @@ need; you do not have to keep the rest.
         "restore": "all",            // "all", "last" or "none"; default: "all"
         "quit_when_last_window_closes": "auto", // "auto", true or false; default: "auto"
         "single_instance": true,     // default: true
+        "menu_bar_icon": true,       // macOS: the icon in the menu bar; default: true
     },
     "large_files": {
         "background_kb": 2048,       // KB, 1..4194304; default: 2048

@@ -6,6 +6,9 @@
 
 // Renders the icon into size x size RGBA pixels (straight alpha, top row first).
 void icon_render(u8 *rgba, int size);
+// The logo's two currents alone, black on nothing, filling the picture: what the system's
+// menu bar colors by itself (a template image). Same layout of pixels.
+void icon_render_template(u8 *rgba, int size);
 // Writes RGBA pixels as a PNG file (uncompressed). Returns false on I/O error.
 bool icon_write_png(const char *path, const u8 *rgba, int width, int height);
 

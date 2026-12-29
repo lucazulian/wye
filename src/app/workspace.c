@@ -3558,7 +3558,8 @@ bool app_action_exists(const char *name) {
            !strncmp(name, "coverage-load:", 14) || !strncmp(name, "review-open:", 12) ||
            !strncmp(name, "container-select:", 17) || !strncmp(name, "open-remote-project:", 20) ||
            !strncmp(name, "compare-files:", 14) || !strncmp(name, "macro-run:", 10) ||
-           !strncmp(name, "kube-select:", 12) || !strncmp(name, "kube-context:", 13);
+           !strncmp(name, "kube-select:", 12) || !strncmp(name, "kube-context:", 13) ||
+           !strncmp(name, "agent-show-thread:", 18);
 }
 
 u32 app_action_count(void) {
@@ -3634,6 +3635,20 @@ bool app_run_action(App *app, const char *name) {
             wye_focus_window(app->wye, to, w);
         else
             app_set_status(app, "there is no window %s", name + 13);
+        return true;
+    }
+    if (!strncmp(name, "agent-show-thread:", 18)) {
+        // A thread is found by its id alone: it may be another project's.
+        Str id = str_from_cstr(name + 18);
+        Wye *wye = app->wye;
+        for (usize i = 0; i < wye->apps.len; i++) {
+            App *to = wye->apps.items[i];
+            if (agent_thread_state(to, id) < 0) continue;
+            wye_focus_window(wye, to, to->win);
+            agent_thread_show(to, id);
+            return true;
+        }
+        app_set_status(app, "there is no thread %s", name + 18);
         return true;
     }
     if (!strncmp(name, "open-remote-project:", 20)) {
@@ -4501,6 +4516,7 @@ void app_window_free(App *app) {
     array_free(&w->picker.items);
     array_free(&w->picker.all);
     memset(&w->picker, 0, sizeof w->picker);
+    files_project_list_free(app);
     map_free(&w->tree.expanded);
     tree_unmark(app);
     array_free(&w->tree.marked);

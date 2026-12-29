@@ -21,6 +21,8 @@
 #include "collab/hosting.h"
 #include "collab/remote.h"
 #include "platform/os.h"
+#include "workspace/config.h"
+#include "workspace/hot_exit.h"
 #include "workspace/python_env.h"
 
 #include <fcntl.h>
@@ -67,11 +69,28 @@ static int serve(Session *session, ProjectHost *project, bool stdio) {
         code = 1;
     }
     session_free(session);
-    // What guests typed and nobody saved is not thrown away.
-    u32 unsaved = project_host_save_all(project);
-    if (unsaved)
+    // What guests typed and nobody saved is not thrown away: it goes to the files, and what
+    // cannot (a file changed on disk meanwhile, one that cannot be written) where a Wye that
+    // opens the folder on this machine brings unsaved texts back from.
+    ArenaMark scratch = scratch_begin(NULL);
+    Str keep =
+        hot_exit_dir(scratch.arena,
+                     config_session_path(scratch.arena, str_from_cstr(project_host_root(project))));
+    HostSaved all = project_host_save_all(project, keep);
+    if (all.saved)
         fprintf(stdio ? stderr : stdout, "wye-host: saved %u file%s with unsaved changes\n",
-                unsaved, unsaved == 1 ? "" : "s");
+                all.saved, all.saved == 1 ? "" : "s");
+    if (all.kept)
+        fprintf(stderr,
+                "wye-host: %u file%s not saved; the text is in %.*s, and Wye shows it when it "
+                "next opens the folder here\n",
+                all.kept, all.kept == 1 ? "" : "s", STR_ARG(keep));
+    if (all.lost)
+        fprintf(stderr, "wye-host: %u file%s not saved, and the text could not be kept\n", all.lost,
+                all.lost == 1 ? "" : "s");
+    scratch_end(scratch);
+    // Changes that did not reach their files are a failure, however the session ended.
+    if (all.kept || all.lost) code = 1;
     return code;
 }
 

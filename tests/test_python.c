@@ -1894,8 +1894,8 @@ TEST(python_choice_is_kept_per_project) {
     char got[64] = "before";
     CHECK(!python_choice_get(S("/p/one"), got, sizeof got));
     CHECK_EQ(got[0], 0);
-    python_choice_set(S("/p/one"), S("/envs/a"));
-    python_choice_set(S("/p/two"), S(".venv"));
+    CHECK(python_choice_set(S("/p/one"), S("/envs/a")));
+    CHECK(python_choice_set(S("/p/two"), S(".venv")));
     CHECK(python_choice_get(S("/p/one"), got, sizeof got));
     CHECK_STR(str_from_cstr(got), S("/envs/a"));
     CHECK(python_choice_get(S("/p/two"), got, sizeof got));
@@ -1931,6 +1931,10 @@ TEST(python_choice_is_kept_per_project) {
     snprintf(got, sizeof got, "before");
     CHECK(!python_choice_get(S("/p/two"), got, sizeof got));
     CHECK_EQ(got[0], 0);
+    // A choice that cannot be written says so: here the configuration folder is under a file.
+    setenv("WYE_CONFIG_DIR", str_cstr(f.a, path_in(&f, f.home, "config/python.json/under")), 1);
+    CHECK(!python_choice_set(S("/p/one"), S("/envs/c")));
+    CHECK(!python_choice_get(S("/p/one"), got, sizeof got));
     if (saved)
         setenv("WYE_CONFIG_DIR", saved, 1);
     else

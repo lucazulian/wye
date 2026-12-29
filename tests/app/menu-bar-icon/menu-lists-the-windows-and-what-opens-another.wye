@@ -1,0 +1,12 @@
+# The menu of the icon in the system's menu bar lists every window of the process, the one in
+# front marked, then what opens another window and Quit. An item of a window brings it in front.
+project folders
+---
+expect-match tray ^✓ project \| focus-window:1\n-\nNew Window \| new-window\nOpen Folder… \| open-folder\nOpen Recent… \| open-recent\n-\nQuit Wye \| quit\n$
+expect tray.count 0
+action open-project-in-new-window:@PROJECT@/app
+expect-match tray ^project \| focus-window:1\n✓ app \| focus-window:2\n-\nNew Window
+tray project
+expect-match windows ^2\n1\*: project,
+expect-match tray ^✓ project \| focus-window:1\napp \| focus-window:2\n-
+quit

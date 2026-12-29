@@ -168,6 +168,7 @@ typedef struct SettingRow {
     X(windows_restore, "windows.restore", ENUM, 0, "Files and the session", 0, 0, "all|last|none", "Which windows come back when Wye starts with no path") \
     X(windows_quit, "windows.quit_when_last_window_closes", ENUM, 0, "Files and the session", 0, 0, "auto|true|false", "Whether Wye ends with its last window") \
     X(windows_single_instance, "windows.single_instance", BOOL, 0, "Files and the session", 0, 0, NULL, "A second wye hands its path to the one that runs") \
+    X(windows_menu_bar_icon, "windows.menu_bar_icon", BOOL, 0, "Files and the session", 0, 0, NULL, "macOS: Wye's icon in the system's menu bar, with the threads that want you and the windows") \
     X(local_history_enabled, "local_history.enabled", BOOL, 0, "Local history", 0, 0, NULL, "Revisions recorded at save, at opening, on a change on disk") \
     X(local_history_max_age, "local_history.max_age_days", NUMBER, SETTING_INTEGER, "Local history", 1, 3650, NULL, "Revisions, labels and kept undo older than this many days go") \
     X(local_history_max_size, "local_history.max_size_mb", NUMBER, SETTING_INTEGER, "Local history", 1, 100000, NULL, "Then the oldest revisions go until the history fits in this many MB") \

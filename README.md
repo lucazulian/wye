@@ -165,6 +165,11 @@ changes.
 | ![A sentence dictated into a file, and Dictating in the status bar](documentation/screenshots/voice-input.png) | ![The window being recorded: REC with the time, pause and stop in the status bar](documentation/screenshots/recording.png) |
 | [Voice input](documentation/voice-input.md): dictation and spoken commands, through Whisper on your machine | [Screen recording](documentation/recording.md): the window or a tab as a video, with the microphone |
 
+| |
+| --- |
+| <img src="documentation/screenshots/menu-bar-icon.png" width="241" alt="Wye's icon in the menu bar with the number 3, and its menu: a thread that asks, one that failed, one that is done, two windows, New Window, Open Folder, Open Recent, Quit Wye"> |
+| [Menu bar icon](documentation/menu-bar-icon.md): on macOS, the agent threads that want you and the windows, from any application |
+
 The pictures of the review are of the stand-in for GitHub that the tests use, those of the
 threads and of the agent followed of the scripted model, that of the notebook of a file whose
 outputs were saved by a real kernel, that of Python of a scripted interpreter, those of
@@ -173,7 +178,8 @@ a scripted debug adapter, that of the HTTP client of a server of the tests; thos
 sources, edit predictions, the board, remote development, voice input and recording are of the
 stand-ins of the tests too (a scripted PostgreSQL, model, gdb, ssh, Whisper and encoder), that
 of language servers of the real `clangd`, that of collaboration of two Wyes and a relay on one
-machine; the first three and those of git, Compare, the hex editor, Project Statistics and the
+machine, that of the icon in the menu bar of the icon and the menu as macOS draws them, on a
+plain ground instead of the desktop; the first three and those of git, Compare, the hex editor, Project Statistics and the
 terminal are of a copy of Wye's own sources
 (`make screenshots` takes them all again on macOS).
 
@@ -256,7 +262,9 @@ containers are built and tested by machine, some not yet with a real counterpart
 - **Windows**: one Wye holds any number of windows. Several windows on one project share
   its documents, language servers and git state; a tab moves to a window of its own or to
   another window, `wye PATH` reaches the Wye that runs, and the whole set of windows comes
-  back at the next start ([Display](documentation/display.md#windows)).
+  back at the next start ([Display](documentation/display.md#windows)). On macOS an
+  [icon in the menu bar](documentation/menu-bar-icon.md) counts the agent threads that want
+  you and lists them, the windows and what opens another.
 - **Project**: file tree (move, copy, duplicate, drag and drop; sizes on disk beside each
   entry, on request), fuzzy file finder (`path:line` opens at the line), project
   search and replace in one editable tab, image, Markdown (with footnotes, formulas written
@@ -320,6 +328,7 @@ other side of the protocol, so the outcome is the same on every run.
 | Text buffer (CRDT), rendering | | done |
 | Editing, panes, tabs, the workspace | [Editing](documentation/editing.md), [Display](documentation/display.md), [Projects and files](documentation/projects-and-files.md) | done, needs more everyday use; saving checked with unit, property and application tests and a mutation run, a failed write by making each system call of it fail in turn (a real full disk was not tried) |
 | Several windows in one process | [Display](documentation/display.md#windows), [Projects and files](documentation/projects-and-files.md#windows-and-processes) | built; windows on one project, tabs moved between them, the session's set of windows and `wye PATH` reaching the running process checked with unit, property and application tests, a fuzz target and `make smoke-windows`, all on hidden windows; `wye -w PATH`, with a Wye running and with none, by `make smoke-windows` only. The Dock menu, opening from the Finder, where windows come back on screen and several displays have no test and were not yet tried by a person; nothing run on Linux beyond the headless tests |
+| Menu bar icon (macOS) | [Menu bar icon](documentation/menu-bar-icon.md) | built; the menu's contents, the count and what its items do checked with application tests on hidden windows, which show no icon; the icon, its number and its menu as the system draws them seen in the picture `make screenshots` takes; on Linux, where there is no icon, only the setting is read; the icon in a light bar, its menu opened with the mouse and VoiceOver on it not yet tried by a person |
 | Accessibility | [Accessibility](documentation/accessibility.md) | built, not yet heard by a person with a screen reader. The tree, its comparison and the text queries checked with unit and property tests, a fuzz target and a mutation run; what the window declares, the keyboard commands and the announcements with application tests and `make smoke-a11y`, on hidden windows that publish nothing. The macOS bridge compiles and is run by no test. Linux (AT-SPI): the D-Bus messages, the answers and the signals checked with unit tests and a fuzz target, the connection against both buses played by a test; never run with a real bus or Orca, and the file that joins it to the window is not compiled by CI. Sounds: their samples and which a line plays checked by tests; never heard, as hidden windows play nothing |
 | Hot exit | [Hot exit](documentation/hot-exit.md) | built; kept texts checked with unit and property tests, a fuzz target and a mutation run, what comes back with application tests, and a Wye killed and started again with `make smoke-hot-exit`, all on hidden windows. Not yet used day to day; a full disk and a machine losing power were not tried |
 | Syntax | [Languages](documentation/languages.md) | done |
@@ -380,6 +389,7 @@ each with its keys, menus and settings. Start from:
 | [Building and running](documentation/building.md) | Dependencies, `make` targets, presets, the macOS app, Nix |
 | [Command line](documentation/command-line.md) | Flags of `wye`, `wye-relay` and `wye-host`, environment variables |
 | [Application tests](documentation/testing.md) | `make app-test`, and how to write a test of the editor |
+| [Background work](documentation/background-work.md) | The thread pool, child processes and what closing a project does with them |
 | [Settings](documentation/settings.md) | Where the files are, how they are read, every general setting |
 | [Settings editor](documentation/settings-editor.md) | The Settings tab: every setting with a control and a search |
 | [Keymap](documentation/keymap.md) | `keymap.json` and every default key |
@@ -414,6 +424,7 @@ make                 # build with ASan + UBSan             -> build/debug
 make test            # unit tests + fuzz smoke tests under ASan/UBSan, then under TSan
 make release         # optimised build without sanitizers -> build/release
 make run FILE=path   # optimised build, open a file or folder -> build/release/wye
+make bench           # frame times, typing, a large file, start-up and memory -> build/bench/report.txt
 make app             # macOS: build/Wye.app, with its icon, for the Dock or /Applications
 make app-test        # the application tests, tests/app/<area>/*.wye, in parallel (needs a display)
 make screenshots     # macOS: every picture at the top taken again: the editor, the search, the previews, git, the debugger, the review, the agent, a notebook, Python and the rest
@@ -602,7 +613,7 @@ src/base       arenas, strings, arrays, hash maps, UTF-8, grapheme clusters, thr
                CSV records (csv.c)
 src/platform   headless: clock, files, child processes, pty, sockets, file watching, TLS (tls.c)
                window_sdl.c: window, events, timers, clipboard, dialogs
-               cocoa.m: the macOS menu bar and Trash (Objective-C)
+               cocoa.m: the macOS menu bar, the icon in it and Trash (Objective-C)
                accessibility.h: what a screen reader is given; accessibility_cocoa.m on macOS
                (Objective-C), accessibility_atspi.c elsewhere
                record.c, record_avf.m: the system's video encoder (AVFoundation on macOS)

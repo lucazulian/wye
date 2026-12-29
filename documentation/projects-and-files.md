@@ -53,12 +53,16 @@ middle of the window.
 
 - **Open Windows** lists the folders the windows of Wye show, each once, by name with the path
   under it; the one of this window says `this window`. Choosing another brings its window to
-  the front.
+  the front. A row stands for its window: when that window was closed while the list was
+  open, choosing the row says "that window was closed" and goes nowhere.
 - **Recent** lists the recent folders that no window shows. Enter or a click opens one in
   this window, as Open Folder does. The row under the pointer, or else the selected one, has
   two buttons: **New Window** opens the folder in a window of its own, as Cmd+Enter and a
   click with Cmd held do; the cross takes the folder out of the list and of `recent.json`,
-  as Cmd+Shift+Backspace does for the selected row (`picker-remove-item`).
+  as Cmd+Shift+Backspace does for the selected row (`picker-remove-item`). A row stands for
+  its folder: `recent.json` is read again before the folder is taken out of it, so what
+  another window added while the list was open stays. When `recent.json` cannot be written
+  the folder stays in the list, and the status bar says why.
 - Typing narrows the list by the folders' names, best match first; the two titles are shown
   only while nothing is typed.
 - Under the list, three buttons close it and run an action: **Open Folder…** (`open-folder`),
@@ -437,6 +441,7 @@ server have a limit of their own, 400 KB, past which the grammar's colors stay.
         "quit_when_last_window_closes": "auto", // "auto" (macOS stays, others end), true,
                                  // false; default: "auto"
         "single_instance": true, // a second `wye` hands its path over; default: true
+        "menu_bar_icon": true,   // macOS: the icon in the menu bar; default: true
     },
     // Sizes in KB, each 1..4194304 (4 GB, past any file that opens).
     "large_files": {
@@ -537,7 +542,12 @@ Environment variables:
   test clicks the project's name there: that it opens the list under it, and that it is lit,
   was not checked by a machine.
 - The tree moves and copies one entry at a time. Language servers and git are not told of a
-  move. A move between two file systems fails.
+  move. A move between two file systems fails. A copy that fails part of the way (a file that
+  cannot be read, a full disk, a socket or a device among the entries) leaves nothing where
+  it was going: the files and folders it had made are removed again. While it runs, the part
+  copied so far is in the tree.
+- That a folder stays in the list of projects when `recent.json` cannot be written is not
+  checked by a test: a test cannot make its configuration folder read-only.
 - Only `.gitignore` files and `file_scan_exclusions` hide files. A `file_scan_inclusions`
   pattern does not look inside a hidden folder that is not included itself.
 - The file watcher still receives the changes in excluded folders, but they do not start a

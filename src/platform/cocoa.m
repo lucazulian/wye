@@ -1,5 +1,5 @@
-// The parts of the macOS platform layer SDL does not cover: the menu bar, the
-// Trash and the Finder, and the settings of the Metal layer. Objective-C,
+// The parts of the macOS platform layer SDL does not cover: the menu bar, Wye's
+// icon in it, the Trash and the Finder, and the settings of the Metal layer. Objective-C,
 // like the Metal renderer and nothing else.
 #import <Cocoa/Cocoa.h>
 #import <ImageIO/ImageIO.h>
@@ -137,6 +137,43 @@ static SEL native_selector(const char *name) {
     return NULL;
 }
 
+// Adds the items to the menus they belong to: parents[n] takes those of level n, and an item
+// with items under it becomes the parent of the next level. What is chosen goes to `target`.
+static void add_items(NSMenu *__strong parents[4], const MenuItem *items, u32 count, id target) {
+    for (u32 i = 0; i < count; i++) {
+        const MenuItem *it = &items[i];
+        u32 level = MIN(it->level, 2u);
+        NSMenu *parent = parents[level];
+        if (!parent) continue;
+        if (it->separator) {
+            [parent addItem:[NSMenuItem separatorItem]];
+            continue;
+        }
+        NSString *title = @(it->title);
+        NSMenuItem *mi = [[NSMenuItem alloc] initWithTitle:title action:NULL keyEquivalent:@""];
+        bool has_children = i + 1 < count && items[i + 1].level > it->level;
+        if (has_children || level == 0) {
+            NSMenu *sub = [[NSMenu alloc] initWithTitle:title];
+            mi.submenu = sub;
+            parents[level + 1] = sub;
+            if (level == 0 && [title isEqualToString:@"Window"]) [NSApp setWindowsMenu:sub];
+            if (level == 0 && [title isEqualToString:@"Help"]) [NSApp setHelpMenu:sub];
+        } else if (it->action && !strncmp(it->action, "native:", 7)) {
+            mi.action = native_selector(it->action + 7);
+            if (!strcmp(it->action, "native:about")) mi.target = NSApp;
+        } else if (it->action) {
+            mi.target = target;
+            mi.action = @selector(fire:);
+            mi.representedObject = @(it->action);
+        }
+        if (it->key && !mi.submenu) {
+            mi.keyEquivalent = key_equivalent(it->key);
+            mi.keyEquivalentModifierMask = modifier_mask(it->mods);
+        }
+        [parent addItem:mi];
+    }
+}
+
 void cocoa_set_menus(void *nswindow, const MenuItem *items, u32 count, MenuEnabled enabled,
                      void *user) {
     @autoreleasepool {
@@ -146,39 +183,193 @@ void cocoa_set_menus(void *nswindow, const MenuItem *items, u32 count, MenuEnabl
         if (!g_target) g_target = [WyeMenuTarget new];
         NSMenu *bar = [[NSMenu alloc] initWithTitle:@""];
         NSMenu *parents[4] = {bar};
-        for (u32 i = 0; i < count; i++) {
-            const MenuItem *it = &items[i];
-            u32 level = MIN(it->level, 2u);
-            NSMenu *parent = parents[level];
-            if (!parent) continue;
-            if (it->separator) {
-                [parent addItem:[NSMenuItem separatorItem]];
-                continue;
-            }
-            NSString *title = @(it->title);
-            NSMenuItem *mi = [[NSMenuItem alloc] initWithTitle:title action:NULL keyEquivalent:@""];
-            bool has_children = i + 1 < count && items[i + 1].level > it->level;
-            if (has_children || level == 0) {
-                NSMenu *sub = [[NSMenu alloc] initWithTitle:title];
-                mi.submenu = sub;
-                parents[level + 1] = sub;
-                if (level == 0 && [title isEqualToString:@"Window"]) [NSApp setWindowsMenu:sub];
-                if (level == 0 && [title isEqualToString:@"Help"]) [NSApp setHelpMenu:sub];
-            } else if (it->action && !strncmp(it->action, "native:", 7)) {
-                mi.action = native_selector(it->action + 7);
-                if (!strcmp(it->action, "native:about")) mi.target = NSApp;
-            } else if (it->action) {
-                mi.target = g_target;
-                mi.action = @selector(fire:);
-                mi.representedObject = @(it->action);
-            }
-            if (it->key && !mi.submenu) {
-                mi.keyEquivalent = key_equivalent(it->key);
-                mi.keyEquivalentModifierMask = modifier_mask(it->mods);
-            }
-            [parent addItem:mi];
-        }
+        add_items(parents, items, count, g_target);
         [NSApp setMainMenu:bar];
+    }
+}
+
+static TrayMenu g_tray_menu;
+static void *g_tray_user;
+
+// The menu of the icon in the menu bar: filled when it opens, so it never shows what was.
+@interface WyeTray : NSObject <NSMenuDelegate>
+// The open menu and the icon as drawn for cocoa_tray_picture.
+@property NSBitmapImageRep *menuDrawn, *buttonDrawn;
+@end
+
+static NSStatusItem *g_tray_item;
+
+// What a view shows, drawn by the view itself: nothing is read from the screen.
+static NSBitmapImageRep *view_drawn(NSView *view) {
+    NSBitmapImageRep *pixels = [view bitmapImageRepForCachingDisplayInRect:view.bounds];
+    if (pixels) [view cacheDisplayInRect:view.bounds toBitmapImageRep:pixels];
+    return pixels;
+}
+
+@implementation WyeTray
+- (void)fire:(NSMenuItem *)item {
+    // Chosen while another application may be in front: what it does shows in a window of Wye.
+    [NSApp activateIgnoringOtherApps:YES];
+    NSString *action = item.representedObject;
+    window_post_action(action.UTF8String);
+}
+
+- (void)menuNeedsUpdate:(NSMenu *)menu {
+    [menu removeAllItems];
+    const MenuItem *items = NULL;
+    u32 count = g_tray_menu ? g_tray_menu(g_tray_user, &items) : 0;
+    NSMenu *parents[4] = {nil, menu};
+    add_items(parents, items, count, self);
+}
+
+// While the menu is open: draws it, and the icon, then closes it. The menu is a window of the
+// system's own, known by its class.
+- (void)drawOpen:(NSTimer *)timer {
+    (void)timer;
+    for (NSWindow *w in [NSApp windows]) {
+        if (!w.isVisible || ![NSStringFromClass([w class]) containsString:@"PopupMenu"]) continue;
+        NSView *content = w.contentView;
+        self.menuDrawn = view_drawn(content.superview ?: content);
+    }
+    self.buttonDrawn = view_drawn(g_tray_item.button);
+    [g_tray_item.menu cancelTrackingWithoutAnimation];
+}
+
+// The items have no keys. Saying so keeps the system from asking for the menu, to look for
+// one, at every key pressed with Cmd.
+- (BOOL)menuHasKeyEquivalent:(NSMenu *)menu
+                    forEvent:(NSEvent *)event
+                      target:(id *)target
+                      action:(SEL *)action {
+    (void)menu, (void)event, (void)target, (void)action;
+    return NO;
+}
+@end
+
+static WyeTray *g_tray;
+
+void cocoa_tray_show(const u8 *rgba, int size, TrayMenu menu, void *user) {
+    @autoreleasepool {
+        g_tray_menu = menu;
+        g_tray_user = user;
+        if (g_tray_item) return;
+        NSBitmapImageRep *pixels =
+            [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
+                                                    pixelsWide:size
+                                                    pixelsHigh:size
+                                                 bitsPerSample:8
+                                               samplesPerPixel:4
+                                                      hasAlpha:YES
+                                                      isPlanar:NO
+                                                colorSpaceName:NSDeviceRGBColorSpace
+                                                  bitmapFormat:NSBitmapFormatAlphaNonpremultiplied
+                                                   bytesPerRow:size * 4
+                                                  bitsPerPixel:32];
+        if (!pixels) return;
+        memcpy(pixels.bitmapData, rgba, (usize)size * (usize)size * 4);
+        // Two pixels to a point, so the picture is sharp on a Retina display.
+        NSImage *image = [[NSImage alloc] initWithSize:NSMakeSize(size / 2.0, size / 2.0)];
+        [image addRepresentation:pixels];
+        image.template = YES;
+        if (!g_tray) g_tray = [WyeTray new];
+        g_tray_item =
+            [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
+        g_tray_item.button.image = image;
+        g_tray_item.button.imagePosition = NSImageLeft;
+        g_tray_item.button.accessibilityLabel = @"Wye";
+        NSMenu *items = [[NSMenu alloc] initWithTitle:@"Wye"];
+        items.delegate = g_tray;
+        g_tray_item.menu = items;
+    }
+}
+
+void cocoa_tray_hide(void) {
+    if (!g_tray_item) return;
+    [[NSStatusBar systemStatusBar] removeStatusItem:g_tray_item];
+    g_tray_item = nil;
+}
+
+void cocoa_tray_set_count(u32 count) {
+    if (!g_tray_item) return;
+    g_tray_item.button.title = count ? [NSString stringWithFormat:@"%u", count] : @"";
+}
+
+static void draw_pixels(NSBitmapImageRep *pixels, NSRect at) {
+    [pixels drawInRect:at
+              fromRect:NSZeroRect
+             operation:NSCompositingOperationSourceOver
+              fraction:1
+        respectFlipped:YES
+                 hints:nil];
+}
+
+u8 *cocoa_tray_picture(int *width, int *height) {
+    @autoreleasepool {
+        if (!g_tray_item) return NULL;
+        NSAppearance *before = NSApp.appearance;
+        NSApp.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+        // Opening the menu returns when it closes: the timer draws the menu while it is open,
+        // then closes it. It opens in the half of the screen where the pointer is not, so
+        // that the pointer is over no item and the picture is the same wherever it is.
+        NSTimer *timer = [NSTimer timerWithTimeInterval:0.3
+                                                 target:g_tray
+                                               selector:@selector(drawOpen:)
+                                               userInfo:nil
+                                                repeats:NO];
+        [[NSRunLoop currentRunLoop] addTimer:timer forMode:NSRunLoopCommonModes];
+        NSRect screen = [NSScreen mainScreen].visibleFrame;
+        bool pointer_at_left = [NSEvent mouseLocation].x < NSMidX(screen);
+        NSPoint corner = {pointer_at_left ? NSMidX(screen) + 40 : NSMinX(screen) + 40,
+                          NSMaxY(screen) - 40};
+        [g_tray_item.menu popUpMenuPositioningItem:nil atLocation:corner inView:nil];
+        [timer invalidate];
+        NSApp.appearance = before;
+        NSBitmapImageRep *menu = g_tray.menuDrawn, *button = g_tray.buttonDrawn;
+        g_tray.menuDrawn = g_tray.buttonDrawn = nil;
+        if (!menu || !button) return NULL;
+
+        // In points: a strip of the bar with the icon, and the menu under it.
+        const CGFloat pad = 14, bar = 24, gap = 6, scale = 2;
+        NSSize menu_size = menu.size, button_size = button.size;
+        int w = (int)(menu_size.width + 2 * pad), h = (int)(bar + gap + menu_size.height + pad);
+        int pixels_w = (int)(w * scale), pixels_h = (int)(h * scale);
+        NSBitmapImageRep *out =
+            [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
+                                                    pixelsWide:pixels_w
+                                                    pixelsHigh:pixels_h
+                                                 bitsPerSample:8
+                                               samplesPerPixel:4
+                                                      hasAlpha:YES
+                                                      isPlanar:NO
+                                                colorSpaceName:NSCalibratedRGBColorSpace
+                                                   bytesPerRow:pixels_w * 4
+                                                  bitsPerPixel:32];
+        if (!out) return NULL;
+        out.size = NSMakeSize(w, h);
+        NSGraphicsContext *context = [NSGraphicsContext graphicsContextWithBitmapImageRep:out];
+        [NSGraphicsContext saveGraphicsState];
+        [NSGraphicsContext setCurrentContext:context];
+        [[NSColor colorWithWhite:0.09 alpha:1] setFill];
+        NSRectFill(NSMakeRect(0, 0, w, h));
+        [[NSColor colorWithWhite:0.16 alpha:1] setFill];
+        NSRectFill(NSMakeRect(0, h - bar, w, bar));
+        draw_pixels(button, NSMakeRect(pad, h - bar + (bar - button_size.height) / 2,
+                                       button_size.width, button_size.height));
+        NSRect panel = NSMakeRect(pad, pad, menu_size.width, menu_size.height);
+        [[NSColor colorWithWhite:0.20 alpha:1] setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:panel xRadius:10 yRadius:10] fill];
+        draw_pixels(menu, panel);
+        [context flushGraphics];
+        [NSGraphicsContext restoreGraphicsState];
+
+        // The ground is opaque, so the premultiplied pixels are the colors themselves.
+        usize size = (usize)pixels_w * (usize)pixels_h * 4;
+        u8 *rgba = malloc(size);
+        if (!rgba) return NULL;
+        memcpy(rgba, out.bitmapData, size);
+        *width = pixels_w;
+        *height = pixels_h;
+        return rgba;
     }
 }
 

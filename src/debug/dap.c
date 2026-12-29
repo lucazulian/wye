@@ -2253,6 +2253,13 @@ static void evaluate(DapSession *s, Str expr, const char *context, DapEvalFn fn,
     request_send(s, &m, REQ_EVALUATE, 0, fn, user);
 }
 
+bool dap_awaiting(const DapSession *s) {
+    if (s->pending.len) return true;
+    for (usize i = 0; i < s->children.len; i++)
+        if (s->children.items[i]->pending.len) return true;
+    return false;
+}
+
 void dap_evaluate(DapSession *s, Str expr, DapEvalFn fn, void *user) {
     s = view(s);
     evaluate(s, expr, "repl", fn, user);

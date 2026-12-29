@@ -53,6 +53,19 @@ void doc_free(Document *doc);
 // written then, and the document keeps its path, its saved version and what it knew of the
 // disk. Only a save that succeeded binds the document to `path`.
 bool doc_save(Document *doc, const char *path);
+// How a save of the document's own file ended.
+typedef enum DocSave {
+    DOC_SAVED,
+    DOC_SAVE_CHANGED_ON_DISK, // nothing was written: the file is not the one the document knew
+    DOC_SAVE_FAILED,          // nothing was written: see errno, as doc_save sets it
+} DocSave;
+
+// The save every caller that was not told to write over the file makes: doc_save to the
+// document's own path, unless the file changed on disk since the document read or wrote it
+// (DISK_MODIFIED). What is on disk then stays, and so do the document's changes: reading the
+// file again or writing over it is for whoever can ask (doc_reload, doc_accept_disk). A file
+// that is gone is written again.
+DocSave doc_save_if_unchanged(Document *doc);
 // True when the text has a character the document's encoding cannot write, with the offset
 // of the first one in *at (may be NULL).
 bool doc_unencodable(const Document *doc, u32 *at);

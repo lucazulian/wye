@@ -1,0 +1,19 @@
+# The picture of a change opened in place in documentation/git.md: `make screenshots`. The
+# lines that were there in red above the new one, and the band's buttons at its right.
+project lines
+git
+tags screenshot
+window 1440 900
+open a.txt
+---
+key down
+key down
+key end
+text , counted
+action save
+# Long enough for the status bar to forget where the file was saved.
+advance 10000
+action git-show-change
+hover peek stage
+shot build/screenshots/opened-change.bmp
+quit

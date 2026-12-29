@@ -164,7 +164,7 @@ bool hot_exit_write(Str dir, Str name, const HotExitBackup *b) {
     ByteBuf out = {0};
     hot_exit_encode(b, &out);
     bool ok =
-        os_make_dir(str_cstr(scratch.arena, dir)) &&
+        os_make_dirs(str_cstr(scratch.arena, dir)) &&
         os_write_file(file_path(scratch.arena, dir, name), (Str){(const char *)out.items, out.len});
     array_free(&out);     // mutate: ignore (a leak, not seen by LeakSanitizer on macOS)
     scratch_end(scratch); // mutate: ignore (scratch memory given back later, nothing seen)
@@ -182,7 +182,7 @@ bool hot_exit_prepare(Str dir, Str name, u64 serial, const HotExitBackup *b) {
     ArenaMark scratch = scratch_begin(NULL);
     ByteBuf out = {0};
     hot_exit_encode(b, &out);
-    bool ok = os_make_dir(str_cstr(scratch.arena, dir)) &&
+    bool ok = os_make_dirs(str_cstr(scratch.arena, dir)) &&
               os_write_file(pending_path(scratch.arena, dir, name, serial),
                             (Str){(const char *)out.items, out.len});
     array_free(&out);     // mutate: ignore (a leak, not seen by LeakSanitizer on macOS)

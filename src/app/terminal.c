@@ -1424,10 +1424,10 @@ void act_terminal(App *app, int what, int b) {
         char *path =
             str_cstr(scratch.arena, str_fmt(scratch.arena, "%.*s/tasks.json", STR_ARG(dir)));
         os_make_dir(str_cstr(scratch.arena, dir));
-        if (!os_file_info(path).exists)
-            os_write_file(path, S("// Tasks of this project: Run > Spawn Task.\n[\n"
-                                  "    { \"label\": \"build\", \"command\": \"make\" }\n]\n"));
-        app_open_path(app, path);
+        if (files_make_starter(app, path,
+                               S("// Tasks of this project: Run > Spawn Task.\n[\n"
+                                 "    { \"label\": \"build\", \"command\": \"make\" }\n]\n")))
+            app_open_path(app, path);
         break;
     }
     default:

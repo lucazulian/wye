@@ -230,3 +230,23 @@ bool ignore_match_within(const IgnoreSet *set, Str rel_path) {
         if (rel_path.ptr[i] == '/' && ignore_match(set, str_sub(rel_path, 0, i), true)) return true;
     return ignore_match(set, rel_path, false) && ignore_match(set, rel_path, true);
 }
+
+Str ignore_rule_for(Arena *arena, Str rel_path, bool is_dir) {
+    if (!rel_path.len || str_find_char(rel_path, '\n') != STR_NPOS ||
+        str_find_char(rel_path, '\r') != STR_NPOS)
+        return S("");
+    // The spaces a line ends with are dropped by git unless each has a backslash; a folder's
+    // line ends with its slash, so there the spaces are in the middle.
+    usize kept_spaces = rel_path.len;
+    while (!is_dir && kept_spaces > 0 && rel_path.ptr[kept_spaces - 1] == ' ') kept_spaces--;
+    char *out = arena_alloc_n(arena, char, 2 * rel_path.len + 2);
+    usize n = 0;
+    out[n++] = '/';
+    for (usize i = 0; i < rel_path.len; i++) {
+        char c = rel_path.ptr[i];
+        if (c == '\\' || c == '*' || c == '?' || c == '[' || i >= kept_spaces) out[n++] = '\\';
+        out[n++] = c;
+    }
+    if (is_dir) out[n++] = '/';
+    return (Str){out, n};
+}

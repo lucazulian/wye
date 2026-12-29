@@ -329,6 +329,10 @@
         "quit_when_last_window_closes": "auto",
         // false: every `wye` is a process of its own, as with --new-process. Default: true.
         "single_instance": true,
+        // macOS: Wye's icon in the system's menu bar, with the agent threads that want you,
+        // the windows and what opens another. true (default) or false. See
+        // documentation/menu-bar-icon.md.
+        "menu_bar_icon": true,
     },
     // Revisions of the project's files kept apart from git, and undo kept across restarts.
     // See documentation/local-history.md. `"local_history": false` turns both off.

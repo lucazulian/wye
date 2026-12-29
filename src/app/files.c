@@ -438,18 +438,26 @@ void files_recent_reload(App *app) {
     recent_load(app);
 }
 
-static void recent_write(App *app) {
-    ArenaMark scratch = scratch_begin(NULL);
+// recent.json for the list as it is, without the folder at `without` (app->recent.len: all).
+static Str recent_text(const App *app, Arena *arena, usize without) {
     ByteBuf out = {0};
     JsonWriter w = json_writer(&out);
     json_begin_array(&w);
     for (usize i = 0; i < app->recent.len; i++)
-        json_write_str(&w, str_from_cstr(app->recent.items[i]));
+        if (i != without) json_write_str(&w, str_from_cstr(app->recent.items[i]));
     json_end_array(&w);
-    mkdir(str_cstr(scratch.arena, config_dir(scratch.arena)), 0755);
-    os_write_file(recent_file(scratch.arena), (Str){(const char *)out.items, out.len});
+    Str text = str_dup(arena, (Str){(const char *)out.items, out.len});
     array_free(&out);
+    return text;
+}
+
+bool files_make_starter(App *app, const char *path, Str text) {
+    if (os_file_info(path).exists || os_write_file(path, text)) return true;
+    ArenaMark scratch = scratch_begin(NULL);
+    app_set_status(app, "cannot write %.*s: %s", STR_ARG(app_home_relative(scratch.arena, path)),
+                   strerror(errno));
     scratch_end(scratch);
+    return false;
 }
 
 void files_recent_add(App *app) {
@@ -467,7 +475,11 @@ void files_recent_add(App *app) {
         app->recent.items[0] = strdup(app->root);
         app->recent.len++;
         while (app->recent.len > RECENT_MAX) free(array_pop(&app->recent));
-        recent_write(app);
+        ArenaMark scratch = scratch_begin(NULL);
+        mkdir(str_cstr(scratch.arena, config_dir(scratch.arena)), 0755);
+        wye_keep(app->wye, recent_file(scratch.arena),
+                 recent_text(app, scratch.arena, app->recent.len));
+        scratch_end(scratch);
     }
     menus_build(app);
 }
@@ -480,31 +492,42 @@ void files_shutdown(App *app) {
     many_clear(app);
 }
 
-// The groups of the list of projects, as PickItem.group numbers them.
+// The groups of the list of projects, as PickItem.group numbers them. A row of an open
+// window stands for that window by its id, and a row of a recent folder for a path the list
+// keeps (asked.projects): neither is a place in a list that can change while this one is
+// shown, as the windows of the process and recent.json can from another window.
 enum { PROJECT_WINDOW = 1, PROJECT_RECENT };
+
+void files_project_list_free(App *app) {
+    for (usize i = 0; i < app->win->asked.projects.len; i++)
+        free(app->win->asked.projects.items[i]);
+    array_free(&app->win->asked.projects);
+}
 
 static void project_answer(App *app, const PickItem *item, Str text) {
     UNUSED(text);
     if (item->group == PROJECT_WINDOW) {
         App *other;
-        AppWindow *w = wye_window_at(app->wye, item->ref, &other);
-        if (w) wye_focus_window(app->wye, other, w);
+        AppWindow *w = wye_window(app->wye, item->ref, &other);
+        if (w)
+            wye_focus_window(app->wye, other, w);
+        else
+            app_set_status(app, "that window was closed");
         return;
     }
-    if (item->ref >= app->recent.len) return;
+    if (item->ref >= app->win->asked.projects.len) return;
+    // The switch of project lets the list go, and the path with it.
+    char *path = strdup(app->win->asked.projects.items[item->ref]);
     // With Cmd held (Cmd+Enter, Cmd+click) or from its button the folder takes a window of
     // its own.
     bool new_window = app->win->asked.recent_in_new_window || app->win->picker.alt ||
                       (app->win->key_down_mods & MOD_SUPER);
     app->win->asked.recent_in_new_window = false;
-    if (new_window) {
-        char *path = strdup(app->recent.items[item->ref]);
-        if (!wye_open_path(app->wye, path, true, 0))
-            app_set_status(app, "cannot open %s in a new window", path);
-        free(path);
-        return;
-    }
-    app_request_project(app, app->recent.items[item->ref]);
+    if (!new_window)
+        app_request_project(app, path);
+    else if (!wye_open_path(app->wye, path, true, 0))
+        app_set_status(app, "cannot open %s in a new window", path);
+    free(path);
 }
 
 // A row of the list: the folder's name, and under it where it is.
@@ -525,30 +548,49 @@ static void project_item(App *app, const char *path, u8 group, u32 ref) {
 static void project_items(App *app) {
     Array(const char *) open = {0};
     array_clear(&app->win->picker.all);
+    files_project_list_free(app);
     App *other;
-    for (u32 n = 1; wye_window_at(app->wye, n, &other); n++) {
+    AppWindow *w;
+    for (u32 n = 1; (w = wye_window_at(app->wye, n, &other)) != NULL; n++) {
         if (other->no_project || !other->root) continue;
         bool seen = false;
         for (usize i = 0; i < open.len; i++) seen = seen || !strcmp(open.items[i], other->root);
         if (seen) continue;
         array_push(&open, other->root);
-        project_item(app, other->root, PROJECT_WINDOW, n);
+        project_item(app, other->root, PROJECT_WINDOW, w->id);
     }
     for (usize i = 0; i < app->recent.len; i++) {
         bool shown = false;
         for (usize k = 0; k < open.len; k++)
             shown = shown || !strcmp(open.items[k], app->recent.items[i]);
-        if (!shown) project_item(app, app->recent.items[i], PROJECT_RECENT, (u32)i);
+        if (shown) continue;
+        project_item(app, app->recent.items[i], PROJECT_RECENT, (u32)app->win->asked.projects.len);
+        array_push(&app->win->asked.projects, strdup(app->recent.items[i]));
     }
     array_free(&open);
 }
 
-// The cross of a recent folder's row: it leaves the list, and the file that keeps it.
+// The cross of a recent folder's row: it leaves the file that keeps it, and then the list.
+// The file is read again first, so that what another window added since is not written away.
 static void project_forget(App *app, const PickItem *item) {
-    if (item->group != PROJECT_RECENT || item->ref >= app->recent.len) return;
-    free(app->recent.items[item->ref]);
-    array_remove(&app->recent, item->ref);
-    recent_write(app);
+    if (item->group != PROJECT_RECENT || item->ref >= app->win->asked.projects.len) return;
+    const char *path = app->win->asked.projects.items[item->ref];
+    files_recent_reload(app);
+    usize at = 0;
+    while (at < app->recent.len && strcmp(app->recent.items[at], path) != 0) at++;
+    if (at < app->recent.len) {
+        ArenaMark scratch = scratch_begin(NULL);
+        bool written =
+            os_write_file(recent_file(scratch.arena), recent_text(app, scratch.arena, at));
+        scratch_end(scratch);
+        if (!written) {
+            // The folder would be back at the next start: it stays, and the person is told.
+            app_set_status(app, "cannot write recent.json: %s", strerror(errno));
+            return;
+        }
+        free(app->recent.items[at]);
+        array_remove(&app->recent, at);
+    }
     project_items(app);
 }
 

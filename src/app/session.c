@@ -152,7 +152,7 @@ void app_save_session(App *app) {
     mkdir(str_cstr(scratch.arena, dir), 0755);
     mkdir(str_cstr(scratch.arena, str_fmt(scratch.arena, "%.*s/sessions", STR_ARG(dir))), 0755);
     Str path = config_session_path(scratch.arena, str_from_cstr(app->root));
-    os_write_file(str_cstr(scratch.arena, path), (Str){(const char *)out.items, out.len});
+    wye_keep(app->wye, str_cstr(scratch.arena, path), (Str){(const char *)out.items, out.len});
     array_free(&out);
     scratch_end(scratch);
     wye_save_windows(app->wye);

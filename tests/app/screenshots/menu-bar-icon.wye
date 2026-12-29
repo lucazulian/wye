@@ -1,0 +1,36 @@
+# The picture of the icon in the menu bar in the README: `make screenshots`. Two windows and
+# three agent threads: one asks before it runs a command, one failed, one finished unseen. The
+# icon and its menu are drawn by the system, which shows them on the screen for a moment.
+project folders
+model
+tags screenshot macos
+settings {"ai": {"base_url": "@MODEL@"}}
+---
+action agent-panel
+action agent-trust-folder
+key down
+key enter
+action agent-rename-thread
+text changelog
+key enter
+text slow
+nosettle
+key enter
+action agent-new-thread
+action agent-rename-thread
+text release notes
+key enter
+text status 400
+nosettle
+key enter
+action agent-new-thread
+action agent-rename-thread
+text tests
+key enter
+text run this: make test
+key enter
+expect agent.states done,failed,*asking
+action open-project-in-new-window:@PROJECT@/docs
+expect tray.count 3
+tray-shot build/screenshots/menu-bar-icon.bmp
+quit

@@ -306,3 +306,47 @@ TEST(ignore_match_within_folders_above) {
     CHECK(!ignore_match_within(set, S("")));
     ignore_free(set);
 }
+
+// Add to .gitignore names one path: the characters git reads as a pattern are written so
+// that they stand for themselves.
+TEST(ignore_rule_for_names_one_path) {
+    Arena *a = arena_new(0);
+    static const struct {
+        const char *path;
+        bool is_dir;
+        const char *rule;
+    } k_cases[] = {
+        {"a.txt", false, "/a.txt"},
+        {"src/gen/a.c", false, "/src/gen/a.c"},
+        {"build", true, "/build/"},
+        {"a[1].txt", false, "/a\\[1].txt"},
+        {"what?.c", false, "/what\\?.c"},
+        {"x*y", false, "/x\\*y"},
+        {"back\\slash", false, "/back\\\\slash"},
+        // Only at the start of a line do these mean something, and a rule starts with '/'.
+        {"#notes", false, "/#notes"},
+        {"!important", false, "/!important"},
+        // Spaces at the end of a line are dropped unless written with a backslash.
+        {"trail ", false, "/trail\\ "},
+        {"two  ", false, "/two\\ \\ "},
+        {"in side", false, "/in side"},
+        {"dir /f", false, "/dir /f"},
+        {"dir ", true, "/dir /"},
+        // What no line can say.
+        {"", false, ""},
+        {"a\nb", false, ""},
+        {"a\r", false, ""},
+    };
+    for (usize i = 0; i < ARRAY_LEN(k_cases); i++)
+        CHECK_STR(ignore_rule_for(a, str_from_cstr(k_cases[i].path), k_cases[i].is_dir),
+                  str_from_cstr(k_cases[i].rule));
+
+    // The file is ignored, and not another the unescaped name would have matched as a pattern.
+    IgnoreSet *set = ignore_new();
+    ignore_add(set, S(""), str_concat(a, ignore_rule_for(a, S("a[1].txt"), false), S("\n")));
+    CHECK(FILE_IGNORED(set, "a[1].txt"));
+    CHECK(!FILE_IGNORED(set, "a1.txt"));
+    CHECK(!FILE_IGNORED(set, "sub/a[1].txt")); // only where it is
+    ignore_free(set);
+    arena_free(a);
+}

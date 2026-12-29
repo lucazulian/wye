@@ -346,6 +346,24 @@ bool os_make_dir(const char *path) {
     return mkdir(path, 0755) == 0 || (errno == EEXIST && os_file_info(path).is_dir);
 }
 
+// A folder above that cannot be made leaves the last one impossible to make too, which is the
+// answer.
+bool os_make_dirs(const char *path) {
+    char *p = strdup(path);
+    ASSERT(p);
+    for (char *s = p + 1; *p && *s; s++) {
+        if (*s != '/') continue;
+        *s = 0;
+        os_make_dir(p);
+        *s = '/';
+    }
+    bool ok = os_make_dir(p);
+    int error = errno;
+    free(p);
+    errno = error;
+    return ok;
+}
+
 static bool copy_file(const char *from, const char *to, mode_t mode) {
     int in = open(from, O_RDONLY);
     if (in < 0) return false;
@@ -381,8 +399,30 @@ static bool copy_file(const char *from, const char *to, mode_t mode) {
         ok = false;
         err = errno;
     }
+    // The file was made here (O_EXCL): a part of a copy is not left behind.
+    if (!ok) unlink(to);
     errno = err;
     return ok;
+}
+
+// Takes away what a copy that failed had made at `path`: a folder copy_tree made, with
+// whatever it had put in it. Links are removed, never followed.
+static void remove_copy(const char *path) {
+    DIR *dir = opendir(path);
+    struct dirent *e;
+    while (dir && (e = readdir(dir))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        char child[4096];
+        int n = snprintf(child, sizeof child, "%s/%s", path, e->d_name);
+        if (n < 0 || (usize)n >= sizeof child) continue;
+        struct stat st;
+        if (lstat(child, &st) == 0 && S_ISDIR(st.st_mode))
+            remove_copy(child);
+        else
+            unlink(child);
+    }
+    if (dir) closedir(dir);
+    rmdir(path);
 }
 
 // Folders nested deeper than this are refused rather than followed.
@@ -405,8 +445,7 @@ static bool copy_tree(const char *from, const char *to, u32 depth) {
     }
     if (mkdir(to, (st.st_mode & 0777) | 0700) != 0) return false;
     DIR *dir = opendir(from);
-    if (!dir) return false;
-    bool ok = true;
+    bool ok = dir != NULL;
     struct dirent *e;
     while (ok && (e = readdir(dir))) {
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
@@ -421,7 +460,9 @@ static bool copy_tree(const char *from, const char *to, u32 depth) {
         }
     }
     int err = errno;
-    closedir(dir);
+    if (dir) closedir(dir);
+    // The folder was made here, empty: half a copy of it is taken away again.
+    if (!ok) remove_copy(to);
     errno = err;
     return ok;
 }

@@ -1,0 +1,13 @@
+# The row of a window closed while the list of projects was open goes nowhere, and says why:
+# it is not taken for the window that now has its place.
+project folders
+---
+action open-project-in-new-window:@PROJECT@/app
+action open-project-in-new-window:@PROJECT@/docs
+action open-recent
+expect picker.item 1 project
+window 1 action close-window
+click picker 1
+expect status that window was closed
+expect-match windows ^2\n1: app, [^\n]*\n2\*: docs,
+quit

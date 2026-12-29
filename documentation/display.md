@@ -304,7 +304,8 @@ on the same project.
 - **The Window menu** lists every window by its project and active file, with a check mark on
   the one in front; choosing a row brings that window forward. On macOS the Dock menu has
   New Window, above the windows the system lists there itself, and a click on the Dock icon
-  when no window is open opens one.
+  when no window is open opens one. The [icon in the menu bar](menu-bar-icon.md) lists the
+  windows too, from any application.
 - **Closing.** Closing a window closes that window alone. Wye asks first when the window
   would take something with it: unsaved files that no other window shows, a task still
   running in its terminals, and, for the last window on its project, a program being
@@ -522,6 +523,7 @@ icons are in [Projects and files](projects-and-files.md); the terminal's font in
         "quit_when_last_window_closes": "auto", // "auto" (stays on macOS, ends elsewhere),
                                        // true or false; default: "auto"
         "single_instance": true,       // a second `wye` hands its path over; default: true
+        "menu_bar_icon": true,         // macOS: the icon in the menu bar; default: true
     },
     // "none", "gutter" (the number), "line" (the band) or "all"; default: "all".
     // The older "highlight_current_line": true is "all", false is "gutter".

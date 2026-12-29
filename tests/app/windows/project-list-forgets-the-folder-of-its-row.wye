@@ -1,0 +1,26 @@
+# The cross of a row forgets the folder the row names, in the list of recent folders as it is
+# on disk now: what another window added to it while this list was open stays.
+project folders
+---
+action open-project:@PROJECT@/app
+action open-project:@PROJECT@
+action new-window
+window 1
+action open-recent
+expect picker.items 2
+expect picker.item 2 app
+expect picker.group 2 Recent
+# The other window goes to a folder of its own, which becomes the first of the recent ones.
+window 2 action open-project:@PROJECT@/docs
+window 1
+expect picker.item 2 app
+hover picker 2
+click picker-remove
+key escape
+window 2 action close-window
+action open-recent
+expect picker.items 2
+expect picker.item 1 project
+expect picker.item 2 docs
+expect picker.group 2 Recent
+quit

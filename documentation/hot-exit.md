@@ -119,6 +119,9 @@ brings the undo of the unsaved changes back as well.
   asks about those.
 - A file's copy on a guest of a shared project, and the files of a remote project, are not
   kept: they are the host's, which saves them. The `--demo-peer` tab is not kept either.
+  `wye-host` keeps a text here itself when it ends and cannot save a file, or would write over
+  a change on disk: on its machine, for the Wye that next opens the folder there (see
+  [Collaboration](collaboration.md#a-file-changed-on-disk)).
 - Closing a window while its project has another window still asks: hot exit covers leaving
   a project, not closing one of its windows.
 - Only the text, the cursor, the scroll position, soft wrap and the pinned mark come back.

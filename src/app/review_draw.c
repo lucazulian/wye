@@ -412,10 +412,9 @@ static void draw_hunk_row(Review *rv, EditorView *view, FontSet *fonts, Row *row
     f32 ui = ui_text_base(app->win->ui_fonts, y, lh);
     if (h.revert.w > 0) {
         bool over = rect_contains(h.revert, app->assist.mouse_x, app->assist.mouse_y);
-        if (h.armed || over)
-            gfx_rect_styled(r, h.revert,
-                            h.armed ? color_alpha(g_theme.bad, 0.18f) : g_theme.line_highlight,
-                            px(app, UI_RADIUS), 0, g_theme.panel_border);
+        // No frame, as the buttons of the other bands in the text: lit under the pointer.
+        Color lit = h.armed ? color_alpha(g_theme.bad, 0.18f) : g_theme.line_highlight;
+        if (h.armed || over) gfx_rect_styled(r, h.revert, lit, px(app, UI_RADIUS), 0, lit);
         draw_text(r, app->win->ui_fonts, h.armed ? S("Click again to revert") : S("Revert"),
                   h.revert.x + px(app, 8), ui, h.armed ? g_theme.bad : g_theme.dim, h.revert.x,
                   h.revert.x + h.revert.w);

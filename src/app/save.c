@@ -54,7 +54,12 @@ bool app_save_now(App *app, OpenDoc *od) {
     // As late as can be: a save that waited for the formatter never writes over what changed
     // on disk meanwhile. Save asks about it; a person who chose to overwrite accepted the file
     // as it was then (doc_accept_disk), not a change after that.
-    if (doc_disk_state(od->doc) == DISK_MODIFIED) {
+    ASSERT(!od->path || (od->doc->path && !strcmp(od->path, od->doc->path)));
+    switch (doc_save_if_unchanged(od->doc)) {
+    case DOC_SAVED:
+        saved(app, od);
+        return true;
+    case DOC_SAVE_CHANGED_ON_DISK: {
         od->conflict = true;
         ArenaMark scratch = scratch_begin(NULL);
         Str name = app_display_path(app, od, scratch.arena);
@@ -64,13 +69,11 @@ bool app_save_now(App *app, OpenDoc *od) {
         scratch_end(scratch);
         return false;
     }
-    ASSERT(!od->path || (od->doc->path && !strcmp(od->path, od->doc->path)));
-    if (!doc_save(od->doc, NULL)) {
-        app_set_status(app, "cannot save: %s", strerror(errno));
-        return false;
+    case DOC_SAVE_FAILED:
+        break;
     }
-    saved(app, od);
-    return true;
+    app_set_status(app, "cannot save: %s", strerror(errno));
+    return false;
 }
 
 static bool is_markdown(const App *app, const OpenDoc *od) {

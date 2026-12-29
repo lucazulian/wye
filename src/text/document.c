@@ -195,6 +195,11 @@ DiskState doc_disk_state(const Document *doc) {
     return DISK_UNCHANGED;
 }
 
+DocSave doc_save_if_unchanged(Document *doc) {
+    if (doc_disk_state(doc) == DISK_MODIFIED) return DOC_SAVE_CHANGED_ON_DISK;
+    return doc_save(doc, NULL) ? DOC_SAVED : DOC_SAVE_FAILED;
+}
+
 void doc_accept_disk(Document *doc) {
     if (doc->path) take_disk(doc);
 }

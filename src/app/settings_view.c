@@ -1101,9 +1101,10 @@ static void edit_in_json(App *app, const SettingRow *row) {
     SettingsView *sv = sv_of(app);
     ArenaMark scratch = scratch_begin(NULL);
     char *path = str_cstr(scratch.arena, settings_path(scratch.arena));
-    if (!os_file_info(path).exists) {
-        os_make_dir(str_cstr(scratch.arena, config_dir(scratch.arena)));
-        os_write_file(path, S("{\n}\n"));
+    os_make_dir(str_cstr(scratch.arena, config_dir(scratch.arena)));
+    if (!files_make_starter(app, path, S("{\n}\n"))) {
+        scratch_end(scratch);
+        return;
     }
     Tab *t = app_open_path(app, path);
     if (t && t->kind == TAB_TEXT && row) {

@@ -476,6 +476,8 @@ typedef struct WindowsSettings {
     u8 quit_when_last_window_closes; // WindowsQuit
     // `wye PATH` hands the path to the Wye that is running; false starts a process each time.
     bool single_instance;
+    // Wye's icon in the system's menu bar (macOS), with its menu.
+    bool menu_bar_icon;
 } WindowsSettings;
 
 // "autosave": "off", "on_focus_change", "on_window_change" or
@@ -897,7 +899,9 @@ Str config_dir(Arena *arena);
 Str config_data_dir(Arena *arena);
 // Whether the person trusted this folder, or one above it, to run its code.
 bool config_is_trusted(Str folder);
-void config_trust(Str folder);
+// Remembers that it is, in trusted.json of the configuration folder. False, with errno, when
+// that could not be written: the folder is then not trusted.
+bool config_trust(Str folder);
 // Where the session of a project is kept: <config_dir>/sessions/<hash>.json.
 Str config_session_path(Arena *arena, Str project_root);
 // Where the agent threads of a project are kept: <config_dir>/threads/<hash>.

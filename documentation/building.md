@@ -111,6 +111,7 @@ time it runs.
 | `make release` | Optimised build (`RelWithDebInfo`), no sanitizers. This is the one to use day to day | `build/release/wye` |
 | `make run FILE=path` | `make release`, then opens `path` (a file or a folder; default `.`) | |
 | `make app` | macOS: `make release`, then the application bundle (see below) | `build/Wye.app` |
+| `make bench` | `make release`, then the measures a change is compared by, on a copy of one of Wye's sources with a hidden window (needs a display): frame times while it is scrolled and while it is typed in, a file of 100,000 lines scrolled, the time to the first frame and the memory of one window and of three more. `BENCH_SECONDS=5` is how long each runs. The numbers are of this machine as busy as it is: compare two reports made on it, one after the other | `build/bench/report.txt` |
 | `make tsan` | Debug build with ThreadSanitizer, headless | `build/tsan` |
 | `make sanopt` | Optimised build with ASan and UBSan, headless, for long fuzz runs | `build/sanopt` |
 | `make format` | Runs `clang-format -i` on every `.c` and `.h` under `src`, `tests` and `fuzz`. The tree is not formatted uniformly, so this rewrites many lines; to format only your change, use `git clang-format HEAD -- path...` | |

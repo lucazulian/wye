@@ -5,6 +5,7 @@
 #include "workspace/config.h"
 
 #include <dirent.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -736,7 +737,7 @@ bool python_choice_get(Str root, char *out, usize cap) {
     return ok;
 }
 
-void python_choice_set(Str root, Str path) {
+bool python_choice_set(Str root, Str path) {
     ArenaMark scratch = scratch_begin(NULL);
     char *file = choice_file(scratch.arena);
     Str json;
@@ -756,7 +757,10 @@ void python_choice_set(Str root, Str path) {
     }
     json_end_object(&w);
     mkdir(str_cstr(scratch.arena, config_dir(scratch.arena)), 0755);
-    os_write_file(file, (Str){(const char *)out.items, out.len});
+    bool ok = os_write_file(file, (Str){(const char *)out.items, out.len});
+    int error = errno;
     array_free(&out);     // mutate: ignore (a leak, not seen by LeakSanitizer on macOS)
     scratch_end(scratch); // mutate: ignore (scratch memory kept longer, nothing a caller sees)
+    errno = error;        // mutate: ignore (free does not change errno here; C does not promise it)
+    return ok;
 }

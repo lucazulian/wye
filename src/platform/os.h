@@ -96,9 +96,11 @@ u32 os_volume_dirs(char dirs[OS_VOLUME_DIRS][512]);
 bool os_temp_file(char *path);
 // True also when it is there already.
 bool os_make_dir(const char *path);
+// The same, making the folders above it that are missing as well.
+bool os_make_dirs(const char *path);
 // Copies a file, or a folder with everything in it, to a path where nothing is yet. Symbolic
 // links are copied as links. False when `to` exists, when it is inside `from`, or on an error
-// (see errno); a folder may then be left half copied.
+// (see errno): what the copy had made by then is removed, so nothing is left at `to`.
 bool os_copy_path(const char *from, const char *to);
 // A path in `dir` for `name` where nothing is: the name itself when it is free and `copy` is
 // false, otherwise "name copy.ext", "name copy 2.ext"...

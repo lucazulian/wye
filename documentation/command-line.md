@@ -67,7 +67,7 @@ path to: `wye -w` is then the Wye itself, and ends when it quits.
 | `--join SOCKET` | Edit the file that another `wye` shares at `SOCKET` |
 | `--diff OLD NEW` | Compare the two files in a tab of their own (see [Compare](compare.md)). The project is the one `NEW` would open, unless a folder is given too; the session is not restored |
 | `--demo-peer` | A simulated second person types in the first file (to see collaboration at work) |
-| `--bench SECONDS` | Scroll through the file for `SECONDS` (a number, as for `--size`), print frame statistics, exit. Implies `--no-session` and `--no-lsp` |
+| `--bench SECONDS` | Scroll through the file for `SECONDS` (a number, as for `--size`), print frame statistics (the mean, the median, the 95th and 99th percentiles and the longest), exit. Implies `--no-session` and `--no-lsp`. `make bench` runs a set of these and keeps the report (see [Building and running](building.md)) |
 | `--bench-type` | With `--bench`: type in the middle of the file instead of scrolling, and report how often highlighting lagged behind |
 | `--bench-lsp` | With `--bench`: keep the language servers running |
 | `--bench-windows N` | With `--bench`: first open `N` more windows on the project (at most 32) and print when the first window had its first frame and what memory the process held then, and the time and memory each further window took |
@@ -249,6 +249,8 @@ after each command are a test's only.
 | `move X Y` | Moves the pointer |
 | `scroll X Y DY [DX]` | Scrolls by `DY` points (and `DX` sideways) at `X`,`Y` |
 | `menu PATH` | Chooses a menu bar item by its titles: `menu Edit > Lines > Sort Lines`. Fails if the item is disabled |
+| `tray-shot PATH` | macOS: saves a picture (BMP) of the icon in the menu bar with its number and its menu open, as the system draws them in its dark appearance, on a plain ground. The icon and the menu show on the screen for a third of a second, in a hidden run too, the menu away from the pointer. Fails elsewhere |
+| `tray TITLE` | Chooses the item with that title in the menu of the [icon in the menu bar](menu-bar-icon.md): `tray New Window`. Fails if the menu has none |
 | `action NAME` | Runs a named action, as the command palette does. See [Commands and menus](commands-and-menus.md) |
 | `wait MS` | Lets `MS` milliseconds pass (refused in a test, which uses `advance`) |
 | `wait-for TEXT` | Waits until the active file contains `TEXT`, for 20 seconds at most. `\n` is a line break. On a terminal tab, its screen and scrollback count |

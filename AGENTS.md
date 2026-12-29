@@ -112,7 +112,7 @@ Everything goes through the Makefile, a thin wrapper around CMake presets.
 | `make check` | `format-check`, `werror`, `test`, `app-test` and every `smoke-*`, in turn, stopping at the first failure. Needs a display |
 | `build/debug/wye_tests [filter]` | Only the tests whose name contains `filter` (fastest loop) |
 | `make app-test` | The application tests `tests/app/<area>/*.wye`, in parallel, under ASan/UBSan; `TESTS="undo find"` filters, `TAGS=slow`, `JOBS=n`, `ALL=1`. Needs a display |
-| `make screenshots` | macOS: the README's pictures of the review, of agent threads, of a plan to review, of delegated threads, of an agent followed, of Mermaid diagrams, of a notebook, of Python, of a value viewed as a table, of a spreadsheet, of the Settings tab, of an update's card, of the list of themes, of the Containers tab, of the Podman tab, of the Kubernetes tab, of Vim mode, of the keyboard on a control with Accessibility Help, of a 3D model, of a circuit board, of the debugger, of the HTTP client, of a merge conflict, of the list of projects and of code coverage again, from `tests/app/screenshots/*.wye` (tagged `screenshot`, so `make app-test` skips them) into `documentation/screenshots/review-*.png`, `agent-threads*.png`, `agent-plan.png`, `agent-delegate.png`, `agent-follow.png`, `markdown-preview.png`, `mermaid.png`, `notebook.png`, `python.png`, `data-table.png`, `spreadsheet.png`, `settings-editor.png`, `update.png`, `theme-picker.png`, `containers.png`, `podman.png`, `kubernetes.png`, `modal-editing.png`, `accessibility.png`, `3d-model.png`, `3d-model-text.png`, `circuit-board.png`, `circuit-board-text.png`, `debugger.png`, `http-client.png`, `merge-conflict.png`, `project-list.png` and `coverage.png`; then `editor.png`, `search.png`, `preview.png`, `project-statistics.png`, `hex-editor.png`, `compare.png` and `git.png` from `tests/app/readme/*.wye`, on a copy of Wye's sources in `build/readme-shots`, and from `tests/app/pictures.sh` those that need a program beside Wye: `language-servers.png`, `terminal.png`, `data-sources.png`, `edit-predictions.png`, `embedded.png`, `collaboration.png`, `remote-development.png`, `voice-input.png`, `recording.png`, and `agent-browser.png` with an installed Chrome, Chromium, Edge or Brave |
+| `make screenshots` | macOS: the README's pictures of the review, of agent threads, of a plan to review, of delegated threads, of an agent followed, of Mermaid diagrams, of a notebook, of Python, of a value viewed as a table, of a spreadsheet, of the Settings tab, of an update's card, of the list of themes, of the Containers tab, of the Podman tab, of the Kubernetes tab, of Vim mode, of the keyboard on a control with Accessibility Help, of a 3D model, of a circuit board, of the debugger, of the HTTP client, of a merge conflict, of a change opened in place, of the list of projects, of code coverage and of the icon in the menu bar again, from `tests/app/screenshots/*.wye` (tagged `screenshot`, so `make app-test` skips them) into `documentation/screenshots/review-*.png`, `agent-threads*.png`, `agent-plan.png`, `agent-delegate.png`, `agent-follow.png`, `markdown-preview.png`, `mermaid.png`, `notebook.png`, `python.png`, `data-table.png`, `spreadsheet.png`, `settings-editor.png`, `update.png`, `theme-picker.png`, `containers.png`, `podman.png`, `kubernetes.png`, `modal-editing.png`, `accessibility.png`, `3d-model.png`, `3d-model-text.png`, `circuit-board.png`, `circuit-board-text.png`, `debugger.png`, `http-client.png`, `merge-conflict.png`, `opened-change.png`, `project-list.png`, `coverage.png` and `menu-bar-icon.png`; then `editor.png`, `search.png`, `preview.png`, `project-statistics.png`, `hex-editor.png`, `compare.png` and `git.png` from `tests/app/readme/*.wye`, on a copy of Wye's sources in `build/readme-shots`, and from `tests/app/pictures.sh` those that need a program beside Wye: `language-servers.png`, `terminal.png`, `data-sources.png`, `edit-predictions.png`, `embedded.png`, `collaboration.png`, `remote-development.png`, `voice-input.png`, `recording.png`, and `agent-browser.png` with an installed Chrome, Chromium, Edge or Brave |
 | `cmake --build build/debug --target wye_tests` | Build one target |
 | `make fuzz` | Every fuzz target for `FUZZ_SECONDS` (default 30) on `build/sanopt` |
 | `make converge DURATION=3600` | The long CRDT convergence run, 5 replicas |
@@ -120,6 +120,7 @@ Everything goes through the Makefile, a thin wrapper around CMake presets.
 | `make mutate SRC=file.c FILTER=words` | Mutation testing of one file with `wye_tests FILTER` (`tools/mutate.py`, Python 3) |
 | `make coverage` | Which lines the tests run, on `build/coverage` (clang's coverage, no sanitizers): unit tests, then application tests and smoke targets where there is a display; `build/coverage/report.txt` per file, `build/coverage/html` per line, `build/coverage/lcov.info` for Wye's own gutter. `COVERAGE_SMOKES="smoke-db"` narrows the smoke targets |
 | `make release` / `make run FILE=path` | Optimised build without sanitizers, `build/release/wye` |
+| `make bench` | Frame times while a file is scrolled and typed in, a file of 100,000 lines, start-up and memory, on the release build with a hidden window; `BENCH_SECONDS=5`; the report is `build/bench/report.txt`. Needs a display |
 | `make app` | macOS: `build/Wye.app` |
 | `make format` | `clang-format -i` on every `.c`/`.h` under `src`, `tests`, `fuzz`; rewrites the whole tree, so only when asked (see C conventions) |
 | `make format-check BASE=main` | Fails if lines changed since `BASE` (uncommitted included) are not clang-formatted; CI runs it |
@@ -268,6 +269,9 @@ formatted with it (`brew install clang-format`; `clang-format` on Debian and Ubu
    `make mutate SRC=<changed .c> FILTER=<area>` (narrowed with `MUTATE_ARGS="--diff main"`
    for a small change), with every survivor either given a test or marked `mutate: ignore`
    with the reason. Report the score and the survivors you left.
+10. Nothing left on disk that the work no longer needs (see "Leave as little on disk as
+    possible" under Git and CI): build folders, worktrees, logs, pictures and helpers made
+    along the way are removed once their results are read.
 
 Report what you ran and what you could not run. A smoke target that was skipped because there
 is no display is a fact to state, not to hide.
@@ -606,7 +610,7 @@ one from `dump`.
 ### Application scripts (`tests/app/*.script`)
 
 Run with `wye --hidden --script FILE PROJECT`. One command per line, `#` starts a comment.
-The interpreter is `script_step` in `src/app/main.c`; these are the commands (a test has them
+The interpreter is `script_step` in `src/app/script.c`; these are the commands (a test has them
 too, plus those of the previous section):
 
 | Command | Effect |
@@ -616,6 +620,7 @@ too, plus those of the previous section):
 | `text-file PATH` | Types the first line of a file |
 | `click X Y [N] [mods]`, `rclick X Y`, `drag X1 Y1 X2 Y2 [mods]`, `move X Y`, `scroll X Y DY [DX]` | Mouse, in points |
 | `menu Edit > Uppercase` | Chooses a menu item by its titles |
+| `tray New Window` | Chooses an item of the menu bar icon's menu by its title |
 | `action NAME` | Runs a named action |
 | `wait MS` | Waits real time |
 | `wait-for TEXT` | Waits (up to 20 s) until the active buffer contains TEXT; `\n` allowed; on a terminal tab, its screen and scrollback |
@@ -637,6 +642,7 @@ too, plus those of the previous section):
 | `wait-record TEXT` | The same on screen recording's state text (`state`, `finished`, `file`, `frames`, `dropped`, `error`) |
 | `debug-state PATH`, `db-state PATH`, `docker-state PATH`, `podman-state PATH`, `kube-state PATH`, `browser-state PATH`, `voice-state PATH`, `record-state PATH`, `keycast-state PATH`, `dump-syntax PATH` | Write state to a file for the Makefile to check |
 | `shot PATH` | Screenshot (BMP) |
+| `tray-shot PATH` | macOS: the menu bar icon and its open menu as the system draws them (BMP); they show on the screen for a moment |
 | `expect QUERY VALUE`, `expect-not`, `expect-match`, `expect-no-match`, `expect-visible TARGET`, `expect-hidden`, `dump [PATH]` | Checks and the state (see above); a failure exits with 1 |
 | `click TARGET [mods]`, `double-click`, `triple-click`, `middle-click`, `rclick`, `hover`, `drag T to T`, `drag T by DX DY`, `scroll T by DX DY` | Mouse on named targets: `tab "a.c"`, `tab-close`, `tree "src"`, `picker N`, `pane N`, `divider N`, `sidebar-edge`, `status`, `text ROW:COL [in pane N]`, `gutter N`, `run N` (the ▶ beside line N), `cell N` and `cell-prompt N` (a notebook's), `grid-column NAME` |
 | `disk-write PATH TEXT`, `disk-append`, `disk-delete`, `disk-mkdir`, `disk-rename FROM TO`, `disk-touch` | Change the project on disk and tell the editor |
@@ -764,7 +770,9 @@ numbers of your own, and do not define another `px`. What the kinds are for is i
 [documentation/interface.md](documentation/interface.md).
 
 **A setting.** Field in `Settings` (`src/workspace/config.h`), default in `settings_default`,
-parsing with clamping in `settings_load` (`config.c`), a test in `tests/test_workspace.c`, an
+parsing with clamping in `settings_load` (`config.c`), its line in `settings_write` and its
+row in `src/workspace/settings_schema.h` (what the Settings tab shows; a test fails without
+it), a test in `tests/test_workspace.c`, an
 entry in [documentation/settings.example.jsonc](documentation/settings.example.jsonc), which
 lists every key, and the same key in the "Settings" example of its feature's file in
 `documentation/`.
@@ -883,13 +891,20 @@ with a placeholder. Do not make a request to a real model service from a test.
 - Never commit `build/`, `compile_commands.json`, `.cache/`, `fuzz/corpus/`, `crash-*`.
 - Push with the upstream named as the local branch (`git push -u origin <branch>`); no force
   push without being asked.
-- When a feature is finished, leave as little on disk as possible. Each build folder takes
-  1 to 6 GB, and each worktree has its own. Remove the worktrees the work no longer needs
-  (`git worktree remove`, then `git worktree prune`), the `build/` folders of worktrees that
-  stay, and build folders, logs and pictures left in `build/` as scratch space. Never remove a
-  worktree that holds uncommitted changes or commits that are neither merged nor pushed, and
-  never touch one in use: locked (`git worktree list`), or with a process running in it
-  (`lsof +D PATH`). Kill test helpers left running (a `fake_*` from a run that ended).
+- Leave as little on disk as possible, after every build, test or fuzz run and at the end of
+  every feature, not only when the work is merged. Each build folder takes 1 to 6 GB, and each
+  worktree has its own. Once a result has been read, remove what produced it and is no longer
+  needed: build folders of presets you will not use again (`sanopt`, `fuzz`, `coverage`,
+  `mutate`, `release`, `ci-linux`, `bench`, `readme-shots`...), the worktrees the work no
+  longer needs (`git worktree remove`, then `git worktree prune`), the `build/` folders of
+  worktrees that stay, and logs, pictures, crash files, fuzz corpora and throwaway projects
+  or configuration folders left in `build/` or `/tmp` as scratch space. Keep only the build
+  folder you are still iterating in. Before removing a build folder, check that no other
+  session is using it (a process running in it, or files changed in the last minutes).
+  Never remove a worktree that holds uncommitted changes or commits that are neither merged
+  nor pushed, and never touch one in use: locked (`git worktree list`), or with a process
+  running in it (`lsof +D PATH`). Kill test helpers left running (a `fake_*` from a run that
+  ended).
 - CI (`.github/workflows/ci.yml`): Linux clang (`-Werror`) and gcc run `make test` on the
   headless modules; macOS builds everything with `-Werror`, runs `make test`, the smoke targets
   (allowed to fail: they need a window server) and a release build; a format job runs

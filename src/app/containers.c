@@ -344,7 +344,7 @@ static void load_pins(App *app, Containers *c) {
 }
 
 // Positions only, under keys made of project and service names: nothing of the environment.
-static void save_pins(Containers *c) {
+static void save_pins(App *app, Containers *c) {
     ArenaMark scratch = scratch_begin(NULL);
     Str dir = str_fmt(scratch.arena, "%.*s/containers", STR_ARG(config_dir(scratch.arena)));
     os_make_dir(str_cstr(scratch.arena, dir));
@@ -364,7 +364,7 @@ static void save_pins(Containers *c) {
     json_end_object(&w);
     array_push(&out, '\n');
     Str path = str_fmt(scratch.arena, "%.*s/layout.json", STR_ARG(dir));
-    os_write_file(str_cstr(scratch.arena, path), (Str){(const char *)out.items, out.len});
+    wye_keep(app->wye, str_cstr(scratch.arena, path), (Str){(const char *)out.items, out.len});
     array_free(&out);
     scratch_end(scratch);
 }
@@ -1463,7 +1463,7 @@ void containers_mouse_up(App *app, Tab *t, f32 x, f32 y) {
         }
         pin->x = card->rect.x - box.x - LAYOUT_PAD;
         pin->y = card->rect.y - box.y - LAYOUT_TITLE - LAYOUT_PAD;
-        save_pins(c);
+        save_pins(app, c);
         c->rebuild = true;
     }
     c->dragging_card = false;
@@ -1681,8 +1681,7 @@ static void run_compose_now(App *app) {
 static void trust_then_compose(App *app, const PickItem *item, Str text) {
     UNUSED(text);
     if (item->ref != 0) return;
-    config_trust(str_from_cstr(app->win->asked.compose.dir));
-    run_compose_now(app);
+    if (app_trust(app, str_from_cstr(app->win->asked.compose.dir))) run_compose_now(app);
 }
 
 static void down_answer(App *app, const PickItem *item, Str text);
@@ -1890,7 +1889,7 @@ static void reset_layout(App *app, Containers *c) {
         array_free(&c->memory.items[i].pos);
         array_remove(&c->memory, i);
     }
-    save_pins(c);
+    save_pins(app, c);
     c->rebuild = true;
     app->dirty = true;
 }

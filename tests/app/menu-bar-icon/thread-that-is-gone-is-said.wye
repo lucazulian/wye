@@ -1,0 +1,6 @@
+# Asked to show a thread that no project has, Wye says so and changes nothing.
+project basic
+---
+action agent-show-thread:no-such-thread
+expect-match status there is no thread no-such-thread
+quit

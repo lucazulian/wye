@@ -866,7 +866,8 @@ static void draw_peek(EditorView *view, Renderer *r, FontSet *fonts, const GitPe
     FontSet *ui = app->win->ui_fonts;
     FontMetrics m = fontset_metrics(fonts);
     RectF area = view->area;
-    f32 lh = m.line_height, right = area.x + area.w;
+    // The buttons stop where the minimap begins.
+    f32 lh = m.line_height, right = view->minimap.w > 0 ? view->minimap.x : area.x + area.w;
     // The editor's own background with a hairline above, what changed
     // at the left in red and green, the buttons at the right.
     f32 one = ui_hair(app);
@@ -875,19 +876,20 @@ static void draw_peek(EditorView *view, Renderer *r, FontSet *fonts, const GitPe
     char removed[16], added[16];
     snprintf(removed, sizeof removed, "-%u", p->hunk.old_count);
     snprintf(added, sizeof added, "+%u", p->hunk.count);
-    f32 x = draw_text(r, fonts, str_from_cstr(removed), view->text_x, y + m.baseline, g_theme.bad,
-                      area.x, right);
-    x = draw_text(r, fonts, str_from_cstr(added), x + m.space_width, y + m.baseline, g_theme.good,
-                  area.x, right);
-    f32 bh = lh - px(app, 4), by = y + roundf((lh - bh) * 0.5f), pad = px(app, UI_PAD);
+    f32 base = ui_text_base(ui, y, lh);
+    f32 x =
+        draw_text(r, ui, str_from_cstr(removed), view->text_x, base, g_theme.bad, area.x, right);
+    x = draw_text(r, ui, str_from_cstr(added), x + px(app, UI_GAP), base, g_theme.good, area.x,
+                  right);
+    f32 bh = lh - px(app, 4), by = y + roundf((lh - bh) * 0.5f), pad = px(app, UI_GAP);
     if (p->hunk.staged) {
-        RectF badge = {x + pad, by, ui_badge_width(app, S("staged")), bh};
+        RectF badge = {x + px(app, UI_PAD), by, ui_badge_width(app, S("staged")), bh};
         ui_badge(app, badge, S("staged"), g_theme.good, true);
     }
     // Right to left: close, revert, stage. None has a frame: each is lit under the pointer.
-    f32 bx = right - px(app, 14);
+    f32 bx = right - px(app, UI_CARD_PAD);
     view->peek_buttons[2] = (RectF){bx - bh, y, bh, lh};
-    bx -= bh + px(app, UI_GAP);
+    bx -= bh;
     {
         RectF c = view->peek_buttons[2];
         bool hot = rect_contains(c, view->pointer_x, view->pointer_y);
@@ -903,20 +905,25 @@ static void draw_peek(EditorView *view, Renderer *r, FontSet *fonts, const GitPe
             gfx_rect(r, (RectF){roundf(cx + o), roundf(cy - o), one, one}, ink);
         }
     }
+    // Apart from the two choices: closing does nothing to the change.
+    gfx_rect(r, (RectF){bx - pad - one, by, one, bh}, g_theme.panel_border);
+    bx -= 2 * pad + one;
+    // Each choice after a square in the color of the lines it keeps, as above a conflict: the
+    // new ones for staging, the ones that were there for reverting.
     Str labels[2] = {p->hunk.staged ? S("Unstage") : S("Stage"), S("Revert")};
+    Color marks[2] = {g_theme.good, g_theme.bad};
+    f32 square = px(app, 8);
     for (int i = 1; i >= 0; i--) {
-        f32 w = ceilf(text_width(ui, labels[i])) + 2 * pad;
+        f32 w = pad + square + pad + ceilf(text_width(ui, labels[i])) + pad;
         RectF b = {bx - w, by, w, bh};
         view->peek_buttons[i] = (RectF){b.x, y, b.w, lh};
-        bool hot = rect_contains(view->peek_buttons[i], view->pointer_x, view->pointer_y);
-        // Staging is what an opened change is usually for: it alone is filled.
-        bool primary = i == 0 && !p->hunk.staged;
-        Color fill =
-            primary ? color_alpha(g_theme.accent, hot ? 0.32f : 0.18f) : g_theme.line_highlight;
-        if (primary || hot) gfx_rect_styled(r, b, fill, px(app, UI_RADIUS), 0, fill);
-        draw_text(r, ui, labels[i], b.x + pad, ui_text_base(ui, y, lh),
-                  primary ? g_theme.accent : g_theme.text, area.x, right);
-        bx -= w + px(app, UI_GAP);
+        if (rect_contains(view->peek_buttons[i], view->pointer_x, view->pointer_y))
+            gfx_rect_styled(r, b, g_theme.line_highlight, px(app, UI_RADIUS), 0,
+                            g_theme.line_highlight);
+        RectF mark = {b.x + pad, by + roundf((bh - square) * 0.5f), square, square};
+        gfx_rect_styled(r, mark, marks[i], px(app, UI_RADIUS_MARK), 0, marks[i]);
+        draw_text(r, ui, labels[i], mark.x + square + pad, base, g_theme.text, area.x, right);
+        bx -= w + px(app, 2);
     }
     gfx_rect(r, (RectF){area.x, y + lh, area.w, lh * (f32)(view->gap_rows - 1)},
              color_alpha(g_theme.bad, 0.14f));

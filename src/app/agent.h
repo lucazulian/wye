@@ -1,4 +1,5 @@
-// app/agent: what agent.c, agent_panel.c and agent_api.c share, and nothing else includes.
+// app/agent: what agent.c, agent_ghost.c, agent_panel.c and agent_api.c share, and nothing
+// else includes.
 //
 // The panel's state (Agent, one per project), its threads (Slot, ThreadMeta), the rows the
 // conversation is laid out in, and the helpers the three files call in each other: agent.c
@@ -525,6 +526,8 @@ void agent_env_apply(App *app, ThreadMeta *m);
 void agent_follow_set(App *app, bool on);
 void agent_full_time(i64 ms, char *out, usize cap);
 void agent_ghost_accept(App *app);
+// Once per loop: asks for a completion when the cursor has rested, and shows what came.
+void agent_ghost_tick(App *app);
 void agent_ghost_cancel(Ghost *g);
 void agent_ghost_drop(App *app);
 const char *agent_installing(const Agent *a);

@@ -76,8 +76,8 @@ void hot_exit_encode(const HotExitBackup *b, ByteBuf *out);
 // is not valid UTF-8 or not of the length the header says, a path that cannot be one.
 bool hot_exit_decode(Arena *arena, Str data, HotExitBackup *out);
 
-// Writes the backup as `name` in `dir`, making the folder: to a temporary file renamed over
-// the old one, so a reader sees the old text or the new, never a part.
+// Writes the backup as `name` in `dir`, making the folder and those above it: to a temporary file
+// renamed over the old one, so a reader sees the old text or the new, never a part.
 bool hot_exit_write(Str dir, Str name, const HotExitBackup *b);
 // A write made away from the main thread, in two steps, so that one that ends late cannot win
 // over a newer one: hot_exit_prepare writes the backup as a file of its own, named after

@@ -105,7 +105,10 @@ stops when they leave.
 ### What a guest can do
 
 - Open, edit and save the host's files. Cmd+S on a guest asks the host to write the file. The
-  dot on the tab shows the host's unsaved state.
+  dot on the tab shows the host's unsaved state. A save the host refuses says why in the
+  guest's status bar ("not saved: ..."): the file's encoding cannot write a character of the
+  text, the file cannot be written, or it changed on disk since the host read it (see
+  [A file changed on disk](#a-file-changed-on-disk)).
 - Use the host's language servers: hover, completion (Ctrl+Space, and while typing), go to
   definition, and the diagnostics (squiggles, next and previous problem).
 - See every other person's cursor and selection in their own color.
@@ -227,6 +230,27 @@ It prints the invitation once, then a line each time the number of guests change
 folder for new and removed files every 3 seconds. On Ctrl+C it saves the files guests changed
 and did not save, then exits. The relay password, if any, comes from `WYE_RELAY_PASSWORD`.
 
+### A file changed on disk
+
+`wye-host` looks at the files it has open once a second. A file changed by a build, by git or
+by another program is read again when nobody has unsaved changes in it. When somebody has, the
+text of the guests stays as it is, and the file is not written over:
+
+- a guest's save is refused with "not saved: the file changed on disk since it was read". The
+  file on disk and the text in the editors are both kept. Undoing the unsaved changes lets the
+  host read the file again; nothing asks a guest which of the two to keep;
+- when `wye-host` ends, a file it cannot save (changed on disk meanwhile, not writable, or in
+  an encoding that cannot write a character of the text) is left as it is on disk. Its text is
+  kept in the configuration folder of the machine `wye-host` runs on, as
+  [hot exit](hot-exit.md) keeps unsaved texts: a Wye that opens the folder there shows it in a
+  tab, with its unsaved changes, and tells that the file changed on disk. `wye-host` prints
+  one line for each such file, and where the texts are.
+
+`wye-host` says "saved N files" only of files it wrote. It exits with status 1 when a file
+with unsaved changes was not written, whether or not its text could be kept, and with 0 when
+everything was saved. A text is not kept when one is kept for the same file already, or when
+it is over 32 MB: that file is then told as "not saved, and the text could not be kept".
+
 ## Reconnection
 
 A connection that drops is tried again after 0.5 seconds, then after waits that double up to
@@ -316,5 +340,8 @@ same file.
   the project.
 - The whole file list is sent again when it changes.
 - A host that restarts is a new session.
+- A guest cannot write over a file that changed on disk under unsaved changes, nor read it
+  again without undoing them: only the person at the host, or the Wye that opens the folder
+  after `wye-host` ended, chooses between the two texts.
 - `--host` / `--join` share one file between two windows of one machine only.
 - Tested between processes on one machine (127.0.0.1); not across two real networks.

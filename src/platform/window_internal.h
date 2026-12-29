@@ -27,6 +27,12 @@ int cocoa_menu_click(const char *path);
 // The Dock icon: its menu has New Window, and a click on it with no window open opens one.
 // Once, after the application object exists.
 void cocoa_install_dock(void);
+// The icon in the menu bar, as platform_tray_show, platform_tray_hide and
+// platform_tray_set_count say.
+void cocoa_tray_show(const u8 *rgba, int size, TrayMenu menu, void *user);
+void cocoa_tray_hide(void);
+void cocoa_tray_set_count(u32 count);
+u8 *cocoa_tray_picture(int *width, int *height);
 bool cocoa_trash(const char *path);
 u8 *cocoa_decode_image(const void *data, usize len, int *width, int *height);
 // PDF documents through Core Graphics, as platform_pdf_pages and platform_pdf_render say.

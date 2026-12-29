@@ -140,6 +140,9 @@ bool dap_start(DapSession *s, const DapLaunch *launch);
 // Reads what the adapter sent. True when something to show has changed.
 bool dap_poll(DapSession *s);
 DapState dap_state(const DapSession *s);
+// Whether the adapter of this session or of a child still owes an answer: what the session
+// shows may change without anything more being asked.
+bool dap_awaiting(const DapSession *s);
 // One line about the run: "running", "stopped: breakpoint", "exited with code 1"...
 const char *dap_status(const DapSession *s);
 // Why the program stopped ("breakpoint", "step", "exception"...) and what the

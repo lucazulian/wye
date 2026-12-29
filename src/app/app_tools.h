@@ -433,6 +433,9 @@ Str python_packages_text(App *app, Arena *arena);
 void python_offer_install(App *app, const char *module, const char *what_for);
 // The folder was trusted: what waited for that starts.
 void app_trust_changed(App *app);
+// The person trusts `folder`: remembered, and what waited for it goes on (app_trust_changed).
+// False, with why in the status bar, when it could not be remembered.
+bool app_trust(App *app, Str folder);
 
 // debug.c: the debugger.
 void debug_init(App *app);
@@ -505,6 +508,8 @@ void debug_draw_marks(Renderer *r, u32 marks, RectF line, f32 gutter_w, f32 scal
 Color debug_icon_color(App *app, Color normal);
 // Whether a program is being debugged.
 bool debug_running(App *app);
+// Whether the debug adapter still owes an answer (a test waits for it).
+bool debug_awaiting(App *app);
 // Everything the debugger shows, as text (scripted tests).
 Str debug_state_text(App *app, Arena *arena);
 // Evaluates an expression in the program being debugged, in the frame that is shown. `fn` is

@@ -1,0 +1,19 @@
+# A thread listed by the icon in the menu bar may be another project's: choosing it brings that
+# project's window in front and shows the thread there.
+project folders
+model
+---
+action agent-panel
+text slow
+nosettle
+key enter
+action agent-new-thread
+expect agent.states done,*idle
+action open-project-in-new-window:@PROJECT@/app
+expect-match windows ^2\n1: project, [^\n]*\n2\*: app,
+expect tray.count 1
+tray Done: slow (project)
+expect-match windows ^2\n1\*: project,
+expect agent.thread slow
+expect tray.count 0
+quit

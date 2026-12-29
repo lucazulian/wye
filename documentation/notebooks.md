@@ -97,7 +97,7 @@ The badge above the cells says where the kernel is:
 | Badge | Meaning |
 | --- | --- |
 | `not started` | No cell was run yet |
-| `starting` | The interpreter was started and has not answered yet |
+| `starting` | The interpreter was started and has not answered yet, or one of its channels is not connected yet: no cell runs before all are, so that what the kernel prints or asks is not lost |
 | `idle` | Ready |
 | `busy` | A cell runs |
 | `waiting for input` | The running cell asks for a line |

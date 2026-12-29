@@ -89,6 +89,10 @@ An empty value, or one starting with `-`, keeps the previous one. The errors of 
 - Tasks come from this machine's `tasks.json`, run on the far side; their `env` is not passed
   there.
 - A connection that drops is not taken up again: open the project again. Unsaved changes are
-  saved by `wye-host` on the far side when it ends.
+  saved by `wye-host` on the far side when it ends. A file it cannot save, or one that changed
+  on the far side's disk meanwhile, is not written over: its text is kept in the far side's
+  configuration folder, where a Wye started there on the folder brings it back (see
+  [Collaboration](collaboration.md#a-file-changed-on-disk)). Nothing brings it back to this
+  machine.
 - ssh cannot ask for a password or a passphrase: use an agent or a key without one.
 - No Windows hosts; `docker exec` needs `sh` in the container for terminals.

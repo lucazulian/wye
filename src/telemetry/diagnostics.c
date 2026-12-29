@@ -251,6 +251,7 @@ bool tel_diag_start(const char *dir, const char *header, u32 hang_ms, TelReport 
     snprintf(g_lock_path, sizeof g_lock_path, "%s/session-%d.lock", g_dir, os_pid());
     char started[32];
     int n = snprintf(started, sizeof started, "%lld\n", (long long)g_session_time);
+    // Without its mark this run is not found unfinished by the next: nothing to tell here.
     os_write_file(g_lock_path, (Str){started, (usize)n});
 
     char crash[600];

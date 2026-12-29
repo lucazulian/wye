@@ -13,6 +13,7 @@
 #include "base/json.h"
 #include "base/jsonc_edit.h"
 #include "workspace/settings_schema.h"
+#include "workspace/ignore.h"
 #include "workspace/project.h"
 #include "ai/proposal.h"
 #include "ai/agent.h"
@@ -13410,14 +13411,17 @@ PROP(document_prop_saves_and_disk_changes_follow_a_model, 150) {
             dirty = true;
             prop_note(p, "redo");
         } else if (what == 3) {
-            // Save, as the editor does: never over a change on disk it was not told about.
-            if (state == DISK_MODIFIED) continue;
-            PROP_CHECK(doc_save(doc, NULL));
-            disk = rope_to_str(buf_text(doc->buf), a);
-            disk = str_dup(a, disk);
-            dirty = gone = false;
-            state = DISK_UNCHANGED;
-            prop_note(p, "save");
+            // Save, as the editor and a host do: never over a change on disk they were not
+            // told to write over.
+            DocSave saved = doc_save_if_unchanged(doc);
+            PROP_CHECK_EQ(saved, state == DISK_MODIFIED ? DOC_SAVE_CHANGED_ON_DISK : DOC_SAVED);
+            if (saved == DOC_SAVED) {
+                disk = rope_to_str(buf_text(doc->buf), a);
+                disk = str_dup(a, disk);
+                dirty = gone = false;
+                state = DISK_UNCHANGED;
+            }
+            prop_note(p, saved == DOC_SAVED ? "save" : "save refused");
         } else if (what == 4) {
             PROP_CHECK(!doc_save(doc, bad));
             prop_note(p, "failed save as");
@@ -13448,4 +13452,39 @@ PROP(document_prop_saves_and_disk_changes_follow_a_model, 150) {
     }
     doc_free(doc);
     save_prop_dir_free(dir);
+}
+
+// The line Add to .gitignore writes for a path ignores that path and no other, whatever
+// characters of a pattern its name has.
+PROP(ignore_prop_rule_for_a_path_matches_it_alone, 400) {
+    Arena *a = prop_arena(p);
+    Str alphabet = S("ab1[]*?!#\\ .-^");
+    Str paths[2];
+    for (u32 k = 0; k < 2; k++) {
+        paths[k] = S("");
+        u32 parts = 1 + prop_u32(p, 2);
+        for (u32 i = 0; i < parts; i++) {
+            Str name = prop_from(p, alphabet, 6);
+            if (!name.len) name = S("a");
+            paths[k] = i ? str_fmt(a, "%.*s/%.*s", STR_ARG(paths[k]), STR_ARG(name)) : name;
+        }
+    }
+    bool is_dir = prop_bool(p);
+    Str rule = ignore_rule_for(a, paths[0], is_dir);
+    prop_note(p, "\"%.*s\" -> \"%.*s\", against \"%.*s\"", STR_ARG(paths[0]), STR_ARG(rule),
+              STR_ARG(paths[1]));
+    PROP_CHECK(rule.len > 0);
+    IgnoreSet *set = ignore_new();
+    ignore_add(set, S(""), str_fmt(a, "%.*s\n", STR_ARG(rule)));
+    PROP_CHECK(ignore_match(set, paths[0], is_dir));
+    // A folder's rule is not one for a file of that name.
+    if (is_dir) PROP_CHECK(!ignore_match(set, paths[0], false));
+    if (!str_eq(paths[0], paths[1])) {
+        PROP_CHECK(!ignore_match(set, paths[1], is_dir));
+        PROP_CHECK(!ignore_match(set, paths[1], !is_dir));
+    }
+    // The line is one line, whatever is written after it.
+    ignore_add(set, S(""), S("!unrelated\n"));
+    PROP_CHECK(ignore_match(set, paths[0], is_dir));
+    ignore_free(set);
 }

@@ -266,7 +266,7 @@ void localhist_doc_dropped(App *app, OpenDoc *od) {
             os_remove_file(path); // too long a history to keep
         else if (make_dirs(
                      str_cstr(scratch.arena, str_fmt(scratch.arena, "%s/undo", app->lhist->dir))))
-            os_write_file(path, (Str){(const char *)out.items, out.len});
+            wye_keep(app->wye, path, (Str){(const char *)out.items, out.len});
         array_free(&out);
     }
     scratch_end(scratch);

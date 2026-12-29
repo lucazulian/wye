@@ -110,7 +110,7 @@ static void choice_write(JsonWriter *w, const char *key, const Choice *c) {
     json_end_object(w);
 }
 
-static void choices_save(const Voice *v) {
+static void choices_save(App *app, const Voice *v) {
     ArenaMark scratch = scratch_begin(NULL);
     char *dir = data_dir(scratch.arena);
     os_make_dir(dir);
@@ -121,16 +121,16 @@ static void choices_save(const Voice *v) {
     choice_write(&w, "microphone", &v->mic_choice);
     choice_write(&w, "language", &v->lang_choice);
     json_end_object(&w);
-    os_write_file(choices_path(scratch.arena), (Str){(const char *)out.items, out.len});
+    wye_keep(app->wye, choices_path(scratch.arena), (Str){(const char *)out.items, out.len});
     array_free(&out);
     scratch_end(scratch);
 }
 
-static void choose(Voice *v, Choice *c, const char *value, const char *setting) {
+static void choose(App *app, Choice *c, const char *value, const char *setting) {
     c->set = true;
     snprintf(c->value, sizeof c->value, "%s", value);
     snprintf(c->over, sizeof c->over, "%s", setting);
-    choices_save(v);
+    choices_save(app, app->voice);
 }
 
 static const char *chosen(const Choice *c, const char *setting) {
@@ -750,7 +750,7 @@ static void microphone_chosen(App *app, const PickItem *item, Str text) {
     Voice *v = app->voice;
     if (item->ref > ARRAY_LEN(v->devices)) return;
     const char *name = item->ref == 0 ? "" : v->devices[item->ref - 1];
-    choose(v, &v->mic_choice, name, v->settings.microphone);
+    choose(app, &v->mic_choice, name, v->settings.microphone);
     // A recording goes on from the new device.
     v->mic_note[0] = 0;
     if (v->mic) {
@@ -822,7 +822,7 @@ static void language_chosen(App *app, const PickItem *item, Str text) {
     // ref ARRAY_LEN: the language of the setting, which the table does not have.
     const char *code =
         item->ref < ARRAY_LEN(k_languages) ? k_languages[item->ref].code : v->settings.language;
-    choose(v, &v->lang_choice, code, v->settings.language);
+    choose(app, &v->lang_choice, code, v->settings.language);
     if (english_only(v) && strcmp(code, "en") != 0)
         app_set_status(app,
                        "voice: the model %s knows only English; give this language a "

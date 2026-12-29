@@ -69,8 +69,13 @@ Put the cursor in a change, then:
 Clicking the bar also opens the change in place. The old lines appear in red at the change,
 in a gap between two rows of the text. The gap's first row says how many lines were removed and
 added, and has at its right, in the interface's font, Stage (Unstage once it is staged, with a
-`staged` badge beside the counts), Revert, and a cross that closes it. Stage is filled with the
-accent color; each is lit under the pointer. One change is open at a time in each view.
+`staged` badge beside the counts), Revert, and after a hairline a cross that closes it. As
+above a conflict, each choice follows a square in the color of the lines it keeps: green for
+Stage, which keeps the new lines, red for Revert, which keeps the ones shown in red. None has a
+frame or a fill of its own; each is lit under the pointer. The buttons stop where the minimap
+begins. One change is open at a time in each view.
+
+![A change opened in place: the line that was there in red above the new one, and Stage, Revert and the cross at the right of the band](screenshots/opened-change.png)
 
 Staging a change works on the text as it is in the editor, even unsaved. Wye keeps the line
 endings, the byte order mark and the file mode the index has. It refuses when:
@@ -471,7 +476,12 @@ The context menu of the file tree has three git entries:
   changes" runs `git checkout HEAD -- FILE` and reloads the file if it is open.
 - **Add to .gitignore** adds the file or folder, as `/path` (with a final `/` for a folder), to
   the `.gitignore` at the top of the repository. Save `.gitignore` first if it is open with
-  changes.
+  changes. The line names that entry alone: a character of its name that git reads as part of
+  a pattern (`*`, `?`, `[`, `\`, and spaces at the end) is written with a backslash before
+  it, so `a[1].txt` is added as `/a\[1].txt` and does not ignore `a1.txt`. The status bar
+  says which line was added. When `.gitignore` is there and cannot be read, or cannot be
+  written, nothing is added and the status bar says why; a name with a line break in it
+  cannot be written as a line, and is refused.
 - **View History** runs `git log --stat --decorate -- FILE` in a terminal tab. With no file
   chosen, it shows the history of the whole repository.
 

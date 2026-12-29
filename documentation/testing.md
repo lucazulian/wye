@@ -156,9 +156,16 @@ wait for real time.
 
 After every command the test settles: it draws frames until nothing is pending, that is no frame
 to draw, no animation, no work on the thread pool or completion waiting for the main thread, no
-file still loading in the background (unless `hold-loads` holds it), no scan of the project, no change on disk not yet looked at, and the first git status of the project done (so a test knows from its first command whether the project is a repository), no turn of the agent under way, and no external agent still starting or still to answer a change of its model or of one of its options. The editor has 3000 frames and 20
-seconds of real time to become idle; one that never does fails the test. `nosettle` before a
-command skips this once, to check a state in between. `settle` settles explicitly.
+file still loading in the background (unless `hold-loads` holds it), no scan of the project, no change on disk not yet looked at, and the first git status of the project done (so a test knows from its first command whether the project is a repository), no turn of the agent under way, and no external agent still starting or still to answer a change of its model or of one of its options, and no
+request to the debug adapter still without its answer (a value under the pointer, a line of the
+console, the frames and variables after a stop). The editor has 20
+seconds of real time to become idle, and an animation 3000 frames of its own (48 s of the
+test's clock); one that never does fails the test, and the message says what it was still
+waiting for, for how long, and how many frames it drew. Work is given time and not a number
+of frames: how many frames are drawn while a job runs depends on how fast the machine draws,
+so a count of them failed tests on a machine that drew fast while its programs ran slowly.
+`nosettle` before a command skips this once, to check a state in between. `settle` settles
+explicitly.
 
 The first command runs once the project has been scanned and the first frame drawn.
 
@@ -227,6 +234,8 @@ values.
 
 | Query | Value |
 | --- | --- |
+| `tray` | The menu of the [icon in the menu bar](menu-bar-icon.md), a line for each item: its title, ` | ` and its action, `-` for a line between items: `✓ project | focus-window:1`, `-`, `New Window | new-window`. The same in a hidden run, which shows no icon |
+| `tray.count` | The number beside that icon: the agent threads of every project that ask, failed or finished unseen |
 | `windows` | How many windows the process has, then a line for each: its number, `*` on the one that has the keys, its project's folder (`no folder` without one) and its active tab (`no tab` without one): `2`, `1: project, a.txt`, `2*: project, no tab` |
 | `window N QUERY` | Any query, as window `N` answers it: `expect window 1 dirty true` |
 | `window.frame` | Where the window is on the desktop and its size, in points: `X,Y WxH` |
@@ -592,3 +601,7 @@ A sanitizer report keeps its own status.
   does not stop on its failures yet. There is no `--record`.
 - Background work that runs on the system clock (language servers, terminals, the agent) does
   not follow the test's clock.
+- The two limits of real time, 20 seconds to settle and the runner's `--timeout` of 60 for a
+  whole test, are the same however busy the machine is. A machine loaded enough to make one
+  command of git or one scan take that long fails tests that pass alone: run fewer at once
+  (`JOBS=n`), and run a test that failed that way again by itself before reading it as a fault.

@@ -100,7 +100,7 @@ static int run_host(const char *dir, const Invitation *inv, u64 stop_ns, u64 see
     const Participant *people;
     u32 n = session_participants(s, &people);
     session_free(s);
-    project_host_save_all(project);
+    project_host_save_all(project, S(""));
     usize bytes = 0;
     for (int i = 0; i < FILES; i++) bytes += buf_len(bufs[i]);
     printf("host: %llu edits, lost its connection %llu times, %u participants, %zu bytes of text\n",

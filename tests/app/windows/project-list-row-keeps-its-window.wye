@@ -1,0 +1,17 @@
+# A row of the list of projects stands for a window, not for a place among the windows: when
+# another window is closed while the list is open, the row still goes to the window it names.
+project folders
+---
+action open-project-in-new-window:@PROJECT@/app
+action open-project-in-new-window:@PROJECT@/docs
+action open-recent
+expect picker.items 3
+expect picker.item 1 project
+expect picker.item 2 app
+expect picker.item 3 docs
+expect picker.detail 3 this window
+window 1 action close-window
+expect-match windows ^2\n1: app, [^\n]*\n2\*: docs,
+click picker 2
+expect-match windows ^2\n1\*: app,
+quit

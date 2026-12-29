@@ -9,6 +9,7 @@
 #include "workspace/git.h"
 #include "workspace/tasks.h"
 
+#include <errno.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -2782,11 +2783,23 @@ void act_git(App *app, int what, int b) {
             app_set_status(app, rel.len ? "save .gitignore first" : "select a file first");
             break;
         }
-        os_read_file(scratch.arena, path, &old);
+        Str rule = ignore_rule_for(scratch.arena, rel, is_dir);
+        if (!rule.len) {
+            app_set_status(app, "a name with a line break cannot be written in .gitignore");
+            break;
+        }
+        // A file that is there and cannot be read is not one to write a new one over.
+        if (os_file_info(path).exists && !os_read_file(scratch.arena, path, &old)) {
+            app_set_status(app, "cannot read .gitignore: %s", strerror(errno));
+            break;
+        }
         bool eol = !old.len || old.ptr[old.len - 1] == '\n';
-        os_write_file(path, str_fmt(scratch.arena, "%.*s%s/%.*s%s\n", STR_ARG(old), eol ? "" : "\n",
-                                    STR_ARG(rel), is_dir ? "/" : ""));
-        app_set_status(app, "added /%.*s to .gitignore", STR_ARG(rel));
+        if (!os_write_file(path, str_fmt(scratch.arena, "%.*s%s%.*s\n", STR_ARG(old),
+                                         eol ? "" : "\n", STR_ARG(rule)))) {
+            app_set_status(app, "cannot write .gitignore: %s", strerror(errno));
+            break;
+        }
+        app_set_status(app, "added %.*s to .gitignore", STR_ARG(rule));
         app_rescan(app);
         refresh(app);
         break;

@@ -720,7 +720,9 @@ TEST(encoding_project_host_serves_and_saves_a_latin1_file) {
         CHECK(ops.dirty(ops.user, S("a.txt"), buf));
         // Nor does saving everything write it.
         ops.release(ops.user, S("a.txt"), buf);
-        CHECK_EQ(project_host_save_all(p), 1);
+        HostSaved all = project_host_save_all(p, S(""));
+        CHECK_EQ(all.saved, 0); // and it is not counted as saved
+        CHECK_EQ(all.lost, 1);
         CHECK(os_read_file(a, file, &disk));
         CHECK_STR(disk, S("\xC9"
                           "caf\xE9\n"));

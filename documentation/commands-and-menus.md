@@ -46,6 +46,7 @@ from `keymap.json`, from a script, or by their menu item.
 | `save-with-encoding:NAME` | Saves the active file in the encoding `NAME`; `-bom` after a Unicode encoding's name writes a byte order mark (`utf-8-bom`) |
 | `open-project-in-new-window:PATH` | Opens the folder `PATH` in a window of its own |
 | `focus-window:N` | Brings window `N` to the front, counted from 1. The windows listed in the Window menu are these |
+| `agent-show-thread:ID` | Shows the agent thread with the id `ID` in the agent panel, bringing the window of its project in front; the thread may be any open project's. The threads listed by the [menu bar icon](menu-bar-icon.md) are these |
 | `add-folder-to-project:PATH` | Adds the folder `PATH` to the project |
 | `open-remote-project:TARGET` | Opens a remote folder: `ssh://user@host/path`, `host:path` or `docker://container/path`. See [Remote development](remote-development.md) |
 | `review-proposal-VERB:N` | What to do with proposal `N` of the agent's thread about the review open: `accept`, `summary`, `discuss`, `dismiss`, `restore`, `copy`. See [Review with the agent](review-agent.md) |

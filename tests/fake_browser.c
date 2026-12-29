@@ -61,6 +61,7 @@ typedef struct Target {
     // A navigation under way: paused at its document or at one of its requests.
     bool navigating, history_move;
     u32 navigate_id; // the Page.navigate to answer; 0: a page's own navigation
+    u32 input_id;    // the key or click that began a navigation, answered when it ends
     char pending_url[1024];
     int pending_request; // -1: the document; else the index in "requests"
     char paused[32];
@@ -389,8 +390,24 @@ static void navigate_begin(Target *t, const char *url, u32 id, bool history_move
     pause_request(t, url, "Document");
 }
 
+// A key or a click is answered after what it did, so that whoever waits for the answer has
+// seen all of it: when it began a navigation, which waits for its requests to be let through,
+// after that navigation.
+static void input_answer(Target *t, u32 id) {
+    if (t->navigating && !t->input_id)
+        t->input_id = id;
+    else
+        answer_empty(t->session, id);
+}
+
+static void input_navigated(Target *t) {
+    if (t->input_id) answer_empty(t->session, t->input_id);
+    t->input_id = 0;
+}
+
 static void navigate_fail(Target *t, const char *error) {
     t->navigating = false;
+    input_navigated(t);
     if (t->navigate_id) {
         JsonWriter w = answer(t->session, t->navigate_id);
         kv(&w, "frameId", t->id);
@@ -506,6 +523,7 @@ static void navigate_step(Target *t) {
         event_end(&w);
     }
     send_frame(t);
+    input_navigated(t);
 }
 
 static void request_answered(Target *t, bool go) {
@@ -1027,8 +1045,7 @@ static void on_page_request(Target *t, u32 id, Str method, const JsonValue *para
             const JsonValue *keys = json_get(t->page, "on_key");
             act(t, json_get(keys, str_cstr(g_arena, key)));
         }
-        // After what the key did, so that whoever waits for the answer has seen all of it.
-        answer_empty(s, id);
+        input_answer(t, id);
     } else if (str_eq(method, S("Input.dispatchMouseEvent"))) {
         Str type = json_str(json_get(params, "type"), S(""));
         f64 x = json_num(json_get(params, "x"), 0), y = json_num(json_get(params, "y"), 0);
@@ -1048,7 +1065,7 @@ static void on_page_request(Target *t, u32 id, Str method, const JsonValue *para
                 act(t, json_get(hit->v, "click"));
             }
         }
-        answer_empty(s, id);
+        input_answer(t, id);
     } else {
         // Page.enable, Runtime.enable, Network.enable, the emulation, the acks and the rest.
         answer_empty(s, id);

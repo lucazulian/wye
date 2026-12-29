@@ -574,6 +574,16 @@ bool agent_thread_diff(App *app, Str id, Arena *arena, Str *out) {
     return true;
 }
 
+bool agent_thread_show(App *app, Str id) {
+    i32 k = agent_slot_of(app->agent, id);
+    if (k < 0) return false;
+    agent_slot_switch(app, (u32)k);
+    app_show_side(app, SIDE_AGENT);
+    app->win->focus = FOCUS_AGENT;
+    app->dirty = true;
+    return true;
+}
+
 bool agent_thread_stop(App *app, Str id) {
     Agent *a = app->agent;
     i32 k = agent_slot_of(a, id);

@@ -1,0 +1,12 @@
+# A .gitignore that is there and cannot be read is not written over, and the status says why
+# nothing was added instead of saying it was.
+project basic
+git
+---
+disk-delete .gitignore
+disk-mkdir .gitignore
+click tree "a.txt"
+action git-ignore-file
+expect-match status cannot read .gitignore
+expect-visible tree "a.txt"
+quit

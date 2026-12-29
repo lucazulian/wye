@@ -9,6 +9,7 @@
 #include "workspace/theme_palettes.h"
 
 #include <dirent.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
@@ -57,7 +58,8 @@ void settings_default(Settings *s) {
     s->windows = (WindowsSettings){.open_in = WINDOWS_OPEN_EXISTING,
                                    .restore = WINDOWS_RESTORE_ALL,
                                    .quit_when_last_window_closes = WINDOWS_QUIT_AUTO,
-                                   .single_instance = true};
+                                   .single_instance = true,
+                                   .menu_bar_icon = true};
     s->local_history.enabled = true;
     s->local_history.max_age_days = 30;
     s->local_history.max_size_mb = 512;
@@ -679,7 +681,8 @@ static void read_autosave(const JsonValue *v, Settings *s) {
     s->autosave_delay_ms = (u32)setting_read(SETTING_autosave_delay, ms, s->autosave_delay_ms);
 }
 
-// "windows": { "open_in", "restore", "quit_when_last_window_closes", "single_instance" }
+// "windows": { "open_in", "restore", "quit_when_last_window_closes", "single_instance",
+// "menu_bar_icon" }
 static void read_windows(const JsonValue *v, WindowsSettings *out) {
     if (!v || v->type != JSON_OBJECT) return;
     static const char *const open_in[] = {"existing", "new"};
@@ -693,6 +696,7 @@ static void read_windows(const JsonValue *v, WindowsSettings *out) {
     else if (quit && quit->type == JSON_STRING && str_eq(quit->string, S("auto")))
         out->quit_when_last_window_closes = WINDOWS_QUIT_AUTO;
     out->single_instance = json_bool(json_get(v, "single_instance"), out->single_instance);
+    out->menu_bar_icon = json_bool(json_get(v, "menu_bar_icon"), out->menu_bar_icon);
 }
 
 // The parts of the window that have settings of their own.
@@ -1352,6 +1356,7 @@ void settings_write(JsonWriter *w, const Settings *s) {
         key_bool(w, "quit_when_last_window_closes",
                  s->windows.quit_when_last_window_closes == WINDOWS_QUIT_YES);
     key_bool(w, "single_instance", s->windows.single_instance);
+    key_bool(w, "menu_bar_icon", s->windows.menu_bar_icon);
     json_end_object(w);
     json_key(w, "local_history");
     json_begin_object(w);
@@ -2223,8 +2228,8 @@ bool config_is_trusted(Str folder) {
     return found;
 }
 
-void config_trust(Str folder) {
-    if (config_is_trusted(folder)) return;
+bool config_trust(Str folder) {
+    if (config_is_trusted(folder)) return true;
     ArenaMark scratch = scratch_begin(NULL);
     char *path = trust_file(scratch.arena);
     Str json;
@@ -2238,7 +2243,10 @@ void config_trust(Str folder) {
     json_write_str(&w, folder);
     json_end_array(&w);
     mkdir(str_cstr(scratch.arena, config_dir(scratch.arena)), 0755);
-    os_write_file(path, (Str){(const char *)out.items, out.len});
+    bool ok = os_write_file(path, (Str){(const char *)out.items, out.len});
+    int error = errno;
     array_free(&out);
     scratch_end(scratch);
+    errno = error;
+    return ok;
 }

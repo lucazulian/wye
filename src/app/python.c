@@ -11,6 +11,7 @@
 #include "workspace/python_packages.h"
 #include "workspace/tasks.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -208,8 +209,7 @@ void python_shutdown(App *app) {
 static void trust_answer(App *app, const PickItem *item, Str text) {
     UNUSED(text);
     if (item->ref == 0) return;
-    config_trust(str_from_cstr(app->root));
-    app_trust_changed(app);
+    app_trust(app, str_from_cstr(app->root));
 }
 
 bool python_ask_trust(App *app) {
@@ -299,18 +299,20 @@ static void choose_answer(App *app, const PickItem *item, Str text) {
     struct Python *p = app->python;
     Str root = str_from_cstr(app->root);
     Str typed = str_trim(text);
+    bool kept;
     if (item && item->ref == 0) {
-        python_choice_set(root, S(""));
-        app_set_status(app, "the Python interpreter is detected again");
+        kept = python_choice_set(root, S(""));
+        if (kept) app_set_status(app, "the Python interpreter is detected again");
     } else if (item && item->ref <= p->option_count) {
         const PythonEnv *e = &p->options[item->ref - 1];
         // An environment is chosen by its folder, so that a rebuilt one is still it.
-        python_choice_set(root, str_from_cstr(e->env[0] ? e->env : e->python));
+        kept = python_choice_set(root, str_from_cstr(e->env[0] ? e->env : e->python));
     } else if (typed.len && typed.len < PYTHON_PATH_CAP && typed.ptr[0] != '-') {
-        python_choice_set(root, typed);
+        kept = python_choice_set(root, typed);
     } else {
         return;
     }
+    if (!kept) app_set_status(app, "the choice cannot be kept: python.json: %s", strerror(errno));
     p->said_bad_setting = false;
     python_refresh(app);
 }
@@ -673,7 +675,8 @@ static void notice_answer(App *app, const PickItem *item, Str text) {
     if (item->ref == 1) create_env(app);
     if (item->ref == 2) {
         ArenaMark scratch = scratch_begin(NULL);
-        python_choice_set(str_fmt(scratch.arena, "%s\nnotice", app->root), S("off"));
+        if (!python_choice_set(str_fmt(scratch.arena, "%s\nnotice", app->root), S("off")))
+            app_set_status(app, "the answer cannot be kept: python.json: %s", strerror(errno));
         scratch_end(scratch);
     }
 }

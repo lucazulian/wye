@@ -11,6 +11,8 @@
 #   make screenshots  macOS: every picture of the README taken again: the editor, the search and
 #                   a preview on a copy of Wye's sources, the review, the agent, the Markdown preview,
 #                   a notebook, Python, a value as a table, a spreadsheet
+#   make bench      frame times, typing, a large file, start-up and memory on the optimised
+#                   build (needs a display): BENCH_SECONDS=5; the report is build/bench/report.txt
 #   make smoke      drive the application with scripted input under ASan/UBSan (needs a display)
 #   make smoke-lsp  the same for language server features, with a scripted server
 #   make smoke-menus  the menu bar, context menus, file commands, switching project
@@ -74,7 +76,7 @@ BASE ?= main
 WERROR ?= OFF
 CMAKE_FLAGS := -DWYE_WERROR=$(WERROR)
 
-.PHONY: all debug tsan sanopt release test fuzz converge properties mutate app-test screenshots smoke smoke-lsp smoke-share smoke-menus smoke-preview smoke-keycast smoke-a11y smoke-search smoke-terminal smoke-tests smoke-git smoke-review smoke-compare smoke-debug smoke-gdb smoke-device smoke-collab smoke-remote collab-soak smoke-agent smoke-control smoke-browser browser smoke-predict smoke-voice smoke-record smoke-ext smoke-db smoke-containers smoke-kube smoke-notebook smoke-windows smoke-hot-exit pg sqlite docker jupyter lsp dap predict servers app run format format-check werror check ci-linux ci-linux-image ci-linux-shell coverage clean
+.PHONY: all debug tsan sanopt release test fuzz converge properties mutate app-test screenshots smoke smoke-lsp smoke-share smoke-menus smoke-preview smoke-keycast smoke-a11y smoke-search smoke-terminal smoke-tests smoke-git smoke-review smoke-compare smoke-debug smoke-gdb smoke-device smoke-collab smoke-remote collab-soak smoke-agent smoke-control smoke-browser browser smoke-predict smoke-voice smoke-record smoke-ext smoke-db smoke-containers smoke-kube smoke-notebook smoke-windows smoke-hot-exit pg sqlite docker jupyter lsp dap predict servers app run bench format format-check werror check ci-linux ci-linux-image ci-linux-shell coverage clean
 
 all: debug
 
@@ -138,7 +140,8 @@ app-test: debug
 # The pictures of the review and of agent threads in the README, taken again from the scripted
 # GitHub and the scripted model of the tests
 # (tests/app/screenshots/*.wye, each with a hidden window of 1440 by 900 points). macOS: sips
-# turns the BMP files into PNG.
+# turns the BMP files into PNG. The picture of the icon in the menu bar is drawn by the system:
+# the icon and its menu show on the screen for a third of a second.
 # The first three pictures of the README, and those of Project Statistics, the hex editor,
 # Compare and git, are taken on a copy of Wye's own sources, a repository of its own so that
 # the bar says "main" and no change. The one of git saves two files of the copy, so it is last.
@@ -153,10 +156,10 @@ screenshots: debug
 		sips -s format png build/screenshots/$$name.bmp \
 			--out documentation/screenshots/review-$$name.png > /dev/null || exit 1; \
 	done
-	@for name in agent-threads agent-threads-overview agent-plan agent-delegate agent-follow markdown-preview mermaid notebook python data-table spreadsheet settings-editor update theme-picker containers podman kubernetes modal-editing accessibility 3d-model 3d-model-text circuit-board circuit-board-text debugger http-client merge-conflict project-list coverage; do \
+	@for name in agent-threads agent-threads-overview agent-plan agent-delegate agent-follow markdown-preview mermaid notebook python data-table spreadsheet settings-editor update theme-picker containers podman kubernetes modal-editing accessibility 3d-model 3d-model-text circuit-board circuit-board-text debugger http-client merge-conflict opened-change project-list coverage menu-bar-icon; do \
 		sips -s format png build/screenshots/$$name.bmp \
 			--out documentation/screenshots/$$name.png > /dev/null || exit 1; \
-	done; echo "screenshots: documentation/screenshots/review-*.png, agent-threads*.png, agent-plan.png, agent-delegate.png, agent-follow.png, markdown-preview.png, mermaid.png, notebook.png, python.png, data-table.png, spreadsheet.png, settings-editor.png, update.png, theme-picker.png, containers.png, podman.png, kubernetes.png, modal-editing.png, accessibility.png, 3d-model.png, 3d-model-text.png, circuit-board.png, circuit-board-text.png, debugger.png, http-client.png, merge-conflict.png, project-list.png, coverage.png"
+	done; echo "screenshots: documentation/screenshots/review-*.png, agent-threads*.png, agent-plan.png, agent-delegate.png, agent-follow.png, markdown-preview.png, mermaid.png, notebook.png, python.png, data-table.png, spreadsheet.png, settings-editor.png, update.png, theme-picker.png, containers.png, podman.png, kubernetes.png, modal-editing.png, accessibility.png, 3d-model.png, 3d-model-text.png, circuit-board.png, circuit-board-text.png, debugger.png, http-client.png, merge-conflict.png, opened-change.png, project-list.png, coverage.png, menu-bar-icon.png"
 	@rm -rf $(README_SHOTS) && mkdir -p $(README_SHOTS)/project/queries $(README_SHOTS)/project/tests
 	@cp -R documentation extensions icons src AGENTS.md CMakeLists.txt Makefile README.md $(README_SHOTS)/project/
 	@cp -R queries/c $(README_SHOTS)/project/queries/ && cp tests/*.c tests/*.h $(README_SHOTS)/project/tests/
@@ -1027,6 +1030,34 @@ app: release
 
 run: release
 	build/release/wye $(FILE)
+
+# The measures a change is compared by, one command and one report: frame times while a file
+# is scrolled and while it is typed in (the keystroke's work is inside the frame), a file of
+# 100,000 lines opened and scrolled, and the time to the first frame and the memory of one
+# window and of three more. On the optimised build, with a hidden window, on a copy of one of
+# Wye's sources in build/bench, with a configuration folder of its own (a benchmark keeps no
+# session, so nothing of a run is left for the next). The numbers are of this machine as busy
+# as it is: compare two reports made here, one after the other.
+BENCH_SECONDS ?= 5
+BENCH_DIR := build/bench
+BENCH_WYE := WYE_CONFIG_DIR=$(CURDIR)/$(BENCH_DIR)/config build/release/wye --hidden --bench $(BENCH_SECONDS)
+bench: release
+	@mkdir -p $(BENCH_DIR)/project $(BENCH_DIR)/config
+	@cp src/app/agent.c $(BENCH_DIR)/project/sample.c
+	@for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do cat src/app/agent.c; done \
+		> $(BENCH_DIR)/project/large.c
+	@{ echo "$$(build/release/wye --version | head -1), $$(uname -sm), $$(date -u +%Y-%m-%dT%H:%MZ)"; \
+	   echo "== scrolling $$(wc -l < $(BENCH_DIR)/project/sample.c | tr -d ' ') lines"; \
+	   $(BENCH_WYE) $(BENCH_DIR)/project/sample.c || exit 1; \
+	   echo "== typing"; \
+	   $(BENCH_WYE) --bench-type $(BENCH_DIR)/project/sample.c || exit 1; \
+	   echo "== scrolling $$(wc -l < $(BENCH_DIR)/project/large.c | tr -d ' ') lines"; \
+	   $(BENCH_WYE) $(BENCH_DIR)/project/large.c || exit 1; \
+	   echo "== windows"; \
+	   $(BENCH_WYE) --bench-windows 3 $(BENCH_DIR)/project || exit 1; \
+	 } > $(BENCH_DIR)/report.txt 2>&1 || { cat $(BENCH_DIR)/report.txt; exit 1; }
+	@cat $(BENCH_DIR)/report.txt
+	@echo "bench: the report is $(BENCH_DIR)/report.txt"
 
 format:
 	clang-format -i $$(find src tests fuzz -name '*.c' -o -name '*.h')

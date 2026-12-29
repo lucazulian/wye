@@ -86,7 +86,9 @@ A thread is in one of these states, shown on its tab:
 | idle | nothing | nothing new |
 
 A thread is seen when it is shown in the agent panel while Wye's window is in front. The Dock
-icon carries a count of the threads that are asking, done or failed (macOS).
+icon carries a count of the threads that are asking, done or failed (macOS). So does the
+[icon in the menu bar](menu-bar-icon.md), whose menu lists every thread that is not idle, of
+every open project, and shows the one chosen.
 
 Next Thread Needing You (`agent-next-attention`, Alt+Cmd+A) shows the next thread that asks,
 then one that failed or finished. Threads… lists them at the top.

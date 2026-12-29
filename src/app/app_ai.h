@@ -238,6 +238,9 @@ char *agent_thread_proposals(App *app, Str id, usize *cap);
 // Shows the panel with the keyboard in its field.
 void agent_focus_field(App *app);
 int agent_thread_state(App *app, Str id);
+// Brings the thread to the front of the agent panel, with the keyboard; false for no such
+// thread.
+bool agent_thread_show(App *app, Str id);
 bool agent_thread_text(App *app, Str id, bool whole, Arena *arena, Str *out);
 bool agent_thread_diff(App *app, Str id, Arena *arena, Str *out);
 bool agent_thread_stop(App *app, Str id);

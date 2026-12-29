@@ -247,6 +247,23 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
         *out = str_fmt(arena, "%d,%d %dx%d", x, y, width, height);
         return true;
     }
+    if (IS("tray")) {
+        // The menu of the icon in the system's menu bar, one item to a line: its title and its
+        // action, "-" for a line. The same in a hidden run, which shows no icon.
+        const MenuItem *items;
+        u32 count = tray_menu(app->wye, &items);
+        Str lines = S("");
+        for (u32 i = 0; i < count; i++)
+            lines = items[i].separator ? str_fmt(arena, "%.*s-\n", STR_ARG(lines))
+                                       : str_fmt(arena, "%.*s%s | %s\n", STR_ARG(lines),
+                                                 items[i].title, items[i].action);
+        *out = lines;
+        return true;
+    }
+    if (IS("tray.count")) {
+        *out = str_fmt(arena, "%u", tray_count(app->wye));
+        return true;
+    }
     if (IS("windows")) {
         // How many there are, then one line each: its number (with * for the one that has the
         // keys), its project's folder and its active tab.
@@ -1117,6 +1134,8 @@ static void dump_one(App *app, Arena *arena, Str *out, const char *query) {
 
 Str app_query_dump(App *app, Arena *arena) {
     static const char *const k_plain[] = {"windows",
+                                          "tray",
+                                          "tray.count",
                                           "tab",
                                           "tabs",
                                           "panes",

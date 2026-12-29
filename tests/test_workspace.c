@@ -2281,6 +2281,7 @@ TEST(settings_of_windows_have_their_defaults) {
     CHECK_EQ(s.windows.restore, WINDOWS_RESTORE_ALL);
     CHECK_EQ(s.windows.quit_when_last_window_closes, WINDOWS_QUIT_AUTO);
     CHECK(s.windows.single_instance);
+    CHECK(s.windows.menu_bar_icon);
 }
 
 TEST(settings_of_windows_are_read_and_written_back) {
@@ -2289,22 +2290,24 @@ TEST(settings_of_windows_are_read_and_written_back) {
     static const struct {
         const char *json;
         u8 open_in, restore, quit;
-        bool single;
+        bool single, icon;
     } cases[] = {
         {"{\"windows\": {\"open_in\": \"new\", \"restore\": \"last\","
-         " \"quit_when_last_window_closes\": true, \"single_instance\": false}}",
-         WINDOWS_OPEN_NEW, WINDOWS_RESTORE_LAST, WINDOWS_QUIT_YES, false},
+         " \"quit_when_last_window_closes\": true, \"single_instance\": false,"
+         " \"menu_bar_icon\": false}}",
+         WINDOWS_OPEN_NEW, WINDOWS_RESTORE_LAST, WINDOWS_QUIT_YES, false, false},
         {"{\"windows\": {\"open_in\": \"existing\", \"restore\": \"none\","
-         " \"quit_when_last_window_closes\": false}}",
-         WINDOWS_OPEN_EXISTING, WINDOWS_RESTORE_NONE, WINDOWS_QUIT_NO, true},
+         " \"quit_when_last_window_closes\": false, \"menu_bar_icon\": true}}",
+         WINDOWS_OPEN_EXISTING, WINDOWS_RESTORE_NONE, WINDOWS_QUIT_NO, true, true},
         {"{\"windows\": {\"restore\": \"all\", \"quit_when_last_window_closes\": \"auto\"}}",
-         WINDOWS_OPEN_EXISTING, WINDOWS_RESTORE_ALL, WINDOWS_QUIT_AUTO, true},
+         WINDOWS_OPEN_EXISTING, WINDOWS_RESTORE_ALL, WINDOWS_QUIT_AUTO, true, true},
         // What is not one of the values leaves the default.
         {"{\"windows\": {\"open_in\": \"tab\", \"restore\": 3,"
-         " \"quit_when_last_window_closes\": \"never\", \"single_instance\": \"no\"}}",
-         WINDOWS_OPEN_EXISTING, WINDOWS_RESTORE_ALL, WINDOWS_QUIT_AUTO, true},
+         " \"quit_when_last_window_closes\": \"never\", \"single_instance\": \"no\","
+         " \"menu_bar_icon\": \"no\"}}",
+         WINDOWS_OPEN_EXISTING, WINDOWS_RESTORE_ALL, WINDOWS_QUIT_AUTO, true, true},
         {"{\"windows\": \"new\"}", WINDOWS_OPEN_EXISTING, WINDOWS_RESTORE_ALL, WINDOWS_QUIT_AUTO,
-         true},
+         true, true},
     };
     for (u32 i = 0; i < ARRAY_LEN(cases); i++) {
         Settings s, back;
@@ -2314,6 +2317,7 @@ TEST(settings_of_windows_are_read_and_written_back) {
         CHECK_EQ(s.windows.restore, cases[i].restore);
         CHECK_EQ(s.windows.quit_when_last_window_closes, cases[i].quit);
         CHECK_EQ(s.windows.single_instance, cases[i].single);
+        CHECK_EQ(s.windows.menu_bar_icon, cases[i].icon);
         ByteBuf out = {0};
         JsonWriter w = json_writer(&out);
         json_begin_object(&w);
@@ -2326,11 +2330,13 @@ TEST(settings_of_windows_are_read_and_written_back) {
         back.windows.quit_when_last_window_closes =
             WINDOWS_QUIT_AUTO + (s.windows.quit_when_last_window_closes == WINDOWS_QUIT_AUTO);
         back.windows.single_instance = !s.windows.single_instance;
+        back.windows.menu_bar_icon = !s.windows.menu_bar_icon;
         CHECK(settings_load(&back, (Str){(const char *)out.items, out.len}, a, &err));
         CHECK_EQ(back.windows.open_in, s.windows.open_in);
         CHECK_EQ(back.windows.restore, s.windows.restore);
         CHECK_EQ(back.windows.quit_when_last_window_closes, s.windows.quit_when_last_window_closes);
         CHECK_EQ(back.windows.single_instance, s.windows.single_instance);
+        CHECK_EQ(back.windows.menu_bar_icon, s.windows.menu_bar_icon);
         array_free(&out);
     }
     arena_free(a);
@@ -2804,5 +2810,38 @@ TEST(settings_of_coverage_have_their_defaults_and_are_read) {
     CHECK_EQ(t.colors[THEME_coverage_covered], t.colors[THEME_good]);
     CHECK_EQ(t.colors[THEME_coverage_uncovered], t.colors[THEME_bad]);
     CHECK_EQ(t.colors[THEME_coverage_partial], t.colors[THEME_warn]);
+    arena_free(a);
+}
+
+// A folder is trusted once the list that says so was written, and not when it could not be.
+TEST(config_trust_says_when_it_cannot_remember) {
+    char dir[] = "/tmp/wye-trust-XXXXXX";
+    CHECK(mkdtemp(dir) != NULL);
+    Arena *a = arena_new(0);
+    const char *before = getenv("WYE_CONFIG_DIR");
+    char *saved = before ? strdup(before) : NULL;
+    setenv("WYE_CONFIG_DIR", dir, 1);
+    CHECK(!config_is_trusted(S("/p/one")));
+    CHECK(config_trust(S("/p/one")));
+    CHECK(config_is_trusted(S("/p/one")));
+    CHECK(config_is_trusted(S("/p/one/below")));
+    CHECK(!config_is_trusted(S("/p/other")));
+    CHECK(config_trust(S("/p/one"))); // trusted already: nothing to write
+
+    // A configuration folder that cannot be made: here it is under a file.
+    char *file = str_cstr(a, str_fmt(a, "%s/file", dir));
+    CHECK(os_write_file(file, S("x")));
+    setenv("WYE_CONFIG_DIR", str_cstr(a, str_fmt(a, "%s/under", file)), 1);
+    CHECK(!config_trust(S("/p/two")));
+    CHECK(!config_is_trusted(S("/p/two")));
+
+    if (saved)
+        setenv("WYE_CONFIG_DIR", saved, 1);
+    else
+        unsetenv("WYE_CONFIG_DIR");
+    free(saved);
+    os_remove_file(file);
+    os_remove_file(str_cstr(a, str_fmt(a, "%s/trusted.json", dir)));
+    rmdir(dir);
     arena_free(a);
 }
