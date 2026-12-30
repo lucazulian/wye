@@ -275,6 +275,14 @@ void git_blame_label(const GitBlameLine *line, i64 now, char *out, usize cap) {
     memcpy(out + n, age, strlen(age) + 1);
 }
 
+GitAge git_age(i64 time, i64 now) {
+    static const i64 k_days[] = {
+        [GIT_AGE_DAY] = 1, [GIT_AGE_WEEK] = 7, [GIT_AGE_MONTH] = 30, [GIT_AGE_YEAR] = 365};
+    u32 age = GIT_AGE_DAY;
+    while (age < GIT_AGE_OLDER && now - time >= k_days[age] * 86400) age++;
+    return (GitAge)age;
+}
+
 u32 git_parse_branches(Str text, Arena *arena, GitBranch **out) {
     *out = arena_alloc_n(arena, GitBranch, count_lines(text));
     u32 n = 0;

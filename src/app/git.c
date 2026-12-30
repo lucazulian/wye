@@ -836,6 +836,13 @@ bool git_blame_cell(const OpenDoc *od, u32 row, char *out, usize cap) {
     return out[0] != 0;
 }
 
+bool git_blame_age(const OpenDoc *od, u32 row, GitAge *out) {
+    i64 old = blame_row(od, row);
+    if (old == -2) return false;
+    *out = old == -1 ? GIT_AGE_DAY : git_age(od->git->blame[old].time, (i64)time(NULL));
+    return true;
+}
+
 // The commit that last changed a row, opened as a review of that commit alone.
 static void show_line_commit(App *app, Tab *t, u32 row) {
     if (!t || t->od->multi || !t->od->git) {
@@ -1248,6 +1255,14 @@ bool git_query(App *app, Str name, Str arg, Arena *arena, Str *out) {
             *out = str_dup(arena, str_trim(str_sub(s, 0, sp)));
             if (!strcmp(cell, "not committed")) *out = S("not committed");
         }
+    } else if (str_eq(name, S("git.blame-age"))) {
+        // What the bar of a line (from 1) says in the blame column; "-" for a line without one.
+        static const char *const k_names[] = {"day", "week", "month", "year", "older"};
+        Tab *t = app_text_tab(app);
+        u32 line = (u32)strtoul(str_cstr(arena, arg), NULL, 10);
+        GitAge age;
+        bool drawn = t && t->view.blame_w > 0 && line && git_blame_age(t->od, line - 1, &age);
+        *out = drawn ? str_from_cstr(k_names[age]) : S("-");
     } else if (str_eq(name, S("git.pull"))) {
         *out = str_from_cstr(git_pull_command(app->settings.git.pull));
     } else if (str_eq(name, S("git.push"))) {

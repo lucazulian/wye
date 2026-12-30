@@ -119,6 +119,7 @@ ends without it is malformed, so a truncated file cannot pass.
 | `docker NAME` | The runner starts a `tests/fake_docker` for that test alone, on a socket of its own, with `tests/data/docker/NAME.json`, and gives it as `DOCKER_HOST`. A test settles until Docker answered, listed and inspected its containers; `advance` brings rounds of stats |
 | `podman NAME` | The runner puts a `podman`, a link to `tests/fake_docker`, in a folder first on the `PATH`, names `tests/data/docker/NAME.json` in `FAKE_PODMAN_SCENARIO`, and unsets `CONTAINER_HOST` and `XDG_RUNTIME_DIR`: the Podman tab finds no socket, asks that program, and it serves the scenario as `podman system service`. A test settles until the service answered, listed and inspected its containers |
 | `lsp` | The editor runs without `--no-lsp`, so the language servers named in `settings` start: `tests/fake_lsp.c` as `"lsp": {"c": {"command": ["@BIN@/fake_lsp"]}}`. A test settles until every server a document waits for has answered `initialize`. The stand-in strips trailing spaces when asked to format, and keeps the answer for a document that holds `HOLD` until it is told of a change to a watched `.c` file (a `disk-write` of one), so a test decides what happens while a save waits for the formatter |
+| `history FILE` | As `git`, then `FILE` committed again in five parts, a fifth of its lines each from the top: by Ada Lovelace 3 years ago, Bob Stone 5 months ago, Grace Hopper 2 weeks ago, Ada Lovelace 3 days ago and Bob Stone an hour ago |
 | `stash FILE` | As `git`, then the line `stashed` added to `FILE` and stashed with the message `kept for later` |
 | `repo FOLDER NAME BRANCH` | A second repository beside the project: a copy of `tests/app/fixtures/NAME` in `@PROJECT@/../FOLDER`, everything committed, then the branch `BRANCH` checked out. Add it with `action add-folder-to-project:@PROJECT@/../FOLDER`. `FOLDER` cannot be `project`, `config`, `trash`, `data` or `devices` |
 | `# ...` | A comment |
@@ -489,6 +490,7 @@ An `agent.` query is about the thread shown; `agent.last:2` asks the same of the
 | `git.message-state` | `writing` while the model is asked for a commit message, else `idle` |
 | `git.blame-column` | `off`, `on` (asked for, not drawn in the active tab) or `shown` |
 | `git.blame N` | The blame column's cell for line `N`, without its age: `Ada Lovelace`, `not committed`, or `-` for a line with none |
+| `git.blame-age N` | How long ago line `N` was written, as its bar in the blame column has it: `day`, `week`, `month`, `year` or `older`; `-` when it has no bar |
 | `git.pull`, `git.push` | The command Pull and Push run now: `git pull --rebase`, `git push -u origin HEAD` |
 | `merge` | `closed`, `narrow` (the merge editor is on but the tab is too narrow for its sides), or the names of its two sides: `Ours · HEAD \| Theirs · topic` |
 | `merge.chunks` | What the three-way merge found: `1 ours, 2 theirs, 0 same, 1 conflict` |

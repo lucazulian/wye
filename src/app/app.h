@@ -1337,9 +1337,9 @@ struct AppWindow {
     Renderer *renderer;
     // The sets below are those of this group, which other windows may draw with too.
     FontGroup *font_group;
-    FontSet *fonts;    // the text's
+    FontSet *fonts;         // the text's
     FontSet *minimap_fonts; // the text's, in the size of the minimap's cells
-    FontSet *ui_fonts; // lists, tabs, bars and menus; the same set unless the settings differ
+    FontSet *ui_fonts;      // lists, tabs, bars and menus; the same set unless the settings differ
     // Parts of the window with a font of their own in the settings; otherwise the same set
     // as ui_fonts (term_fonts: as fonts).
     FontSet *tab_fonts, *tree_fonts, *status_fonts, *term_fonts;

@@ -221,10 +221,42 @@ column after the line numbers says it for every line of the file at once:
   ago: `now`, `40m`, `5h`, `12d`, `3mo`, `2y`. The lines under it, from the same commit, are
   blank.
 - Lines changed since the last commit say "not committed".
+- A bar at the column's left edge, beside every line, says how long ago the line was written:
+  strong for a recent line, faint for an old one, so what changed lately stands out in a long
+  file.
 - A click in the column opens the commit of that line in the review view, as does Git > Show
   Commit of Line (`git-show-line-commit`) for the cursor's line.
 - Show Blame Column turns the column on or off until the settings are read again; the setting
   is what a new window starts with.
+
+![The blame column: authors and ages after the line numbers, and a bar beside every line, faint at the top where the lines are years old and strong at the bottom where they are of today](screenshots/blame.png)
+
+The limits of the bar's five colors are fixed, not relative to the file: in a file nobody has
+touched for years no line looks recent. Each color is one of the theme's:
+
+| Color | The line was written |
+| --- | --- |
+| `blame_day` | Less than a day ago, or is not committed yet |
+| `blame_week` | Less than 7 days ago |
+| `blame_month` | Less than 30 days ago |
+| `blame_year` | Less than 365 days ago |
+| `blame_older` | Before that |
+
+A theme that does not name them gets its `accent`, fainter at each step. Change them for any
+theme in `settings.json`, or in a theme file ([Themes](themes.md)); a color with no opacity
+(`#00000000`) draws no bar:
+
+```jsonc
+{
+    "theme_overrides": {
+        "blame_day": "#ff5533",
+        "blame_week": "#ff9944",
+        "blame_month": "#ddbb55",
+        "blame_year": "#6688aa",
+        "blame_older": "#44556680"
+    }
+}
+```
 
 The column shows in files that are committed, and not in groups of excerpts (the review, search
 results). It needs line numbers to be shown.
@@ -752,7 +784,8 @@ Folder trust is described in
   no `--onto`.
 - The blame column is as wide as 17 characters; an author's name with wide characters (CJK)
   can push the age out of line. It is not shown without line numbers. Its drawing is checked by
-  eye; the tests check what each line's cell says.
+  eye; the tests check what each line's cell says and which of the five ages its bar has.
+- The ages of the bars cannot be set, only their colors, and the minimap does not show them.
 - The message a model writes is only as good as its answer: read it. Only the staged changes
   are sent, never the files around them.
 - History of Selected Lines counts lines in the last commit, and its output is a terminal's:

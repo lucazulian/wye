@@ -87,9 +87,10 @@ typedef struct AppTest {
     const Forge *forge; // the scripted hosting service of its own, or NULL
     bool signed_out;    // "origin" names a repository of the service, which nothing answers for
     pid_t forge_pid;
-    char stash[256];  // a file of it changed and stashed, after the commit; empty for none
-    char kube[128];   // the scenario of tests/fake_kube, under tests/data/kube; empty for none
-    char docker[128]; // the scenario of tests/fake_docker, under tests/data/docker; empty: none
+    char history[256]; // a file of it committed again in parts of different ages (make_history)
+    char stash[256];   // a file of it changed and stashed, after the commit; empty for none
+    char kube[128];    // the scenario of tests/fake_kube, under tests/data/kube; empty for none
+    char docker[128];  // the scenario of tests/fake_docker, under tests/data/docker; empty: none
     pid_t docker_pid;
     char docker_dir[64]; // a short folder in /tmp for its socket: a socket's path is short
     char browser[128];   // the pages tests/fake_browser plays; empty for none
@@ -139,6 +140,10 @@ static void read_header(AppTest *t) {
         if (!strncmp(line, "repo ", 5) &&
             sscanf(line + 5, "%127s %127s %127s", t->repo[0], t->repo[1], t->repo[2]) != 3)
             t->repo[0][0] = 0;
+        if (!strncmp(line, "history ", 8)) {
+            snprintf(t->history, sizeof t->history, "%s", line + 8);
+            t->git = true;
+        }
         if (!strncmp(line, "stash ", 6)) {
             snprintf(t->stash, sizeof t->stash, "%s", line + 6);
             t->git = true;
@@ -240,6 +245,43 @@ static bool make_repository(const char *dir) {
                            "-c", "user.name=Wye Test", "-c", "user.email=test@example.invalid",
                            "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit",
                            "--quiet", "-m", "fixture", NULL});
+}
+
+// Commits a file of the repository again in five parts, a fifth of its lines each from the top,
+// the oldest first: each part by an author of its own and of another age for git_age.
+static bool make_history(const char *dir, const char *file) {
+    static const struct {
+        const char *author, *date, *subject;
+    } k_parts[] = {{"--author=Ada Lovelace <ada@example.invalid>", "--date=3 years ago", "Begin"},
+                   {"--author=Bob Stone <bob@example.invalid>", "--date=5 months ago", "Go on"},
+                   {"--author=Grace Hopper <grace@example.invalid>", "--date=2 weeks ago", "Fix"},
+                   {"--author=Ada Lovelace <ada@example.invalid>", "--date=3 days ago", "Extend"},
+                   {"--author=Bob Stone <bob@example.invalid>", "--date=1 hour ago", "Finish"}};
+    enum { PARTS = ARRAY_LEN(k_parts) };
+    char path[2048];
+    snprintf(path, sizeof path, "%s/%s", dir, file);
+    static char text[64 * 1024];
+    FILE *f = fopen(path, "r");
+    if (!f) return false;
+    usize len = fread(text, 1, sizeof text, f), lines = 0;
+    fclose(f);
+    if (len == sizeof text) return false;
+    for (usize i = 0; i < len; i++) lines += text[i] == '\n';
+    // Without the commit that holds it whole, no line would be of a later one.
+    bool ok = git_in(dir, (const char *const[]){"rm", "--quiet", "--cached", file, NULL}) &&
+              git_in(dir, (const char *const[]){"commit", "--quiet", "-m", "Start over", NULL});
+    for (usize part = 0; ok && part < PARTS; part++) {
+        usize end = 0, want = lines * (part + 1) / PARTS;
+        for (usize seen = 0; end < len && seen < want; end++) seen += text[end] == '\n';
+        f = fopen(path, "w");
+        if (!f) return false;
+        ok = fwrite(text, 1, end, f) == end;
+        ok = fclose(f) == 0 && ok && git_in(dir, (const char *const[]){"add", file, NULL}) &&
+             git_in(dir,
+                    (const char *const[]){"commit", "--quiet", k_parts[part].author,
+                                          k_parts[part].date, "-m", k_parts[part].subject, NULL});
+    }
+    return ok;
 }
 
 // Adds the line "stashed" to a file of the repository and stashes that change, so that the
@@ -469,6 +511,10 @@ static bool start(AppTest *t) {
             fprintf(stderr, "%s: cannot make the repository %s\n", t->name, beside);
             return false;
         }
+    }
+    if (t->history[0] && !make_history(project, t->history)) {
+        fprintf(stderr, "%s: cannot make a history of %s\n", t->name, t->history);
+        return false;
     }
     if (t->stash[0] && !make_stash(project, t->stash)) {
         fprintf(stderr, "%s: cannot stash a change to %s\n", t->name, t->stash);

@@ -678,6 +678,11 @@
             "git_added": "#a1c181",                     // <- good
             "git_modified": "#dec184",                  // <- warn
             "git_deleted": "#d07277",                   // <- bad
+            "blame_day": "#74ade8",                     // <- accent
+            "blame_week": "#74ade8b2",                  // <- accent at 70% opacity
+            "blame_month": "#74ade872",                 // <- accent at 45% opacity
+            "blame_year": "#74ade83f",                  // <- accent at 25% opacity
+            "blame_older": "#74ade819",                 // <- accent at 10% opacity
             "conflict_ours": "#a1c18128",               // <- good at 16% opacity
             "conflict_theirs": "#74ade828",             // <- accent at 16% opacity
             "conflict_base": "#878a9838",               // <- dim at 22% opacity

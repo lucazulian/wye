@@ -1,0 +1,14 @@
+# The picture of the blame column in documentation/git.md: `make screenshots`. A file written
+# over three years: who wrote each part, how long ago, and the bars that fade with age.
+project hosting
+history src/collab/net.c
+open src/collab/net.c
+settings { "git": { "blame_gutter": true } }
+tags screenshot
+window 1440 900
+---
+settle
+expect git.blame-age 1 older
+expect git.blame-age 50 day
+shot build/screenshots/blame.bmp
+quit

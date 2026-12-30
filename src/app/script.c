@@ -432,10 +432,11 @@ static Str first_word(Str *s) {
 // Queries that take one word after their name.
 static bool query_takes_arg(Str name) {
     static const char *const k_with_arg[] = {
-        "line",       "colors",    "picker.item",   "picker.sub", "picker.detail", "picker.group",
-        "tree.row",   "tree.size", "tree.name",     "folded",     "file",          "exists",
-        "setting",    "binding",   "theme.color",   "lens",       "conflict.band", "conflict.note",
-        "review.row", "git.blame", "review.thread", "file.hex",   "file.sha256",   "file.link"};
+        "line",          "colors",        "picker.item",   "picker.sub", "picker.detail",
+        "picker.group",  "tree.row",      "tree.size",     "tree.name",  "folded",
+        "file",          "exists",        "setting",       "binding",    "theme.color",
+        "lens",          "conflict.band", "conflict.note", "review.row", "git.blame",
+        "review.thread", "file.hex",      "file.sha256",   "file.link",  "git.blame-age"};
     for (usize i = 0; i < ARRAY_LEN(k_with_arg); i++)
         if (str_eq(name, str_from_cstr(k_with_arg[i]))) return true;
     return false;
@@ -1100,11 +1101,12 @@ bool script_test_header(Script *s, Options *opt, TestSetup *setup) {
             ended = true;
         } else if (str_eq(word, S("project")) || str_eq(word, S("tags")) ||
                    str_eq(word, S("exits")) || str_eq(word, S("git")) || str_eq(word, S("stash")) ||
-                   str_eq(word, S("github")) || str_eq(word, S("gitlab")) ||
-                   str_eq(word, S("bitbucket")) || str_eq(word, S("signed-out")) ||
-                   str_eq(word, S("repo")) || str_eq(word, S("kube")) ||
-                   str_eq(word, S("docker")) || str_eq(word, S("podman")) ||
-                   str_eq(word, S("browser")) || str_eq(word, S("lsp"))) {
+                   str_eq(word, S("history")) || str_eq(word, S("github")) ||
+                   str_eq(word, S("gitlab")) || str_eq(word, S("bitbucket")) ||
+                   str_eq(word, S("signed-out")) || str_eq(word, S("repo")) ||
+                   str_eq(word, S("kube")) || str_eq(word, S("docker")) ||
+                   str_eq(word, S("podman")) || str_eq(word, S("browser")) ||
+                   str_eq(word, S("lsp"))) {
             // the runner's
         } else if (str_eq(word, S("model"))) {
             if (!model_url || !*model_url) {

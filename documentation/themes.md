@@ -331,6 +331,11 @@ but its derived colors follow its own: one that sets `text` gets it as `ui_text`
 | `git_added` | Added lines in the gutter and in diff and patch files; added and untracked files in the tree, the git panel and the tabs | `good` |
 | `git_modified` | Changed lines and modified files | `warn` |
 | `git_deleted` | Removed lines, also in diff and patch files, and deleted files | `bad` |
+| `blame_day` | The bar of the blame column beside a line written less than a day ago, or not committed yet ([Git](git.md#who-wrote-this-line)) | `accent` |
+| `blame_week` | A line of the last 7 days | `accent` at 70% opacity |
+| `blame_month` | A line of the last 30 days | `accent` at 45% opacity |
+| `blame_year` | A line of the last 365 days | `accent` at 25% opacity |
+| `blame_older` | An older line | `accent` at 10% opacity |
 | `coverage_covered` | The gutter mark of a line the tests ran ([Code coverage](coverage.md)) | `good` |
 | `coverage_uncovered` | The mark of a line that did not run, its tint and its mark on the scroll bar | `bad` |
 | `coverage_partial` | The mark and tint of a line that ran with branches not taken | `warn` |
@@ -529,6 +534,11 @@ color written here, even with the value it already had, no longer follows its co
         "git_added": "#a1c181",
         "git_modified": "#dec184",
         "git_deleted": "#d07277",
+        "blame_day": "#74ade8",
+        "blame_week": "#74ade8b2",
+        "blame_month": "#74ade872",
+        "blame_year": "#74ade83f",
+        "blame_older": "#74ade819",
         "coverage_covered": "#a1c181",
         "coverage_uncovered": "#d07277",
         "coverage_partial": "#dec184",

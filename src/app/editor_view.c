@@ -501,14 +501,14 @@ static void draw_lens_band(const EditorView *view, Renderer *r, FontSet *fonts, 
 // The room left before a color of a stylesheet, as an inlay: two cells, where its square is
 // drawn.
 #define SWATCH_TEXT "  "
-#define SWATCH_MAX 4096         // colors of one file that get a square
-#define SWATCH_MAX_BYTES MB(2)  // a longer stylesheet gets none
-#define BRACKETS_ON_SCREEN 2048 // brackets colored by depth in one frame
-#define MINIMAP_COLUMNS 90      // of the text, shown in the minimap
+#define SWATCH_MAX 4096                           // colors of one file that get a square
+#define SWATCH_MAX_BYTES MB(2)                    // a longer stylesheet gets none
+#define BRACKETS_ON_SCREEN 2048                   // brackets colored by depth in one frame
+#define MINIMAP_COLUMNS 90                        // of the text, shown in the minimap
 #define MINIMAP_LINE_BYTES (MINIMAP_COLUMNS * 16) // of a line, read for those columns
 #define MINIMAP_MAX_STYLED MB(1) // a minimap over more text than this is in one color
-#define MINIMAP_MIN_WIDTH 6     // a view narrower than this many minimaps has none
-#define DRAG_MINIMAP 5          // EditorView.drag while the pointer drags in the minimap
+#define MINIMAP_MIN_WIDTH 6      // a view narrower than this many minimaps has none
+#define DRAG_MINIMAP 5           // EditorView.drag while the pointer drags in the minimap
 
 // Whether a language is a stylesheet, where colors are written as values.
 static bool is_stylesheet(const Language *lang) {
@@ -888,6 +888,18 @@ static bool row_source(const EditorView *view, const DisplayRow *row, OpenDoc **
     *kind = ex.kind;
     *line = rope_offset_to_point(buf_text(ex.source), at).row;
     return true;
+}
+
+// The left edge of the blame column: a bar beside every row, the rows a line wraps to
+// included, colored by how long ago its line was written.
+static void draw_blame_age(const EditorView *view, Renderer *r, const DisplayRow *row, f32 y,
+                           f32 height, f32 scale) {
+    const Color colors[] = {g_theme.blame_day, g_theme.blame_week, g_theme.blame_month,
+                            g_theme.blame_year, g_theme.blame_older};
+    GitAge age;
+    if (!git_blame_age(view->od, row->buffer_row, &age)) return;
+    f32 x = view->area.x + view->gutter_w - view->blame_w;
+    gfx_rect(r, (RectF){x, y, roundf(3 * scale), height}, colors[age]);
 }
 
 // Colors and diagnostics of excerpts come from the documents they show.
@@ -1644,6 +1656,7 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
     CoverageShown cover_row = {0};
     for (u32 k = 0; k < nrows; k++) {
         const DisplayRow *row = &drows[k];
+        if (view->blame_w > 0) draw_blame_age(view, r, row, ROW_Y(k), m.line_height, scale);
         if (row->segment != 0 || view->plain) continue;
         f32 y = ROW_Y(k);
         OpenDoc *od;

@@ -793,6 +793,11 @@ bool keymap_load(Keymap *km, Str json, Arena *arena, Str *error);
     X(git_added)                    \
     X(git_modified)                 \
     X(git_deleted)                  \
+    X(blame_day)                    \
+    X(blame_week)                   \
+    X(blame_month)                  \
+    X(blame_year)                   \
+    X(blame_older)                  \
     X(coverage_covered)             \
     X(coverage_uncovered)           \
     X(coverage_partial)             \

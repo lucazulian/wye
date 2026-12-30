@@ -1316,6 +1316,19 @@ PROP(git_prop_blame_label_fills_its_column, 300) {
     for (usize i = 0; i < s.len; i++) PROP_CHECK((u8)s.ptr[i] >= 0x20 && s.ptr[i] != 0x7f);
 }
 
+// Of two lines the one written first never looks more recent, and time only makes a line older.
+PROP(git_prop_age_never_goes_back, 300) {
+    i64 now = 2000000000, span = 800 * 86400;
+    i64 older = now - (i64)prop_u32(p, (u32)span), newer = now - (i64)prop_u32(p, (u32)span);
+    if (older > newer) {
+        i64 swap = older;
+        older = newer;
+        newer = swap;
+    }
+    PROP_CHECK(git_age(older, now) >= git_age(newer, now));
+    PROP_CHECK(git_age(newer, now + (i64)prop_u32(p, (u32)span)) >= git_age(newer, now));
+}
+
 // A model's answer cleaned into a commit message is something git takes as written: no blank
 // line at either end, no space at the end of a line, one blank line after the subject and
 // never two in a row. Nothing but white space, a fence or a pair of quotes is lost.

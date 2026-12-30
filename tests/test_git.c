@@ -492,6 +492,21 @@ TEST(git_blame_label_examples) {
     CHECK_STR(str_from_cstr(almost), S(""));
 }
 
+TEST(git_age_examples) {
+    i64 now = 2000000000, day = 86400;
+    CHECK_EQ(git_age(now + 500, now), GIT_AGE_DAY);
+    CHECK_EQ(git_age(now, now), GIT_AGE_DAY);
+    CHECK_EQ(git_age(now - day + 1, now), GIT_AGE_DAY);
+    CHECK_EQ(git_age(now - day, now), GIT_AGE_WEEK);
+    CHECK_EQ(git_age(now - 7 * day + 1, now), GIT_AGE_WEEK);
+    CHECK_EQ(git_age(now - 7 * day, now), GIT_AGE_MONTH);
+    CHECK_EQ(git_age(now - 30 * day + 1, now), GIT_AGE_MONTH);
+    CHECK_EQ(git_age(now - 30 * day, now), GIT_AGE_YEAR);
+    CHECK_EQ(git_age(now - 365 * day + 1, now), GIT_AGE_YEAR);
+    CHECK_EQ(git_age(now - 365 * day, now), GIT_AGE_OLDER);
+    CHECK_EQ(git_age(0, now), GIT_AGE_OLDER);
+}
+
 TEST(git_log_filter_examples) {
     Arena *a = arena_new(0);
     const char *option, *path;

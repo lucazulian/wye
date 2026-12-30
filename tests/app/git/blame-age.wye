@@ -1,0 +1,28 @@
+# Every line has a bar in the blame column that says how long ago it was written: less than a
+# day, a week, a month, a year, or more. A line not committed yet is of today, and the lines
+# around it keep theirs. The five colors are the theme's, and the settings can change them.
+project lines
+history a.txt
+settings { "git": { "blame_gutter": true }, "theme": "wye-dark", "theme_overrides": { "blame_day": "#ff8800" } }
+open a.txt
+---
+settle
+expect git.blame 1 Ada Lovelace
+expect git.blame-age 1 older
+expect git.blame-age 4 older
+expect git.blame-age 5 year
+expect git.blame-age 9 month
+expect git.blame-age 13 week
+expect git.blame-age 17 day
+expect git.blame-age 20 day
+expect git.blame-age 99 -
+expect theme.color blame_day #ff8800ff
+expect theme.color blame_older #74ade819
+key enter
+settle
+expect git.blame 1 not committed
+expect git.blame-age 1 day
+expect git.blame-age 2 older
+action git-toggle-blame
+expect git.blame-age 2 -
+quit

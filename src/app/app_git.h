@@ -23,6 +23,8 @@ GitMark git_mark_at(const OpenDoc *od, u32 row);
 // the same commit as the row above.
 bool git_blame_shown(const OpenDoc *od);
 bool git_blame_cell(const OpenDoc *od, u32 row, char *out, usize cap);
+// How long ago a row was written; one not committed yet is of today. False when not known.
+bool git_blame_age(const OpenDoc *od, u32 row, GitAge *out);
 // A click in the blame column shows the commit of the row. False when it was not there.
 bool git_blame_click(App *app, Tab *t, f32 x, f32 y);
 // The changes since the last commit, in order of their rows; none when git does not know the file.

@@ -1425,6 +1425,12 @@ TEST(config_theme_derived) {
     CHECK_EQ(t.colors[THEME_tab_bar], t.colors[THEME_tab_inactive]);
     CHECK_EQ(t.colors[THEME_pane_divider], t.colors[THEME_panel_border]);
     CHECK_EQ(t.colors[THEME_terminal_ansi_bright_red], t.colors[THEME_bad]);
+    // The bars of the blame column fade as lines get older.
+    for (u32 i = THEME_blame_day; i <= THEME_blame_older; i++) {
+        CHECK_EQ(theme_color_parent(i), THEME_accent);
+        CHECK_EQ(t.colors[i] >> 8, t.colors[THEME_accent] >> 8);
+        if (i > THEME_blame_day) CHECK((t.colors[i] & 0xff) < (t.colors[i - 1] & 0xff));
+    }
     // At 75% of the parent's opacity.
     CHECK_EQ(t.colors[THEME_whitespace] >> 8, t.colors[THEME_dim] >> 8);
     CHECK_EQ(t.colors[THEME_whitespace] & 0xff, 0xffu * 75 / 100);

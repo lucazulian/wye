@@ -66,6 +66,17 @@ u32 git_parse_blame(Str text, Arena *arena, GitBlameLine **out);
 #define GIT_BLAME_BYTES (GIT_BLAME_COLUMNS * 4 + 1)
 void git_blame_label(const GitBlameLine *line, i64 now, char *out, usize cap);
 
+// How long ago a line was written, as the bars of the blame column color it. The limits are
+// fixed rather than relative to the file: in a file nobody touches, no line looks recent.
+typedef enum GitAge {
+    GIT_AGE_DAY,   // less than a day, or in the future
+    GIT_AGE_WEEK,  // less than 7 days
+    GIT_AGE_MONTH, // less than 30 days
+    GIT_AGE_YEAR,  // less than 365 days
+    GIT_AGE_OLDER,
+} GitAge;
+GitAge git_age(i64 time, i64 now);
+
 // A local branch, as "git for-each-ref --format=" GIT_BRANCH_FORMAT " refs/heads" lists it:
 // one per line, its fields separated by NUL.
 #define GIT_BRANCH_FORMAT                                                                          \
