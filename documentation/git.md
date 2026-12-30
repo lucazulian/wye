@@ -186,7 +186,7 @@ it is widened.
 
 The agent's thread starts with a message naming the file, the lines and the two sides, with
 the region's text; what the agent changes is reviewed as any change of the agent's is
-([agent.md](agent.md)).
+([ai-agent.md](ai-agent.md)).
 
 ### Who wrote this line
 
