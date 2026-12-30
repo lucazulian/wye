@@ -929,7 +929,7 @@ TEST(sources_drivers) {
 
 TEST(sources_pgpass_file) {
     char path[] = "/tmp/wye-pgpass-XXXXXX";
-    CHECK(os_temp_file(path));
+    CHECK(test_temp_file(path));
     CHECK(os_write_file(path, S("# comment\n"
                                 "otherhost:5432:*:me:nope\n"
                                 "db:*:app:me:pa\\:ss\\\\word\n"
@@ -967,7 +967,7 @@ TEST(sources_resolve_environment) {
 // is the password; a failure says why.
 TEST(sources_resolve_op_reference) {
     char dir[] = "/tmp/wye-op-XXXXXX";
-    CHECK(mkdtemp(dir) != NULL);
+    CHECK(test_temp_dir(dir) != NULL);
     ArenaMark s = scratch_begin(NULL);
     char *good = str_cstr(s.arena, str_fmt(s.arena, "%s/op", dir));
     char *bad = str_cstr(s.arena, str_fmt(s.arena, "%s/op-bad", dir));
@@ -1252,7 +1252,7 @@ static FakePg pg_start(const char *auth, bool tls) {
     if (tls) {
         snprintf(f.dir, sizeof f.dir, "/tmp/wye_pg_XXXXXX");
         char error[256];
-        CHECK(mkdtemp(f.dir) != NULL);
+        CHECK(test_temp_dir(f.dir) != NULL);
         CHECK(tls_make_test_certs(f.dir, error, sizeof error));
     }
     char *argv[] = {WYE_FAKE_PG,          "--auth", (char *)auth, "--password", "s3cret",

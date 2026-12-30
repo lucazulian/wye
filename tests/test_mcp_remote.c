@@ -704,7 +704,7 @@ TEST(oauth_pkce_and_requests) {
 
 TEST(oauth_store_is_private_and_reads_back) {
     char dir[] = "/tmp/wye-oauth-XXXXXX";
-    CHECK(mkdtemp(dir) != NULL);
+    CHECK(test_temp_dir(dir) != NULL);
     ArenaMark scratch = scratch_begin(NULL);
     char sub[300];
     snprintf(sub, sizeof sub, "%s/auth", dir);
@@ -998,7 +998,7 @@ static bool browse_sign_in(McpServer *s) {
 
 TEST(mcp_remote_sign_in_registers_and_keeps_the_token) {
     char dir[] = "/tmp/wye-mcp-auth-XXXXXX";
-    CHECK(mkdtemp(dir) != NULL);
+    CHECK(test_temp_dir(dir) != NULL);
     FakeServer f = fake_server("--auth", NULL);
     McpServer *s = open_remote(&f, dir, MCP_ALLOW, NULL, 0, false);
     CHECK(wait_state(s, MCP_SIGN_IN));

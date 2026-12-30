@@ -28,7 +28,7 @@ static int remove_entry(const char *path, const struct stat *st, int flag, struc
 // A throwaway folder under /tmp, removed with what is in it by temp_done.
 static void temp_dir(char *out) {
     strcpy(out, "/tmp/wye_lhist_XXXXXX");
-    ASSERT(mkdtemp(out) != NULL);
+    ASSERT(test_temp_dir(out) != NULL);
 }
 
 static void temp_done(const char *dir) {

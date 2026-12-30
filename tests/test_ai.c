@@ -951,7 +951,7 @@ static World *world_new(bool with_model) {
     World *w = calloc(1, sizeof *w);
     char root[] = "/tmp/wye-ai-test-XXXXXX", outside[] = "/tmp/wye-ai-out-XXXXXX";
     char resolved[512], path[600];
-    CHECK(mkdtemp(root) && mkdtemp(outside));
+    CHECK(test_temp_dir(root) && test_temp_dir(outside));
     // The real names: /tmp is a link on some systems.
     CHECK(realpath(root, resolved) != NULL);
     snprintf(w->root, sizeof w->root, "%s", resolved);
@@ -1369,7 +1369,7 @@ TEST(ai_rules_first_file_in_order) {
     // A folder beside it with a name as long: its files' paths have a slash where the root's
     // path ends, so only the comparison of the names keeps them out.
     char root[] = "/tmp/wye-rules-XXXXXX", outside[] = "/tmp/wye-rulez-XXXXXX";
-    CHECK(mkdtemp(root) && mkdtemp(outside));
+    CHECK(test_temp_dir(root) && test_temp_dir(outside));
     ArenaMark scratch = scratch_begin(NULL);
     u32 count;
     const char *const *names = rules_file_names(&count);
@@ -1463,7 +1463,7 @@ TEST(ai_rules_first_file_in_order) {
 
 TEST(ai_rules_capped) {
     char root[] = "/tmp/wye-rules-XXXXXX";
-    CHECK(mkdtemp(root));
+    CHECK(test_temp_dir(root));
     ArenaMark scratch = scratch_begin(NULL);
     // Exactly the limit: whole.
     ByteBuf b = {0};
@@ -2462,7 +2462,7 @@ static Str block_md(Arena *a, const char *json, const char *dir) {
 TEST(acp_blocks_as_markdown) {
     Arena *a = arena_new(0);
     char dir[] = "/tmp/wye-acp-images-XXXXXX";
-    CHECK(mkdtemp(dir) != NULL);
+    CHECK(test_temp_dir(dir) != NULL);
     CHECK_STR(block_md(a, "{\"type\":\"text\",\"text\":\"**hi**\"}", dir), S("**hi**"));
     CHECK_STR(block_md(a,
                        "{\"type\":\"resource_link\",\"uri\":\"file:///p/a.c\",\"name\":\"a.c\","
@@ -3925,7 +3925,7 @@ TEST(ai_config_write_reads_back_and_never_writes_the_key) {
 // the path whose being there is a sign-in, and is not there yet.
 static AcpAgent *acp_unsigned(World *w, char *file) {
     snprintf(file, 64, "/tmp/wye-acp-auth-XXXXXX");
-    CHECK(os_temp_file(file));
+    CHECK(test_temp_file(file));
     remove(file);
     char *argv[] = {WYE_FAKE_ACP, "--auth", file, NULL};
     AcpAgent *a = acp_start("fake", argv, NULL, &w->env, NULL, NULL, NULL);
@@ -3985,7 +3985,7 @@ TEST(ai_external_agent_sends_what_was_said_before_the_sign_in) {
     World *w = world_new(false);
     char file[64];
     snprintf(file, sizeof file, "/tmp/wye-acp-auth-XXXXXX");
-    CHECK(os_temp_file(file));
+    CHECK(test_temp_file(file));
     remove(file);
     char *argv[] = {WYE_FAKE_ACP, "--auth", file, NULL};
     AcpAgent *a = acp_start("fake", argv, NULL, &w->env, NULL, NULL, NULL);
@@ -4144,7 +4144,7 @@ TEST(ai_external_agent_loads_its_session_once_signed_in) {
     World *w = world_new(false);
     char file[64];
     snprintf(file, sizeof file, "/tmp/wye-acp-auth-XXXXXX");
-    CHECK(os_temp_file(file));
+    CHECK(test_temp_file(file));
     remove(file);
     char *argv[] = {WYE_FAKE_ACP, "--auth", file, NULL};
     AcpAgent *a = acp_start("fake", argv, NULL, &w->env, NULL, NULL, NULL);
@@ -5883,7 +5883,7 @@ static void browsing_on(World *w, Browsing *b, const char *scenario) {
     memset(b, 0, sizeof *b);
     web_on(w, &b->web);
     snprintf(b->dir, sizeof b->dir, "/tmp/wye-ai-browser-XXXXXX");
-    CHECK(mkdtemp(b->dir) != NULL);
+    CHECK(test_temp_dir(b->dir) != NULL);
     char path[512];
     snprintf(path, sizeof path, WYE_TEST_DATA_DIR "/browser/%s.json", scenario);
     setenv("WYE_FAKE_BROWSER_SCENARIO", path, 1);

@@ -1076,7 +1076,7 @@ static void remove_all(const char *path) {
 
 static void temp_dir(char *out, usize cap) {
     snprintf(out, cap, "/tmp/wye-test-ext-XXXXXX");
-    CHECK(mkdtemp(out) != NULL);
+    CHECK(test_temp_dir(out) != NULL);
 }
 
 // The editor, as far as a command can tell.

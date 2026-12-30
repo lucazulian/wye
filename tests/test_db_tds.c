@@ -569,7 +569,7 @@ static FakeMssql mssql_start(const char *encrypt, bool tls) {
     if (tls) {
         snprintf(f.dir, sizeof f.dir, "/tmp/wye_ms_XXXXXX");
         char error[256];
-        CHECK(mkdtemp(f.dir) != NULL);
+        CHECK(test_temp_dir(f.dir) != NULL);
         CHECK(tls_make_test_certs(f.dir, error, sizeof error));
     }
     char *argv[] = {WYE_FAKE_MSSQL,  "--password",         "s3cret", "--encrypt",

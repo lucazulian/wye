@@ -151,7 +151,7 @@ TEST(hosting_token_of_each_service_comes_from_its_variable) {
 
 static bool write_program(char *path, const char *script) {
     snprintf(path, 64, "/tmp/wye-glab-XXXXXX");
-    if (!os_temp_file(path)) return false;
+    if (!test_temp_file(path)) return false;
     return os_write_file(path, str_from_cstr(script)) && chmod(path, 0700) == 0;
 }
 
@@ -917,7 +917,7 @@ typedef struct Fake {
 static Fake fake_start(const char *program, HostProvider provider) {
     Fake f = {.arena = arena_new(MB(1))};
     snprintf(f.log, sizeof f.log, "/tmp/wye-hosting-log-XXXXXX");
-    CHECK(os_temp_file(f.log));
+    CHECK(test_temp_file(f.log));
     char *argv[] = {(char *)program, "--log", f.log, NULL};
     f.process = process_start(argv, NULL, NULL, NULL, NULL);
     CHECK(f.process != NULL);

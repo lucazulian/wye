@@ -1056,7 +1056,7 @@ TEST(lsp_several_servers) {
 TEST(lsp_added_folders) {
     Arena *a = arena_new(0);
     char dir[] = "/tmp/wye-folder-XXXXXX";
-    CHECK(mkdtemp(dir) != NULL);
+    CHECK(test_temp_dir(dir) != NULL);
     const char *folders[] = {dir};
     char *inside = str_cstr(a, str_fmt(a, "%s/b.c", dir));
 

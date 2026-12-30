@@ -33,6 +33,7 @@ static bool connected(Share *host, Share *guest) {
 TEST(share_converges_over_a_socket) {
     char path[128];
     snprintf(path, sizeof path, "/tmp/wye-share-%d", (int)getpid());
+    test_temp_path(path);
     Buffer *a = buf_new(1, S("shared text\nof a document\n"));
     buf_edit(a, 0, 6, S("SHARED")); // history from before anyone joined
     Share *host = share_host(path, a, S("notes.c"), NULL, NULL);
@@ -83,7 +84,7 @@ TEST(share_converges_over_a_socket) {
 // through the callbacks a session uses.
 TEST(project_host_serves_a_folder) {
     char dir[] = "/tmp/wye-host-test-XXXXXX";
-    CHECK(mkdtemp(dir) != NULL);
+    CHECK(test_temp_dir(dir) != NULL);
     char file[160], error[128] = "";
     snprintf(file, sizeof file, "%s/a.txt", dir);
     CHECK(os_write_file(file, S("one\n")));
@@ -147,7 +148,7 @@ TEST(project_host_serves_a_folder) {
 
 // A folder for a host test with a.txt in it; `file` gets the file's path.
 static ProjectHost *host_with_a_file(char *dir, char *file, usize cap, Str text) {
-    if (!mkdtemp(dir)) return NULL;
+    if (!test_temp_dir(dir)) return NULL;
     char resolved[PATH_MAX];
     if (!realpath(dir, resolved)) return NULL;
     snprintf(file, cap, "%s/a.txt", resolved);
@@ -197,7 +198,7 @@ TEST(project_host_save_all_keeps_what_it_cannot_write) {
     char dir[] = "/tmp/wye-host-test-XXXXXX", keep[] = "/tmp/wye-host-keep-XXXXXX";
     char file[PATH_MAX], error[128] = "";
     ProjectHost *p = host_with_a_file(dir, file, sizeof file, S("one\n"));
-    CHECK(p != NULL && mkdtemp(keep) != NULL);
+    CHECK(p != NULL && test_temp_dir(keep) != NULL);
     if (!p) return;
     SessionHostOps ops = project_host_ops(p);
     Arena *a = arena_new(0);

@@ -571,7 +571,10 @@ TEST(rope_insert_at_end) {
 - A test registers itself; the name is what the runner's filter matches, so start it with the
   area (`buffer_`, `lsp_`, `wasm_`, `relay_`...). Checks record a failure and carry on.
 - One runner, `wye_tests`, capped at 4096 tests (`g_tests` in `tests/test_main.c`).
-- Tests are hermetic: temporary files through `os_temp_file`, no network, no dependence on the
+- A test makes its folders and files with `test_temp_dir` and `test_temp_file` (`tests/test.h`),
+  or names them to `test_temp_path`: the runner removes them when the test ends, passed or
+  failed. A test that crashes leaves its own behind.
+- Tests are hermetic: no network, no dependence on the
   person's configuration. Protocols are tested against the scripted stand-ins in `tests/`
   (`fake_lsp`, `fake_dap`, `fake_gdb`, `fake_board`, `fake_model`, `fake_mcp`, `fake_mcp_http`, `fake_acp`,
   `fake_pg`, `fake_docker`, `fake_kube`, `fake_whisper`, `fake_remote`, `fake_github`,

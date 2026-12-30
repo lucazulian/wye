@@ -1056,7 +1056,7 @@ TEST(predict_layout_box_for_what_does_not_fit_around_the_lines) {
 // A folder of the test's own, short enough for a socket's path, and its removal.
 static void work_dir(char *out, usize cap) {
     snprintf(out, cap, "/tmp/wyep-XXXXXX");
-    CHECK(mkdtemp(out) != NULL);
+    CHECK(test_temp_dir(out) != NULL);
 }
 
 static void remove_tree(const char *dir) {

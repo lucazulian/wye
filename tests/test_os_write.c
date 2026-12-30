@@ -19,7 +19,7 @@
 
 static char *fresh_dir(Arena *a) {
     char dir[] = "/tmp/wye_os_write_XXXXXX";
-    ASSERT(mkdtemp(dir) != NULL);
+    ASSERT(test_temp_dir(dir) != NULL);
     return str_cstr(a, str_from_cstr(dir));
 }
 

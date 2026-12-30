@@ -141,7 +141,7 @@ static Str digest_of(Arena *a, const char *path) {
 TEST(registry_fetch_and_unpack) {
     Arena *a = arena_new(0);
     char tmp[] = "/tmp/wye-registry-test-XXXXXX";
-    CHECK(mkdtemp(tmp) != NULL);
+    CHECK(test_temp_dir(tmp) != NULL);
     char *example = str_cstr(a, str_fmt(a, "%s/extensions", WYE_SOURCE_DIR));
     char *archive = str_cstr(a, str_fmt(a, "%s/example.tar.gz", tmp));
     char *argv[] = {"tar", "-czf", archive, "-C", example, "example", NULL};

@@ -263,7 +263,7 @@ TEST(macro_names) {
 TEST(macro_list_of_a_folder) {
     Arena *a = arena_new(0);
     char dir[] = "/tmp/wye-macro-XXXXXX";
-    CHECK(mkdtemp(dir) != NULL);
+    CHECK(test_temp_dir(dir) != NULL);
     Str marker = S("left from before");
     Str *names = &marker;
     CHECK_EQ(macro_list(a, dir, &names), 0);

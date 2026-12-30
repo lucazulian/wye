@@ -62,7 +62,7 @@ static void site_on(Site *s, const char *scenario) {
     memset(s, 0, sizeof *s);
     s->arena = arena_new(0);
     snprintf(s->dir, sizeof s->dir, "/tmp/wye-browser-test-XXXXXX");
-    CHECK(mkdtemp(s->dir) != NULL);
+    CHECK(test_temp_dir(s->dir) != NULL);
     char path[512];
     snprintf(path, sizeof path, WYE_TEST_DATA_DIR "/browser/%s.json", scenario);
     setenv("WYE_FAKE_BROWSER_SCENARIO", path, 1);
@@ -828,7 +828,7 @@ TEST(browser_that_ends_or_cannot_start_says_so) {
     memset(&s, 0, sizeof s);
     s.arena = arena_new(0);
     snprintf(s.dir, sizeof s.dir, "/tmp/wye-browser-test-XXXXXX");
-    CHECK(mkdtemp(s.dir) != NULL);
+    CHECK(test_temp_dir(s.dir) != NULL);
     BrowserOptions o = {.program = "/usr/bin/true",
                         .data_dir = s.dir,
                         .width = 800,

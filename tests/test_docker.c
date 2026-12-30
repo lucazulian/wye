@@ -36,7 +36,7 @@ typedef struct TempTree {
 static void tree_new(TempTree *t) {
     memset(t, 0, sizeof *t);
     snprintf(t->root, sizeof t->root, "/tmp/wye_dk_XXXXXX");
-    CHECK(mkdtemp(t->root) != NULL);
+    CHECK(test_temp_dir(t->root) != NULL);
 }
 
 static char *tree_path(TempTree *t, const char *rel) {

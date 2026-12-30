@@ -234,7 +234,7 @@ static const char k_dot[] = "<svg viewBox=\"0 0 16 16\"><circle cx=\"8\" cy=\"8\
 
 TEST(icon_theme_load) {
     char dir[] = "/tmp/wye-test-icons-XXXXXX";
-    CHECK(mkdtemp(dir) != NULL);
+    CHECK(test_temp_dir(dir) != NULL);
     char sub[600];
     snprintf(sub, sizeof sub, "%s/icons", dir);
     mkdir(sub, 0755);

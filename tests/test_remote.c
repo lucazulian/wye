@@ -205,7 +205,7 @@ TEST(remote_command_lines) {
 TEST(remote_python_env_is_asked_of_the_far_side) {
     Arena *a = arena_new(0);
     char dir[] = "/tmp/wye-remote-python-XXXXXX";
-    CHECK(mkdtemp(dir) != NULL);
+    CHECK(test_temp_dir(dir) != NULL);
     char real[1024];
     CHECK(realpath(dir, real) != NULL);
     mkdir(str_cstr(a, str_fmt(a, "%s/.venv", real)), 0755);
@@ -385,7 +385,7 @@ static void open_edit_save(const char *target, const char *dir) {
 }
 
 static void make_folder(char *dir) {
-    CHECK(mkdtemp(dir) != NULL);
+    CHECK(test_temp_dir(dir) != NULL);
     char path[256];
     snprintf(path, sizeof path, "%s/a.txt", dir);
     CHECK(os_write_file(path, S("far away\n")));
@@ -413,7 +413,7 @@ TEST(remote_opens_a_folder_in_a_container) {
 
 TEST(remote_says_why_it_could_not_connect) {
     char dir[] = "/tmp/wye-remote-XXXXXX";
-    CHECK(mkdtemp(dir) != NULL);
+    CHECK(test_temp_dir(dir) != NULL);
     char log[256];
     snprintf(log, sizeof log, "%s/transport.log", dir);
     RemoteTarget t;
@@ -474,7 +474,7 @@ static void ended_reason(const RemoteTarget *t, const RemoteConfig *c, const cha
 // The reason given is the transport's last line of errors, as it wrote it.
 TEST(remote_gives_the_last_line_of_errors) {
     char dir[] = "/tmp/wye-remote-XXXXXX";
-    CHECK(mkdtemp(dir) != NULL);
+    CHECK(test_temp_dir(dir) != NULL);
     char log[256], script[256], ended[300];
     snprintf(script, sizeof script, "%s/host.sh", dir);
     CHECK(os_write_file(script, S("#!/bin/sh\necho first >&2\necho >&2\necho '  middle  ' >&2\n"

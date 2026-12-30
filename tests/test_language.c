@@ -2421,7 +2421,7 @@ TEST(syntax_defined_names) {
                            "((string_content) @constant (#not-defined? @constant \"thing\"))\n"
                            "((string_content) @function (#defined? @function \"thin\"))\n"}};
     char dir[] = "/tmp/wye-defined-XXXXXX";
-    CHECK(mkdtemp(dir) != NULL);
+    CHECK(test_temp_dir(dir) != NULL);
     Arena *a = arena_new(0);
     LanguageRegistry *r = registry_new(false);
     const Language *lang = add_query_language(r, a, dir, files, ARRAY_LEN(files));
@@ -2478,7 +2478,7 @@ TEST(syntax_outline_offset) {
          "(pair key: (string) @name value: (false) (#offset! @name 0 x 0 -1)) @item\n"
          "(pair key: (string) @name value: (string) (#offset! @name 0 100 0 0)) @item\n"}};
     char dir[] = "/tmp/wye-offset-XXXXXX";
-    CHECK(mkdtemp(dir) != NULL);
+    CHECK(test_temp_dir(dir) != NULL);
     Arena *a = arena_new(0);
     LanguageRegistry *r = registry_new(false);
     const Language *lang = add_query_language(r, a, dir, files, ARRAY_LEN(files));

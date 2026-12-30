@@ -432,7 +432,7 @@ static void fixture_begin(Fixture *out) {
     const char *tmp = getenv("TMPDIR");
     char base[200];
     snprintf(base, sizeof base, "%s/wye-python-XXXXXX", tmp && *tmp == '/' ? tmp : "/tmp");
-    CHECK(mkdtemp(base) != NULL);
+    CHECK(test_temp_dir(base) != NULL);
     // The real path, so that what detection answers can be compared.
     char real[256];
     CHECK(realpath(base, real) != NULL);

@@ -66,6 +66,7 @@ TEST(multibuffer_edits_reach_the_sources) {
 TEST(document_reload_keeps_places) {
     Arena *a = arena_new(0);
     char *path = str_cstr(a, str_fmt(a, "/tmp/wye-reload-%d", (int)getpid()));
+    test_temp_path(path);
     os_write_file(path, S("one\ntwo\nthree\nfour\n"));
     Document *d = doc_open(1, path);
     Anchor at = buf_anchor_at(d->buf, 9, BIAS_RIGHT); // "hree"
@@ -86,6 +87,7 @@ TEST(document_reload_keeps_places) {
 TEST(project_search_finds_in_order) {
     Arena *a = arena_new(0);
     char *root = str_cstr(a, str_fmt(a, "/tmp/wye-psearch-%d", (int)getpid()));
+    test_temp_path(root);
     mkdir(root, 0755);
     mkdir(str_cstr(a, str_fmt(a, "%s/sub", root)), 0755);
     for (int i = 0; i < 60; i++)

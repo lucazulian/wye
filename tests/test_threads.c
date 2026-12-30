@@ -17,7 +17,7 @@ static char *temp_dir(Arena *arena) {
     const char *tmp = getenv("TMPDIR");
     char *path =
         str_cstr(arena, str_fmt(arena, "%s/wye-threads-XXXXXX", tmp && *tmp ? tmp : "/tmp"));
-    return mkdtemp(path);
+    return test_temp_dir(path);
 }
 
 static void rm_tree(const char *path) {
@@ -1666,7 +1666,7 @@ TEST(control_server_and_client) {
 TEST(control_socket_folder_has_to_be_private) {
     Arena *arena = arena_new(0);
     char base[] = "/tmp/wye_ctl_XXXXXX", other[] = "/tmp/wye_ctl_other_XXXXXX";
-    CHECK(mkdtemp(base) != NULL && mkdtemp(other) != NULL);
+    CHECK(test_temp_dir(base) != NULL && test_temp_dir(other) != NULL);
     char *was_run = getenv("XDG_RUNTIME_DIR") ? strdup(getenv("XDG_RUNTIME_DIR")) : NULL;
     setenv("XDG_RUNTIME_DIR", base, 1);
     char *dir = str_cstr(arena, str_fmt(arena, "%s/wye-%u", base, (unsigned)getuid()));

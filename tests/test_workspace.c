@@ -75,6 +75,7 @@ TEST(project_scan_honours_gitignore) {
     const char *tmp = getenv("TMPDIR");
     char *root =
         str_cstr(a, str_fmt(a, "%s/wye-proj-%d", tmp && *tmp ? tmp : "/tmp", (int)getpid()));
+    test_temp_path(root);
     const char *dirs[] = {"", "/src", "/src/deep", "/build", "/.git", "/docs", "/src/gen"};
     for (usize i = 0; i < ARRAY_LEN(dirs); i++)
         mkdir(str_cstr(a, str_fmt(a, "%s%s", root, dirs[i])), 0755);
@@ -175,6 +176,7 @@ TEST(project_scan_added_folders) {
     const char *tmp = getenv("TMPDIR");
     char *base =
         str_cstr(a, str_fmt(a, "%s/wye-mounts-%d", tmp && *tmp ? tmp : "/tmp", (int)getpid()));
+    test_temp_path(base);
     const char *dirs[] = {"",     "/app",   "/app/lib", "/app/src",
                           "/lib", "/lib/x", "/other",   "/other/lib"};
     for (usize i = 0; i < ARRAY_LEN(dirs); i++)
@@ -239,6 +241,7 @@ TEST(project_scan_exclusions) {
     const char *tmp = getenv("TMPDIR");
     char *base =
         str_cstr(a, str_fmt(a, "%s/wye-exclude-%d", tmp && *tmp ? tmp : "/tmp", (int)getpid()));
+    test_temp_path(base);
     const char *dirs[] = {"",         "/app",         "/app/.git", "/app/.jj",
                           "/app/src", "/app/src/.hg", "/app/out",  "/app/src/out",
                           "/extra",   "/extra/.svn"};
@@ -1809,6 +1812,7 @@ TEST(project_scan_inclusions) {
     const char *tmp = getenv("TMPDIR");
     char *base =
         str_cstr(a, str_fmt(a, "%s/wye-include-%d", tmp && *tmp ? tmp : "/tmp", (int)getpid()));
+    test_temp_path(base);
     const char *dirs[] = {"", "/.git", "/build", "/build/gen", "/logs", "/src", "/src/.jj"};
     for (usize i = 0; i < ARRAY_LEN(dirs); i++)
         mkdir(str_cstr(a, str_fmt(a, "%s%s", base, dirs[i])), 0755);
@@ -2606,7 +2610,7 @@ TEST(config_theme_choices_hold_each_name_once) {
 
 TEST(config_theme_choices_builtin_then_files_by_name) {
     char dir[] = "/tmp/wye-themes-XXXXXX";
-    CHECK(mkdtemp(dir) != NULL);
+    CHECK(test_temp_dir(dir) != NULL);
     // Theme files, one named as a built-in theme, and what is not a theme file.
     static const char *const k_files[] = {"zeta.json",    "alpha.json", "wye-light.json",
                                           ".hidden.json", "notes.txt",  "json",
@@ -2871,7 +2875,7 @@ TEST(settings_of_coverage_have_their_defaults_and_are_read) {
 // A folder is trusted once the list that says so was written, and not when it could not be.
 TEST(config_trust_says_when_it_cannot_remember) {
     char dir[] = "/tmp/wye-trust-XXXXXX";
-    CHECK(mkdtemp(dir) != NULL);
+    CHECK(test_temp_dir(dir) != NULL);
     Arena *a = arena_new(0);
     const char *before = getenv("WYE_CONFIG_DIR");
     char *saved = before ? strdup(before) : NULL;

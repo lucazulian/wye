@@ -307,7 +307,7 @@ static FakeMy my_start(const char *auth, bool tls, const char *const *extra) {
     if (tls) {
         snprintf(f.dir, sizeof f.dir, "/tmp/wye_my_XXXXXX");
         char error[256];
-        CHECK(mkdtemp(f.dir) != NULL);
+        CHECK(test_temp_dir(f.dir) != NULL);
         CHECK(tls_make_test_certs(f.dir, error, sizeof error));
     }
     char *argv[16];

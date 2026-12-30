@@ -18,7 +18,9 @@
 static char *temp_path(Arena *a, const char *name) {
     const char *dir = getenv("TMPDIR");
     if (!dir || !*dir) dir = "/tmp";
-    return str_cstr(a, str_fmt(a, "%s/wye-test-encoding-%d-%s", dir, (int)getpid(), name));
+    char *path = str_cstr(a, str_fmt(a, "%s/wye-test-encoding-%d-%s", dir, (int)getpid(), name));
+    test_temp_path(path);
+    return path;
 }
 
 static Str encoded(Arena *a, Encoding e, Str text, bool *ok) {
@@ -593,6 +595,7 @@ TEST(encoding_document_loaded_in_the_background) {
 TEST(encoding_project_search_reads_files_as_documents_do) {
     Arena *a = arena_new(0);
     char *root = str_cstr(a, str_fmt(a, "/tmp/wye-psearch-encoding-%d", (int)getpid()));
+    test_temp_path(root);
     mkdir(root, 0755);
     char *latin = str_cstr(a, str_fmt(a, "%s/a-latin.txt", root));
     char *utf16 = str_cstr(a, str_fmt(a, "%s/b-utf16.txt", root));
@@ -693,7 +696,7 @@ TEST(encoding_tables_are_the_published_ones) {
 // came, and says why when a guest typed what the file's encoding cannot write.
 TEST(encoding_project_host_serves_and_saves_a_latin1_file) {
     char dir[] = "/tmp/wye-host-encoding-XXXXXX";
-    CHECK(mkdtemp(dir) != NULL);
+    CHECK(test_temp_dir(dir) != NULL);
     char file[160], error[160] = "";
     snprintf(file, sizeof file, "%s/a.txt", dir);
     CHECK(os_write_file(file, S("caf\xE9\n")));

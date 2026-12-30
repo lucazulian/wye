@@ -1497,6 +1497,8 @@ TEST(atspi_bridge_registers_answers_and_signals) {
     char session_path[96], a11y_path[96];
     snprintf(session_path, sizeof session_path, "/tmp/wye-atspi-%d-s.sock", (int)getpid());
     snprintf(a11y_path, sizeof a11y_path, "/tmp/wye-atspi-%d-a.sock", (int)getpid());
+    test_temp_path(session_path);
+    test_temp_path(a11y_path);
     int session_listen = socket_listen_unix(session_path);
     int a11y_listen = socket_listen_unix(a11y_path);
     CHECK(session_listen >= 0 && a11y_listen >= 0);
@@ -1741,6 +1743,7 @@ TEST(atspi_bridge_without_a_bus_says_no_screen_reader) {
 TEST(atspi_bridge_gives_up_on_a_bus_that_is_not_one) {
     char path[96];
     snprintf(path, sizeof path, "/tmp/wye-atspi-%d-x.sock", (int)getpid());
+    test_temp_path(path);
     int listen_fd = socket_listen_unix(path);
     CHECK(listen_fd >= 0);
     char address[160];

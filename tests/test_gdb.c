@@ -357,7 +357,7 @@ static Fixture *setup(const char *mode) {
     Fixture *f = calloc(1, sizeof *f);
     f->arena = arena_new(0);
     snprintf(f->dir, sizeof f->dir, "/tmp/wye-gdb-XXXXXX");
-    CHECK(mkdtemp(f->dir) != NULL);
+    CHECK(test_temp_dir(f->dir) != NULL);
     // /tmp is a link on macOS, and gdb names files by where they really are.
     char real[1024];
     if (realpath(f->dir, real) && strlen(real) < sizeof f->dir)

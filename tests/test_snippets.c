@@ -214,7 +214,7 @@ static char *make_dir(Arena *a, const char *name) {
     const char *tmp = getenv("TMPDIR");
     char *path =
         str_cstr(a, str_fmt(a, "%s/wye-snippets-%s-XXXXXX", tmp && *tmp ? tmp : "/tmp", name));
-    return mkdtemp(path);
+    return test_temp_dir(path);
 }
 
 static void put(Arena *a, const char *dir, const char *name, const char *text) {

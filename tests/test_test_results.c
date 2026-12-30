@@ -397,7 +397,7 @@ TEST(testresults_js_runner_named) {
 
 TEST(testresults_js_runner_found_above_the_file) {
     char dir[] = "/tmp/wye-jstest-XXXXXX";
-    CHECK(mkdtemp(dir) != NULL);
+    CHECK(test_temp_dir(dir) != NULL);
     Arena *a = arena_new(0);
     char path[600];
     // A monorepo: the runner is named at the top, a package of its own has none.

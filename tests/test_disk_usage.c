@@ -65,7 +65,7 @@ typedef struct Folder {
 static Folder folder_make(void) {
     Folder f = {.a = arena_new(0)};
     snprintf(f.dir, sizeof f.dir, "/tmp/wye-usage-XXXXXX");
-    CHECK(mkdtemp(f.dir) != NULL);
+    CHECK(test_temp_dir(f.dir) != NULL);
     return f;
 }
 

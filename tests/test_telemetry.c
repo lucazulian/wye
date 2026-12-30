@@ -232,7 +232,7 @@ TEST(telemetry_threads) {
 
 static void make_dir(char *dir) {
     strcpy(dir, "/tmp/wye-tel-XXXXXX");
-    CHECK(mkdtemp(dir) != NULL);
+    CHECK(test_temp_dir(dir) != NULL);
 }
 
 static void remove_dir(const char *dir) {

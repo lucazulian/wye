@@ -148,7 +148,7 @@ static char *temp_dir(Arena *a, const char *tag) {
     const char *tmp = getenv("TMPDIR");
     char *dir = str_cstr(
         a, str_fmt(a, "%s/wye-%s-%d-XXXXXX", tmp && *tmp ? tmp : "/tmp", tag, (int)getpid()));
-    CHECK(mkdtemp(dir) != NULL);
+    CHECK(test_temp_dir(dir) != NULL);
     return dir;
 }
 

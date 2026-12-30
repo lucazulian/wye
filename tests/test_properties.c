@@ -995,6 +995,7 @@ PROP(document_prop_background_load_matches_open, 150) {
     prop_note(p, "%zu bytes, chunks of %u", text.len, chunk);
     char path[128];
     snprintf(path, sizeof path, "/tmp/wye-prop-load-%d.txt", (int)getpid());
+    test_temp_path(path);
     if (!os_write_file(path, text)) {
         prop_fail(p, __FILE__, __LINE__, "cannot write %s", path);
         return;
@@ -2334,7 +2335,7 @@ PROP(http_file_prop_pretty_json_is_the_same_json, 300) {
 // when it fits, and it is read whenever the file is text.
 PROP(rules_prop_text_is_a_capped_prefix_of_the_file, 80) {
     char root[] = "/tmp/wye-prop-rules-XXXXXX";
-    if (!mkdtemp(root)) {
+    if (!test_temp_dir(root)) {
         PROP_CHECK(false);
         return;
     }
@@ -2398,7 +2399,7 @@ PROP(tools_prop_deletes_and_renames_stay_in_the_project, 150) {
     MoveWorld w = {0};
     char outside[] = "/tmp/wye-prop-out-XXXXXX";
     snprintf(w.root, sizeof w.root, "/tmp/wye-prop-moves-XXXXXX");
-    if (!mkdtemp(w.root) || !mkdtemp(outside)) {
+    if (!test_temp_dir(w.root) || !test_temp_dir(outside)) {
         PROP_CHECK(false);
         return;
     }
@@ -3861,7 +3862,7 @@ static bool merge3_by_git(Arena *a, Str t[3], Str *out, int *conflicts) {
     bool made = true;
     for (int s = 0; s < 3; s++) {
         snprintf(path[s], sizeof path[s], "/tmp/wye-merge3-XXXXXX");
-        made = made && os_temp_file(path[s]) && os_write_file(path[s], t[s]);
+        made = made && test_temp_file(path[s]) && os_write_file(path[s], t[s]);
     }
     const char *args[] = {"merge-file",
                           "-p",
@@ -6315,7 +6316,7 @@ PROP(disk_prop_a_folder_weighs_the_files_under_it, 40) {
     static const char *const folders[] = {"", "a", "a/b", "a/b/c", "d", ".hidden"};
     char dir[64];
     snprintf(dir, sizeof dir, "/tmp/wye-usage-prop-XXXXXX");
-    if (!mkdtemp(dir)) {
+    if (!test_temp_dir(dir)) {
         PROP_CHECK(false);
         return;
     }
@@ -6376,7 +6377,7 @@ PROP(storage_prop_clean_takes_the_kinds_chosen_alone, 40) {
     };
     char dir[64];
     snprintf(dir, sizeof dir, "/tmp/wye-storage-prop-XXXXXX");
-    if (!mkdtemp(dir)) {
+    if (!test_temp_dir(dir)) {
         PROP_CHECK(false);
         return;
     }
@@ -6483,7 +6484,7 @@ PROP(code_stats_prop_a_scan_adds_up, 30) {
     static const char *const names[] = {"x.c", "y.py", "z.md", "w.bin", "v.zz", "NOTES"};
     char dir[64];
     snprintf(dir, sizeof dir, "/tmp/wye-stats-prop-XXXXXX");
-    if (!mkdtemp(dir)) {
+    if (!test_temp_dir(dir)) {
         PROP_CHECK(false);
         return;
     }
@@ -8948,6 +8949,7 @@ PROP(encoding_prop_document_saved_in_any_encoding_reads_back, 150) {
               crlf ? ", CRLF" : "", text.len);
     char path[128];
     snprintf(path, sizeof path, "/tmp/wye-prop-encoding-%d.txt", (int)getpid());
+    test_temp_path(path);
     Document *doc = doc_new(1);
     buf_edit(doc->buf, 0, 0, text);
     doc_set_encoding(doc, e, bom);
@@ -13356,7 +13358,7 @@ PROP(web_prop_a_page_cannot_close_its_frame, 300) {
 // A folder of its own for one case, removed with what is in it.
 static char *save_prop_dir(Prop *p) {
     char dir[] = "/tmp/wye-prop-save-XXXXXX";
-    ASSERT(mkdtemp(dir) != NULL);
+    ASSERT(test_temp_dir(dir) != NULL);
     return str_cstr(prop_arena(p), str_from_cstr(dir));
 }
 

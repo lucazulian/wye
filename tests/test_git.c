@@ -648,7 +648,7 @@ static void restore_env(const char *name, char *saved) {
 static TrustCase trust_case(void) {
     TrustCase t = {.arena = arena_new(0)};
     char made[] = "/tmp/wye_git_trust_XXXXXX", resolved[1024];
-    ASSERT(mkdtemp(made) && realpath(made, resolved));
+    ASSERT(test_temp_dir(made) && realpath(made, resolved));
     t.dir = str_cstr(t.arena, str_from_cstr(resolved));
     t.top = trust_path(&t, "repo");
     t.mark = trust_path(&t, "ran");

@@ -663,7 +663,7 @@ TEST(mkv_stream_reads_back) {
 
 static void temp_dir(char *out, usize cap) {
     snprintf(out, cap, "/tmp/wye-record-XXXXXX");
-    CHECK(mkdtemp(out) != NULL);
+    CHECK(test_temp_dir(out) != NULL);
 }
 
 static atomic_int g_wakes;

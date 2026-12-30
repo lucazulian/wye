@@ -18,7 +18,9 @@
 static char *temp_path(Arena *a, const char *name) {
     const char *dir = getenv("TMPDIR");
     if (!dir || !*dir) dir = "/tmp";
-    return str_cstr(a, str_fmt(a, "%s/wye-test-%d-%s", dir, (int)getpid(), name));
+    char *path = str_cstr(a, str_fmt(a, "%s/wye-test-%d-%s", dir, (int)getpid(), name));
+    test_temp_path(path);
+    return path;
 }
 
 TEST(text_newline_helpers) {
@@ -33,7 +35,7 @@ TEST(text_newline_helpers) {
 
 TEST(process_spawn_detached) {
     char out[] = "/tmp/wye-detached-XXXXXX";
-    CHECK(os_temp_file(out));
+    CHECK(test_temp_file(out));
     os_remove_file(out);
     char script[200];
     snprintf(script, sizeof script, "pwd > %s.tmp && mv %s.tmp %s", out, out, out);
@@ -322,7 +324,7 @@ TEST(document_load_edit_save) {
 
 TEST(os_copy_path_file_and_folder) {
     char dir[] = "/tmp/wye_copy_XXXXXX";
-    CHECK(mkdtemp(dir) != NULL);
+    CHECK(test_temp_dir(dir) != NULL);
     ArenaMark scratch = scratch_begin(NULL);
     Arena *a = scratch.arena;
     char *src = str_cstr(a, str_fmt(a, "%s/src", dir));
@@ -363,7 +365,7 @@ TEST(os_copy_path_file_and_folder) {
 // folders and files it had already made.
 TEST(os_copy_path_that_fails_leaves_nothing) {
     char dir[] = "/tmp/wye_copy_XXXXXX";
-    CHECK(mkdtemp(dir) != NULL);
+    CHECK(test_temp_dir(dir) != NULL);
     ArenaMark scratch = scratch_begin(NULL);
     Arena *a = scratch.arena;
     char *src = str_cstr(a, str_fmt(a, "%s/src", dir));
@@ -456,7 +458,7 @@ TEST(document_save_if_unchanged_keeps_a_change_on_disk) {
 // A folder is made with the folders above it that are missing; one that is there is fine.
 TEST(os_make_dirs_makes_the_folders_above) {
     char dir[] = "/tmp/wye_dirs_XXXXXX";
-    CHECK(mkdtemp(dir) != NULL);
+    CHECK(test_temp_dir(dir) != NULL);
     ArenaMark scratch = scratch_begin(NULL);
     Arena *a = scratch.arena;
     char *one = str_cstr(a, str_fmt(a, "%s/one", dir));
@@ -478,7 +480,7 @@ TEST(os_make_dirs_makes_the_folders_above) {
 
 TEST(os_copy_name_is_free) {
     char dir[] = "/tmp/wye_name_XXXXXX";
-    CHECK(mkdtemp(dir) != NULL);
+    CHECK(test_temp_dir(dir) != NULL);
     ArenaMark scratch = scratch_begin(NULL);
     Arena *a = scratch.arena;
     Str d = str_from_cstr(dir);
@@ -525,7 +527,7 @@ TEST(document_is_not_dirty_after_a_cursor_moves) {
 
 TEST(os_private_dir_is_the_users_alone) {
     char base[] = "/tmp/wye_private_XXXXXX";
-    CHECK(mkdtemp(base) != NULL);
+    CHECK(test_temp_dir(base) != NULL);
     char dir[64], link[64];
     snprintf(dir, sizeof dir, "%s/mine", base);
     snprintf(link, sizeof link, "%s/link", base);
@@ -751,6 +753,7 @@ TEST(document_reload_without_a_file_fails) {
     CHECK(!doc_reload(doc));
     char path[64];
     snprintf(path, sizeof path, "/tmp/wye-reload-%d.txt", (int)getpid());
+    test_temp_path(path);
     CHECK(os_write_file(path, S("on disk\n")));
     Document *gone = doc_open(1, path);
     CHECK(gone != NULL);

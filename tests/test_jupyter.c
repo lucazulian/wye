@@ -731,7 +731,7 @@ static bool kernel_start(Kernel *k, bool wrong_key) {
     JupyterConnection conn;
     if (!jupyter_connection_new(&conn)) return false;
     snprintf(k->file, sizeof k->file, "/tmp/wye-test-kernel-XXXXXX");
-    if (!os_temp_file(k->file)) return false;
+    if (!test_temp_file(k->file)) return false;
     os_write_file(k->file, jupyter_connection_write(k->arena, &conn));
     char *argv[] = {WYE_FAKE_KERNEL, "-m", "ipykernel_launcher", "-f", k->file, NULL};
     k->process = process_start(argv, NULL, NULL, NULL, NULL);

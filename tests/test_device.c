@@ -27,7 +27,7 @@
 
 static void temp_dir(char *out, usize cap) {
     snprintf(out, cap, "/tmp/wye-device-XXXXXX");
-    CHECK(mkdtemp(out) != NULL);
+    CHECK(test_temp_dir(out) != NULL);
 }
 
 static char *join(Arena *a, const char *dir, const char *name) {

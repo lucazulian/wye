@@ -349,7 +349,7 @@ static void remove_tree(const char *path) {
 
 TEST(review_against_a_branch) {
     char dir[] = "/tmp/wye-review-XXXXXX";
-    CHECK(mkdtemp(dir) != NULL);
+    CHECK(test_temp_dir(dir) != NULL);
     Arena *a = arena_new(0);
     if (!git_in(dir, (const char *[]){"init", "-q", "-b", "main", NULL})) {
         // No git here (a minimal container): nothing to compare with.

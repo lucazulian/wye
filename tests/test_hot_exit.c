@@ -13,7 +13,7 @@
 
 static Str temp_dir(Arena *arena) {
     char dir[] = "/tmp/wye_hot_exit_XXXXXX";
-    ASSERT(mkdtemp(dir) != NULL);
+    ASSERT(test_temp_dir(dir) != NULL);
     return str_dup(arena, str_from_cstr(dir));
 }
 

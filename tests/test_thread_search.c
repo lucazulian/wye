@@ -389,7 +389,7 @@ static char *search_temp_dir(Arena *arena) {
     const char *tmp = getenv("TMPDIR");
     char *path =
         str_cstr(arena, str_fmt(arena, "%s/wye-search-XXXXXX", tmp && *tmp ? tmp : "/tmp"));
-    return mkdtemp(path);
+    return test_temp_dir(path);
 }
 
 static void keep_thread(const char *dir, const char *id, const char *name, i64 updated,

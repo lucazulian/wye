@@ -25,7 +25,7 @@ typedef struct Home {
 static Home home_make(void) {
     Home h = {.a = arena_new(0)};
     snprintf(h.dir, sizeof h.dir, "/tmp/wye-storage-XXXXXX");
-    CHECK(mkdtemp(h.dir) != NULL);
+    CHECK(test_temp_dir(h.dir) != NULL);
     h.dirs.config = str_fmt(h.a, "%s/config", h.dir);
     h.dirs.data = str_fmt(h.a, "%s/data", h.dir);
     return h;

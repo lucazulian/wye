@@ -513,7 +513,7 @@ TEST(site_rules_are_added_once_and_removed) {
 TEST(site_rules_of_a_project_are_kept_in_a_file) {
     Arena *a = arena_new(0);
     char file[] = "/tmp/wye-web-rules-XXXXXX";
-    CHECK(os_temp_file(file));
+    CHECK(test_temp_file(file));
     unlink(file);
     SiteRules r = {0};
     Str why = S("");
@@ -749,7 +749,7 @@ TEST(site_rules_of_a_project_say_when_their_file_cannot_be_written) {
     Arena *a = arena_new(0);
     Str error = S("untouched");
     char file[] = "/tmp/wye-web-rules-XXXXXX";
-    CHECK(os_temp_file(file));
+    CHECK(test_temp_file(file));
     // A folder stands where the file should be.
     unlink(file);
     CHECK(mkdir(file, 0700) == 0);

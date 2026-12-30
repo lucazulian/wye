@@ -11,6 +11,13 @@ typedef void (*TestFn)(void);
 void test_register(const char *name, TestFn fn);
 void test_fail(const char *file, int line, const char *fmt, ...) WYE_PRINTF(3, 4);
 
+// mkdtemp and os_temp_file for tests: what they make is removed, with what is in it, when the
+// test ends, whether it passed or not. From the test's own thread only.
+char *test_temp_dir(char *path);
+bool test_temp_file(char *path);
+// The same for a path the test names itself: whatever is there when the test ends is removed.
+void test_temp_path(const char *path);
+
 #define TEST(name)                                                                                 \
     static void test_##name(void);                                                                 \
     __attribute__((constructor)) static void register_##name(void) {                               \

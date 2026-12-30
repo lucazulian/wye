@@ -564,7 +564,7 @@ typedef struct Fixture {
 
 static void fixture(Fixture *f, const char *model_text) {
     snprintf(f->dir, sizeof f->dir, "/tmp/wyev-XXXXXX");
-    CHECK(mkdtemp(f->dir) != NULL);
+    CHECK(test_temp_dir(f->dir) != NULL);
     snprintf(f->model, sizeof f->model, "%s/model.txt", f->dir);
     snprintf(f->log, sizeof f->log, "%s/requests.log", f->dir);
     FILE *file = fopen(f->model, "w");
@@ -720,7 +720,7 @@ TEST(voice_server_failures) {
 TEST(voice_delete_models_only_models) {
     char dir[64];
     snprintf(dir, sizeof dir, "/tmp/wyev-XXXXXX");
-    CHECK(mkdtemp(dir) != NULL);
+    CHECK(test_temp_dir(dir) != NULL);
     ArenaMark scratch = scratch_begin(NULL);
     char *models = str_cstr(scratch.arena, str_fmt(scratch.arena, "%s/voice", dir));
     os_make_dir(models);

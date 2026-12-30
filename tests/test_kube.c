@@ -413,7 +413,7 @@ static void scenario(char *path, const char *text) {
         snprintf(path, 1024, "%s/tests/data/kube/demo.json", WYE_SOURCE_DIR);
     } else {
         snprintf(path, 1024, "/tmp/wye-kube-test-XXXXXX");
-        CHECK(os_temp_file(path));
+        CHECK(test_temp_file(path));
         CHECK(os_write_file(path, str_from_cstr(text)));
     }
     setenv("FAKE_KUBE_SCENARIO", path, 1);
