@@ -220,7 +220,8 @@ containers are built and tested by machine, some not yet with a real counterpart
   before it is chosen (View > Theme…), and a Settings tab that writes `settings.json` with
   its comments kept. In the text: indent guides, brackets colored by
   depth (`colorize_brackets`), diagnostics written in the line (`diagnostics.inline`), squares
-  of color beside the colors of a stylesheet, a minimap (`minimap.show`), and the matches of
+  of color beside the colors of a stylesheet, a minimap whose band is dragged to scroll
+  (`minimap.show`), and the matches of
   find and the diagnostics marked on the scroll bar. Bookmarks on lines, kept per project
   ([Bookmarks](documentation/bookmarks.md)); a color picker for colors written in the text
   ([Color picker](documentation/color-picker.md)); a hex editor for a file's bytes

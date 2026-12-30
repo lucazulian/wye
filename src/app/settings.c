@@ -748,7 +748,6 @@ void app_load_theme(App *app) {
                     .colorize_brackets = s->colorize_brackets,
                     .inline_diagnostics = s->inline_diagnostics,
                     .color_swatches = s->color_swatches,
-                    .minimap = s->minimap_show == MINIMAP_ALWAYS,
                     .current_line_highlight = s->current_line_highlight,
                     .show_whitespace = s->show_whitespace,
                     .row_padding = s->ui_row_padding,

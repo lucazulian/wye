@@ -71,6 +71,11 @@ void dmap_sync(DisplayMap *dm);
 u32 dmap_row_count(const DisplayMap *dm);
 // Lays out one display row. Cluster data lives in the arena.
 bool dmap_row(const DisplayMap *dm, u32 display_row, Arena *arena, DisplayRow *out);
+// Lays out up to `count` rows from `first` on, each line once, and returns how many there were:
+// for many rows of which only the beginning is looked at. Without wrapping, no more than the
+// first `max_bytes` bytes of a line are laid out, and its row ends there.
+u32 dmap_row_starts(const DisplayMap *dm, u32 first, u32 count, u32 max_bytes, Arena *arena,
+                    DisplayRow *out);
 // With BIAS_LEFT an offset at a wrap point belongs to the end of the upper
 // row, with BIAS_RIGHT to the start of the lower one.
 DisplayPoint dmap_offset_to_point(const DisplayMap *dm, u32 offset, Bias bias);

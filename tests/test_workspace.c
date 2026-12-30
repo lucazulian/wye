@@ -2267,7 +2267,7 @@ TEST(settings_of_guides_brackets_minimap_and_previews_have_their_defaults) {
     Settings s;
     settings_default(&s);
     CHECK(s.indent_guides && !s.colorize_brackets && !s.inline_diagnostics && s.color_swatches);
-    CHECK(s.minimap_show == MINIMAP_NEVER && s.preview_tabs && s.markdown_mermaid);
+    CHECK(s.minimap_show == MINIMAP_ALWAYS && s.preview_tabs && s.markdown_mermaid);
     CHECK(s.scrollbar_diagnostics == SCROLLBAR_DIAG_ALL && s.scrollbar_search_results);
     CHECK(s.window_opacity == 1.0f);
 }

@@ -132,10 +132,10 @@
     // A square of its color before each color written as a value in CSS, SCSS and Less:
     // true or false. Default: true.
     "color_swatches": true,
-    // The whole file in small beside an editor's scroll bar; a click or a drag in it
-    // scrolls there.
+    // The whole file in small beside an editor's scroll bar; a click in it scrolls there,
+    // and the band over the rows on screen can be dragged.
     "minimap": {
-        "show": "never",                // "never" (default) or "always"
+        "show": "always",               // "always" (default) or "never"
     },
     // A file opened by one click in the file tree is a preview: its tab's name is in
     // italics and the next file opened that way takes the tab, until the file is edited,

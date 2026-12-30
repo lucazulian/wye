@@ -2110,6 +2110,10 @@ static void act_toggle_keystrokes(App *app, int a, int b) {
 static void act_toggle_shortcut_hints(App *app, int a, int b) {
     hints_toggle(app);
 }
+static void act_toggle_minimap(App *app, int a, int b) {
+    bool shown = app->settings.minimap_show == MINIMAP_ALWAYS;
+    settings_view_set(app, "minimap.show", shown ? S("never") : S("always"));
+}
 static void act_close_tab(App *app, int a, int b) {
     Pane *p = app->win->active_pane;
     if (p->tabs.len) app_close_tab(app, p, p->active, false);
@@ -2871,6 +2875,7 @@ static const Action k_actions[] = {
     {"open-recent-in-new-window", act_file, FILE_OPEN_RECENT, 1},
     {"toggle-keystrokes", act_toggle_keystrokes, 0, 0},
     {"toggle-shortcut-hints", act_toggle_shortcut_hints, 0, 0},
+    {"toggle-minimap", act_toggle_minimap, 0, 0},
     {"toggle-zen-mode", act_zen, 0, 0},
     {"modal-editing-off", act_modal_editing, 0, 0},
     {"modal-editing-vim", act_modal_editing, 1, 0},

@@ -8,6 +8,7 @@ middle. While it is on:
 - the tab bar is hidden;
 - the status bar is hidden, and comes back over the text while the pointer is at the bottom edge
   of the window, so that its zen button can end it;
+- the minimap is hidden;
 - the line numbers are hidden, with the gutter's change marks, fold arrows and run buttons;
 - a text tab stands in a column of `max_width` columns in the middle of its pane. Previews,
   terminals, grids and the Containers tab keep the whole pane;

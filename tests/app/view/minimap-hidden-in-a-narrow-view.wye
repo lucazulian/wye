@@ -1,0 +1,10 @@
+# A view too narrow to spare the room has no minimap; it comes when there is room again.
+project lines
+window 700 420
+open a.txt
+---
+expect minimap off
+expect-hidden minimap
+action toggle-sidebar
+expect-match minimap ^rows 1-
+quit

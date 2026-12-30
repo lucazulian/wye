@@ -150,6 +150,49 @@ TEST(display_soft_wrap) {
     arena_free(a);
 }
 
+TEST(display_row_starts_read_only_the_beginning_of_long_lines) {
+    Arena *a = arena_new(0);
+    Buffer *b = buf_new(1, S("abcdefgh\nij\nklmnopqr"));
+    DisplayMap *dm = dmap_new(b);
+    DisplayRow rows[8];
+    CHECK_EQ(dmap_row_starts(dm, 0, 8, 3, a, rows), 3);
+    CHECK_EQ(rows[0].count, 3);
+    CHECK_EQ(rows[1].count, 2);
+    CHECK_EQ(rows[2].start, 12);
+    CHECK_EQ(rows[2].end, 15);
+    CHECK_EQ(dmap_row_starts(dm, 1, 1, 3, a, rows), 1);
+    CHECK_EQ(rows[0].buffer_row, 1);
+    CHECK_EQ(dmap_row_starts(dm, 3, 8, 3, a, rows), 0);
+    CHECK(!dmap_row(dm, 3, a, rows));
+    // A character is not cut in two, and an empty line is a row of no width.
+    Buffer *u = buf_new(1, S("ab\xc3\xa0"
+                             "cd\n\nx"));
+    DisplayMap *cut = dmap_new(u);
+    CHECK_EQ(dmap_row_starts(cut, 0, 8, 3, a, rows), 3);
+    CHECK_EQ(rows[0].count, 2);
+    CHECK_EQ(rows[0].end, 2);
+    CHECK_EQ(rows[1].width, 0);
+    dmap_free(cut);
+    buf_free(u);
+    // A wrapped line keeps all its rows, from any of them on.
+    Buffer *w = buf_new(1, S("0123456789abcdefghijklmno\nij"));
+    DisplayMap *wrapped = dmap_new(w);
+    dmap_set_wrap_width(wrapped, 10);
+    dmap_sync(wrapped);
+    CHECK_EQ(dmap_row_starts(wrapped, 1, 8, 3, a, rows), 3);
+    CHECK_EQ(rows[0].start, 10);
+    CHECK_EQ(rows[0].segment, 1);
+    CHECK_EQ(rows[0].count, 10);
+    CHECK_EQ(rows[1].start, 20);
+    CHECK_EQ(rows[1].count, 5);
+    CHECK_EQ(rows[2].buffer_row, 1);
+    dmap_free(wrapped);
+    buf_free(w);
+    dmap_free(dm);
+    buf_free(b);
+    arena_free(a);
+}
+
 TEST(display_folds) {
     Arena *a = arena_new(0);
     Buffer *b = buf_new(1, S("fn a() {\n    one\n    two\n}\nfn b() {\n    three\n}\n"));
@@ -405,4 +448,18 @@ TEST(minimap_click_puts_the_row_in_the_middle) {
     CHECK_EQ(minimap_top_for(10, 30, 30), 0);
     CHECK_EQ(minimap_top_for(0, 0, 10), 0);
     CHECK_EQ(minimap_top_for(4, 1, 10), 4);
+}
+
+TEST(minimap_band_dragged_scrolls_in_proportion) {
+    CHECK(minimap_dragged(0, 50, 200) == 0.25);
+    CHECK(minimap_dragged(0.5, 50, 200) == 0.75);
+    CHECK(minimap_dragged(0.5, -50, 200) == 0.25);
+    CHECK(minimap_dragged(0.5, 0, 200) == 0.5);
+    // Past either end the text stops.
+    CHECK(minimap_dragged(0.5, 500, 200) == 1);
+    CHECK(minimap_dragged(0.5, -500, 200) == 0);
+    // A band with nowhere to go stays where it is.
+    CHECK(minimap_dragged(0.5, 30, 0) == 0.5);
+    CHECK(minimap_dragged(0.5, 30, -4) == 0.5);
+    CHECK(minimap_dragged(0.5, 0.25f, 0.5f) == 1);
 }

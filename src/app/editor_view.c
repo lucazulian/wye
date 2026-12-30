@@ -382,7 +382,7 @@ static void reveal_cursor(EditorView *view) {
     if (y + lh > view->target_y + view->area.h - margin)
         view->target_y = y + lh - view->area.h + margin;
     f64 x = (f64)p.col * view->cell_w;
-    f64 visible = view->area.x + view->area.w - view->text_x - 3 * view->cell_w;
+    f64 visible = view->area.x + view->area.w - view->minimap.w - view->text_x - 3 * view->cell_w;
     f64 side = (f64)g_look.horizontal_scroll_margin * view->cell_w;
     if (x < view->target_x) view->target_x = x - side;
     if (x > view->target_x + visible) view->target_x = x - visible + side;
@@ -505,6 +505,8 @@ static void draw_lens_band(const EditorView *view, Renderer *r, FontSet *fonts, 
 #define SWATCH_MAX_BYTES MB(2)  // a longer stylesheet gets none
 #define BRACKETS_ON_SCREEN 2048 // brackets colored by depth in one frame
 #define MINIMAP_COLUMNS 90      // of the text, shown in the minimap
+#define MINIMAP_LINE_BYTES (MINIMAP_COLUMNS * 16) // of a line, read for those columns
+#define MINIMAP_MAX_STYLED MB(1) // a minimap over more text than this is in one color
 #define MINIMAP_MIN_WIDTH 6     // a view narrower than this many minimaps has none
 #define DRAG_MINIMAP 5          // EditorView.drag while the pointer drags in the minimap
 
@@ -624,7 +626,7 @@ bool eview_update(EditorView *view, f64 dt, FontMetrics m, RectF area, f32 scale
         DisplayMap *dm = editor_display(ed);
         u32 wide = widest_cols(view);
         wide = MAX(wide, dmap_offset_to_point(dm, sel_head(editor_primary(ed)), BIAS_RIGHT).col);
-        f64 room = (f64)(area.x + area.w - view->text_x);
+        f64 room = (f64)(area.x + area.w - view->minimap.w - view->text_x);
         max_x = MAX(0, (f64)(wide + 8) * view->cell_w - room);
     }
     view->target_y = clampd(view->target_y, 0, max_y);
@@ -1174,11 +1176,25 @@ static u32 rows_on_screen(const EditorView *view) {
     return (u32)MAX(view->area.h / MAX(view->line_h, 1), 1);
 }
 
+// The first row the minimap shows now.
+static u32 minimap_first(EditorView *view) {
+    f64 max = eview_max_scroll(view);
+    return minimap_first_row(dmap_row_count(editor_display(view->ed)), minimap_fit(view),
+                             max > 0 ? view->scroll_y / max : 0);
+}
+
+// The band of the minimap over the rows on screen.
+static RectF minimap_band(EditorView *view) {
+    RectF strip = view->minimap;
+    f32 top = (f32)eview_row_at(view, view->scroll_y, NULL) - (f32)minimap_first(view);
+    return (RectF){strip.x, strip.y + top * view->minimap_line, strip.w,
+                   (f32)rows_on_screen(view) * view->minimap_line};
+}
+
 bool eview_minimap(EditorView *view, u32 *rows, u32 *first, u32 *last, u32 *top, u32 *bottom) {
     if (view->minimap.w <= 0) return false;
     u32 n = dmap_row_count(editor_display(view->ed));
-    f64 max = eview_max_scroll(view);
-    u32 from = minimap_first_row(n, minimap_fit(view), max > 0 ? view->scroll_y / max : 0);
+    u32 from = minimap_first(view);
     u32 on_top = eview_row_at(view, view->scroll_y, NULL);
     *rows = n;
     *first = from + 1;
@@ -1195,32 +1211,23 @@ static void draw_minimap(EditorView *view, Renderer *r, f32 scale) {
     DisplayMap *dm = editor_display(view->ed);
     Buffer *buf = editor_buffer(view->ed);
     u32 rows = dmap_row_count(dm), fit = minimap_fit(view);
-    f64 max = eview_max_scroll(view);
-    u32 first = minimap_first_row(rows, fit, max > 0 ? view->scroll_y / max : 0);
+    u32 first = minimap_first(view);
     u32 last = MIN(first + fit, rows);
-    view->minimap_first = first;
     f32 line = view->minimap_line, cell = MAX(1, roundf(scale));
     gfx_clip(r, &strip);
     gfx_rect(r, strip, g_theme.background);
     gfx_rect(r, (RectF){strip.x, strip.y, MAX(1, roundf(scale)), strip.h}, g_theme.gutter_line);
-    // The rows on screen.
-    u32 top = eview_row_at(view, view->scroll_y, NULL);
-    if (top + 1 > first && top < last + rows_on_screen(view))
-        gfx_rect(r,
-                 (RectF){strip.x, strip.y + ((f32)top - (f32)first) * line, strip.w,
-                         (f32)rows_on_screen(view) * line},
-                 color_alpha(g_theme.scrollbar, 0.35f));
+    gfx_rect(r, minimap_band(view), color_alpha(g_theme.scrollbar, 0.35f));
     ArenaMark scratch = scratch_begin(NULL);
     DisplayRow *drows = arena_alloc_n(scratch.arena, DisplayRow, MAX(last - first, 1));
-    u32 n = 0;
-    for (u32 row = first; row < last; row++)
-        if (dmap_row(dm, row, scratch.arena, &drows[n])) n++;
+    u32 n = dmap_row_starts(dm, first, last - first, MINIMAP_LINE_BYTES, scratch.arena, drows);
     // The colors of what is shown, as in the text.
-    Styles styles = {NULL, n ? drows[0].start : 0, n ? MIN(drows[n - 1].end + 1, buf_len(buf)) : 0};
-    if (view->syntax && styles.end > styles.start) {
-        u8 *bytes = arena_push_zero(scratch.arena, (usize)styles.end - styles.start + 1, 1);
-        syntax_highlight(view->syntax, styles.start, styles.end, bytes);
-        styles.bytes = bytes;
+    Styles styles = {0};
+    u32 from = n ? drows[0].start : 0, to = n ? MIN(drows[n - 1].end + 1, buf_len(buf)) : 0;
+    if (view->syntax && to > from && to - from <= MINIMAP_MAX_STYLED) {
+        u8 *bytes = arena_push_zero(scratch.arena, (usize)to - from + 1, 1);
+        syntax_highlight(view->syntax, from, to, bytes);
+        styles = (Styles){bytes, from, to};
     }
     for (u32 k = 0; k < n; k++) {
         const DisplayRow *row = &drows[k];
@@ -1251,12 +1258,34 @@ static void draw_minimap(EditorView *view, Renderer *r, f32 scale) {
     gfx_clip(r, NULL);
 }
 
-// A click or a drag in the minimap: the row under the pointer goes to the middle of the view.
-static void minimap_scroll(EditorView *view, f32 y) {
+// A press in the minimap takes the band over the rows on screen, to be dragged. Outside the
+// band, the row under the pointer first goes to the middle of the view.
+static void minimap_press(EditorView *view, f32 y) {
+    f64 max = eview_max_scroll(view);
+    RectF band = minimap_band(view);
+    if (y < band.y || y >= band.y + band.h) {
+        u32 rows = dmap_row_count(editor_display(view->ed));
+        u32 row =
+            minimap_row_at(minimap_first(view), rows, y - view->minimap.y, view->minimap_line);
+        f64 to = eview_row_y(view, minimap_top_for(row, rows_on_screen(view), rows));
+        view->scroll_y = clampd(to, 0, max);
+    }
+    view->target_y = view->scroll_y;
+    view->minimap_grab_y = y;
+    view->minimap_grab_scrolled = max > 0 ? view->scroll_y / max : 0;
+    view->drag = DRAG_MINIMAP;
+}
+
+// The band follows the pointer, and the text the band.
+static void minimap_drag(EditorView *view, f32 y) {
+    f64 max = eview_max_scroll(view);
+    // Where the band is with the text at its bottom; with the text at its top it is at 0.
     u32 rows = dmap_row_count(editor_display(view->ed));
-    u32 row = minimap_row_at(view->minimap_first, rows, y - view->minimap.y, view->minimap_line);
-    f64 to = eview_row_y(view, minimap_top_for(row, rows_on_screen(view), rows));
-    view->target_y = view->scroll_y = clampd(to, 0, eview_max_scroll(view));
+    f32 end =
+        (f32)eview_row_at(view, max, NULL) - (f32)minimap_first_row(rows, minimap_fit(view), 1);
+    f64 to = minimap_dragged(view->minimap_grab_scrolled, y - view->minimap_grab_y,
+                             end * view->minimap_line);
+    view->target_y = view->scroll_y = to * max;
 }
 
 usize eview_scrollbar_marks(EditorView *view, ScrollMark *out, usize max) {
@@ -1966,7 +1995,7 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
     if (view->max_x > 0 && g_look.scrollbar_show != SCROLLBAR_NEVER && view->scrollbar_alpha > 0) {
         f32 w = roundf((g_look.scrollbar_width > 0 ? g_look.scrollbar_width : 8) * scale);
         f32 inset = roundf(3 * scale), left = view->text_x;
-        f32 track = area.x + area.w - left - (max_scroll > 0 ? w + inset : 0);
+        f32 track = area.x + area.w - view->minimap.w - left - (max_scroll > 0 ? w + inset : 0);
         if (track > 0) {
             f32 len = MAX(roundf(24 * scale), track * track / (f32)(view->max_x + track));
             f32 at = left + (track - len) * (f32)(view->scroll_x / view->max_x);
@@ -2001,8 +2030,7 @@ u32 eview_hit(EditorView *view, f32 x, f32 y) {
 void eview_mouse_down(EditorView *view, f32 x, f32 y, u32 clicks, bool extend, bool add) {
     Editor *ed = view->ed;
     if (view->minimap.w > 0 && rect_contains(view->minimap, x, y)) {
-        minimap_scroll(view, y);
-        view->drag = DRAG_MINIMAP;
+        minimap_press(view, y);
         return;
     }
     u32 offset = eview_hit(view, x, y);
@@ -2050,7 +2078,7 @@ void eview_mouse_down(EditorView *view, f32 x, f32 y, u32 clicks, bool extend, b
 void eview_mouse_drag(EditorView *view, f32 x, f32 y) {
     if (!view->drag) return;
     if (view->drag == DRAG_MINIMAP) {
-        minimap_scroll(view, y);
+        minimap_drag(view, y);
         return;
     }
     view->drag_x = x;

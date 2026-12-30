@@ -24,6 +24,7 @@ void zen_apply_look(App *app) {
     g_look.blame_gutter = app->git.blame_gutter && !hide;
     g_look.gutter_folds = s->gutter_folds && !hide;
     g_look.gutter_runnables = s->gutter_runnables && !hide;
+    g_look.minimap = s->minimap_show == MINIMAP_ALWAYS && !app->win->zen.on;
 }
 
 RectF zen_text_rect(App *app, const Pane *p, RectF content) {

@@ -276,6 +276,7 @@ static const MenuDef k_bar[] = {
     {2, "Bottom", "mesh-view-bottom"},
     {1, "-", NULL},
     {1, "Toggle Soft Wrap", "toggle-wrap"},
+    {1, "Toggle Minimap", "toggle-minimap"},
     {1, "Toggle Fold", "toggle-fold"},
     {1, "Toggle Inlay Hints", "toggle-inlay-hints"},
     {1, "Toggle Keystrokes", "toggle-keystrokes"},

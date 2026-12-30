@@ -1,0 +1,15 @@
+# View > Toggle Minimap puts the minimap away and brings it back, and settings.json keeps it.
+project lines
+window 900 420
+settings {"show_sidebar": false}
+open a.txt
+---
+expect-match minimap ^rows 1-
+menu View > Toggle Minimap
+expect minimap off
+expect-hidden minimap
+restart
+expect minimap off
+action toggle-minimap
+expect-match minimap ^rows 1-
+quit

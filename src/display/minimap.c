@@ -21,3 +21,8 @@ u32 minimap_top_for(u32 row, u32 visible, u32 rows) {
     u32 top = row > visible / 2 ? row - visible / 2 : 0; // mutate: ignore: equal gives 0
     return MIN(top, last_top);
 }
+
+f64 minimap_dragged(f64 from, f32 dy, f32 travel) {
+    f64 to = travel > 0 ? from + (f64)dy / (f64)travel : from;
+    return CLAMP(to, 0.0, 1.0);
+}

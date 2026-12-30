@@ -314,6 +314,7 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | 3D Model > Top | `mesh-view-top` |  |
 | 3D Model > Bottom | `mesh-view-bottom` |  |
 | Toggle Soft Wrap | `toggle-wrap` | `alt-z` |
+| Toggle Minimap | `toggle-minimap` |  |
 | Toggle Fold | `toggle-fold` | `alt-cmd-[` |
 | Toggle Inlay Hints | `toggle-inlay-hints` |  |
 | Toggle Keystrokes | `toggle-keystrokes` | `ctrl-alt-cmd-k` |
@@ -1600,6 +1601,7 @@ is where the action is in the menu bar, when it is there.
 | `toggle-inlay-hints` |  | View > Toggle Inlay Hints | Shows or hides inlay hints |
 | `toggle-inline-completions` |  |  | Turns inline completions on or off |
 | `toggle-keystrokes` | `ctrl-alt-cmd-k` | View > Toggle Keystrokes | Shows or hides the keys being pressed |
+| `toggle-minimap` |  | View > Toggle Minimap | Shows or hides the minimap, and keeps the choice in `settings.json` |
 | `toggle-performance` |  | View > Performance | Shows or hides the performance panel |
 | `toggle-shortcut-hints` | `ctrl-cmd-/` (macOS), `alt-shift-cmd-/` (not macOS) | View > Shortcut Hints | Shows or hides the key of each button beside it |
 | `toggle-sidebar` | `cmd-b` | View > Toggle Sidebar | Shows or hides the file tree panel |

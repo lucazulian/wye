@@ -1,8 +1,8 @@
-# The minimap is off unless the settings ask for it. With it, the whole file shows in small
-# beside the scroll bar, and a click in it brings that part of the file to the middle.
+# A file opens with the whole of it in small beside the scroll bar, and a click in it brings
+# that part of the file to the middle.
 project lines
 window 900 420
-settings {"minimap": {"show": "always"}, "show_sidebar": false}
+settings {"show_sidebar": false}
 open a.txt
 ---
 key cmd-a

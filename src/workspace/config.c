@@ -159,6 +159,7 @@ void settings_default(Settings *s) {
     s->scrollbar_search_results = true;
     s->indent_guides = true;
     s->color_swatches = true;
+    s->minimap_show = MINIMAP_ALWAYS;
     s->preview_tabs = true;
     s->markdown_mermaid = true;
     s->spreadsheet_max_rows = 100000;

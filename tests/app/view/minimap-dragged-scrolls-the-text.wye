@@ -1,0 +1,39 @@
+# The band over the rows on screen is taken with the mouse and the text follows it, also in a
+# file longer than the strip: from the top of the strip to its bottom is the whole file, and
+# back. A press on the band alone moves nothing.
+project lines
+window 900 420
+settings {"show_sidebar": false, "scroll_beyond_last_line": "off"}
+open a.txt
+---
+key cmd-a
+key cmd-c
+key cmd-v
+key cmd-v
+key cmd-v
+key cmd-v
+key cmd-v
+key cmd-v
+key cmd-v
+key cmd-a
+key cmd-c
+key cmd-v
+key cmd-v
+key cmd-v
+key cmd-v
+key cmd-v
+key cmd-v
+key cmd-v
+key cmd-up
+expect scroll 1
+expect-match minimap ^rows 1-1[0-9][0-9] of 981, view 1-
+click minimap 1%
+expect scroll 1
+drag minimap 1% by 0 80
+expect-match scroll ^2[0-9][0-9]$
+key cmd-up
+drag minimap 1% to minimap 100%
+expect-match minimap of 981, view 96[0-9]-98[01]$
+drag minimap 99% to minimap 1%
+expect scroll 1
+quit

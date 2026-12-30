@@ -196,11 +196,13 @@ static u32 inlay_lower_bound(const DisplayMap *dm, u32 offset) {
     return lo;
 }
 
-static void layout_line(const DisplayMap *dm, u32 row, Arena *arena, LineLayout *out) {
+// Lays out the first `max_bytes` bytes of a line.
+static void layout_line(const DisplayMap *dm, u32 row, u32 max_bytes, Arena *arena,
+                        LineLayout *out) {
     const Rope *rope = buf_text(dm->buf);
     u32 start = rope_line_start(rope, row);
     u32 end = rope_line_end(rope, row);
-    if (end - start > DMAP_MAX_LINE) end = rope_clip(rope, start + DMAP_MAX_LINE, false);
+    if (end - start > max_bytes) end = rope_clip(rope, start + max_bytes, false);
     u32 len = end - start;
     char *text = arena_push(arena, (usize)len + 1, 1);
     rope_read(rope, start, end, text);
@@ -252,9 +254,9 @@ static void layout_line(const DisplayMap *dm, u32 row, Arena *arena, LineLayout 
     out->end = end;
 }
 
-// Range of clusters of one segment.
-static void segment_range(const LineLayout *l, u32 segment, u32 *first, u32 *last) {
-    u32 a = 0;
+// Range of clusters of one segment, looked for from cluster `from` on.
+static void segment_range(const LineLayout *l, u32 segment, u32 from, u32 *first, u32 *last) {
+    u32 a = from;
     while (a < l->count && l->clusters[a].segment < segment) a++;
     u32 b = a;
     while (b < l->count && l->clusters[b].segment == segment) b++;
@@ -276,7 +278,7 @@ static void rebuild_all(DisplayMap *dm) {
         for (u32 row = 0; row < count; row++) {
             ArenaMark m = arena_mark(scratch.arena);
             LineLayout l;
-            layout_line(dm, row, scratch.arena, &l);
+            layout_line(dm, row, DMAP_MAX_LINE, scratch.arena, &l);
             arena_reset_to(m);
             tree_push(&fresh, &(LineItem){l.segments, 0});
         }
@@ -308,7 +310,7 @@ static void resolve_dirty(DisplayMap *dm) {
         u32 row = ((const LineSummary *)cursor_start(&c))->lines;
         ArenaMark m = arena_mark(scratch.arena);
         LineLayout l;
-        layout_line(dm, row, scratch.arena, &l);
+        layout_line(dm, row, DMAP_MAX_LINE, scratch.arena, &l);
         arena_reset_to(m);
         replace_lines(dm, row, 1, 1, (LineItem){l.segments, 0});
     }
@@ -407,29 +409,60 @@ u32 dmap_row_count(const DisplayMap *dm) {
     return lines_summary(dm)->rows;
 }
 
-bool dmap_row(const DisplayMap *dm, u32 display_row, Arena *arena, DisplayRow *out) {
+// A segment of a line as a display row; `from` is a cluster at or before its first.
+static void row_of_segment(const DisplayMap *dm, u32 row, const LineLayout *l, u32 segment,
+                           u32 from, DisplayRow *out) {
+    u32 first, last;
+    segment_range(l, segment, from, &first, &last);
+    out->buffer_row = row;
+    out->segment = segment;
+    out->clusters = l->clusters + first;
+    out->count = last - first;
+    out->line_end = segment + 1 == l->segments;
+    out->start = first < l->count ? l->clusters[first].offset : l->end;
+    if (segment == 0) out->start = l->start;
+    out->end = last < l->count ? l->clusters[last].offset : l->end;
+    out->width = last > first ? l->clusters[last - 1].col + l->clusters[last - 1].width : 0;
+    out->fold_marker = out->line_end && dmap_is_hidden(dm, row + 1);
+}
+
+// The buffer line a display row is on and which of the line's rows it is.
+static bool seek_display_row(const DisplayMap *dm, u32 display_row, u32 *row, u32 *segment) {
     LineSeek s = {display_row, 0};
     TreeCursor c;
     cursor_init(&c, &dm->lines);
     if (!cursor_seek(&c, seek_row, &s)) return false;
-    u32 row = ((const LineSummary *)cursor_start(&c))->lines;
-    u32 segment = display_row - s.pos;
-    LineLayout l;
-    layout_line(dm, row, arena, &l);
-    if (segment >= l.segments) segment = l.segments - 1;
-    u32 first, last;
-    segment_range(&l, segment, &first, &last);
-    out->buffer_row = row;
-    out->segment = segment;
-    out->clusters = l.clusters + first;
-    out->count = last - first;
-    out->line_end = segment + 1 == l.segments;
-    out->start = first < l.count ? l.clusters[first].offset : l.end;
-    if (segment == 0) out->start = l.start;
-    out->end = last < l.count ? l.clusters[last].offset : l.end;
-    out->width = last > first ? l.clusters[last - 1].col + l.clusters[last - 1].width : 0;
-    out->fold_marker = out->line_end && dmap_is_hidden(dm, row + 1);
+    *row = ((const LineSummary *)cursor_start(&c))->lines;
+    *segment = display_row - s.pos;
     return true;
+}
+
+bool dmap_row(const DisplayMap *dm, u32 display_row, Arena *arena, DisplayRow *out) {
+    u32 row, segment;
+    if (!seek_display_row(dm, display_row, &row, &segment)) return false;
+    LineLayout l;
+    layout_line(dm, row, DMAP_MAX_LINE, arena, &l);
+    row_of_segment(dm, row, &l, MIN(segment, l.segments - 1), 0, out);
+    return true;
+}
+
+u32 dmap_row_starts(const DisplayMap *dm, u32 first, u32 count, u32 max_bytes, Arena *arena,
+                    DisplayRow *out) {
+    // A wrapped line's rows are known only once all of it is laid out.
+    u32 bytes = dm->wrap_width ? DMAP_MAX_LINE : MIN(max_bytes, DMAP_MAX_LINE);
+    u32 n = 0, row, segment;
+    while (n < count && seek_display_row(dm, first + n, &row, &segment)) {
+        LineLayout l;
+        layout_line(dm, row, bytes, arena, &l);
+        u32 from = 0;
+        for (segment = MIN(segment, l.segments - 1); segment < l.segments && n < count; segment++) {
+            row_of_segment(dm, row, &l, segment, from, &out[n]);
+            // The next segment begins here: only saves looking for it from the line's start.
+            from = (u32)(out[n].clusters - l.clusters) + out[n].count; // mutate: ignore
+            n++;
+        }
+    }
+    return n;
 }
 
 DisplayPoint dmap_offset_to_point(const DisplayMap *dm, u32 offset, Bias bias) {
@@ -449,7 +482,7 @@ DisplayPoint dmap_offset_to_point(const DisplayMap *dm, u32 offset, Bias bias) {
         return p;
     }
     LineLayout l;
-    layout_line(dm, row, scratch.arena, &l);
+    layout_line(dm, row, DMAP_MAX_LINE, scratch.arena, &l);
     u32 i = 0;
     while (i < l.count) {
         const DisplayCluster *c = &l.clusters[i];
@@ -647,7 +680,7 @@ void dmap_check(const DisplayMap *dm) {
         }
         ArenaMark m = arena_mark(scratch.arena);
         LineLayout l;
-        layout_line(dm, row, scratch.arena, &l);
+        layout_line(dm, row, DMAP_MAX_LINE, scratch.arena, &l);
         ASSERT(item->rows == (needs_layout(dm) ? l.segments : 1));
         arena_reset_to(m);
     }

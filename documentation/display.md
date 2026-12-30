@@ -15,6 +15,7 @@ In the tables, "Cmd" is Command on macOS and Control on Linux. "Alt" is the Opti
 | Action | Default key | Menu | What it does |
 | --- | --- | --- | --- |
 | `toggle-wrap` | Alt+Z | View > Toggle Soft Wrap | Wrap long lines of this tab at the width of the view, or stop |
+| `toggle-minimap` | | View > Toggle Minimap | Show or hide the minimap, and keep the choice in `settings.json` |
 | `toggle-fold` | Alt+Cmd+[ | View > Toggle Fold | Fold the block that starts on the cursor's line, or unfold it |
 | `toggle-inlay-hints` | | View > Toggle Inlay Hints; language servers menu | Show or hide inlay hints for this session |
 | `font-bigger`, `font-smaller` | Cmd+=, Cmd+- | View > Zoom In, Zoom Out | Text one point larger or smaller (6 to 72) |
@@ -110,12 +111,15 @@ cursor steps over it and nothing of it is saved. Clicking it opens the
 In a file of another language, the squares are those of the colors its language server
 finds, where it finds any (see [Language servers](language-servers.md)).
 
-**The minimap.** With `"minimap": {"show": "always"}` a strip left of the scroll bar shows the
-file in small: one thin line for each row, each word a bar in the color of its syntax, the
-first 90 columns. A lighter band covers the rows on screen. A click or a drag in the strip
-brings the row under the pointer to the middle of the view. When the file has more rows than
-the strip has lines, the strip shows a window of them that moves with the scrolling, from the
-first rows at the top of the file to the last at its bottom.
+**The minimap.** A file opens with a strip left of the scroll bar that shows it in small: one
+thin line for each row, each word a bar in the color of its syntax, the first 90 columns. A
+lighter band covers the rows on screen. Drag the band and the text follows it: from the top of
+the strip to its bottom is the whole file. A press outside the band first brings the row under
+the pointer to the middle of the view, and a drag goes on from there. When the file has more
+rows than the strip has lines, the strip shows a window of them that moves with the scrolling,
+from the first rows at the top of the file to the last at its bottom. View > Toggle Minimap
+(`toggle-minimap`) puts it away or brings it back, by writing `minimap.show` in
+`settings.json`. [Zen mode](zen-mode.md) hides it.
 
 **Wrap guides.** `wrap_guides` draws a thin vertical line at each column it lists, for example
 `[80, 100]`, behind the text of every editor. `show_wrap_guides: false` hides them.
@@ -509,7 +513,7 @@ icons are in [Projects and files](projects-and-files.md); the terminal's font in
     "color_swatches": true,            // squares of color in CSS, SCSS, Less, and where a
                                        // language server finds colors; default: true
     "minimap": {
-        "show": "never",               // "never" or "always"; default: "never"
+        "show": "always",              // "always" or "never"; default: "always"
     },
     "preview_tabs": {
         "enabled": true,               // default: true
@@ -656,7 +660,9 @@ stays. Numbers out of range are clamped.
 - The minimap has no marks of its own (changes, diagnostics, matches: those are on the scroll
   bar), shows no more than the first 90 columns, and is not drawn in a view narrower than six
   times its width, in a tab of excerpts (search results, a review), or in a field. It is
-  either always there or never: it does not come and go with the scrolling.
+  either always there or never: it does not come and go with the scrolling. Words are bars,
+  not small letters. Of a line that is not wrapped it reads the first 1440 bytes, and over
+  more than 1 MB of text it has one color.
 - Indent guides do not mark the level the cursor is in, and are not drawn in tabs of
   excerpts. Their step is the indent width of the tab, not what a file's own lines suggest.
 - Without a syntax tree, quotes pair only within one line of 64 KB at most, and a quote

@@ -1,0 +1,11 @@
+# Zen mode leaves the text alone: the minimap goes, and is back when it ends.
+project lines
+window 1400 700
+open a.txt
+---
+expect-match minimap ^rows 1-
+key ctrl-cmd-z
+expect minimap off
+key ctrl-cmd-z
+expect-match minimap ^rows 1-
+quit

@@ -25,6 +25,7 @@
 #include "ai/follow.h"
 #include "ai/inline_assist.h"
 #include "base/css_color.h"
+#include "display/display_map.h"
 #include "display/indent_guides.h"
 #include "display/minimap.h"
 #include "text/md_math.h"
@@ -6888,6 +6889,47 @@ PROP(minimap_prop_window_and_rows_stay_in_the_text, 300) {
     PROP_CHECK(top <= (rows > visible ? rows - visible : 0));
     // Further down the text never means an earlier window.
     PROP_CHECK(minimap_first_row(rows, fit, MIN(scrolled + 0.1, 1.0)) >= first);
+}
+
+PROP(display_prop_row_starts_agree_with_single_rows, 200) {
+    Arena *a = arena_new(0);
+    Buffer *b = buf_new(1, prop_utf8(p, 300));
+    DisplayMap *dm = dmap_new(b);
+    dmap_set_wrap_width(dm, prop_u32(p, 2) ? 8 + prop_u32(p, 12) : 0);
+    u32 lines = rope_line_count(buf_text(b));
+    if (lines > 2) dmap_fold(dm, 0, 1 + prop_u32(p, lines - 2));
+    dmap_sync(dm);
+    u32 total = dmap_row_count(dm), first = prop_u32(p, total + 2), count = 1 + prop_u32(p, 40);
+    DisplayRow *rows = arena_alloc_n(a, DisplayRow, count);
+    u32 n = dmap_row_starts(dm, first, count, DMAP_MAX_LINE, a, rows);
+    PROP_CHECK(n == (first < total ? MIN(count, total - first) : 0));
+    for (u32 i = 0; i < n; i++) {
+        DisplayRow r;
+        PROP_CHECK(dmap_row(dm, first + i, a, &r));
+        PROP_CHECK(r.buffer_row == rows[i].buffer_row && r.segment == rows[i].segment);
+        PROP_CHECK(r.start == rows[i].start && r.end == rows[i].end);
+        PROP_CHECK(r.count == rows[i].count && r.width == rows[i].width);
+        PROP_CHECK(r.line_end == rows[i].line_end && r.fold_marker == rows[i].fold_marker);
+        for (u32 k = 0; k < r.count; k++)
+            PROP_CHECK(r.clusters[k].offset == rows[i].clusters[k].offset &&
+                       r.clusters[k].col == rows[i].clusters[k].col);
+    }
+    dmap_free(dm);
+    buf_free(b);
+    arena_free(a);
+}
+
+PROP(minimap_prop_a_drag_and_back_returns, 300) {
+    f64 from = (f64)prop_u32(p, 1000) / 1000.0;
+    f32 travel = (f32)(1 + prop_u32(p, 2000));
+    f32 dy = (f32)prop_u32(p, 4000) - 2000;
+    f64 to = minimap_dragged(from, dy, travel);
+    PROP_CHECK(to >= 0 && to <= 1);
+    // Further down the strip is never further up the text.
+    PROP_CHECK(minimap_dragged(from, dy + 1, travel) >= to);
+    // Unless it met an end, the band moved by as much as the pointer.
+    if (to > 0 && to < 1) PROP_CHECK(fabs((to - from) * (f64)travel - (f64)dy) < 0.001);
+    PROP_CHECK(minimap_dragged(from, 0, travel) == from);
 }
 
 // A formula of valid text comes out as valid text on one line, whatever its commands.

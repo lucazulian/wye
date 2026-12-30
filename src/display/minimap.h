@@ -22,4 +22,11 @@ u32 minimap_row_at(u32 first, u32 rows, f32 y, f32 line_h);
 // rows it shows, without going past either end of the text.
 u32 minimap_top_for(u32 row, u32 visible, u32 rows);
 
+// How far down the text is scrolled (0 to 1) once the band over the rows on screen, taken when
+// it was scrolled `from`, was dragged `dy` pixels (up when negative). `travel` is how many
+// pixels the band moves between the top and the bottom of the text; without any, nothing moves.
+// Reckoned from where the drag began, so the band stays under the pointer although the strip's
+// window of a long text moves meanwhile.
+f64 minimap_dragged(f64 from, f32 dy, f32 travel);
+
 #endif

@@ -374,11 +374,13 @@ typedef struct EditorView {
     RectF area;
     f32 gutter_w, text_x, cell_w, line_h;
     f32 blame_w; // the part of gutter_w that is the blame column; 0 without one
-    // The minimap ("minimap": { "show": "always" }): where it is (no width: there is none),
-    // the first row it showed in the last frame and the height of one of its lines.
+    // The minimap ("minimap": { "show": "always" }): where it is (no width: there is none) and
+    // the height of one of its lines; while it is dragged, where the pointer took it and how
+    // far down the text was scrolled then (0 to 1).
     RectF minimap;
-    u32 minimap_first;
     f32 minimap_line;
+    f32 minimap_grab_y;
+    f64 minimap_grab_scrolled;
     f32 cursor_x, cursor_y;
     // What modal editing changes in the drawing, set before each frame (modal_editing.c); all
     // zero when it is off.
