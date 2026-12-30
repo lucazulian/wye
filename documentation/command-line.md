@@ -261,6 +261,10 @@ after each command are a test's only.
 | `db-state PATH` | Writes the data sources' state as text to a file |
 | `wait-docker TEXT` | The same as `wait-for`, on the Containers tab's state: boxes, cards with their state and position, links with their kind, the selection, the detail. It never holds an environment value |
 | `docker-state PATH` | Writes that state as text to a file |
+| `wait-podman TEXT`, `podman-state PATH` | The same two, on the Podman tab's state |
+| `wait-kube TEXT` | The same as `wait-for`, on the Kubernetes tab's state: the engine, boxes, cards, links, the detail |
+| `kube-state PATH` | Writes that state as text to a file |
+| `wait-lsp TEXT` | The same as `wait-for`, on what the language servers said of the active text: the queries `hover`, `completion`, `lens.lines`, `swatches`, `inline-completion`, `linked-edit` and `status`, each on a line after its name |
 | `wait-browser TEXT` | The same as `wait-for`, on the state of the agents' browsers and of the Browser tab (the query `browser`, see [Testing](testing.md)) |
 | `browser-state PATH` | Writes that state as text to a file |
 | `voice-audio PATH` | A WAV file (8- or 16-bit PCM, 8 to 48 kHz) that stands for the microphone: voice input hears it from its next recording on, a screen recording from its start. A relative path is in the project |

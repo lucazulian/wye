@@ -389,6 +389,15 @@ typedef struct AccessibilitySettings {
     bool sound[LINE_SOUND_COUNT];
 } AccessibilitySettings;
 
+// "base_keymap": the keys of another editor over Wye's defaults (workspace/keymap.h), or
+// Wye's alone. The names after "wye" are those of keymap_base_name, in its order.
+typedef enum BaseKeymap {
+    BASE_KEYMAP_WYE,
+    BASE_KEYMAP_VSCODE,
+    BASE_KEYMAP_JETBRAINS,
+    BASE_KEYMAP_SUBLIME
+} BaseKeymap;
+
 // "modal_editing": Vim's or Helix's keys over Wye's own (editor/modal.h), or neither.
 typedef enum ModalEditing {
     MODAL_EDITING_OFF,
@@ -609,7 +618,7 @@ typedef struct Settings {
     bool inlay_hints;
     bool semantic_highlighting;
     bool document_highlights; // the other uses of the name at the cursor, from the server
-    bool code_lens;           // the servers' notes after a line: "3 references", "Run test"
+    bool code_lens;           // the servers' notes above a line: "3 references", "Run test"
     bool format_on_type;      // the server formats as its trigger characters are typed
     SpellSettings spell;      // "spell_check"
     // The index of a registry of extensions: https://, file:// or a path (from the project's
@@ -625,6 +634,7 @@ typedef struct Settings {
     bool tree_sizes;            // each entry of the file tree with its size on disk
     KeycastSettings keystrokes; // the keys pressed, shown on screen ("keystrokes")
     u8 modal_editing;           // ModalEditing
+    u8 base_keymap;             // BaseKeymap
     ModalSettings modal;        // "modal"
     ZenSettings zen;            // what zen mode takes away ("zen_mode")
     AccessibilitySettings accessibility;

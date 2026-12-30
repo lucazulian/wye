@@ -1,0 +1,16 @@
+# An edited hex tab has no text, but opening a file must leave its bytes and undo alone.
+project basic
+open a.txt
+---
+action open-in-hex-editor
+text ff
+expect dirty true
+click tree "b.txt"
+expect tab b.txt
+expect-match tabs a\.txt \(hex\)
+click tab "a.txt (hex)"
+expect dirty true
+expect-match hex row: 00000000  FF
+action undo
+expect-match hex row: 00000000  6C
+quit

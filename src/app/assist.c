@@ -919,21 +919,40 @@ bool assist_format_then_save(App *app, OpenDoc *od) {
 
 // --- completion -------------------------------------------------------------------
 
+// Drops the requests of a list on its way: their answers no longer come.
+static void menu_cancel_requests(Completion *m, LspDoc *doc) {
+    lsp_cancel(doc, m->request);
+    for (usize i = 0; i < ARRAY_LEN(m->more_requests); i++) lsp_cancel(doc, m->more_requests[i]);
+    m->request = 0;
+    memset(m->more_requests, 0, sizeof m->more_requests);
+    m->waiting = 0;
+}
+
+// The memory of the list shown gives way to that of another list (or of none).
+static void menu_take(Completion *m, Arena *arena, Arena *reply_arena) {
+    if (m->arena) arena_free(m->arena);
+    if (m->reply_arena) arena_free(m->reply_arena);
+    for (u32 i = 0; i < m->more_count; i++) arena_free(m->more[i]);
+    m->more_count = 0;
+    m->arena = arena;
+    m->reply_arena = reply_arena;
+    m->parts = 0;
+}
+
 static void menu_close(App *app) {
     Completion *m = &app->assist.menu;
     if (m->tab) {
-        lsp_cancel(m->tab->od->lsp, m->request);
+        menu_cancel_requests(m, m->tab->od->lsp);
         lsp_cancel(m->tab->od->lsp, m->resolve_request);
     }
     m->request = m->resolve_request = m->resolved = 0;
+    m->waiting = 0;
     if (m->open) app->dirty = true;
     m->open = false;
     m->tab = NULL;
     m->items = NULL;
     m->count = 0;
-    if (m->arena) arena_free(m->arena);
-    if (m->reply_arena) arena_free(m->reply_arena);
-    m->arena = m->reply_arena = NULL;
+    menu_take(m, NULL, NULL);
 }
 
 typedef struct Ranked {
@@ -1100,19 +1119,15 @@ static void add_snippet_items(App *app, const Tab *t, const Rope *text, u32 at, 
 static void snippet_completion(App *app, Tab *t) {
     Completion *m = &app->assist.menu;
     if (m->tab != t) menu_close(app);
-    lsp_cancel(t->od->lsp, m->request);
+    menu_cancel_requests(m, t->od->lsp);
     Arena *arena = arena_new(0);
     LspCompletionItem *items = NULL;
     u32 count = 0, head = head_of(t);
     add_snippet_items(app, t, buf_text(editor_buffer(t->ed)), head, arena, &items, &count);
-    if (m->arena) arena_free(m->arena);
-    if (m->reply_arena) arena_free(m->reply_arena);
+    menu_take(m, arena, NULL);
     m->tab = t;
-    m->request = 0;
     m->at = buf_anchor_at(editor_buffer(t->ed), head, BIAS_LEFT);
     m->at_offset = head;
-    m->arena = arena;
-    m->reply_arena = NULL;
     m->items = items;
     m->count = count;
     m->incomplete = false;
@@ -1154,47 +1169,68 @@ void act_configure_snippets(App *app, int a, int b) {
     scratch_end(scratch);
 }
 
+// The answer of one of the file's servers that complete. The first answer with items is the
+// list, with the person's snippets; the items of the others are added to it as they come.
 static void on_completion(void *user, u64 tag, LspReply *reply) {
     App *app = user;
     Completion *m = &app->assist.menu;
-    if (!m->tab || tag_of(m->tab) != tag) return;
-    m->request = 0;
-    m->at = m->next_at;
-    m->at_offset = m->next_offset;
+    if (!m->tab || tag - tag_of(m->tab) >= LSP_ASK_MAX || !m->waiting) return;
+    if (--m->waiting == 0) {
+        m->request = 0;
+        memset(m->more_requests, 0, sizeof m->more_requests);
+    }
+    bool first = m->parts == 0;
     Arena *arena = arena_new(0);
     LspCompletionItem *items = NULL;
     bool incomplete = false;
     u32 n = reply->result ? lsp_parse_completion(reply, arena, &items, &incomplete) : 0;
     // The person's snippets come along, for the text the list was asked for.
-    add_snippet_items(app, m->tab, &reply->at.text, m->at_offset, arena, &items, &n);
+    if (first && !m->waiting)
+        add_snippet_items(app, m->tab, &reply->at.text, m->next_offset, arena, &items, &n);
     if (!n) {
         arena_free(arena);
-        menu_close(app);
+        // Nothing from this server: the others may still have something.
+        if (first && !m->waiting) menu_close(app);
         return;
     }
-    if (m->arena) arena_free(m->arena);
-    if (m->reply_arena) arena_free(m->reply_arena);
-    m->arena = arena;
-    m->reply_arena = lsp_reply_keep(reply);
-    m->items = items;
-    m->count = n;
-    m->incomplete = incomplete;
-    m->resolved = 0;
+    if (first) {
+        if (m->waiting)
+            add_snippet_items(app, m->tab, &reply->at.text, m->next_offset, arena, &items, &n);
+        menu_take(m, arena, lsp_reply_keep(reply));
+        m->at = m->next_at;
+        m->at_offset = m->next_offset;
+        m->items = items;
+        m->count = n;
+        m->incomplete = incomplete;
+        m->resolved = 0;
+    } else {
+        // After the items that are there, which keep their places.
+        LspCompletionItem *all = arena_alloc_n(arena, LspCompletionItem, m->count + n);
+        memcpy(all, m->items, m->count * sizeof *all);
+        memcpy(all + m->count, items, n * sizeof *all);
+        m->more[m->more_count++] = arena;
+        m->more[m->more_count++] = lsp_reply_keep(reply);
+        m->items = all;
+        m->count += n;
+        m->incomplete = m->incomplete || incomplete;
+    }
+    m->parts++;
     // Items without a range replace the word before the cursor.
     u32 word = m->at_offset;
     char c;
     while (word > 0 && rope_read(&reply->at.text, word - 1, word, &c) == 1 && is_word_byte((u8)c))
         word--;
-    for (u32 i = 0; i < n; i++) {
-        if (items[i].has_range) continue;
-        items[i].has_range = true;
-        items[i].start = word;
-        items[i].end = m->at_offset;
+    for (u32 i = 0; i < m->count; i++) {
+        if (m->items[i].has_range) continue;
+        m->items[i].has_range = true;
+        m->items[i].start = word;
+        m->items[i].end = m->at_offset;
     }
     m->open = true;
     menu_filter(app);
     // A partial list for an older word: what is being typed may be missing.
-    if (m->open && incomplete && !reply->doc_unchanged) request_completion(app, '_');
+    if (m->open && !m->waiting && m->incomplete && !reply->doc_unchanged)
+        request_completion(app, '_');
 }
 
 // The same list when it comes from the host of a shared project: its items
@@ -1204,6 +1240,7 @@ void assist_remote_completion(App *app, u64 request, const struct SessionComplet
     Completion *m = &app->assist.menu;
     if (!m->tab || m->request != request || !collab_is_remote(m->tab->od)) return;
     m->request = 0;
+    m->waiting = 0;
     m->at = m->next_at;
     m->at_offset = m->next_offset;
     Arena *arena = arena_new(0);
@@ -1219,10 +1256,7 @@ void assist_remote_completion(App *app, u64 request, const struct SessionComplet
                                        .has_range = true,
                                        .start = m->at_offset - MIN(in[i].before, m->at_offset),
                                        .end = m->at_offset + in[i].after};
-    if (m->arena) arena_free(m->arena);
-    if (m->reply_arena) arena_free(m->reply_arena);
-    m->arena = arena;
-    m->reply_arena = NULL;
+    menu_take(m, arena, NULL);
     m->items = items;
     m->count = count;
     m->incomplete = incomplete;
@@ -1249,15 +1283,12 @@ static bool sql_completion(App *app, Tab *t) {
     }
     add_snippet_items(app, t, buf_text(editor_buffer(t->ed)), head_of(t), arena, &items, &count);
     if (m->tab != t) menu_close(app);
-    if (m->arena) arena_free(m->arena);
-    if (m->reply_arena) arena_free(m->reply_arena);
+    menu_cancel_requests(m, t->od->lsp);
+    menu_take(m, arena, NULL);
     u32 head = head_of(t);
     m->tab = t;
-    m->request = 0;
     m->at = buf_anchor_at(editor_buffer(t->ed), head, BIAS_LEFT);
     m->at_offset = head;
-    m->arena = arena;
-    m->reply_arena = NULL;
     m->items = items;
     m->count = count;
     m->incomplete = false;
@@ -1286,19 +1317,26 @@ static void request_completion(App *app, char trigger) {
     }
     // An open menu stays up, filtered, until the new list arrives.
     if (m->tab != t) menu_close(app);
-    lsp_cancel(t->od->lsp, m->request);
+    menu_cancel_requests(m, t->od->lsp);
     char context[64] = "{\"triggerKind\":1}";
     if (trigger && !is_word_byte((u8)trigger))
         snprintf(context, sizeof context, "{\"triggerKind\":2,\"triggerCharacter\":\"%s%c\"}",
                  trigger == '"' || trigger == '\\' ? "\\" : "", trigger);
     u32 head = head_of(t);
-    u64 id = remote ? collab_lsp_request(app, t, SLSP_COMPLETION, head, trigger)
-                    : lsp_request_at(t->od->lsp, "textDocument/completion", head,
-                                     (LspExtra){"context", str_from_cstr(context)}, on_completion,
-                                     app, tag_of(t));
-    if (!id) return;
+    // Every server of the file that completes is asked: their items make one list.
+    u64 ids[LSP_ASK_MAX] = {0};
+    u32 sent = 1;
+    if (remote)
+        ids[0] = collab_lsp_request(app, t, SLSP_COMPLETION, head, trigger);
+    else
+        sent = lsp_request_all_at(t->od->lsp, "textDocument/completion", head,
+                                  (LspExtra){"context", str_from_cstr(context)}, on_completion, app,
+                                  tag_of(t), ids, LSP_ASK_MAX);
+    if (!sent || !ids[0]) return;
     m->tab = t;
-    m->request = id;
+    m->request = ids[0];
+    memcpy(m->more_requests, ids + 1, sizeof m->more_requests);
+    m->waiting = sent;
     m->next_at = buf_anchor_at(editor_buffer(t->ed), head, BIAS_LEFT);
     m->next_offset = head;
 }
@@ -1379,7 +1417,8 @@ static void accept_completion(App *app, bool enter) {
     LspCompletionItem *it = selected_item(m);
     if (!it) return;
     Tab *t = m->tab;
-    LspDoc *doc = t->od->lsp;
+    // The server that gave the item is the one that knows the rest of it.
+    LspDoc *doc = it->doc ? it->doc : t->od->lsp;
     u32 head = head_of(t), before = replaced_before(m, it, head);
     u32 after = it->end > m->at_offset ? it->end - m->at_offset : 0;
     ArenaMark scratch = scratch_begin(NULL);
@@ -1394,8 +1433,7 @@ static void accept_completion(App *app, bool enter) {
     // Imports may only come when the item is resolved; ask before the text
     // changes, so the answer refers to the text the list was made for.
     if (it->raw && !it->additional && lsp_doc_can(doc, "completionProvider.resolveProvider"))
-        lsp_request_value(doc, "completionItem/resolve", it->raw, on_accept_resolved, app,
-                          tag_of(t));
+        lsp_request_to(doc, "completionItem/resolve", it->raw, on_accept_resolved, app, tag_of(t));
     BufferSnapshot at = buf_snapshot(editor_buffer(t->ed));
     Snippet sn = {.text = it->insert};
     if (it->snippet) {
@@ -1440,29 +1478,35 @@ static void resolve_selected(App *app) {
     LspCompletionItem *it = selected_item(m);
     if (!it || !it->raw || it->documentation.len || m->resolve_request) return;
     u64 tag = (u64)(it - m->items) + 1;
-    if (m->resolved == tag || !lsp_doc_can(m->tab->od->lsp, "completionProvider.resolveProvider"))
-        return;
+    LspDoc *from = it->doc ? it->doc : m->tab->od->lsp;
+    if (m->resolved == tag || !lsp_doc_can(from, "completionProvider.resolveProvider")) return;
     m->resolved = tag;
-    m->resolve_request = lsp_request_value(m->tab->od->lsp, "completionItem/resolve", it->raw,
-                                           on_resolved, app, tag);
+    m->resolve_request =
+        lsp_request_to(from, "completionItem/resolve", it->raw, on_resolved, app, tag);
 }
 
 // --- hover and signature help -------------------------------------------------------
 
 static void popup_close(App *app, Popup *p) {
-    if (p->tab && !p->debug) lsp_cancel(p->tab->od->lsp, p->request);
+    if (p->tab && !p->debug) {
+        lsp_cancel(p->tab->od->lsp, p->request);
+        for (usize i = 0; i < ARRAY_LEN(p->more_requests); i++)
+            lsp_cancel(p->tab->od->lsp, p->more_requests[i]);
+    }
     if (p->open) app->dirty = true;
     p->open = false;
     p->box = (RectF){0};
     p->scroll = 0;
     p->tab = NULL;
     p->request = 0;
+    memset(p->more_requests, 0, sizeof p->more_requests);
+    p->waiting = 0;
 }
 
 // Problems under the pointer first, then what the server knows.
 static void show_hover(App *app, const LspDiagnostic *d, u32 n, Str info, bool markdown) {
     Popup *p = &app->assist.hover;
-    p->request = 0;
+    if (!p->waiting) p->request = 0;
     ArenaMark scratch = scratch_begin(NULL);
     Str text = S("");
     for (u32 i = 0; i < n; i++)
@@ -1488,13 +1532,28 @@ static void show_hover(App *app, const LspDiagnostic *d, u32 n, Str info, bool m
 static void on_hover(void *user, u64 tag, LspReply *reply) {
     App *app = user;
     Popup *p = &app->assist.hover;
-    if (!p->tab || tag_of(p->tab) != tag) return;
+    if (!p->tab || tag - tag_of(p->tab) >= LSP_ASK_MAX || !p->waiting) return;
+    if (--p->waiting == 0) memset(p->more_requests, 0, sizeof p->more_requests);
     ArenaMark scratch = scratch_begin(NULL);
     LspDiagnostic *d;
     u32 n = lsp_diagnostics(lsp_doc_primary(reply->doc), scratch.arena, &d);
     bool markdown;
     Str info = lsp_parse_markup_rich(json_get(reply->result, "contents"), scratch.arena, &markdown);
-    show_hover(app, d, n, info, markdown);
+    // What each server of the file knows, one under the other in the order they answer.
+    Assist *as = &app->assist;
+    Str said = str_from_cstr(as->hover_said ? as->hover_said : "");
+    if (str_trim(info).len) {
+        bool rule = said.len && (markdown || as->hover_said_markdown);
+        said = str_fmt(scratch.arena, "%.*s%s%.*s", STR_ARG(said),
+                       rule       ? "\n\n---\n\n"
+                       : said.len ? "\n\n"
+                                  : "",
+                       STR_ARG(str_trim(info)));
+        set_text(&as->hover_said, said);
+        as->hover_said_markdown = as->hover_said_markdown || markdown;
+    }
+    // A server with nothing to say is not the last word while others have not answered.
+    if (said.len || !p->waiting) show_hover(app, d, n, said, as->hover_said_markdown);
     scratch_end(scratch);
 }
 
@@ -1586,12 +1645,21 @@ static void request_hover(App *app, Tab *t, u32 offset, bool by_mouse) {
     if (p->tab == t && p->start == start && p->end == end) return; // already there
     popup_close(app, p);
     if (request_debug_hover(app, t, start, end, by_mouse)) return;
-    u64 id = collab_is_remote(t->od) ? collab_lsp_request(app, t, SLSP_HOVER, offset, 0)
-                                     : lsp_request_at(t->od->lsp, "textDocument/hover", offset,
-                                                      NO_EXTRA, on_hover, app, tag_of(t));
-    if (!id) return;
+    // Every server of the file that knows about the place is asked.
+    u64 ids[LSP_ASK_MAX] = {0};
+    u32 sent = 1;
+    if (collab_is_remote(t->od))
+        ids[0] = collab_lsp_request(app, t, SLSP_HOVER, offset, 0);
+    else
+        sent = lsp_request_all_at(t->od->lsp, "textDocument/hover", offset, NO_EXTRA, on_hover, app,
+                                  tag_of(t), ids, LSP_ASK_MAX);
+    if (!sent || !ids[0]) return;
+    set_text(&app->assist.hover_said, S(""));
+    app->assist.hover_said_markdown = false;
     *p = (Popup){.tab = t,
-                 .request = id,
+                 .request = ids[0],
+                 .more_requests = {ids[1], ids[2], ids[3]},
+                 .waiting = collab_is_remote(t->od) ? 0 : sent,
                  .text = p->text,
                  .at = buf_anchor_at(editor_buffer(t->ed), start, BIAS_LEFT),
                  .start = start,
@@ -2149,6 +2217,7 @@ void assist_shutdown(App *app) {
     array_free(&as->menu.shown);
     user_snippets_free(&as->snippets);
     free(as->hover.text);
+    free(as->hover_said);
     free(as->signature.text);
     actions_clear(as);
     array_free(&as->actions_arenas);

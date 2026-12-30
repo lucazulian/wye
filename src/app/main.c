@@ -737,8 +737,10 @@ void app_dispatch_event(App *app, const Event *ev) {
         if (ev->button == 1 && color_picker_swatch_click(app, t, ev->x, ev->y)) break;
         const u32 cmd = OS_CMD_MOD;
         if ((ev->mods & cmd) && rect_contains(pane->content, ev->x, ev->y)) {
-            editor_set_cursor(t->ed, eview_hit(&t->view, ev->x, ev->y));
-            app_run_action(app, "go-to-definition");
+            // A link the language server reports opens; any other place asks for the definition.
+            u32 at = eview_hit(&t->view, ev->x, ev->y);
+            editor_set_cursor(t->ed, at);
+            if (!lspx_open_link_at(app, t, at)) app_run_action(app, "go-to-definition");
             break;
         }
         eview_mouse_down(&t->view, ev->x, ev->y, ev->clicks, (ev->mods & MOD_SHIFT) != 0,

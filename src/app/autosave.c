@@ -113,34 +113,32 @@ void editorconfig_indent(App *app, OpenDoc *od, u32 *indent, u32 *tab, bool *use
         *indent = *tab;
 }
 
-void editorconfig_on_save(App *app, OpenDoc *od, bool *trim, bool *newline) {
-    const EditorConfig *ec = editorconfig_rules(app, od);
-    if (ec->trim_trailing_whitespace >= 0) *trim = ec->trim_trailing_whitespace == 1;
-    if (ec->insert_final_newline >= 0) *newline = ec->insert_final_newline == 1;
+void editorconfig_file_format(const EditorConfig *ec, Document *doc) {
     // A lone CR is not a line ending a document can be written with: left as it is.
-    if (ec->end_of_line == EC_EOL_LF) od->doc->line_ending = LINE_ENDING_LF;
-    if (ec->end_of_line == EC_EOL_CRLF) od->doc->line_ending = LINE_ENDING_CRLF;
+    if (ec->end_of_line == EC_EOL_LF) doc->line_ending = LINE_ENDING_LF;
+    if (ec->end_of_line == EC_EOL_CRLF) doc->line_ending = LINE_ENDING_CRLF;
     Encoding encoding;
     bool bom;
-    if (editorconfig_charset(app, od, &encoding, &bom) &&
-        (encoding != od->doc->encoding || bom != od->doc->has_bom))
-        doc_set_encoding(od->doc, encoding, bom);
+    if (editorconfig_charset(ec, doc, &encoding, &bom) &&
+        (encoding != doc->encoding || bom != doc->has_bom))
+        doc_set_encoding(doc, encoding, bom);
 }
 
-bool editorconfig_charset(App *app, OpenDoc *od, Encoding *encoding, bool *bom) {
+bool editorconfig_charset(const EditorConfig *ec, const Document *doc, Encoding *encoding,
+                          bool *bom) {
     static const Encoding k_charsets[] = {
         [EC_CHARSET_UTF8] = ENCODING_UTF8,         [EC_CHARSET_UTF8_BOM] = ENCODING_UTF8,
         [EC_CHARSET_LATIN1] = ENCODING_ISO_8859_1, [EC_CHARSET_UTF16BE] = ENCODING_UTF16BE,
         [EC_CHARSET_UTF16LE] = ENCODING_UTF16LE,
     };
-    u8 charset = editorconfig_rules(app, od)->charset;
+    u8 charset = ec->charset;
     if (charset == EC_CHARSET_UNSET || charset >= ARRAY_LEN(k_charsets)) return false;
     *encoding = k_charsets[charset];
     // EditorConfig says nothing of the mark of UTF-16: a file that is in it already keeps
     // what it has, and one written in it for the first time gets the mark, which tells
     // every reader what the bytes are.
     if (charset == EC_CHARSET_UTF16BE || charset == EC_CHARSET_UTF16LE)
-        *bom = od->doc->encoding != *encoding || od->doc->has_bom;
+        *bom = doc->encoding != *encoding || doc->has_bom;
     else
         *bom = charset == EC_CHARSET_UTF8_BOM;
     return true;

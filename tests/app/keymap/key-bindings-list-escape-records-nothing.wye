@@ -1,0 +1,14 @@
+# Escape while keys are recorded leaves the binding and keymap.json as they were.
+project basic
+open a.txt
+---
+action edit-key-bindings
+text toggle sidebar
+key enter
+key ctrl-x
+key escape
+expect keymap.recording off
+expect status key binding not changed
+expect binding toggle-sidebar cmd-b
+expect keymap.file (missing)
+quit

@@ -1,0 +1,11 @@
+# With "base_keymap": "jetbrains" the keys of that editor work: Cmd+D duplicates the line,
+# where Wye's own Cmd+D selects the next occurrence. Keys it does not name stay Wye's.
+project basic
+open a.txt
+settings {"base_keymap": "jetbrains"}
+---
+expect binding duplicate-line-down cmd-d
+key cmd-d
+expect text line one\nline one\nline two\nline three\n
+expect binding save cmd-s
+quit

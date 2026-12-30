@@ -40,7 +40,8 @@ hexadecimal after `0x` (`0x1000`) or before `h` (`1000h`). One past the end goes
 byte. The status bar shows the cursor's offset and its byte; clicking it asks for an offset.
 The context menu of the bytes has Undo, Redo, Go to Offset…, Switch Column and Save.
 
-Undo goes back one byte at a time; the two digits typed in one byte are one change. A hex tab
+Undo goes back one byte at a time. The two digits typed in one byte are one change.
+Opening another file leaves the hex tab open with its edits and undo history. A hex tab
 with changes has the mark of unsaved changes on its tab and is asked about when it closes,
 when its window closes and when Wye quits, like a text file. [Hot exit](hot-exit.md) does not
 keep it: its changes are saved or lost when the window closes.

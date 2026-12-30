@@ -457,7 +457,11 @@ and what is said after it, in place of the messages the summary stands for.
 
 It happens by itself when the conversation the model last read filled `ai.compact_at` percent
 (80) of the model's window, before the next request goes: also in the middle of a turn, between
-two steps, and the turn then goes on from the summary. **Compact Thread**
+two steps, and the turn then goes on from the summary. Wye keeps the last token count with
+the thread, so a summary due before the next request is still due after a restart. For an
+older thread saved without a count, Wye waits for the model to report one.
+
+**Compact Thread**
 (`agent-compact-thread`, in the Agent menu and in the panel's context menu) does it at once,
 while the agent is idle and something was said since the last summary.
 
@@ -646,6 +650,12 @@ Typing what it says keeps it; typing anything else drops it.
 A completion is at most one line. It is asked for only when there is a single cursor and no
 selection, in files of the project that the ignore rules do not leave out. It sends the file's
 name and the text around the cursor: up to 6 KB before and 1 KB after.
+
+A file whose language server offers inline completions (`textDocument/inlineCompletion`) gets
+them from the server, and the model is not asked: the server already has the file, so the
+ignore rules do not apply, and no model needs to be set up. What the server offers is shown and
+taken the same way, its first line when it has several. See
+[Language servers](language-servers.md).
 
 Completions are off while edit predictions are on. `"inline_completions": false` turns them off;
 `toggle-inline-completions` turns them off or on for the current run.

@@ -64,7 +64,15 @@ Vulkan builds). On other systems, set `server_path` to a `llama-server` of your 
 ### What is shown
 
 - **An insertion within one line** appears as ghost text at its place.
-- **Any other change** appears in a box beside the lines, showing what they become. Added text
+- **Whole lines added** between the lines that are there appear as ghost lines, where they
+  would be: the lines below move down to make room, and the line numbers skip them. This holds
+  for lines added before a line, and for text added at the end of a line that goes on over
+  more lines; the part that stays on that line is ghost text there.
+
+  ![A comment that asks for a function, and the function offered under it as three ghost lines](screenshots/edit-prediction-lines.png)
+
+- **Any other change** (text replaced or removed, or new lines in the middle of a line)
+  appears in a box beside the lines, showing what they become. Added text
   has the theme color `prediction_added` behind it; text that would go away is marked in place
   with `prediction_removed`. The text itself does not move. The box shows at most 12 lines.
 - **A change outside the view** is a hint at the top or bottom edge. The first Tab moves the
@@ -217,7 +225,11 @@ It needs the network for the downloads (1.5 GB or 5.1 GB).
   the answers are unverified.
 - Predictions are for the file with the cursor only. Nothing from the language server goes into
   the prompt. There is no remote provider.
-- A change that adds lines is shown in the box, not as ghost lines. The box shows at most 12
+- New lines in the middle of a line, and any change that replaces text, are shown in the box,
+  not as ghost lines. Ghost lines are not wrapped and have no syntax colors: they are drawn in
+  the color of inlays (`inlay`). Their drawing is application code that no headless test
+  reaches: where they go is tested (`predict_layout`), and that they show and are taken by
+  `make smoke-predict`. The box shows at most 12
   lines.
 - Two windows that use `custom` models with different files share one server, so the second
   gets the first one's model.

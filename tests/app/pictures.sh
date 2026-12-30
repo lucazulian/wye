@@ -86,6 +86,18 @@ edit_predictions() {
     shoot edit-predictions "$run/project" --no-lsp
 }
 
+# A function offered as ghost lines under the comment that asks for it, by the same model.
+edit_prediction_lines() {
+    run=$root/edit-prediction-lines
+    mkdir -p "$run/project" "$run/config"
+    printf '#include <math.h>\n\n\ndouble square_area(double side) {\n    return side * side;\n}\n' \
+        > "$run/project/circle.c"
+    printf 'load-ms 100\n' > "$run/model.gguf"
+    printf '{ "inline_blame": false, "edit_predictions": { "enabled": true, "model": "custom", "server_path": "%s", "custom": { "prompt_format": "sweep", "debounce_ms": 50, "model_path": "%s" } } }\n' \
+        "$bin/fake_model" "$run/model.gguf" > "$run/config/settings.json"
+    shoot edit-prediction-lines "$run/project" --no-lsp
+}
+
 # A board debugged through tests/fake_gdb.c: registers and the peripherals of its chip.
 embedded() {
     run=$root/embedded
@@ -183,7 +195,7 @@ agent_browser() {
     test -s "$out/agent-browser.bmp" || { echo "pictures.sh: agent-browser.bmp was not taken" >&2; exit 1; }
 }
 
-all="language_servers terminal data_sources edit_predictions embedded collaboration remote_development voice_input recording agent_browser"
+all="language_servers terminal data_sources edit_predictions edit_prediction_lines embedded collaboration remote_development voice_input recording agent_browser"
 [ $# -gt 0 ] || set -- $all
 for picture; do
     "$(echo "$picture" | tr - _)"

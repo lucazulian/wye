@@ -87,6 +87,7 @@ enum {
     GIT_IGNORE,
     GIT_AMEND,              // the staged changes and the message, into the last commit
     GIT_STAGE_LINES,        // the changed lines of the selection
+    GIT_UNSTAGE_LINES,      // the staged changes of the selection's lines
     GIT_STASH,              // every change, untracked files included, into a new stash
     GIT_STASH_POP,          // a stash chosen from a list: applied, then dropped
     GIT_STASH_APPLY,        // applied, and kept

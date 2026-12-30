@@ -506,6 +506,9 @@ static const struct {
     {"highlights", "documentHighlightProvider"},
     {"code_lens", "codeLensProvider"},
     {"links", "documentLinkProvider"},
+    {"colors", "colorProvider"},
+    {"linked_editing", "linkedEditingRangeProvider"},
+    {"inline_completion", "inlineCompletionProvider"},
     {"folding", "foldingRangeProvider"},
     {"selection", "selectionRangeProvider"},
     {"hierarchy", "callHierarchyProvider"},
@@ -559,6 +562,9 @@ static const char *capability_of(const char *method) {
         {"codeLens/resolve", "codeLensProvider"},
         {"textDocument/documentLink", "documentLinkProvider"},
         {"documentLink/resolve", "documentLinkProvider"},
+        {"textDocument/documentColor", "colorProvider"},
+        {"textDocument/linkedEditingRange", "linkedEditingRangeProvider"},
+        {"textDocument/inlineCompletion", "inlineCompletionProvider"},
         {"textDocument/foldingRange", "foldingRangeProvider"},
         {"textDocument/selectionRange", "selectionRangeProvider"},
         {"textDocument/prepareCallHierarchy", "callHierarchyProvider"},
@@ -696,11 +702,11 @@ u64 lsp_request_doc(LspDoc *doc, const char *method, LspExtra extra, LspCallback
     return request_end(doc, method, &m, id, fn, user, tag);
 }
 
-u64 lsp_request_at(LspDoc *doc, const char *method, u32 offset, LspExtra extra, LspCallback fn,
-                   void *user, u64 tag) {
+// A request about a position, to the server of this very document.
+static u64 position_request_to(LspDoc *doc, const char *method, u32 offset, LspExtra extra,
+                               LspCallback fn, void *user, u64 tag) {
     Message m;
     u64 id;
-    doc = route(doc, capability_of(method));
     if (!request_begin(doc, method, &m, &id)) return 0;
     json_begin_object(&m.w);
     begin_text_document(&m.w, doc);
@@ -710,6 +716,29 @@ u64 lsp_request_at(LspDoc *doc, const char *method, u32 offset, LspExtra extra, 
     write_extra(&m.w, extra);
     json_end_object(&m.w);
     return request_end(doc, method, &m, id, fn, user, tag);
+}
+
+u64 lsp_request_at(LspDoc *doc, const char *method, u32 offset, LspExtra extra, LspCallback fn,
+                   void *user, u64 tag) {
+    return position_request_to(route(doc, capability_of(method)), method, offset, extra, fn, user,
+                               tag);
+}
+
+u32 lsp_request_all_at(LspDoc *doc, const char *method, u32 offset, LspExtra extra, LspCallback fn,
+                       void *user, u64 tag, u64 *ids, u32 cap) {
+    LspDoc *top = doc && doc->primary ? doc->primary : doc;
+    const char *capability = capability_of(method);
+    u32 bit = capability ? feature_bit(str_from_cstr(capability), true) : 0;
+    u32 sent = 0;
+    for (usize i = 0; top && capability && i <= top->extras.len && sent < cap; i++) {
+        LspDoc *d = i ? top->extras.items[i - 1] : top;
+        // A server whose "features" are listed is asked for those alone.
+        if (i && d->features && !(d->features & bit)) continue;
+        if (!server_can(d, capability)) continue;
+        ids[sent] = position_request_to(d, method, offset, extra, fn, user, tag + sent);
+        if (ids[sent]) sent++;
+    }
+    return sent;
 }
 
 u64 lsp_request_on_type(LspDoc *doc, u32 offset, char ch, Str options, LspCallback fn, void *user,
@@ -1046,6 +1075,7 @@ static const char k_client_capabilities[] =
     "\"onTypeFormatting\":{},\"documentHighlight\":{},\"codeLens\":{},"
     "\"documentLink\":{\"tooltipSupport\":true},\"foldingRange\":{\"lineFoldingOnly\":true},"
     "\"selectionRange\":{},\"callHierarchy\":{},\"typeHierarchy\":{},"
+    "\"colorProvider\":{},\"linkedEditingRange\":{},\"inlineCompletion\":{},"
     "\"inlayHint\":{},"
     "\"semanticTokens\":{\"requests\":{\"full\":true},\"formats\":[\"relative\"],"
     "\"tokenTypes\":[\"namespace\",\"type\",\"class\",\"enum\",\"interface\",\"struct\","

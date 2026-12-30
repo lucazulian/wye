@@ -1,0 +1,12 @@
+# In a file that is not a stylesheet, the colors its language server finds have a square of
+# their color before them.
+project servers
+lsp
+settings {"lsp": {"c": {"command": ["@BIN@/fake_lsp"]}}}
+open page.c
+---
+advance 500
+wait-lsp swatches 2
+expect swatches 2
+expect-visible swatch 2
+quit

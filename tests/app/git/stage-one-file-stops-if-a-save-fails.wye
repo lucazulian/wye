@@ -1,0 +1,15 @@
+# The file on disk can be staged, but it no longer has all the edits.
+project encodings
+git
+open latin1.txt
+---
+text ok
+action save
+advance 1000
+text Ω
+action git-panel
+action git-toggle-staged
+expect-match status cannot write
+expect dirty true
+expect git "diff --cached --name-only"
+quit

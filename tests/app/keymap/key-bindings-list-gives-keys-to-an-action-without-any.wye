@@ -1,0 +1,16 @@
+# An action that has no keys is in the list too, and gets keys the same way; keys another
+# action had are said to have been taken from it.
+project basic
+open a.txt
+---
+expect binding sort-lines 
+action edit-key-bindings
+text sort lines
+expect picker.item 1 Sort lines
+expect picker.sub 1 no keys
+key enter
+key cmd-b
+key enter
+expect status cmd-b runs Sort lines (it ran Toggle sidebar)
+expect binding sort-lines cmd-b
+quit

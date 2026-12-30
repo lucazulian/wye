@@ -48,8 +48,7 @@ bool app_save_now(App *app, OpenDoc *od) {
     if (od->hex) return hex_view_save(app, od);
     if (refuse_unsavable(app, od)) return false;
     drop_waiting_format(od);
-    bool trim = false, newline = false; // done by whitespace_on_save; here the line endings
-    editorconfig_on_save(app, od, &trim, &newline);
+    editorconfig_file_format(editorconfig_rules(app, od), od->doc);
     if (app_refuse_unencodable(app, od)) return false;
     // As late as can be: a save that waited for the formatter never writes over what changed
     // on disk meanwhile. Save asks about it; a person who chose to overwrite accepted the file
@@ -92,10 +91,14 @@ static Editor *doc_editor(App *app, const OpenDoc *od) {
 // remove_trailing_whitespace_on_save and ensure_final_newline_on_save, as an edit that undo
 // takes back.
 static void whitespace_on_save(App *app, OpenDoc *od) {
+    if (od->multi || od->binary) return;
     bool trim = app->settings.remove_trailing_whitespace_on_save;
     bool newline = app->settings.ensure_final_newline_on_save;
-    if (!od->multi) editorconfig_on_save(app, od, &trim, &newline);
-    if ((!trim && !newline) || od->multi || od->binary) return;
+    const EditorConfig *ec = editorconfig_rules(app, od);
+    editorconfig_file_format(ec, od->doc);
+    if (ec->trim_trailing_whitespace >= 0) trim = ec->trim_trailing_whitespace == 1;
+    if (ec->insert_final_newline >= 0) newline = ec->insert_final_newline == 1;
+    if (!trim && !newline) return;
     Editor *ed = doc_editor(app, od);
     if (!ed) return;
     if (trim) editor_trim_trailing_whitespace(ed, true, is_markdown(app, od));
@@ -178,16 +181,26 @@ static void save_file(App *app, OpenDoc *od) {
     save_doc(app, od);
 }
 
-// Save As writes the document under `abs` (taken), which no other document has, and the
-// document takes that name; nothing changes when the file cannot be written.
-static void save_as_write(App *app, OpenDoc *od, char *abs) {
-    if (refuse_unsavable(app, od) || app_refuse_unencodable(app, od)) {
-        free(abs);
-        return;
+// The new name decides the encoding and line endings, but only a successful write adopts them.
+static bool write_as(App *app, OpenDoc *od, const char *abs) {
+    Document before = *od->doc;
+    if (app->settings.editorconfig) {
+        EditorConfig rules;
+        editorconfig_resolve(&rules, abs);
+        editorconfig_file_format(&rules, od->doc);
     }
-    drop_waiting_format(od);
-    if (!doc_save(od->doc, abs)) {
+    if (!app_refuse_unencodable(app, od)) {
+        drop_waiting_format(od);
+        if (doc_save(od->doc, abs)) return true;
         app_set_status(app, "cannot save %s: %s", abs, strerror(errno));
+    }
+    *od->doc = before;
+    return false;
+}
+
+// Save As takes ownership of `abs`.
+static void save_as_write(App *app, OpenDoc *od, char *abs) {
+    if (!write_as(app, od, abs)) {
         free(abs);
         return;
     }
@@ -202,12 +215,18 @@ static void save_as_write(App *app, OpenDoc *od, char *abs) {
 
 static void ask_replace(App *app, OpenDoc *od);
 
+static bool open_in_any_project(const Wye *wye, const char *path) {
+    for (usize i = 0; i < wye->apps.len; i++)
+        if (app_find_doc(wye->apps.items[i], path)) return true;
+    return false;
+}
+
 static void replace_answer(App *app, const PickItem *item, Str text) {
     UNUSED(text);
     if (item->ref != 0) return;
     OpenDoc *od = answered_save(app, ask_replace);
     if (!od) return;
-    if (app_find_doc(app, app->win->asked.save_path)) {
+    if (open_in_any_project(app->wye, app->win->asked.save_path)) {
         app_set_status(app, "%s is already open", app->win->asked.save_path);
         return;
     }
@@ -247,7 +266,7 @@ static void save_as_answer(App *app, const PickItem *item, Str text) {
         return;
     }
     FileInfo info = os_file_info(abs);
-    if (app_find_doc(app, abs) || (info.exists && info.is_dir)) {
+    if (open_in_any_project(app->wye, abs) || (info.exists && info.is_dir)) {
         app_set_status(app, info.is_dir ? "%s is a folder" : "%s is already open", abs);
         free(abs);
         return;
@@ -318,15 +337,15 @@ static void save_all(App *app, bool now) {
     for (usize i = 0; i < app->docs.len; i++) {
         OpenDoc *od = app->docs.items[i];
         if (!app_needs_saving(od)) continue;
-        if (od->hex) {
-            if (hex_view_save(app, od))
-                saved_files++;
-            else
-                skipped++;
-        } else if (!od->path || doc_disk_state(od->doc) == DISK_MODIFIED)
-            skipped++;
-        else if (now ? app_save_now(app, od) : save_doc(app, od))
+        bool ok = false;
+        if (od->hex)
+            ok = hex_view_save(app, od);
+        else if (od->path && doc_disk_state(od->doc) != DISK_MODIFIED)
+            ok = now ? app_save_now(app, od) : save_doc(app, od);
+        if (ok)
             saved_files++;
+        else
+            skipped++;
     }
     if (skipped)
         app_set_status_as(app, ANNOUNCE_SAVE, "saved %u files, %u need attention", saved_files,

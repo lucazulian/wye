@@ -942,7 +942,8 @@ Tab *app_open_path(App *app, const char *path) {
     Tab *t = tab_new(app, od);
     // Replace a pristine untitled tab instead of leaving it behind.
     Tab *cur = app_active_tab(app);
-    if (cur && !cur->od->path && cur->od->views == 1 && buf_len(cur->od->doc->buf) == 0 &&
+    if (cur && cur->kind == TAB_TEXT && !cur->od->path && !cur->od->title &&
+        !cur->od->shared_name && cur->od->views == 1 && buf_len(cur->od->doc->buf) == 0 &&
         !buf_can_undo(cur->od->doc->buf)) {
         pane->tabs.items[pane->active] = t;
         tab_free(app, cur);
@@ -1189,6 +1190,7 @@ static void picker_init(App *app) {
 void picker_open(App *app, PickerKind kind, const char *title, PickAccept accept) {
     picker_init(app);
     Picker *p = &app->win->picker;
+    if (p->thread_index) agent_search_closed(app);
     if (!p->open)
         p->return_focus = app->win->focus == FOCUS_PICKER ? FOCUS_EDITOR : app->win->focus;
     crypto_wipe(p->secret, sizeof p->secret);
@@ -1199,6 +1201,7 @@ void picker_open(App *app, PickerKind kind, const char *title, PickAccept accept
     p->free_text = false;
     p->preselect = 0;
     p->two_lines = false;
+    p->match_detail = false;
     p->tab_count = p->tab = 0;
     p->on_tab = NULL;
     p->header[0] = p->create_hint[0] = 0;
@@ -1237,8 +1240,6 @@ static int item_cmp(const void *a_, const void *b_) {
     return strcmp(a->label, b->label);
 }
 
-static void action_title(const char *name, char *out, usize cap);
-
 // Rebuilds the list for the current query.
 static void picker_refresh(App *app) {
     Picker *p = &app->win->picker;
@@ -1261,8 +1262,10 @@ static void picker_refresh(App *app) {
     if (p->kind == PICK_LIST) {
         for (usize i = 0; i < p->all.len; i++) {
             PickItem item = p->all.items[i];
-            if (fuzzy_find(query, str_from_cstr(item.label), &item.score))
-                array_push(&p->items, item);
+            bool found = fuzzy_find(query, str_from_cstr(item.label), &item.score);
+            if (!found && p->match_detail && item.detail[0])
+                found = fuzzy_find(query, str_from_cstr(item.detail), &item.score);
+            if (found) array_push(&p->items, item);
         }
     } else if (p->kind == PICK_SYMBOLS) {
         Tab *tab = app_active_tab(app);
@@ -1285,7 +1288,7 @@ static void picker_refresh(App *app) {
     } else if (p->kind == PICK_COMMANDS) {
         for (u32 i = 0; i < app_action_count(); i++) {
             PickItem item = {.ref = i};
-            action_title(app_action_name(i), item.label, sizeof item.label);
+            app_action_title(app_action_name(i), item.label, sizeof item.label);
             if (!fuzzy_find(query, str_from_cstr(item.label), &item.score)) continue;
             const char *keys = app_binding_for(app, app_action_name(i));
             snprintf(item.detail, sizeof item.detail, "%s", keys ? keys : "");
@@ -1989,12 +1992,24 @@ static u32 pane_views(const Pane *p, const OpenDoc *od) {
     return n;
 }
 
-// Whether closing App.win lets go of `od`: no other window shows it and no tab of excerpts
-// holds it.
-static bool goes_with_window(App *app, const OpenDoc *od) {
-    if (app->windows.len == 1) return true;
-    const AppWindow *w = app->win;
-    return od->refs == 0 && pane_views(w->root_pane, od) + pane_views(w->dock, od) == od->views;
+static bool all_views_here(const AppWindow *w, const OpenDoc *od) {
+    return pane_views(w->root_pane, od) + pane_views(w->dock, od) == od->views;
+}
+
+// Each document of excerpts holds a source once, however many tabs show the excerpts.
+// Closing their last view releases the source too.
+static bool lost_with_window(const App *app, const OpenDoc *od) {
+    if (app->windows.len == 1) return lost_on_exit(app, od);
+    if (!needs_saving(od) || !all_views_here(app->win, od)) return false;
+    u32 held = od->refs;
+    for (usize i = 0; held && i < app->docs.len; i++) {
+        const OpenDoc *excerpts = app->docs.items[i];
+        if (!excerpts->sources.len || excerpts->refs || !all_views_here(app->win, excerpts))
+            continue;
+        for (usize k = 0; k < excerpts->sources.len; k++)
+            if (excerpts->sources.items[k] == od) held--;
+    }
+    return held == 0;
 }
 
 // What closing App.win would lose or stop: the files with unsaved changes that only it shows,
@@ -2005,15 +2020,10 @@ static u32 window_unsaved(App *app) {
     // The last window closes its project, whose unsaved texts hot exit keeps for the next
     // time the folder is opened. A window closed beside others is gone for good: what only
     // it shows is asked about.
-    bool last = app->windows.len == 1;
     for (usize i = 0; i < app->docs.len; i++)
         if (app->docs.items[i]->format_deadline_ns) app_save_now(app, app->docs.items[i]);
-    if (last) hot_exit_flush(app);
-    for (usize i = 0; i < app->docs.len; i++) {
-        OpenDoc *od = app->docs.items[i];
-        if (!goes_with_window(app, od)) continue;
-        unsaved += last ? lost_on_exit(app, od) : needs_saving(od);
-    }
+    if (app->windows.len == 1) hot_exit_flush(app);
+    for (usize i = 0; i < app->docs.len; i++) unsaved += lost_with_window(app, app->docs.items[i]);
     return unsaved;
 }
 
@@ -2031,11 +2041,9 @@ static void close_window_answer(App *app, const PickItem *item, Str text) {
     bool saving = app->win->picker.items.len == 3;
     if (item->ref + 1 >= app->win->picker.items.len) return;
     if (saving && item->ref == 0) {
-        bool last = app->windows.len == 1;
         for (usize i = 0; i < app->docs.len; i++) {
             OpenDoc *od = app->docs.items[i];
-            if (!goes_with_window(app, od)) continue;
-            if (last ? !lost_on_exit(app, od) : !needs_saving(od)) continue;
+            if (!lost_with_window(app, od)) continue;
             if (!od->path && !od->hex) {
                 app_set_status(app, "not saved: use Save As first");
                 return;
@@ -2965,6 +2973,7 @@ static const Action k_actions[] = {
     {"settings-page-up", act_settings_view, SETTINGS_VIEW_SCROLL, -2},
     {"settings-page-down", act_settings_view, SETTINGS_VIEW_SCROLL, 2},
     {"open-default-keymap", act_open_defaults, 1, 0},
+    {"edit-key-bindings", act_edit_key_bindings, 0, 0},
     {"configure-snippets", act_configure_snippets, 0, 0},
     {"font-bigger", act_font, 1, 0},
     {"font-smaller", act_font, -1, 0},
@@ -3024,6 +3033,7 @@ static const Action k_actions[] = {
     {"git-ignore-file", act_git, GIT_IGNORE, 0},
     {"git-amend", act_git, GIT_AMEND, 0},
     {"git-stage-lines", act_git, GIT_STAGE_LINES, 0},
+    {"git-unstage-lines", act_git, GIT_UNSTAGE_LINES, 0},
     {"git-stash", act_git, GIT_STASH, 0},
     {"git-stash-pop", act_git, GIT_STASH_POP, 0},
     {"git-stash-apply", act_git, GIT_STASH_APPLY, 0},
@@ -3641,7 +3651,7 @@ const char *app_action_name(u32 index) {
 }
 
 // "select-next-occurrence" -> "Select next occurrence"
-static void action_title(const char *name, char *out, usize cap) {
+void app_action_title(const char *name, char *out, usize cap) {
     usize i = 0;
     for (; name[i] && i + 1 < cap; i++) out[i] = name[i] == '-' ? ' ' : name[i];
     out[i] = 0;
@@ -3871,21 +3881,24 @@ static const char *focus_context(const App *app) {
 // Whether a press finds the binding: with no sequence started, a single press or the first of a
 // sequence; with one started, only the sequences that start with it and go on with this press.
 static bool binding_matches(const App *app, const Binding *b, u32 mods, u32 key) {
-    if (app->win->chord.key)
-        return b->key1 == app->win->chord.key && b->mods1 == app->win->chord.mods &&
-               b->key == key && b->mods == mods;
-    return app_binding_starts_with(b, mods, key);
+    u32 done = app->win->chord.count;
+    return b->count > done && !memcmp(b->press, app->win->chord.press, done * sizeof *b->press) &&
+           b->press[done].key == key && b->press[done].mods == mods;
 }
 
-// Runs what a press found: the action, or for the first press of a sequence, the wait for the
-// second.
+// Runs what a press found: the action, or for a press that is not the last of a sequence, the
+// wait for the next.
 static bool binding_run(App *app, const Binding *b) {
     if (!b->action[0]) return false; // unbound by the user
-    if (b->key1 && !app->win->chord.key) {
-        app->win->chord.mods = b->mods1;
-        app->win->chord.key = b->key1;
+    u32 done = app->win->chord.count;
+    if (b->count > done + 1) {
+        app->win->chord.press[done] = b->press[done];
+        app->win->chord.count = done + 1;
+        // The presses so far, as the binding writes them.
+        const char *end = b->keys;
+        for (u32 i = 0; i <= done && end; i++) end = strchr(end + (i ? 1 : 0), ' ');
         snprintf(app->win->chord.keys, sizeof app->win->chord.keys, "%.*s",
-                 (int)(strchr(b->keys, ' ') - b->keys), b->keys);
+                 end ? (int)(end - b->keys) : (int)strlen(b->keys), b->keys);
         app_set_status(app, "%s ...", app->win->chord.keys);
         return true;
     }
@@ -3929,17 +3942,17 @@ static bool dispatch_key(App *app, u32 mods, u32 key) {
         dispatch_in(app, "ghost", true, mods, key))
         return true;
     // Tab expands an Emmet abbreviation that is plainly one.
-    if (app->win->focus == FOCUS_EDITOR && !app->win->chord.key &&
+    if (app->win->focus == FOCUS_EDITOR && !app->win->chord.count &&
         bound_in(app, "emmet", mods, key) && emmet_tab_applies(app) &&
         dispatch_in(app, "emmet", true, mods, key))
         return true;
     // And a live template's abbreviation (refactor.c).
-    if (app->win->focus == FOCUS_EDITOR && !app->win->chord.key &&
+    if (app->win->focus == FOCUS_EDITOR && !app->win->chord.count &&
         bound_in(app, "template", mods, key) && template_tab_applies(app) &&
         dispatch_in(app, "template", true, mods, key))
         return true;
     // Up and Down on the debug console's last line go through what was evaluated.
-    if (app->win->focus == FOCUS_EDITOR && !app->win->chord.key &&
+    if (app->win->focus == FOCUS_EDITOR && !app->win->chord.count &&
         bound_in(app, "debug-history", mods, key) && debug_history_applies(app) &&
         dispatch_in(app, "debug-history", true, mods, key))
         return true;
@@ -3958,7 +3971,7 @@ static bool dispatch_key(App *app, u32 mods, u32 key) {
     }
     // A password being typed: only these keys touch it, and nothing reaches a Buffer.
     if (app->win->picker.open && app->win->focus == FOCUS_PICKER &&
-        app->win->picker.kind == PICK_SECRET && !app->win->chord.key) {
+        app->win->picker.kind == PICK_SECRET && !app->win->chord.count) {
         Picker *p = &app->win->picker;
         if (key == KEY_BACKSPACE) {
             if (mods & (MOD_SUPER | MOD_ALT | MOD_CTRL)) p->secret_len = 0;
@@ -3983,7 +3996,7 @@ static bool dispatch_key(App *app, u32 mods, u32 key) {
         // What the terminal does not keep for itself goes to the program.
         if (dispatch_in(app, context, true, mods, key)) return true;
         // The second press of a sequence is the keymap's, whatever the modifiers.
-        if ((mods & MOD_SUPER) || app->win->chord.key)
+        if ((mods & MOD_SUPER) || app->win->chord.count)
             return dispatch_in(app, context, false, mods, key);
         return terminal_key(app_active_tab(app), mods, key);
     }
@@ -4024,23 +4037,35 @@ bool app_key_press(App *app, u32 mods, u32 key, u32 key_char) {
     // type it. Escape, arrows and the like bring none, so nothing is waited for after them.
     bool types = !(mods & (MOD_SUPER | MOD_CTRL)) && key >= 32 && key < 127;
     app->win->chord.eat_text = false;
-    if (!app->win->chord.key && !app->win->ctx.open &&
+    // Keys pressed for a binding are recorded, not run.
+    if (key_record_on(app)) {
+        app->win->chord.eat_text = types;
+        return key_record_press(app, mods, key);
+    }
+    if (!app->win->chord.count && !app->win->ctx.open &&
         modal_editing_key(app, focus_context(app), mods, key, key_char)) {
         // Helix's Alt keys type a character on macOS: not into the text.
         app->win->chord.eat_text = types && (mods & MOD_ALT);
         return true;
     }
-    if (!app->win->chord.key) {
+    if (!app->win->chord.count) {
         bool found = dispatch_key(app, mods, key) ||
                      (key_char && dispatch_key(app, mods & ~MOD_SHIFT, key_char));
-        if (app->win->chord.key) app->win->chord.eat_text = types; // the first press of a sequence
+        if (app->win->chord.count)
+            app->win->chord.eat_text = types; // the first press of a sequence
         return found;
     }
-    // A modifier pressed on its way to the second key.
+    // A modifier pressed on its way to the next key.
     if (key == KEY_UNKNOWN) return true;
-    app_set_status(app, ""); // the first press, shown while waiting
+    app_set_status(app, ""); // the presses so far, shown while waiting
+    u32 done = app->win->chord.count;
     bool found = dispatch_key(app, mods, key) ||
                  (key_char && dispatch_key(app, mods & ~MOD_SHIFT, key_char));
+    if (found && app->win->chord.count > done) {
+        // The sequence goes on.
+        app->win->chord.eat_text = types;
+        return true;
+    }
     if (!found && key != KEY_ESCAPE) {
         char name[32];
         if (!key_to_name(key, name, sizeof name)) snprintf(name, sizeof name, "?");
@@ -4052,7 +4077,7 @@ bool app_key_press(App *app, u32 mods, u32 key, u32 key_char) {
                        mods & MOD_ALT ? "alt-" : "", mods & MOD_SHIFT ? "shift-" : "", cmd, name);
     }
     // The sequence ends with this press, found or not; Escape only ends it.
-    app->win->chord.key = 0;
+    app->win->chord.count = 0;
     app->win->chord.eat_text = types;
     return true;
 }
@@ -4172,7 +4197,8 @@ static void check_config_files(App *app) {
         app_load_icon_theme(app);
         app->dirty = true;
     }
-    if (app_file_mtime(keymap) != app->keymap_mtime) app_load_keymap(app);
+    // The settings name the keymap Wye's own keys are under ("base_keymap").
+    if (settings_changed || app_file_mtime(keymap) != app->keymap_mtime) app_load_keymap(app);
     scratch_end(scratch);
 }
 
@@ -4586,6 +4612,8 @@ void app_window_free(App *app) {
     buf_free(w->picker.buf);
     array_free(&w->picker.items);
     array_free(&w->picker.all);
+    agent_search_closed(app);
+    array_free(&w->picker.thread_matches);
     memset(&w->picker, 0, sizeof w->picker);
     files_project_list_free(app);
     map_free(&w->tree.expanded);

@@ -205,6 +205,8 @@ static Str answer(Arena *a, Str method, const JsonValue *params, Doc *d) {
             "\"semanticTokensProvider\":{\"full\":true,\"legend\":{\"tokenTypes\":[\"macro\"],"
             "\"tokenModifiers\":[]}},\"documentHighlightProvider\":true,"
             "\"codeLensProvider\":{\"resolveProvider\":true},\"documentLinkProvider\":{},"
+            "\"colorProvider\":true,\"linkedEditingRangeProvider\":true,"
+            "\"inlineCompletionProvider\":{},"
             "\"foldingRangeProvider\":true,\"selectionRangeProvider\":true,"
             "\"callHierarchyProvider\":true,\"typeHierarchyProvider\":true,"
             "\"documentRangeFormattingProvider\":true,"
@@ -280,6 +282,10 @@ static Str answer(Arena *a, Str method, const JsonValue *params, Doc *d) {
     if (str_eq(method, S("textDocument/hover")))
         return str_fmt(a, "{\"contents\":{\"kind\":\"plaintext\",\"value\":\"%sword %.*s\"}}",
                        g_tag, STR_ARG(word_at(a, &d->text, at)));
+    // A server with a tag offers one word of its own, so two servers' menus can be told apart.
+    if (str_eq(method, S("textDocument/completion")) && g_tag[0])
+        return str_fmt(
+            a, "{\"isIncomplete\":false,\"items\":[{\"label\":\"%scosine\",\"kind\":3}]}", g_tag);
     if (str_eq(method, S("textDocument/completion"))) {
         u32 start = at - (u32)word_at(a, &d->text, at).len;
         Str r = range(a, &d->text, start, at);
@@ -388,6 +394,43 @@ static Str answer(Arena *a, Str method, const JsonValue *params, Doc *d) {
         Str list = each(a, &d->text, S("LINK"),
                         "{\"range\":", ",\"target\":\"file:///tmp/two.c\",\"tooltip\":\"two\"}");
         return str_fmt(a, "[%.*s]", STR_ARG(list));
+    }
+    // Every "#" followed by six hexadecimal digits is a color.
+    if (str_eq(method, S("textDocument/documentColor"))) {
+        Str t = rope_to_str(&d->text, a), out = S("");
+        for (usize i = 0; i + 7 <= t.len; i++) {
+            u32 v[6], k = 0;
+            for (; t.ptr[i] == '#' && k < 6; k++) {
+                char c = t.ptr[i + 1 + k];
+                if (c >= '0' && c <= '9')
+                    v[k] = (u32)(c - '0');
+                else if (c >= 'a' && c <= 'f')
+                    v[k] = (u32)(c - 'a') + 10;
+                else
+                    break;
+            }
+            if (k < 6) continue;
+            out = str_fmt(
+                a,
+                "%.*s%s{\"range\":%.*s,\"color\":{\"red\":%g,\"green\":%g,"
+                "\"blue\":%g,\"alpha\":1}}",
+                STR_ARG(out), out.len ? "," : "", STR_ARG(range(a, &d->text, (u32)i, (u32)i + 7)),
+                (v[0] * 16 + v[1]) / 255.0, (v[2] * 16 + v[3]) / 255.0, (v[4] * 16 + v[5]) / 255.0);
+        }
+        return str_fmt(a, "[%.*s]", STR_ARG(out));
+    }
+    // A word that starts with "twin" is linked to its other occurrences.
+    if (str_eq(method, S("textDocument/linkedEditingRange"))) {
+        Str twin = word_at(a, &d->text, at);
+        if (!str_starts_with(twin, S("twin"))) return S("null");
+        return str_fmt(a, "{\"ranges\":[%.*s]}", STR_ARG(each(a, &d->text, twin, "", "")));
+    }
+    // After "inl:" the rest of the line is offered, as a replacement of the word typed.
+    if (str_eq(method, S("textDocument/inlineCompletion"))) {
+        if (at < 4 || !str_eq(str_sub(rope_to_str(&d->text, a), at - 4, at), S("inl:")))
+            return S("[]");
+        return str_fmt(a, "{\"items\":[{\"insertText\":\"inl: by the server\",\"range\":%.*s}]}",
+                       STR_ARG(range(a, &d->text, at - 4, at)));
     }
     // From each "{" to the next "}".
     if (str_eq(method, S("textDocument/foldingRange"))) {

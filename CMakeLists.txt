@@ -610,7 +610,7 @@ configure_file(tests/data/quill-night.json ${TEST_EXT_DIR}/themes/night.json COP
 # Headless building blocks of the workspace: .gitignore rules and the
 # terminal core.
 add_library(wye_workspace STATIC src/workspace/ignore.c src/workspace/project.c
-  src/workspace/config.c src/workspace/settings_schema.c src/workspace/theme_palettes.c src/workspace/icon_theme.c src/workspace/keycast.c src/workspace/project_search.c src/workspace/tasks.c src/workspace/disk_usage.c src/workspace/storage.c src/workspace/code_stats.c src/workspace/git.c src/workspace/conflict.c src/workspace/rebase.c src/workspace/spell.c src/workspace/user_snippets.c src/workspace/review.c
+  src/workspace/config.c src/workspace/keymap.c src/workspace/settings_schema.c src/workspace/theme_palettes.c src/workspace/icon_theme.c src/workspace/keycast.c src/workspace/project_search.c src/workspace/tasks.c src/workspace/disk_usage.c src/workspace/storage.c src/workspace/code_stats.c src/workspace/git.c src/workspace/conflict.c src/workspace/rebase.c src/workspace/spell.c src/workspace/user_snippets.c src/workspace/review.c
   src/workspace/test_results.c src/workspace/js_test.c src/workspace/bookmarks.c
   src/workspace/coverage.c
   src/workspace/worktree.c
@@ -880,7 +880,7 @@ add_executable(wye_tests
   tests/test_hot_exit.c
   tests/test_display.c tests/test_editor.c tests/test_modal.c tests/test_emmet.c tests/test_html_tags.c
   tests/test_regex.c tests/test_fuzzy.c tests/test_json.c tests/test_jsonc_edit.c tests/test_settings_schema.c tests/test_diff.c
-  tests/test_ignore.c tests/test_term.c tests/test_workspace.c tests/test_windows.c tests/test_language.c tests/test_cells.c tests/test_notebook.c tests/test_jupyter.c
+  tests/test_ignore.c tests/test_term.c tests/test_workspace.c tests/test_keymap.c tests/test_windows.c tests/test_language.c tests/test_cells.c tests/test_notebook.c tests/test_jupyter.c
   tests/test_test_results.c
   tests/test_bookmarks.c
   tests/test_coverage.c
@@ -976,7 +976,7 @@ endif()
 
 foreach(target utf8 rope ops converge editor regex json diff term sixel syntax lsp snippets preview multi
         dap net http wasm pg sql sqlite mysql tds git telemetry docker kube voice icons thread history control http_file testresults bookmarks spell merge3 hosting proposal plan pcb uf2 gdbmi svd code_stats
-        editorconfig emmet html_tags inline_assist html_text rule python_env pip_list python_code notebook zmtp jupyter_msg python_data instance jsonc_edit update encoding hot_exit macro agent_plan zip office import oauth mcp_remote receipt mesh a11y dbus coverage site_rules search cdp snapshot)
+        editorconfig emmet html_tags inline_assist html_text rule python_env pip_list python_code notebook zmtp jupyter_msg python_data instance jsonc_edit keymap update encoding hot_exit macro agent_plan zip office import oauth mcp_remote receipt mesh a11y dbus coverage site_rules search cdp snapshot)
   add_executable(fuzz_${target} fuzz/fuzz_${target}.c)
   target_include_directories(fuzz_${target} PRIVATE fuzz)
   target_link_libraries(fuzz_${target} PRIVATE wye_editor wye_term wye_later)
@@ -1099,7 +1099,7 @@ if(WYE_BUILD_APP)
   add_executable(wye src/app/main.c src/app/script.c src/app/ui.c src/app/widgets.c src/app/a11y.c src/app/editor_view.c src/app/workspace.c src/app/settings.c src/app/save.c src/app/file_tree.c src/app/session.c
                  src/app/panels.c src/app/assist.c src/app/lsp_more.c src/app/spell.c src/app/menus.c src/app/files.c src/app/large_files.c
                  src/app/local_history.c
-                 src/app/about.c src/app/cleanup.c src/app/tray.c src/app/defaults.c src/app/preview.c src/app/markdown_view.c src/app/pdf_view.c src/app/pcb_view.c src/app/mesh_view.c src/app/keycast.c src/app/zen.c src/app/modal_editing.c src/app/autosave.c src/app/encoding.c src/app/hot_exit.c src/app/macros.c src/app/tab_switcher.c src/app/assistant.c src/app/agent_context.c src/app/agent_web.c src/app/agent_browser.c src/app/tags.c src/app/refactor.c src/app/multi.c
+                 src/app/about.c src/app/cleanup.c src/app/tray.c src/app/defaults.c src/app/keymap_edit.c src/app/preview.c src/app/markdown_view.c src/app/pdf_view.c src/app/pcb_view.c src/app/mesh_view.c src/app/keycast.c src/app/zen.c src/app/modal_editing.c src/app/autosave.c src/app/encoding.c src/app/hot_exit.c src/app/macros.c src/app/tab_switcher.c src/app/assistant.c src/app/agent_context.c src/app/agent_web.c src/app/agent_browser.c src/app/tags.c src/app/refactor.c src/app/multi.c
                  src/app/terminal.c src/app/tests.c src/app/bookmarks.c src/app/coverage.c src/app/color_picker.c src/app/hex_view.c src/app/python.c src/app/notebook.c src/app/notebook_kernel.c src/app/data_view.c src/app/sheet_view.c src/app/git.c src/app/conflicts.c src/app/merge.c src/app/hosting.c src/app/review.c src/app/review_cards.c src/app/review_draw.c src/app/review_pages.c src/app/review_api.c src/app/review_agent.c src/app/compare.c src/app/hints.c src/app/status_bar.c src/app/telemetry.c
                  src/app/debug.c src/app/device.c
                  src/app/collab.c

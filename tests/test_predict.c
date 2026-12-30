@@ -980,6 +980,77 @@ TEST(predict_inlays_of_hints_and_predictions_coexist) {
     buf_free(buf);
 }
 
+static PredictLayout layout_of(const char *text, u32 start, u32 end, const char *with) {
+    Rope rope = rope_from_str(str_from_cstr(text));
+    PredictLayout out = predict_layout(&rope, start, end, str_from_cstr(with));
+    rope_free(&rope);
+    return out;
+}
+
+TEST(predict_layout_ghost_text_on_the_line) {
+    PredictLayout l = layout_of("int a;\nint b;\n", 5, 5, " = 1");
+    CHECK(l.ghost);
+    CHECK_STR(l.on_line, S(" = 1"));
+    CHECK_EQ(l.line_count, 0);
+    CHECK_EQ(l.lines.len, 0);
+}
+
+TEST(predict_layout_lines_below_the_end_of_a_line) {
+    // After "int a;": the rest of the line, then two lines of their own.
+    PredictLayout l = layout_of("int a;\nint b;\n", 6, 6, " // one\nint c;\nint d;");
+    CHECK(l.ghost);
+    CHECK(!l.above);
+    CHECK_STR(l.on_line, S(" // one"));
+    CHECK_STR(l.lines, S("int c;\nint d;"));
+    CHECK_EQ(l.line_count, 2);
+    // Nothing for the line itself, and an empty line at the end is a line.
+    l = layout_of("int a;\nint b;\n", 6, 6, "\nint c;\n");
+    CHECK(l.ghost);
+    CHECK(!l.above);
+    CHECK_EQ(l.on_line.len, 0);
+    CHECK_STR(l.lines, S("int c;\n"));
+    CHECK_EQ(l.line_count, 2);
+    // The end of the text is the end of a line.
+    l = layout_of("int a;", 6, 6, "\nint b;");
+    CHECK(l.ghost);
+    CHECK_STR(l.lines, S("int b;"));
+    CHECK_EQ(l.line_count, 1);
+}
+
+TEST(predict_layout_whole_lines_above_a_line) {
+    PredictLayout l = layout_of("int a;\nint b;\n", 7, 7, "int x;\nint y;\n");
+    CHECK(l.ghost);
+    CHECK(l.above);
+    CHECK_EQ(l.on_line.len, 0);
+    CHECK_STR(l.lines, S("int x;\nint y;"));
+    CHECK_EQ(l.line_count, 2);
+    // On an empty line the same holds: the line stays where it is, under them.
+    l = layout_of("a\n\nb\n", 2, 2, "x\n");
+    CHECK(l.ghost);
+    CHECK(l.above);
+    CHECK_STR(l.lines, S("x"));
+    CHECK_EQ(l.line_count, 1);
+    // Without a newline at its end the text joins the empty line: that line, and below.
+    l = layout_of("a\n\nb\n", 2, 2, "x\ny");
+    CHECK(l.ghost);
+    CHECK(!l.above);
+    CHECK_STR(l.on_line, S("x"));
+    CHECK_STR(l.lines, S("y"));
+}
+
+TEST(predict_layout_box_for_what_does_not_fit_around_the_lines) {
+    // Text that goes away.
+    CHECK(!layout_of("int a;\n", 4, 5, "b").ghost);
+    CHECK(!layout_of("int a;\n", 4, 5, "b\nc\n").ghost);
+    // New lines in the middle of a line: its end would move down.
+    CHECK(!layout_of("int a;\n", 3, 3, "x\ny").ghost);
+    // At the start of a line that has text, without a newline at the end.
+    CHECK(!layout_of("int a;\n", 0, 0, "x\ny").ghost);
+    // Nothing to show, and an offset past the text.
+    CHECK(!layout_of("int a;\n", 3, 3, "").ghost);
+    CHECK(!layout_of("int a;\n", 9, 9, "x").ghost);
+}
+
 // --- getting and running the server -------------------------------------------------------
 
 // A folder of the test's own, short enough for a socket's path, and its removal.

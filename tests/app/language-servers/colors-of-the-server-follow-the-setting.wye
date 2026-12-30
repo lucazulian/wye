@@ -1,0 +1,9 @@
+# With "color_swatches" off the server's colors have no square.
+project servers
+lsp
+settings {"color_swatches": false, "lsp": {"c": {"command": ["@BIN@/fake_lsp"]}}}
+open page.c
+---
+advance 500
+expect swatches 0
+quit

@@ -357,6 +357,9 @@ bool predict_key_applies(App *app, const char *action, u32 mods);
 void predict_not_typing(App *app, OpenDoc *od);
 // Over the text of a tab: the box of a change, or the hint at the edge.
 void predict_draw(App *app, Tab *t);
+// How the change on screen is shown, for tests: "none", "box", "ghost" for text on one
+// line, or "ghost, N lines below" ("above") for whole lines.
+Str predict_look(App *app, Arena *arena);
 // The status bar's segment, full or short; empty when off. tone: 0 plain, 1 dim, 2 bad.
 const char *predict_status_text(App *app, bool narrow, int *tone);
 enum {
@@ -465,6 +468,8 @@ const char *voice_microphone(App *app);
 void act_voice(App *app, int what, int b);
 // A completion is shown as ghost text: Tab and Escape are its keys.
 bool agent_ghost_shown(App *app);
+// The completion shown as ghost text, from where it was offered; "" when none is.
+const char *agent_ghost_text(App *app);
 // Whether the external agent of the thread shown is still opening its session: it ends by
 // itself, ready or failed, and a test waits for it.
 bool agent_starting(App *app);

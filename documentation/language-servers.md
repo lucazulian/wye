@@ -33,8 +33,11 @@ busy (indexing, for example) the status bar says what it is doing.
 | Code actions | Cmd+. shows the fixes and refactorings the server offers at the cursor. |
 | Format | Alt+Shift+F formats the whole document. Edit > Format Selection formats the selected lines only. A server that formats as you type (after `;` or `}`, as it says) does so when you type that character, unless `format_on_type` is false. |
 | Uses of a name | Rest the cursor on a name: its other uses in the file are tinted, writes and reads alike. `document_highlights` turns it off. |
-| Code lenses | Notes a server writes about a line, such as "3 references" or "Run test", shown dimmed after the line. Edit > Code Lens… lists those of the cursor's line; choosing one runs its command on the server. Commands meant for another editor are not run, and the status bar says so. `code_lens` turns them off. |
-| Links | A server's links (an `#include`, a URL in a comment): Go > Open Link opens the one at the cursor, a file in Wye, a web address in the browser. |
+| Code lenses | Notes a server writes about a line, such as "3 references" or "Run test", shown dimmed in a row of their own above the line, from where its text starts; the lines keep their numbers. A click on that row runs the line's lens, or lists them when it has several; Edit > Code Lens… lists those of the cursor's line. Choosing one runs its command on the server. Commands meant for another editor are not run, and the status bar says so. `code_lens` turns them off. |
+| Links | A server's links (an `#include`, a URL in a comment) have a thin line under them. Cmd+click (Ctrl+click on Linux) on one opens it, as Go > Open Link does for the one at the cursor: a file in Wye, a web address in the browser. |
+| Colors | In a file that is not a stylesheet, the colors a server finds in the text (`textDocument/documentColor`) have a square of their color before them, as the colors of a stylesheet have (see [Display](display.md)). `color_swatches` turns them off. |
+| Linked edits | Where a server says that two places hold one text (`textDocument/linkedEditingRange`: the two names of a tag, in a language whose tags Wye does not read itself), typing in one changes the other. `linked_edits` turns it off. |
+| Inline completions | A server that offers them (`textDocument/inlineCompletion`) is asked when typing pauses: what it would write is grey text at the cursor, written with Tab and dropped by Escape or by typing something else. See [AI agent](ai-agent.md#inline-completions). `inline_completions` turns them off. |
 | Callers and calls | Go > Show Callers lists the functions that call the one at the cursor; Go > Show Calls those it calls. They open as excerpts in a tab, as references do. |
 | Supertypes and subtypes | Go > Show Supertypes and Show Subtypes, the same way, for the type at the cursor. |
 | Folds and wider selections | Where the language has no grammar in Wye, Toggle Fold folds the server's ranges, and Expand Selection and Shrink Selection follow the server's. |
@@ -324,8 +327,9 @@ where it is and how it is read.
                     // completion, hover, signature_help, definition, type_definition,
                     // implementation, references, symbols, rename, formatting,
                     // inlay_hints, semantic_tokens, highlights, code_lens, links, folding,
-                    // selection, hierarchy. Default: [] (only what the other servers of
-                    // the file lack). Code actions come from every server.
+                    // selection, hierarchy, colors, linked_editing, inline_completion.
+                    // Default: [] (only what the other servers of the file lack). Code
+                    // actions, completions and hover come from every server.
                     "features": ["formatting"],
                     "settings": {},
                 },
@@ -362,10 +366,15 @@ Notes:
 - **Several servers for a file.** Each server of the language gets the file. Its problems are
   those of every server, together. Each request goes to one server: an additional server whose
   `features` name it first, else the language's own server if it offers it, else an additional
-  server without `features` that does. Code actions are the exception: every server of the
+  server without `features` that does. Code actions are an exception: every server of the
   file that offers them is asked, each with the problems it reported there, and Cmd+. lists
   them together once all have answered, the file's own server's first, each named with its
   server when there are several; the one you choose goes back to the server that offered it.
+  Completion and hover are the other: every server that offers them is asked (but an
+  additional server whose `features` leave them out), four at most. The completion menu
+  opens with the first answer that has something and takes in the others as they come, sorted
+  as one list; the item you choose is resolved by the server that offered it. The hover box
+  shows what each server says, the file's own server's first, one under the other.
   So pyright with ruff for formatting, and the code actions of both, is
   `"python": { "additional_servers": [ { "command": ["ruff", "server"], "features":
   ["formatting"] } ] }`. The status bar names them all, "pyright + ruff". Like any
@@ -401,8 +410,9 @@ Notes:
   are not. It lists at most 2000 places. Information and hints are never listed. Checked with
   the scripted server of `make smoke-lsp`, not with a real one.
 
-- Completion, hover and the other requests come from one server each, not merged from
-  several: only problems and code actions are.
+- Problems, code actions, completions and hover come from every server of a file; signature
+  help and the other requests come from one server each. Completions and hover ask four
+  servers at most. An item two servers both offer is listed twice.
 - Whether a server takes workspace folders is known once it has started: a file of an added
   folder opened before the project's server is ready gets an instance of its own even if it
   would have taken the folder.
@@ -413,8 +423,22 @@ Notes:
 - Undo reverts the text of a change, not the files it created, renamed or deleted: those are
   brought back from the Trash or renamed by hand. A folder is not replaced by a file or by
   another folder, even with `overwrite`.
-- Code lenses show after their line, not above it, and give way to the blame note on the
-  cursor's line. Links are opened from the menu, not by a click, and are not underlined.
+- A line's code lenses are one row of text: several are written one after the other, and a
+  click on the row lists them, it does not tell which one was under the pointer. Excerpts of
+  several files show none.
+- The colors a server finds are shown, not edited: a click on the square opens the color
+  picker only where the text is a color a stylesheet could hold, and the server is not asked
+  for other ways to write a color (`textDocument/colorPresentation`). In a stylesheet the
+  squares are Wye's own, whatever the server says.
+- Linked edits from a server follow two places: where it reports more than two, none is
+  followed. The text typed is one word on one line; the server's own pattern for it
+  (`wordPattern`) is not read. In HTML, XML, JSX and the like the pairs are found by Wye, and
+  the server is not asked.
+- Inline completions from a server are one line: of several lines offered the first is shown,
+  and of several items the first that continues what is before the cursor. A snippet's tab
+  stops are written as text. The server is not told which item was shown or taken
+  (`command`), and there is no key to ask for the next one. Checked with the scripted server
+  alone, not with one that signs in to a service, such as GitHub Copilot's.
 - The server's folds and selection ranges are used only for languages without a grammar in Wye;
   their folds have no marks in the gutter.
 - Only the project's own folder is watched for the servers, not folders added to the project,

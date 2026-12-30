@@ -1,0 +1,18 @@
+# The two projects have separate sets of documents, but the same file on disk.
+project basic
+open a.txt
+---
+action open-project-in-new-window:@PROJECT@/sub
+click tree "c.txt"
+text unsaved
+window 1
+action save-as
+key cmd-a
+text sub/c.txt
+key enter
+expect-match status /c\.txt is already open$
+expect picker closed
+expect tab a.txt
+expect window 2 dirty true
+expect file sub/c.txt nested file\n
+quit

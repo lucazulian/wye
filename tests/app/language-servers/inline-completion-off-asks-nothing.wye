@@ -1,0 +1,11 @@
+# With "inline_completions" off the server is not asked for them.
+project servers
+lsp
+settings {"inline_completions": false, "lsp": {"c": {"command": ["@BIN@/fake_lsp"]}}}
+open page.c
+---
+key cmd-down
+text inl:
+advance 400
+expect inline-completion
+quit

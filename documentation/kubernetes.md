@@ -14,6 +14,10 @@ certificates, tokens, `exec` plugins such as `aws eks get-token` or `gke-gcloud-
 works as it does in a terminal. Nothing talks to the cluster before the tab is opened, and the
 proxy stops when the tab is closed.
 
+If the server says a watch is too far behind (HTTP 410), Wye lists that kind of object
+again and starts a new watch from the version returned with the list. Other kinds keep
+their own watches.
+
 ![A Kubernetes cluster as a graph by namespace: Ingress, Services and workloads linked, a Deployment in CrashLoopBackOff selected and its pods in the dock](screenshots/kubernetes.png)
 
 ## Opening it

@@ -1,0 +1,15 @@
+# A file with two language servers: the hover box holds what each of them says about the word,
+# the file's own server first.
+project formatting
+lsp
+settings {"lsp": {"c": {"command": ["@BIN@/fake_lsp"], "additional_servers": [{"command": ["@BIN@/fake_lsp", "--tag", "second "]}]}}}
+open other.c
+---
+# The folder is trusted first: a server Wye does not know starts only then.
+key down
+key enter
+click text 1:6
+action hover
+wait-lsp second word
+expect hover word other\n\nsecond word other
+quit

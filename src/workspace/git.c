@@ -9,16 +9,22 @@
 #include <stdlib.h>
 #include <unistd.h>
 
-GitResult git_run(Arena *arena, const char *dir, const char *const *args) {
-    u32 n = 0;
+// Runs git after `before`, the words that come first on its command line (through NULL).
+static GitResult run_git(Arena *arena, const char *dir, const char *const *before,
+                         const char *const *args) {
+    u32 n = 0, lead = 0;
     while (args[n]) n++;
-    const char **argv = arena_alloc_n(arena, const char *, n + 6);
+    while (before[lead]) lead++;
+    const char **argv = arena_alloc_n(arena, const char *, lead + n + 6);
+    memcpy(argv, before, lead * sizeof *before);
+    argv += lead;
     argv[0] = "git";
     argv[1] = "-c";
     argv[2] = "core.fsmonitor=false";
     argv[3] = "--no-optional-locks";
     argv[4] = "--literal-pathspecs"; // "[id].tsx" is a name, not a pattern
     memcpy(argv + 5, args, n * sizeof *args);
+    argv -= lead;
     char errors[] = "/tmp/wye-git-XXXXXX";
     int fd = mkstemp(errors);
     if (fd >= 0) close(fd);
@@ -38,6 +44,20 @@ GitResult git_run(Arena *arena, const char *dir, const char *const *args) {
     }
     if (!p && !r.err.len) r.err = S("git is not installed");
     return r;
+}
+
+GitResult git_run(Arena *arena, const char *dir, const char *const *args) {
+    static const char *const none[] = {NULL};
+    return run_git(arena, dir, none, args);
+}
+
+GitResult git_run_remote(Arena *arena, const char *dir, const char *const *args) {
+    // git asks nothing on a terminal; ssh, which would open the terminal itself, is given a
+    // program to ask that answers nothing, unless the person has set one of their own.
+    static const char *const quiet[] = {"env", "GIT_TERMINAL_PROMPT=0", "SSH_ASKPASS=false",
+                                        "SSH_ASKPASS_REQUIRE=force", NULL};
+    static const char *const asks[] = {"env", "GIT_TERMINAL_PROMPT=0", NULL};
+    return run_git(arena, dir, getenv("SSH_ASKPASS") ? asks : quiet, args);
 }
 
 // --- status -----------------------------------------------------------------------------
@@ -640,4 +660,38 @@ Str git_stage_lines(Arena *arena, Str index, Str text, u32 first, u32 last) {
     array_free(&now);
     array_free(&diff);
     return result;
+}
+
+// The row of the old text that a row of the new one came from. Inside a change the n-th new
+// line is the n-th old one; a line with none before it is the row after the old ones when
+// `up`, and the last of them (which may be the row before the change, or -1) otherwise.
+static i64 row_before(const DiffHunks *diff, u32 row, bool up) {
+    i64 shift = 0; // new rows minus old rows, before `row`
+    for (usize i = 0; i < diff->len; i++) {
+        DiffHunk h = diff->items[i];
+        if (row < h.new_start) break;
+        if (row < h.new_start + h.new_count) {
+            u32 k = row - h.new_start;
+            if (k < h.old_count) return (i64)h.old_start + k;
+            return (i64)h.old_start + h.old_count - (up ? 0 : 1);
+        }
+        shift += (i64)h.new_count - (i64)h.old_count;
+    }
+    return (i64)row - shift;
+}
+
+Str git_unstage_lines(Arena *arena, Str head, Str index, Str text, u32 first, u32 last) {
+    DiffHunks diff = {0};
+    diff_lines(index, text, &diff);
+    i64 from = row_before(&diff, first, true), to = row_before(&diff, last, false);
+    array_free(&diff);
+    if (last < first || to < from) return index;
+    // The commit's text, with what the index changed before those rows and after them.
+    Str before = from > 0 ? git_stage_lines(arena, head, index, 0, (u32)from - 1) : head;
+    // Past the index's last line there is nothing more to keep: the newline at its end goes
+    // with that line.
+    i64 lines = index.len && index.ptr[index.len - 1] != '\n';
+    for (usize i = 0; i < index.len; i++) lines += index.ptr[i] == '\n';
+    if (to + 1 >= lines) return before;
+    return git_stage_lines(arena, before, index, (u32)to + 1, UINT32_MAX);
 }

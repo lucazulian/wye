@@ -48,10 +48,12 @@ struct Predict {
     Array(Seen) seen;
     // The change on screen.
     Tab *tab;
-    bool visible, ghost;
+    bool visible;
     u32 start, end, cursor;
     usize edits; // of the tab's text when the change was read: the offsets hold for that text
     char *text;
+    PredictLayout layout; // how it is shown; its strings are parts of `text`
+    Tab *rows_tab;        // the tab whose view leaves rows for the layout's lines
     Tab *inlay_tab;
     u32 inlay_at;
     char *inlay_text;
@@ -141,11 +143,11 @@ static PredictSettings effective(const Predict *p) {
 
 // --- starting and stopping -----------------------------------------------------------------
 
-static void drop_inlay(App *app);
+static void drop_ghost(App *app);
 
 static void stop(App *app) {
     Predict *p = app->predict;
-    drop_inlay(app);
+    drop_ghost(app);
     p->visible = false;
     predictor_configure(p->engine, NULL);
     p->configured = false;
@@ -369,17 +371,36 @@ static void drop_inlay(App *app) {
     app->dirty = true;
 }
 
-static void set_inlay(App *app, Tab *t, u32 at, const char *text) {
+static void set_inlay(App *app, Tab *t, u32 at, Str text) {
     Predict *p = app->predict;
-    if (p->inlay_text && p->inlay_tab == t && p->inlay_at == at && !strcmp(p->inlay_text, text))
+    if (p->inlay_text && p->inlay_tab == t && p->inlay_at == at &&
+        str_eq(str_from_cstr(p->inlay_text), text))
         return;
     drop_inlay(app);
-    InlaySpec in = {at, str_from_cstr(text)};
+    InlaySpec in = {at, text};
     dmap_set_inlays_of(editor_display(t->ed), DMAP_INLAYS_PREDICTION, &in, 1);
     p->inlay_tab = t;
     p->inlay_at = at;
-    p->inlay_text = strdup(text);
+    p->inlay_text = strndup(text.ptr, text.len);
+    ASSERT(p->inlay_text);
     app->dirty = true;
+}
+
+// The rows a view leaves for ghost lines: `count` of them at `offset`, or none.
+static void set_ghost_rows(App *app, Tab *t, u32 offset, u32 count, bool above) {
+    Predict *p = app->predict;
+    if (p->rows_tab && p->rows_tab != t && tab_alive(app, p->rows_tab))
+        p->rows_tab->view.ghost_rows = 0;
+    p->rows_tab = count ? t : NULL;
+    if (!t) return;
+    t->view.ghost_rows = count;
+    t->view.ghost_offset = offset;
+    t->view.ghost_above = above;
+}
+
+static void drop_ghost(App *app) {
+    drop_inlay(app);
+    set_ghost_rows(app, app->predict->rows_tab, 0, 0, false);
 }
 
 // Reads the change to show from the engine. True when the screen has to follow.
@@ -392,7 +413,7 @@ static bool refresh_shown(App *app, Tab *t, const PredictDoc *doc) {
     bool hidden = app->assist.menu.open || (p->active.subtle && !p->alt);
     if (!has || hidden) {
         p->visible = false;
-        drop_inlay(app);
+        drop_ghost(app);
         return was;
     }
     p->edits = buf_text_edit_count(doc->buf);
@@ -410,11 +431,12 @@ static bool refresh_shown(App *app, Tab *t, const PredictDoc *doc) {
     p->end = shown.end;
     p->cursor = shown.cursor;
     p->visible = true;
-    p->ghost = shown.start == shown.end && shown.text.len && !strchr(p->text, '\n');
-    if (p->ghost)
-        set_inlay(app, t, p->start, p->text);
+    p->layout = predict_layout(buf_text(doc->buf), p->start, p->end, str_from_cstr(p->text));
+    if (p->layout.on_line.len)
+        set_inlay(app, t, p->start, p->layout.on_line);
     else
         drop_inlay(app);
+    set_ghost_rows(app, t, p->start, p->layout.line_count, p->layout.above);
     return true;
 }
 
@@ -501,6 +523,15 @@ const char *predict_status_text(App *app, bool narrow, int *tone) {
     return p->status[narrow ? 1 : 0];
 }
 
+Str predict_look(App *app, Arena *arena) {
+    const Predict *p = app->predict;
+    if (!predict_visible(app)) return S("none");
+    if (!p->layout.ghost) return S("box");
+    if (!p->layout.line_count) return S("ghost");
+    return str_fmt(arena, "ghost, %u line%s %s", p->layout.line_count,
+                   p->layout.line_count == 1 ? "" : "s", p->layout.above ? "above" : "below");
+}
+
 // --- drawing -------------------------------------------------------------------------------
 
 // Where the change starts on screen; false when that line is not in the view.
@@ -550,6 +581,27 @@ static void draw_edge_hint(App *app, Tab *t, int side) {
               y + px(app, 3) + m.baseline, g_theme.text, x, x + w);
 }
 
+// The whole lines of an insertion, in the rows the view left for them, as the ghost text of
+// a line is drawn: the text's font, the color of inlays.
+static void draw_ghost_lines(App *app, Tab *t, f32 y) {
+    const Predict *p = app->predict;
+    const EditorView *v = &t->view;
+    if (!p->layout.line_count || v->ghost_rows != p->layout.line_count) return;
+    ArenaMark scratch = scratch_begin(NULL);
+    FontMetrics m = fontset_metrics(app->win->fonts);
+    f32 x = v->text_x - (f32)floor(v->scroll_x), right = v->area.x + v->area.w;
+    Str rest = p->layout.lines;
+    for (u32 i = 0; i < p->layout.line_count; i++, y += v->line_h) {
+        usize n = MIN(str_find_char(rest, '\n'), rest.len);
+        Str line = without_tabs(scratch.arena, str_sub(rest, 0, n), v->tab_width);
+        rest = str_sub(rest, MIN(n + 1, rest.len), rest.len);
+        if (y + v->line_h < v->area.y || y > v->area.y + v->area.h) continue;
+        draw_text(app->win->renderer, app->win->fonts, line, x, y + m.baseline, g_theme.inlay,
+                  v->text_x, right);
+    }
+    scratch_end(scratch);
+}
+
 void predict_draw(App *app, Tab *t) {
     Predict *p = app->predict;
     if (!p || !p->visible || p->tab != t || t->kind != TAB_TEXT) return;
@@ -562,11 +614,15 @@ void predict_draw(App *app, Tab *t) {
         draw_edge_hint(app, t, side);
         return;
     }
-    if (p->ghost) return; // drawn by the display map, with the text
     Renderer *r = app->win->renderer;
-    DisplayMap *dm = editor_display(t->ed);
     FontMetrics m = fontset_metrics(app->win->fonts);
     f32 sx = (f32)floor(v->scroll_x), sy = (f32)floor(v->scroll_y);
+    if (p->layout.ghost) {
+        // What stays on the line is drawn by the display map, with the text.
+        draw_ghost_lines(app, t, v->area.y + (f32)eview_ghost_y(v) - sy);
+        return;
+    }
+    DisplayMap *dm = editor_display(t->ed);
     TextPoint from = rope_offset_to_point(rope, p->start), to = rope_offset_to_point(rope, p->end);
     u32 last_row = MIN(to.row, from.row + 40);
 
@@ -723,7 +779,7 @@ static void accept(App *app, int what) {
     u32 start = p->start, end = p->end, cursor = take == len ? p->cursor : (u32)take;
     // A part of an insertion is typing along with it: the rest stays on screen.
     if (take == len) predictor_accept(p->engine, &doc);
-    drop_inlay(app);
+    drop_ghost(app);
     p->visible = false;
     Replacement change = {start, end, text};
     editor_apply(t->ed, &change, 1);
@@ -893,7 +949,7 @@ void act_predict(App *app, int what, int b) {
         break;
     case PREDICT_DISMISS:
         predictor_dismiss(p->engine);
-        drop_inlay(app);
+        drop_ghost(app);
         p->visible = false;
         break;
     case PREDICT_SHOW:

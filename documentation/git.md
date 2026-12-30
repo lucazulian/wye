@@ -64,6 +64,7 @@ Put the cursor in a change, then:
 | Cmd+Y | `git-stage-hunk` | Stages this change only |
 | | `git-stage-lines` | Stages the changed lines of the selection only (Git > Stage Selected Lines, editor menu) |
 | Cmd+Shift+Y | `git-unstage-hunk` | Unstages it |
+| | `git-unstage-lines` | Unstages the staged changes of the selection's lines only (Git > Unstage Selected Lines, editor menu) |
 | Alt+Cmd+Z | `git-revert-hunk` | Puts the lines back as they are in the last commit; Cmd+Z brings the change back |
 
 Clicking the bar also opens the change in place. The old lines appear in red at the change,
@@ -92,6 +93,13 @@ line of the text replaces the first line the index had there, and so on; when th
 fewer lines than before, the lines it lost go with its last line, and lines that were only
 removed go with the line under their red mark. The rest of the change stays unstaged. A
 selection that holds no unstaged change says so.
+
+**Unstaging lines.** Git > Unstage Selected Lines is the way back: the staged changes of the
+selected lines, or of the cursor's line, leave the index, which there holds again what the
+last commit has; the other staged lines of the same change stay staged, and the file is not
+touched. The lines are those of the text as it is now, found in the index through what was
+typed since. A staged removal goes back with the line under its mark. A selection that holds
+no staged change says so.
 
 The same keys work in the excerpts of a review, where the change at the cursor belongs to the
 file the excerpt comes from.
@@ -141,10 +149,12 @@ editor's context menu, which lists them first when the click is in a conflict. G
 Conflict and Previous Conflict (`conflict-next`, `conflict-previous`) move between the regions
 of the file, round its end. When the last region is gone, the status bar says so.
 
-Git > Mark Resolved (`git-mark-resolved`) stages the file once no region is left in it, which is
-how git learns that the conflict is solved; with regions left it says how many. When every file
-is resolved, Git > Continue Merge or Rebase (`git-continue`) finishes what was under way (a
-merge, a rebase, a cherry-pick or a revert, as git's own files say) in a terminal tab, with git's
+Git > Mark Resolved (`git-mark-resolved`) stages the file once no conflict region is left.
+With regions left it says how many. If the file is still loading, has changed on disk or
+cannot be saved, Wye leaves the conflict unresolved in git.
+
+When every file is resolved, Git > Continue Merge or Rebase (`git-continue`) finishes what was
+under way (a merge, a rebase, a cherry-pick or a revert) in a terminal tab, with git's
 own message and no editor opened. Git > Abort Merge or Rebase… (`git-abort`) asks first, then
 gives it up with `git merge --abort` (or `rebase`, `cherry-pick`, `revert`) and reloads the open
 files. Both are greyed out when nothing is under way.
@@ -244,9 +254,11 @@ view (see below).
 
 In the message field, Enter starts a new line, Tab goes back to the list and Cmd+Enter commits.
 
-Staging a whole file, or everything, first saves the files that have unsaved changes, since git
-stages what is on disk. Unstaging a file that is staged in full runs `git reset` on it;
-otherwise its box stages it with `git add -A`.
+Staging a whole file saves its unsaved changes first. Stage All saves every changed text file
+with a path in the repository, even one whose edits are still only in the editor and so do
+not appear in `git status`. If a save fails, Wye stops before staging anything. Files already
+saved stay on disk. Unstaging a file that is staged in full runs `git reset` on it. Otherwise
+its box stages it with `git add -A`.
 
 The Commit button says how many files are staged and on which branch. Committing needs at least
 one staged file and a message. Wye runs `git commit` with your message; the status bar then shows
@@ -326,8 +338,9 @@ After a switch, the open files that have no unsaved changes show the files of th
 | Git > Merge Branch… | `git-merge-branch` | Lists the other branches, local and remote; the one chosen is merged into the branch checked out (`git merge --no-edit BRANCH`) |
 | Git > Rebase onto Branch… | `git-rebase-branch` | The same list; the commits of the branch checked out are made again on top of the one chosen (`git rebase BRANCH`) |
 
-Both save the open files of the repository that have unsaved changes first, and neither asks:
-a merge or a rebase that went wrong is undone with Git > Abort Merge or Rebase… while it is
+Both save the open files of the repository that have unsaved changes first. If a save fails,
+Wye stops before running git. This also applies to Continue Merge or Rebase and to interactive
+rebase. Undo a merge or a rebase with Git > Abort Merge or Rebase… while it is
 under way. When the two branches changed the same lines, the command stops, the status bar says
 "conflicts: resolve them, then Continue Merge or Rebase, or Abort", and the files show their
 conflicts (see [Merge conflicts](#merge-conflicts)). Neither is offered while a merge, rebase,
@@ -341,6 +354,9 @@ cherry-pick or revert is under way.
 | Git > Pop Stash… | `git-stash-pop` | Lists the stashes; the one chosen is applied and dropped (`git stash pop`) |
 | Git > Apply Stash… | `git-stash-apply` | The same, and the stash is kept (`git stash apply`) |
 | Git > Drop Stash… | `git-stash-drop` | Lists the stashes; the one chosen is dropped after a question with Cancel first |
+
+Stash Changes, Pop Stash and Apply Stash stop if Wye cannot save a changed file of the
+repository. Drop Stash leaves the working files alone.
 
 The open files that have no unsaved changes show what is on disk once the command is done. A
 stash that does not apply cleanly leaves conflict regions, solved as above.
@@ -452,8 +468,16 @@ terminal tab for the lines of the selection, or the cursor's line: every commit 
 them, each with its change to those lines. The lines are counted in the last commit, so save
 and commit first when the file has changes above them.
 
-Fetch, Pull and Push run in a terminal tab (see [terminal-and-tasks.md](terminal-and-tasks.md)),
-from the top folder of the repository, so that git can ask for a password or a passphrase there:
+Fetch, Pull and Push run in the background, from the top folder of the repository. The status
+bar says which one is running ("git push…") and then what git answered ("git pull: Already up
+to date."); the panel and the title bar follow. One runs at a time.
+
+Nothing can be typed to a command in the background, so git and ssh are told not to ask for a
+name, a password or a passphrase on a terminal: they fail and say why. A program you have set
+to ask in a window (`SSH_ASKPASS`, `GIT_ASKPASS`), a credential helper and an ssh agent work as
+they do elsewhere. When a command fails, a question shows git's last line and offers **Run in
+a Terminal**: the same command in a terminal tab (see
+[terminal-and-tasks.md](terminal-and-tasks.md)), where git can ask and all it writes is read.
 
 | Menu | Command run |
 | --- | --- |
@@ -515,6 +539,7 @@ Submit Review… sends the review back. See [hosting.md](hosting.md).
 | `git-amend` | | Git > Amend Last Commit | Puts what is staged, and the message if one is written, into the last commit |
 | `git-stage-hunk` | Cmd+Y, in the editor | Git > Stage Change; editor menu | Stages the change at the cursor |
 | `git-stage-lines` | | Git > Stage Selected Lines; editor menu | Stages the changed lines of the selection |
+| `git-unstage-lines` | | Git > Unstage Selected Lines; editor menu | Unstages the staged changes of the selection's lines |
 | `git-unstage-hunk` | Cmd+Shift+Y, in the editor | Git > Unstage Change | Unstages the change at the cursor |
 | `git-revert-hunk` | Alt+Cmd+Z, in the editor | Git > Revert Change; editor menu | Reverts the change at the cursor |
 | `git-show-change` | Cmd+', in the editor | Git > Show Change; editor menu | Opens or closes the change in place |
@@ -659,7 +684,9 @@ Submit Review… sends the review back. See [hosting.md](hosting.md).
   run without language servers. The colors of the choices and the notes are drawn, not queried;
   the tests check what each band says, which choice is under the pointer and what each marker
   line says. Whether the band's count is hidden in a narrow window is not tested.
-- Lines are staged, not unstaged: unstage a whole change with Cmd+Shift+Y.
+- Unstaging lines follows staging them: within a change, the n-th line of the index goes back
+  to the n-th line of the commit, and the newline at the end of the file goes with the last
+  line. Lines the text gained since they were staged are in no line of the index.
 - The log shows at most 3,000 commits. A search is one of the four kinds, not several at once,
   and does not start an interactive rebase. The graph is drawn with characters, in
   the text's color.
@@ -676,8 +703,10 @@ Submit Review… sends the review back. See [hosting.md](hosting.md).
   are sent, never the files around them.
 - History of Selected Lines counts lines in the last commit, and its output is a terminal's:
   it is not a review.
-- Fetch, pull and push run in a terminal, and are not checked by the application tests, which
-  have no remote; the tests check which command each would run.
+- Fetch, pull and push show no progress while they run, only their name, and cannot be
+  stopped from Wye. A pull that stops on conflicts fails like any other: the question shows
+  git's last line, and the conflicts are in the files. The application tests run them against
+  a repository on the same disk; no test asks for a password.
 - With several folders in the project, git looks at one repository at a time: files of the
   other folders have no change marks and their names no colors until git moves to them, and two
   panes side by side with files of two repositories mark only one. A log tab opened before git

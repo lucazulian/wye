@@ -1,0 +1,9 @@
+# The list is searched by what an action is called and by its keys.
+project basic
+open a.txt
+---
+action edit-key-bindings
+text cmd-b
+expect picker.item 1 Toggle sidebar
+expect picker.detail 1 cmd-b
+quit

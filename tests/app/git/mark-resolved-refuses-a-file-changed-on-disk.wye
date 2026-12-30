@@ -1,0 +1,15 @@
+# Do not stage what changed behind the resolution in the editor.
+project merge
+git
+open ledger.ex
+---
+action conflict-next
+action conflict-use-theirs
+expect conflicts 0
+disk-write ledger.ex changed outside\n
+action git-mark-resolved
+expect status not resolved: the file changed on disk
+expect dirty true
+expect git "diff --cached --name-only"
+expect file ledger.ex changed outside\n
+quit

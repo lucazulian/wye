@@ -1,0 +1,14 @@
+# Even changes already on disk stay put when a file cannot be saved.
+project encodings
+git
+open utf8.txt
+open latin1.txt
+---
+disk-write utf8.txt another edit\n
+text Ω
+action git-stash
+expect-match status cannot write
+expect dirty true
+expect git "stash list"
+expect file utf8.txt another edit\n
+quit

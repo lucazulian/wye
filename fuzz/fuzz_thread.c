@@ -28,6 +28,7 @@ int LLVMFuzzerTestOneInput(const u8 *data, usize size) {
         ASSERT(!strcmp(back.review, r.review) && !strcmp(back.proposals, r.proposals));
         ASSERT(same_notes(&back.transcript, &r.transcript));
         ASSERT(back.conversation.messages.len == r.conversation.messages.len);
+        ASSERT(back.conversation.context == r.conversation.context);
         ASSERT(back.queue.items.len == r.queue.items.len);
         ASSERT(str_eq(back.draft, r.draft));
         char title[96];

@@ -1,0 +1,20 @@
+# Push, Fetch and Pull run in the background and say in the status bar what git answered: no
+# terminal tab opens.
+project lines
+git
+open a.txt
+---
+# A remote of its own for the test, beside the project.
+expect-match git "init -q --bare ../remote.git" ^$
+expect-match git "remote add origin ../remote.git" ^$
+action git-push
+expect-match status ^git push: 
+expect tabs *a.txt
+expect-match git "ls-remote --heads origin" refs/heads/
+expect-match git "rev-parse --abbrev-ref @{upstream}" ^origin/
+action git-fetch
+expect-match status ^git fetch: done
+action git-pull
+expect status git pull: Already up to date.
+expect tabs *a.txt
+quit

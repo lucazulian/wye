@@ -18,6 +18,11 @@ typedef struct GitResult {
 
 // Runs git in dir; the arguments end with NULL. Paths are taken as they are: no wildcards.
 GitResult git_run(Arena *arena, const char *dir, const char *const *args);
+// The same for a command that talks to a remote (fetch, pull, push), where nobody can answer
+// a question: git and ssh fail and say why, in place of asking for a name, a password or a
+// passphrase on a terminal. A program set to ask in a window (SSH_ASKPASS, GIT_ASKPASS) still
+// does.
+GitResult git_run_remote(Arena *arena, const char *dir, const char *const *args);
 
 typedef struct GitFile {
     Str path;         // relative to the top of the repository
@@ -171,5 +176,10 @@ Str git_stage_hunk(Arena *arena, Str head, Str index, Str text, GitHunk hunk, bo
 // of the index; lines the index has beyond the text's are removed when the selection holds the
 // change's last line, or the place of a removal.
 Str git_stage_lines(Arena *arena, Str index, Str text, u32 first, u32 last);
+// What the index has to become to hold no more the staged changes of the text's lines
+// first..last (rows of the text): there it goes back to what the commit has, and elsewhere
+// it stays. The rows are found in the index through what the text changed since; a line the
+// text added is in no row of the index.
+Str git_unstage_lines(Arena *arena, Str head, Str index, Str text, u32 first, u32 last);
 
 #endif

@@ -1,0 +1,13 @@
+# A click on the code lens above a line runs it: the server is sent its command.
+project servers
+lsp
+settings {"lsp": {"c": {"command": ["@BIN@/fake_lsp"]}}}
+open page.c
+---
+# The lenses are asked for once the text has rested, and then given their titles.
+advance 500
+wait-lsp lens.lines 1,4,5
+click lens 4
+expect status 1 reference
+expect picker closed
+quit

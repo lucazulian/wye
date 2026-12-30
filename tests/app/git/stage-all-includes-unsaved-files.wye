@@ -1,0 +1,15 @@
+# An edit still only in the editor is not listed by git status yet.
+project basic
+git
+open a.txt
+open b.txt
+---
+text changed
+action save
+click tab "a.txt"
+text unsaved
+action git-stage-all
+expect git "diff --cached --name-only" a.txt\nb.txt
+expect-match git "show :a.txt" ^unsavedline one
+expect dirty false
+quit

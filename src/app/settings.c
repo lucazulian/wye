@@ -574,6 +574,7 @@ static const DefaultBinding k_default_keymap[] = {
     {"cmd-shift-\\", NULL, "split-down"},
     {"shift-escape", NULL, "toggle-zoom"},
     {"cmd-k cmd-right", NULL, "focus-next-pane"},
+    {"cmd-k cmd-s", NULL, "edit-key-bindings"},
     {"cmd-b", NULL, "toggle-sidebar"},
     {"cmd-shift-e", NULL, "focus-file-tree"},
     {"cmd-,", NULL, "open-settings"},
@@ -595,49 +596,11 @@ void app_default_binding_at(u32 i, const char **keys, const char **context, cons
     *action = k_default_keymap[i].action;
 }
 
-// Parses one press, "alt-cmd-left", into modifiers and a key.
-static bool parse_press(const char *keys, u32 *mods, u32 *key) {
-    const u32 cmd = OS_CMD_MOD;
-    *mods = 0;
-    const char *p = keys;
-    for (;;) {
-        const char *dash = strchr(p, '-');
-        // The last token is the key, and a key may itself be "-".
-        if (!dash || dash[1] == 0 || dash == p) break;
-        usize n = (usize)(dash - p);
-        if (n == 3 && !memcmp(p, "cmd", 3))
-            *mods |= cmd;
-        else if (n == 4 && !memcmp(p, "ctrl", 4))
-            *mods |= MOD_CTRL;
-        else if (n == 3 && !memcmp(p, "alt", 3))
-            *mods |= MOD_ALT;
-        else if (n == 5 && !memcmp(p, "shift", 5))
-            *mods |= MOD_SHIFT;
-        else
-            return false;
-        p = dash + 1;
-    }
-    *key = key_from_name(str_from_cstr(p));
-    return *key != KEY_UNKNOWN;
-}
-
-// Parses "cmd-shift-p", or a sequence of two presses separated by one space, "cmd-k cmd-s".
-static bool parse_keys(const char *keys, Binding *b) {
-    b->mods1 = b->key1 = 0;
-    const char *space = strchr(keys, ' ');
-    if (!space) return parse_press(keys, &b->mods, &b->key);
-    char first[sizeof b->keys];
-    usize n = (usize)(space - keys);
-    if (n == 0 || n >= sizeof first || strchr(space + 1, ' ')) return false;
-    memcpy(first, keys, n);
-    first[n] = 0;
-    return parse_press(first, &b->mods1, &b->key1) && b->key1 &&
-           parse_press(space + 1, &b->mods, &b->key);
-}
-
-static void keymap_add(App *app, const char *keys, const char *context, const char *action) {
-    Binding b = {0};
-    if (!parse_keys(keys, &b)) {
+static void keymap_add(App *app, const char *keys, const char *context, const char *action,
+                       BindingSource source) {
+    Binding b = {.source = source};
+    b.count = keymap_parse_keys(str_from_cstr(keys), b.press);
+    if (!b.count) {
         app_set_status(app, "keymap: cannot read \"%s\"", keys);
         return;
     }
@@ -665,22 +628,30 @@ void app_load_keymap(App *app) {
         Str err = {0};
         if (keymap_load(&user, json, scratch.arena, &err)) {
             for (usize i = 0; i < user.len; i++)
-                keymap_add(app, user.items[i].keys, user.items[i].context, user.items[i].action);
+                keymap_add(app, user.items[i].keys, user.items[i].context, user.items[i].action,
+                           BINDING_USER);
         } else {
             app_set_status(app, "keymap.json: %.*s", STR_ARG(err));
         }
         array_free(&user);
     }
+    // Then the keys of the editor the person comes from, which win over Wye's own.
+    u32 base_count;
+    const char *base_name =
+        app->settings.base_keymap ? keymap_base_name(app->settings.base_keymap - 1u) : "wye";
+    const KeyBinding *base = keymap_base(base_name, &base_count);
+    for (u32 i = 0; i < base_count; i++)
+        keymap_add(app, base[i].keys, base[i].context, base[i].action, BINDING_BASE);
     for (usize i = 0; i < ARRAY_LEN(k_default_keymap); i++)
         keymap_add(app, k_default_keymap[i].keys, k_default_keymap[i].context,
-                   k_default_keymap[i].action);
+                   k_default_keymap[i].action, BINDING_DEFAULT);
     // The keys extensions ask for come last and never take a key in use.
     ExtCommandInfo ext_cmd;
     for (u32 i = 0; ext_command_at(app, i, &ext_cmd); i++) {
-        u32 mods, key;
-        if (ext_cmd.keys[0] && parse_press(ext_cmd.keys, &mods, &key) &&
-            !app_key_bound(app, mods, key))
-            keymap_add(app, ext_cmd.keys, "editor", ext_cmd.action);
+        KeyPress press[KEY_SEQUENCE_MAX];
+        if (ext_cmd.keys[0] && keymap_parse_keys(str_from_cstr(ext_cmd.keys), press) == 1 &&
+            !app_key_bound(app, press[0].mods, press[0].key))
+            keymap_add(app, ext_cmd.keys, "editor", ext_cmd.action, BINDING_EXTENSION);
     }
     scratch_end(scratch);
     menus_build(app); // it shows the shortcuts
@@ -691,8 +662,7 @@ void app_load_keymap(App *app) {
 // them, as "cmd-b": null in keymap.json does.
 bool app_binding_hidden(const App *app, const Binding *b) {
     for (const Binding *e = app->keymap.items; e < b; e++) {
-        bool same =
-            e->mods1 == b->mods1 && e->key1 == b->key1 && e->mods == b->mods && e->key == b->key;
+        bool same = e->count == b->count && !memcmp(e->press, b->press, sizeof b->press);
         if (same && (!e->context[0] || !strcmp(e->context, b->context))) return true;
     }
     return false;
@@ -702,9 +672,9 @@ bool app_binding_keys(App *app, const char *action, u32 *mods, u32 *key) {
     for (usize i = 0; i < app->keymap.len; i++) {
         const Binding *b = &app->keymap.items[i];
         // A menu shows one press: a sequence is not a shortcut it can show.
-        if (b->key1 || strcmp(b->action, action) != 0 || app_binding_hidden(app, b)) continue;
-        *mods = b->mods;
-        *key = b->key;
+        if (b->count != 1 || strcmp(b->action, action) != 0 || app_binding_hidden(app, b)) continue;
+        *mods = b->press[0].mods;
+        *key = b->press[0].key;
         return true;
     }
     return false;
@@ -712,7 +682,7 @@ bool app_binding_keys(App *app, const char *action, u32 *mods, u32 *key) {
 
 // The press a binding starts with: its only one, or the first of a sequence.
 bool app_binding_starts_with(const Binding *b, u32 mods, u32 key) {
-    return b->key1 ? b->key1 == key && b->mods1 == mods : b->key == key && b->mods == mods;
+    return b->press[0].key == key && b->press[0].mods == mods;
 }
 
 bool app_key_bound(App *app, u32 mods, u32 key) {

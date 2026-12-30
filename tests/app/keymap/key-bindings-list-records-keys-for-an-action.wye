@@ -1,0 +1,44 @@
+# Wye > Settings > Key Bindings… lists the bindings. Enter on one records the keys pressed
+# next, and Enter again writes them to keymap.json: the new keys run the action, the old ones
+# no longer do.
+project basic
+open a.txt
+---
+expect binding toggle-sidebar cmd-b
+menu Wye > Settings > Key Bindings…
+expect picker Key bindings: an action or its keys
+text toggle sidebar
+expect picker.item 1 Toggle sidebar
+expect picker.detail 1 cmd-b
+expect picker.sub 1 anywhere, default
+key enter
+expect picker closed
+expect keymap.recording toggle-sidebar: 
+expect-match status Keys for Toggle sidebar: press them
+key ctrl-x
+key b
+expect keymap.recording toggle-sidebar: ctrl-x b
+expect-match status Keys for Toggle sidebar: ctrl-x b \.\.\.
+key enter
+expect keymap.recording off
+expect status ctrl-x b runs Toggle sidebar
+expect binding toggle-sidebar ctrl-x b
+expect keymap.file <<
+[
+    {
+        "bindings": {
+            "cmd-b": null,
+            "ctrl-x b": "toggle-sidebar"
+        }
+    }
+]
+>>
+# the keys recorded were not typed into the file, and now run the action
+expect text line one\nline two\nline three\n
+expect-visible tree "a.txt"
+key ctrl-x
+key b
+expect-hidden tree "a.txt"
+key cmd-b
+expect-hidden tree "a.txt"
+quit

@@ -13,6 +13,11 @@ that says `root = true`. A nearer file wins over a farther one, and a later sect
 earlier one in the same file. A `.editorconfig` saved in Wye, or changed by another program
 (seen at the next look at the project), applies at once to the open files.
 
+Save As applies `charset` and `end_of_line` for the destination on the first write. For
+example, saving a UTF-8 file as a name that matches `charset = latin1` writes Latin-1 if
+every character fits. Otherwise Wye points to the first character it cannot write and
+leaves the tab and the destination unchanged.
+
 | Key | What Wye does with it |
 | --- | --- |
 | `indent_style` | `tab` or `space`: what Tab and new lines indent with |

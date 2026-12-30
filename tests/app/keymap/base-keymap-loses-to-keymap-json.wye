@@ -1,0 +1,9 @@
+# A binding of keymap.json wins over the base keymap, as it wins over the defaults.
+project basic
+open a.txt
+settings {"base_keymap": "jetbrains"}
+keymap [{"context": "editor", "bindings": {"cmd-d": "delete-line"}}]
+---
+key cmd-d
+expect text line two\nline three\n
+quit

@@ -1,0 +1,29 @@
+# A binding of three keys, "ctrl-x g e": each press but the last waits and shows the presses
+# so far, the last runs the action. A sequence of four works the same way.
+project basic
+open a.txt
+keymap [{"context": "editor", "bindings": {"ctrl-x g e": "move-line-end", "ctrl-x g s a": "select-all", "ctrl-x ctrl-s": "move-document-end"}}]
+---
+expect cursor 1:1
+key ctrl-x
+expect status ctrl-x ...
+key g
+expect status ctrl-x g ...
+expect cursor 1:1
+key e
+expect cursor 1:9
+expect status 
+# four presses
+key ctrl-x
+key g
+key s
+expect status ctrl-x g s ...
+expect selection 
+key a
+expect-not selection 
+# a shorter sequence with the same first key still ends at its second
+key ctrl-x
+key ctrl-s
+expect-not cursor 1:9
+expect text line one\nline two\nline three\n
+quit

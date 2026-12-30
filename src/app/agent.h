@@ -145,8 +145,11 @@ typedef struct Ghost {
     u32 head;
     u64 since;
     bool armed;
-    // The request under way.
+    // The request under way: to the model, or to the file's language server when it offers
+    // inline completions (the answer awaited is the one numbered server_asked).
     ModelCall *call;
+    bool server_waits;
+    u64 server_asked;
     Tab *call_tab;
     usize call_edits;
     u32 call_head;
@@ -296,12 +299,6 @@ typedef struct Listed {
     i32 open; // the slot, or -1
 } Listed;
 
-// What the search of the threads offered, by the items' ref: a message of a thread.
-typedef struct Searched {
-    char id[40];
-    u32 note;
-} Searched;
-
 struct Agent {
     Array(Listed) listed; // what the list of threads offered, by the items' ref
     AiConfig config;
@@ -438,10 +435,6 @@ struct Agent {
     RectF find_rect;         // the first part of the match chosen, when it is on screen
     RectF find_area;         // where the bar stands, above the conversation; empty without it
     u32 show_note;           // 1 + a note the next frame scrolls to; 0 for none
-    // The search of every thread: the messages it looks in, while its list is open, and what
-    // the list offered.
-    ThreadIndex *search;
-    Array(Searched) searched;
     u32 option_shown;
     int hovered; // the control under the pointer, to light it up
     // The threads. The one shown lives in the fields above; slots[current] is

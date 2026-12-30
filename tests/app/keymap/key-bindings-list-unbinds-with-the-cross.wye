@@ -1,0 +1,22 @@
+# The cross of a row takes its keys away from the action: a default is unbound with null in
+# keymap.json, and a binding of the person's own goes out of the file, which brings the
+# default back.
+project basic
+open a.txt
+keymap [{"bindings": {"f6": "toggle-sidebar"}}]
+---
+expect binding toggle-sidebar f6
+action edit-key-bindings
+text toggle sidebar
+expect picker.detail 1 f6
+expect picker.sub 1 anywhere, yours
+click picker-remove
+expect status f6 no longer runs Toggle sidebar
+expect binding toggle-sidebar cmd-b
+expect picker.detail 1 cmd-b
+click picker-remove
+expect status cmd-b no longer runs Toggle sidebar
+expect binding toggle-sidebar 
+expect picker.sub 1 no keys
+expect keymap.file [{"bindings": {\n    "cmd-b": null\n}}]
+quit

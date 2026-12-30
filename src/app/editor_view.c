@@ -243,10 +243,16 @@ static u32 bands_before(const EditorView *view, u32 row, bool inclusive) {
     return lo;
 }
 
-// Rows drawn above a display row that are not text: the gap of an opened change, and the
-// bands of conflicts. A row's text comes after all those above it.
+// Rows drawn above a display row that are not text: ghost rows, the gap of an opened change,
+// and the bands of conflicts, in that order. A row's text comes after all those above it.
 static u32 rows_above(const EditorView *view, u32 row) {
-    return (row >= view->gap_at ? view->gap_rows : 0) + bands_before(view, row, true);
+    return (row >= view->ghost_at ? view->ghost_rows : 0) +
+           (row >= view->gap_at ? view->gap_rows : 0) + bands_before(view, row, true);
+}
+
+f64 eview_ghost_y(const EditorView *view) {
+    u32 gap = view->ghost_at > view->gap_at ? view->gap_rows : 0;
+    return (f64)(view->ghost_at + gap + bands_before(view, view->ghost_at, false)) * view->line_h;
 }
 
 f64 eview_row_y(const EditorView *view, u32 row) {
@@ -255,7 +261,8 @@ f64 eview_row_y(const EditorView *view, u32 row) {
 
 // Where an opened change's gap starts: above the bands of its row.
 static f64 gap_y(const EditorView *view) {
-    return (f64)(view->gap_at + bands_before(view, view->gap_at, false)) * view->line_h;
+    u32 ghost = view->gap_at >= view->ghost_at ? view->ghost_rows : 0;
+    return (f64)(view->gap_at + ghost + bands_before(view, view->gap_at, false)) * view->line_h;
 }
 
 u32 eview_row_at(const EditorView *view, f64 y, bool *in_gap) {
@@ -277,7 +284,8 @@ u32 eview_row_at(const EditorView *view, f64 y, bool *in_gap) {
 // last line is at the top ("one_page"), at the bottom ("off"), or the vertical scroll margin
 // past the bottom.
 f64 eview_max_scroll(EditorView *view) {
-    u32 rows = dmap_row_count(editor_display(view->ed)) + view->gap_rows + view->band_count;
+    u32 rows = dmap_row_count(editor_display(view->ed)) + view->ghost_rows + view->gap_rows +
+               view->band_count;
     if (rows == 0 || (f64)rows * view->line_h <= view->area.h) return 0;
     f64 bottom = (f64)rows * view->line_h - view->area.h;
     switch (g_look.scroll_beyond_last_line) {
@@ -405,26 +413,89 @@ static void update_peek(EditorView *view) {
     if (y < view->target_y) view->target_y = y - view->line_h;
 }
 
-// A band above the first line of each conflict that shows, in display rows. Only for a file's
-// own view: excerpts, the review and fields have none.
+// The display row the ghost rows are above.
+static void update_ghost(EditorView *view) {
+    view->ghost_at = 0;
+    if (!view->ghost_rows) return;
+    u32 offset = MIN(view->ghost_offset, rope_len(buf_text(editor_buffer(view->ed))));
+    u32 row = dmap_offset_to_point(editor_display(view->ed), offset, BIAS_LEFT).row;
+    view->ghost_at = view->ghost_above ? row : row + 1;
+}
+
+static void push_band(EditorView *view, u32 line, u32 conflict) {
+    DisplayMap *dm = editor_display(view->ed);
+    if (dmap_is_hidden(dm, line)) return;
+    if (view->band_count == view->band_cap) {
+        view->band_cap = MAX(view->band_cap * 2, 8);
+        view->bands = realloc(view->bands, view->band_cap * sizeof *view->bands);
+        ASSERT(view->bands);
+    }
+    view->bands[view->band_count++] =
+        (ViewBand){dmap_buffer_row_to_display(dm, line), conflict, line};
+}
+
+// A band above the first line of each conflict that shows, and above each line that has code
+// lenses, in display rows. Only for a file's own view: excerpts, the review and fields have
+// none.
 static void update_bands(EditorView *view) {
     view->band_count = 0;
-    u32 n = 0;
-    const ConflictRegion *c =
-        view->od && !view->hooks && !view->plain ? conflicts_of(view->od, &n) : NULL;
-    if (!n) return;
-    DisplayMap *dm = editor_display(view->ed);
+    if (!view->od || view->od->multi || view->hooks || view->plain) return;
+    u32 nconflicts = 0, nlenses = 0;
+    const ConflictRegion *c = conflicts_of(view->od, &nconflicts);
+    const u32 *lens = lspx_lens_lines(view->od, &nlenses);
     const Rope *rope = buf_text(editor_buffer(view->ed));
-    for (u32 i = 0; i < n; i++) {
-        u32 line = rope_offset_to_point(rope, c[i].whole.start).row;
-        if (dmap_is_hidden(dm, line)) continue;
-        if (view->band_count == view->band_cap) {
-            view->band_cap = MAX(view->band_cap * 2, 8);
-            view->bands = realloc(view->bands, view->band_cap * sizeof *view->bands);
-            ASSERT(view->bands);
-        }
-        view->bands[view->band_count++] = (ViewBand){dmap_buffer_row_to_display(dm, line), i};
+    // Both are in the order of the text; a line with both has its lenses above the conflict's
+    // buttons.
+    for (u32 i = 0, k = 0; i < nconflicts || k < nlenses;) {
+        u32 line = i < nconflicts ? rope_offset_to_point(rope, c[i].whole.start).row : 0;
+        if (k < nlenses && (i == nconflicts || lens[k] <= line))
+            push_band(view, lens[k++], BAND_LENS);
+        else
+            push_band(view, line, i++);
     }
+}
+
+// The height in the text of the band at `index`: those of one row are one above the other.
+static f64 band_y(const EditorView *view, u32 index) {
+    u32 row = view->bands[index].row;
+    u32 below = bands_before(view, row, true) - index;
+    return eview_row_y(view, row) - (f64)below * view->line_h;
+}
+
+bool eview_lens_band_at(const EditorView *view, f32 y, u32 *line) {
+    f64 at = (f64)(y - view->area.y) + view->scroll_y;
+    for (u32 i = 0; i < view->band_count; i++) {
+        if (view->bands[i].conflict != BAND_LENS) continue;
+        f64 top = band_y(view, i);
+        if (at < top || at >= top + view->line_h) continue;
+        *line = view->bands[i].line;
+        return true;
+    }
+    return false;
+}
+
+bool eview_lens_band_place(const EditorView *view, u32 line, f32 *x, f32 *y) {
+    for (u32 i = 0; i < view->band_count; i++) {
+        if (view->bands[i].conflict != BAND_LENS || view->bands[i].line != line) continue;
+        *x = view->text_x + 2 * view->cell_w;
+        *y = view->area.y + (f32)(band_y(view, i) - view->scroll_y + view->line_h * 0.5);
+        return true;
+    }
+    return false;
+}
+
+// The code lenses of a line, in the band above it, from where the line's text starts.
+static void draw_lens_band(const EditorView *view, Renderer *r, FontSet *fonts, const ViewBand *b,
+                           f32 y, f32 baseline, f32 clip_l, f32 clip_r) {
+    const char *lens = lspx_lens(view->od, b->line);
+    if (!lens) return;
+    const Rope *rope = buf_text(editor_buffer(view->ed));
+    u32 start = rope_line_start(rope, b->line), end = rope_line_end(rope, b->line), at = start;
+    char c;
+    while (at < end && rope_read(rope, at, at + 1, &c) == 1 && (c == ' ' || c == '\t')) at++;
+    u32 col = dmap_offset_to_point(editor_display(view->ed), at, BIAS_LEFT).col;
+    f32 x = view->text_x - (f32)floor(view->scroll_x) + (f32)col * view->cell_w;
+    draw_text(r, fonts, str_from_cstr(lens), x, y + baseline, g_theme.dim, clip_l, clip_r);
 }
 
 // The room left before a color of a stylesheet, as an inlay: two cells, where its square is
@@ -445,16 +516,24 @@ static bool is_stylesheet(const Language *lang) {
 }
 
 // Leaves two cells before each color of a stylesheet, for its square: as inlays of their own,
-// found again when the text changes. Taken away when the setting or the language says no.
+// found again when the text changes. In a file of another language the colors are those its
+// language server finds. Taken away when the setting says no, or nothing finds colors.
 static void update_swatches(EditorView *view) {
     Buffer *buf = editor_buffer(view->ed);
-    bool want = g_look.color_swatches && !view->plain && view->od && !view->od->multi &&
-                view->od->doc->buf == buf && view->syntax &&
-                is_stylesheet(syntax_language(view->syntax)) && buf_len(buf) <= SWATCH_MAX_BYTES;
+    bool can = g_look.color_swatches && !view->plain && view->od && !view->od->multi &&
+               view->od->doc->buf == buf && buf_len(buf) <= SWATCH_MAX_BYTES;
+    bool own = can && view->syntax && is_stylesheet(syntax_language(view->syntax));
+    usize version = 0;
+    u32 found = can && !own ? MIN(lspx_colors(view->od, &version), SWATCH_MAX) : 0;
+    bool want = own || found;
     usize edits = buf_text_edit_count(buf);
-    if (want == view->swatches && (!want || edits == view->swatch_edits)) return;
+    if (want == view->swatches &&
+        (!want || (edits == view->swatch_edits && version == view->swatch_version)))
+        return;
     view->swatches = want;
+    view->swatch_server = found > 0;
     view->swatch_edits = edits;
+    view->swatch_version = version;
     DisplayMap *dm = editor_display(view->ed);
     view->swatch_count = 0;
     if (!want) {
@@ -462,11 +541,16 @@ static void update_swatches(EditorView *view) {
         return;
     }
     ArenaMark scratch = scratch_begin(NULL);
-    Str text = rope_to_str(buf_text(buf), scratch.arena);
-    CssColor *colors = arena_alloc_n(scratch.arena, CssColor, SWATCH_MAX);
-    u32 n = css_colors_find(text, colors, SWATCH_MAX);
-    InlaySpec *inlays = arena_alloc_n(scratch.arena, InlaySpec, MAX(n, 1));
-    for (u32 i = 0; i < n; i++) inlays[i] = (InlaySpec){colors[i].start, S(SWATCH_TEXT)};
+    u32 n = found;
+    InlaySpec *inlays = arena_alloc_n(scratch.arena, InlaySpec, SWATCH_MAX);
+    for (u32 i = 0; i < found; i++)
+        inlays[i] = (InlaySpec){lspx_color_offset(view->od, i), S(SWATCH_TEXT)};
+    if (own) {
+        Str text = rope_to_str(buf_text(buf), scratch.arena);
+        CssColor *colors = arena_alloc_n(scratch.arena, CssColor, SWATCH_MAX);
+        n = css_colors_find(text, colors, SWATCH_MAX);
+        for (u32 i = 0; i < n; i++) inlays[i] = (InlaySpec){colors[i].start, S(SWATCH_TEXT)};
+    }
     dmap_set_inlays_of(dm, DMAP_INLAYS_SWATCH, inlays, n);
     view->swatch_count = n;
     scratch_end(scratch);
@@ -523,6 +607,7 @@ bool eview_update(EditorView *view, f64 dt, FontMetrics m, RectF area, f32 scale
     }
 
     update_swatches(view);
+    update_ghost(view);
     update_bands(view);
     update_peek(view);
     if (editor_revision(ed) != view->seen_revision) {
@@ -614,7 +699,8 @@ static u8 style_at(const Styles *st, u32 offset) {
 typedef struct RowPaint {
     const SyntaxBracket *brackets; // in the order of the text; NULL for none
     u32 bracket_count;
-    const Rope *swatch_text; // the text the colors are read from; NULL: no squares
+    const Rope *swatch_text;   // the text the colors are read from; NULL: no squares
+    const OpenDoc *swatch_doc; // the document whose language server says the colors, or NULL
     f32 scale;
 } RowPaint;
 
@@ -639,16 +725,22 @@ static bool bracket_color(const RowPaint *p, const DisplayCluster *c, Color *out
 // The square of a color, in the two cells left before where it is written.
 static void draw_swatch(Renderer *r, const RowPaint *p, const DisplayCluster *c,
                         const RowGeometry *g) {
-    char text[48];
-    u32 len = rope_len(p->swatch_text);
-    u32 n = rope_read(p->swatch_text, MIN(c->offset, len), MIN(c->offset + sizeof text, len), text);
-    CssColor color;
-    if (!css_color_parse((Str){text, n}, &color)) return;
+    Color fill;
+    if (p->swatch_doc) {
+        if (!lspx_color_at(p->swatch_doc, c->offset, &fill)) return;
+    } else {
+        char text[48];
+        u32 len = rope_len(p->swatch_text);
+        u32 n =
+            rope_read(p->swatch_text, MIN(c->offset, len), MIN(c->offset + sizeof text, len), text);
+        CssColor color;
+        if (!css_color_parse((Str){text, n}, &color)) return;
+        fill = (Color){color.r / 255.0f, color.g / 255.0f, color.b / 255.0f, color.a / 255.0f};
+    }
     f32 side = roundf(MIN(g->cell_w * 1.5f, g->line_h * 0.62f));
     RectF box = {col_x(g, c->col) + roundf((2 * g->cell_w - side) * 0.5f),
                  g->y + roundf((g->line_h - side) * 0.5f), side, side};
     if (box.x < g->clip_l || box.x + side > g->clip_r) return;
-    Color fill = {color.r / 255.0f, color.g / 255.0f, color.b / 255.0f, color.a / 255.0f};
     gfx_rect_styled(r, box, fill, roundf(UI_RADIUS_MARK * p->scale), MAX(1, roundf(p->scale)),
                     g_theme.gutter_line);
 }
@@ -1351,7 +1443,7 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
     bool peek = view->peek && view->gap_rows && git_peek(view->od, peek_row(view), &change);
     u32 nconflicts = 0;
     const ConflictRegion *conflicts =
-        view->band_count && view->od ? conflicts_of(view->od, &nconflicts) : NULL;
+        view->band_count && view->od && !excerpts ? conflicts_of(view->od, &nconflicts) : NULL;
     if (!view->plain) {
         gfx_clip(r, &area);
         gfx_rect(r, (RectF){area.x, area.y, view->gutter_w, area.h}, g_theme.gutter_background);
@@ -1652,6 +1744,7 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
         paint.brackets = found;
     }
     if (view->swatches) paint.swatch_text = buf_text(buf);
+    if (view->swatches && view->swatch_server) paint.swatch_doc = view->od;
     // The selections on screen, for marks of blank characters inside them.
     SelRange *ws_sels = NULL;
     u32 ws_nsels = 0;
@@ -1678,22 +1771,16 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
         if (noted && row->line_end)
             draw_text(r, fonts, str_from_cstr(view->note), col_x(&g, row->width + 4), g.baseline,
                       g_theme.dim, g.clip_l, g.clip_r);
-        // A server's notes about the line (code lenses), where blame says nothing.
-        const char *lens =
-            !noted && row->line_end && !excerpts ? lspx_lens(view->od, row->buffer_row) : NULL;
-        if (lens)
-            draw_text(r, fonts, str_from_cstr(lens), col_x(&g, row->width + 4), g.baseline,
-                      g_theme.dim, g.clip_l, g.clip_r);
         // What each marker line of a conflict opens.
         Color note_color;
-        const char *note = !noted && !lens && row->line_end && row->segment == 0 && conflicts
+        const char *note = !noted && row->line_end && row->segment == 0 && conflicts
                                ? conflict_note(conflicts, nconflicts, row->start, &note_color)
                                : NULL;
         if (note)
             draw_text(r, fonts, str_from_cstr(note), col_x(&g, row->width + 4), g.baseline,
                       note_color, g.clip_l, g.clip_r);
         // The line's worst diagnostic, written after its text where nothing else is.
-        if (g_look.inline_diagnostics && !excerpts && !noted && !lens && !note && row->line_end &&
+        if (g_look.inline_diagnostics && !excerpts && !noted && !note && row->line_end &&
             !row->fold_marker) {
             u32 line_start = rope_line_start(buf_text(buf), row->buffer_row);
             const LspDiagnostic *worst = NULL;
@@ -1734,6 +1821,21 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
             if (x1 > x0)
                 gfx_rect(r, (RectF){x0, ROW_Y(k) + m.line_height - thick, x1 - x0, thick},
                          severity_color(diags[i].severity));
+        }
+    }
+    // The links a language server reports: a thin line under them, as Cmd+click opens them.
+    for (u32 i = 0, nlinks = excerpts ? 0 : lspx_link_count(view->od); i < nlinks; i++) {
+        u32 start, end;
+        lspx_link(view->od, i, &start, &end);
+        if (start > vis_end || end < vis_start) continue;
+        for (u32 k = 0; k < nrows; k++) {
+            u32 c0, c1;
+            if (!row_span(&drows[k], start, end, &c0, &c1)) continue;
+            f32 x0 = MAX(col_x(&g, c0), g.clip_l), x1 = MIN(col_x(&g, c1), g.clip_r);
+            f32 thick = MAX(1, roundf(scale));
+            if (x1 > x0)
+                gfx_rect(r, (RectF){x0, ROW_Y(k) + m.line_height - thick, x1 - x0, thick},
+                         g_theme.dim);
         }
     }
     // Misspelled words: a dotted line under them.
@@ -1806,15 +1908,20 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
                          MAX(1, roundf(scale))},
                  g_theme.cursor);
     }
-    // The bands of conflicts, each above its first line.
+    // The bands of conflicts and of code lenses, each above its line.
     view->button_count = 0;
     view->button_edits = buf_text_edit_count(buf);
-    for (u32 i = 0; conflicts && i < view->band_count; i++) {
-        u32 row = view->bands[i].row;
-        if (row < first || row > last || view->bands[i].conflict >= nconflicts) continue;
-        gfx_clip(r, &area);
-        f32 y = area.y + (f32)(eview_row_y(view, row) - m.line_height - scroll);
-        conflict_draw_band(view, r, view->bands[i].conflict, y);
+    for (u32 i = 0; i < view->band_count; i++) {
+        const ViewBand *b = &view->bands[i];
+        if (b->row < first || b->row > last) continue;
+        f32 y = area.y + (f32)(band_y(view, i) - scroll);
+        if (b->conflict == BAND_LENS) {
+            gfx_clip(r, &text_clip);
+            draw_lens_band(view, r, fonts, b, y, m.baseline, g.clip_l, g.clip_r);
+        } else if (b->conflict < nconflicts) {
+            gfx_clip(r, &area);
+            conflict_draw_band(view, r, b->conflict, y);
+        }
     }
     // The buttons of an opened change are where this frame draws them, and nowhere when it
     // draws none.

@@ -1,7 +1,8 @@
 // What more the language servers offer, beyond assist.c: the other uses of the name at the
-// cursor, code lenses after lines, links, folds and wider selections from the server where the
-// language has no grammar, call and type hierarchies, formatting a selection or as one types,
-// prepared renames, and the servers told when files change on disk or are renamed.
+// cursor, code lenses above lines, the colors written in the text, links, folds and wider
+// selections from the server where the language has no grammar, call and type hierarchies,
+// formatting a selection or as one types, prepared renames, and the servers told when files change
+// on disk or are renamed.
 //
 // Ranges a server sends are kept as anchors and asked for again once typing pauses; a reply
 // for a text that has moved on since is dropped.
@@ -29,6 +30,12 @@ typedef struct Lens {
     u32 index;   // in the reply kept in lens_arena
 } Lens;
 
+typedef struct DocColor {
+    Anchor at;
+    Color color;
+    u32 offset; // of `at`, for the text of `color_edits`
+} DocColor;
+
 typedef struct Link {
     Anchor start, end;
     char *target; // a URI; NULL until resolved
@@ -47,12 +54,18 @@ struct LspMore {
     u64 due_ns;
     u64 lens_request, link_request, fold_request;
     Array(Lens) lenses;
-    Arena *lens_arena; // the reply the lenses came in, for resolve and their commands
+    Array(u32) lens_lines; // the lines that have a lens with a title, for rows_edits
+    Arena *lens_arena;     // the reply the lenses came in, for resolve and their commands
     LspLens *lens_raw;
     u32 lens_raw_count;
     usize rows_edits;
     u64 resolve_request;
     char row_text[400]; // what lspx_lens returned last
+    // The colors written in the text, in its order.
+    Array(DocColor) colors;
+    u64 color_request;
+    usize color_version; // counts the answers
+    usize color_edits;
     Array(Link) links;
     Arena *link_arena;
     LspLink *link_raw;
@@ -90,6 +103,7 @@ static LspMore *more_of(OpenDoc *od) {
 static void free_lenses(LspMore *m) {
     for (usize i = 0; i < m->lenses.len; i++) free(m->lenses.items[i].title);
     array_clear(&m->lenses);
+    array_clear(&m->lens_lines);
     if (m->lens_arena) arena_free(m->lens_arena);
     m->lens_arena = NULL;
     m->lens_raw = NULL;
@@ -111,6 +125,8 @@ void lspx_doc_free(OpenDoc *od) {
     free_links(m);
     array_free(&m->highlights);
     array_free(&m->lenses);
+    array_free(&m->lens_lines);
+    array_free(&m->colors);
     array_free(&m->links);
     free(m->folds);
     free(m);
@@ -238,15 +254,45 @@ static void highlight_tick(App *app, Tab *t) {
 
 // --- code lenses -------------------------------------------------------------------------
 
+// A lens has something to show once it has a title; one a server could not resolve has a
+// blank one.
+static bool shows(const Lens *l) {
+    return l->title[0] && l->title[0] != ' ';
+}
+
+static int compare_rows(const void *a, const void *b) {
+    u32 x = *(const u32 *)a, y = *(const u32 *)b;
+    return (x > y) - (x < y);
+}
+
 static void lens_rows(OpenDoc *od) {
     LspMore *m = od->more;
     usize edits = buf_text_edit_count(od->doc->buf);
     if (m->rows_edits == edits) return;
     m->rows_edits = edits;
     const Buffer *buf = od->doc->buf;
-    for (usize i = 0; i < m->lenses.len; i++)
-        m->lenses.items[i].row =
-            rope_offset_to_point(buf_text(buf), buf_anchor_offset(buf, m->lenses.items[i].at)).row;
+    array_clear(&m->lens_lines);
+    for (usize i = 0; i < m->lenses.len; i++) {
+        Lens *l = &m->lenses.items[i];
+        l->row = rope_offset_to_point(buf_text(buf), buf_anchor_offset(buf, l->at)).row;
+        if (shows(l)) array_push(&m->lens_lines, l->row);
+    }
+    // In the order of the text, each line once.
+    qsort(m->lens_lines.items, m->lens_lines.len, sizeof(u32), compare_rows);
+    usize kept = 0;
+    for (usize i = 0; i < m->lens_lines.len; i++)
+        if (!kept || m->lens_lines.items[kept - 1] != m->lens_lines.items[i])
+            m->lens_lines.items[kept++] = m->lens_lines.items[i];
+    m->lens_lines.len = kept;
+}
+
+const u32 *lspx_lens_lines(const OpenDoc *od, u32 *count) {
+    LspMore *m = od ? od->more : NULL;
+    *count = 0;
+    if (!m || !m->lenses.len) return NULL;
+    lens_rows((OpenDoc *)od);
+    *count = (u32)m->lens_lines.len;
+    return m->lens_lines.items;
 }
 
 const char *lspx_lens(const OpenDoc *od, u32 row) {
@@ -257,7 +303,7 @@ const char *lspx_lens(const OpenDoc *od, u32 row) {
     m->row_text[0] = 0;
     for (usize i = 0; i < m->lenses.len; i++) {
         const Lens *l = &m->lenses.items[i];
-        if (l->row != row || !l->title[0]) continue;
+        if (l->row != row || !shows(l)) continue;
         int k = snprintf(m->row_text + len, sizeof m->row_text - len, "%s%s", len ? " | " : "",
                          l->title);
         if (k < 0 || (usize)k >= sizeof m->row_text - len) break;
@@ -294,6 +340,7 @@ static void on_resolved(void *user, u64 index, LspReply *reply) {
             str_dup(m->lens_arena, json_str(json_path(reply->result, "command.command"), S("")));
         raw->arguments = copy_json(m->lens_arena, json_path(reply->result, "command.arguments"));
     }
+    m->rows_edits = (usize)-1; // its line may now have something to show
     app->dirty = true;
     resolve_next(app, od);
 }
@@ -388,16 +435,15 @@ static void lens_answer(App *app, const PickItem *item, Str text) {
     run_lens(app, od, &od->more->lens_raw[item->ref]);
 }
 
-static void pick_lens(App *app, Tab *t) {
-    OpenDoc *od = t->od;
+// The lenses of a line, to choose one from.
+static void pick_lens(App *app, OpenDoc *od, u32 row) {
     LspMore *m = od->more;
-    u32 row = rope_offset_to_point(buf_text(od->doc->buf), head_of(t)).row;
     if (m) lens_rows(od);
     picker_open_list(app, "Code lens", lens_answer);
     array_clear(&app->win->picker.all); // what an earlier list left
     for (usize i = 0; m && i < m->lenses.len; i++) {
         const Lens *l = &m->lenses.items[i];
-        if (l->row != row || !l->title[0] || l->title[0] == ' ') continue;
+        if (l->row != row || !shows(l)) continue;
         PickItem item = {.ref = l->index};
         snprintf(item.label, sizeof item.label, "%s", l->title);
         array_push(&app->win->picker.all, item);
@@ -409,6 +455,92 @@ static void pick_lens(App *app, Tab *t) {
     }
     app->win->asked.lens_od = od;
     app->win->picker.seen_edits = (usize)-1;
+}
+
+bool lspx_lens_click(App *app, Tab *t, f32 x, f32 y) {
+    u32 line;
+    LspMore *m = t->od->more;
+    if (!m || !rect_contains(t->view.area, x, y) || !eview_lens_band_at(&t->view, y, &line))
+        return false;
+    lens_rows(t->od);
+    const Lens *only = NULL;
+    u32 count = 0;
+    for (usize i = 0; i < m->lenses.len; i++) {
+        const Lens *l = &m->lenses.items[i];
+        if (l->row != line || !shows(l)) continue;
+        only = l;
+        count++;
+    }
+    // One lens is run, several are listed.
+    if (count == 1 && only->index < m->lens_raw_count)
+        run_lens(app, t->od, &m->lens_raw[only->index]);
+    else
+        pick_lens(app, t->od, line);
+    return true;
+}
+
+// --- colors --------------------------------------------------------------------------------
+
+static void on_colors(void *user, u64 tag, LspReply *reply) {
+    UNUSED(tag);
+    App *app = user;
+    OpenDoc *od = doc_of_reply(app, reply);
+    if (!od || !od->more) return;
+    LspMore *m = od->more;
+    m->color_request = 0;
+    if (reply->error.len || !reply->doc_unchanged) return;
+    ArenaMark scratch = scratch_begin(NULL);
+    LspColor *colors;
+    u32 n = MIN(lsp_parse_colors(reply, scratch.arena, &colors), MAX_KEPT);
+    array_clear(&m->colors);
+    for (u32 i = 0; i < n; i++) {
+        DocColor c = {snapshot_anchor_at(&reply->at, colors[i].start, BIAS_RIGHT),
+                      {colors[i].red, colors[i].green, colors[i].blue, colors[i].alpha},
+                      colors[i].start};
+        array_push(&m->colors, c);
+    }
+    m->color_edits = buf_text_edit_count(od->doc->buf);
+    m->color_version++;
+    app->dirty = true;
+    scratch_end(scratch);
+}
+
+static void color_offsets(const OpenDoc *od) {
+    LspMore *m = od->more;
+    usize edits = buf_text_edit_count(od->doc->buf);
+    if (m->color_edits == edits) return;
+    m->color_edits = edits;
+    for (usize i = 0; i < m->colors.len; i++)
+        m->colors.items[i].offset = buf_anchor_offset(od->doc->buf, m->colors.items[i].at);
+}
+
+u32 lspx_colors(const OpenDoc *od, usize *version) {
+    LspMore *m = od && !od->multi ? od->more : NULL;
+    *version = m ? m->color_version : 0;
+    return m ? (u32)m->colors.len : 0;
+}
+
+u32 lspx_color_offset(const OpenDoc *od, u32 index) {
+    color_offsets(od);
+    return od->more->colors.items[index].offset;
+}
+
+bool lspx_color_at(const OpenDoc *od, u32 offset, Color *out) {
+    LspMore *m = od ? od->more : NULL;
+    if (!m) return false;
+    color_offsets(od);
+    // Anchors keep the order of the text, so the offsets are in order.
+    usize lo = 0, hi = m->colors.len;
+    while (lo < hi) {
+        usize mid = lo + (hi - lo) / 2;
+        if (m->colors.items[mid].offset < offset)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    if (lo == m->colors.len || m->colors.items[lo].offset != offset) return false;
+    *out = m->colors.items[lo].color;
+    return true;
 }
 
 // --- links ---------------------------------------------------------------------------------
@@ -435,6 +567,7 @@ static void on_links(void *user, u64 tag, LspReply *reply) {
     }
     // Links without a target are resolved when opened.
     m->link_raw = links;
+    app->dirty = true;
 }
 
 void lspx_open_target(App *app, Str target) {
@@ -473,6 +606,16 @@ static void on_link_resolved(void *user, u64 tag, LspReply *reply) {
         lspx_open_target(user, target);
     else
         app_set_status(user, "the language server gave the link no target");
+}
+
+u32 lspx_link_count(const OpenDoc *od) {
+    return od && od->more && !od->multi ? (u32)od->more->links.len : 0;
+}
+
+void lspx_link(const OpenDoc *od, u32 index, u32 *start, u32 *end) {
+    const Link *l = &od->more->links.items[index];
+    *start = buf_anchor_offset(od->doc->buf, l->start);
+    *end = buf_anchor_offset(od->doc->buf, l->end);
 }
 
 bool lspx_open_link_at(App *app, Tab *t, u32 offset) {
@@ -641,6 +784,15 @@ static void doc_tick(App *app, OpenDoc *od) {
         lsp_cancel(od->lsp, m->lens_request);
         m->lens_request =
             lsp_request_doc(od->lsp, "textDocument/codeLens", NO_EXTRA, on_lenses, app, 0);
+    }
+    if (app->settings.color_swatches && lsp_doc_can(od->lsp, "colorProvider")) {
+        lsp_cancel(od->lsp, m->color_request);
+        m->color_request =
+            lsp_request_doc(od->lsp, "textDocument/documentColor", NO_EXTRA, on_colors, app, 0);
+    } else if (!app->settings.color_swatches && m->colors.len) {
+        array_clear(&m->colors);
+        m->color_version++;
+        app->dirty = true;
     }
     if (lsp_doc_can(od->lsp, "documentLinkProvider")) {
         lsp_cancel(od->lsp, m->link_request);
@@ -967,7 +1119,7 @@ void act_lspx(App *app, int what, int b) {
             app_set_status(app, "open the file first (Alt+Enter)");
             return;
         }
-        pick_lens(app, t);
+        pick_lens(app, t->od, rope_offset_to_point(buf_text(t->od->doc->buf), head_of(t)).row);
         break;
     default:
         break;

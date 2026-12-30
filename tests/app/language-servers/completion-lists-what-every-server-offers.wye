@@ -1,0 +1,19 @@
+# A file with two language servers: the menu holds the words of both, and the one chosen is
+# written whichever server offered it.
+project formatting
+lsp
+settings {"lsp": {"c": {"command": ["@BIN@/fake_lsp"], "additional_servers": [{"command": ["@BIN@/fake_lsp", "--tag", "co"]}]}}}
+open other.c
+---
+# The folder is trusted first: a server Wye does not know starts only then.
+key down
+key enter
+key cmd-down
+text co
+action complete
+wait-lsp cocosine
+expect completion *compute(int a, int b),cocosine,counter
+action completion-next
+action completion-accept
+expect text int other;\ncocosine
+quit

@@ -481,6 +481,28 @@ bool predictor_shown(Predictor *p, const PredictDoc *doc, PredictShown *out) {
     return true;
 }
 
+PredictLayout predict_layout(const Rope *text, u32 start, u32 end, Str with) {
+    PredictLayout box = {0};
+    if (start != end || !with.len || start > rope_len(text)) return box;
+    usize first = 0;
+    while (first < with.len && with.ptr[first] != '\n') first++;
+    if (first == with.len) return (PredictLayout){.ghost = true, .on_line = with};
+    u32 row = rope_offset_to_point(text, start).row;
+    PredictLayout out = {.ghost = true};
+    if (start == rope_line_start(text, row) && with.ptr[with.len - 1] == '\n') {
+        out.lines = str_sub(with, 0, with.len - 1);
+        out.above = true;
+    } else if (start == rope_line_end(text, row)) {
+        out.on_line = str_sub(with, 0, first);
+        out.lines = str_sub(with, first + 1, with.len);
+    } else {
+        return box;
+    }
+    out.line_count = 1;
+    for (usize i = 0; i < out.lines.len; i++) out.line_count += out.lines.ptr[i] == '\n';
+    return out;
+}
+
 void predictor_accept(Predictor *p, const PredictDoc *doc) {
     ArenaMark scratch = scratch_begin(NULL);
     int index = active_hunk(p, doc, scratch.arena, NULL);

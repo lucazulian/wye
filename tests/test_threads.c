@@ -74,6 +74,19 @@ static void sample(ThreadRecord *r) {
     queue_push(&r->queue, S("and then b.c"), S(""), NULL, 0);
 }
 
+TEST(threads_context_tokens_from_old_or_invalid_files) {
+    Arena *arena = arena_new(0);
+    Str why;
+    ThreadRecord r;
+    CHECK(thread_decode(S("{\"version\":1,\"id\":\"old\"}"), &r, arena, &why));
+    CHECK_EQ(r.conversation.context, 0);
+    thread_record_free(&r);
+    CHECK(thread_decode(S("{\"version\":1,\"id\":\"a\",\"context_tokens\":-1}"), &r, arena, &why));
+    CHECK_EQ(r.conversation.context, 0);
+    thread_record_free(&r);
+    arena_free(arena);
+}
+
 TEST(threads_round_trip) {
     Arena *arena = arena_new(0);
     ThreadRecord r, back;

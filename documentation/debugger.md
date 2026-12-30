@@ -169,9 +169,9 @@ breakpoint), Add Watch…, Add Function Breakpoint…, Clear All Breakpoints, Sh
 Debug Console and Edit Debug Configurations. A right click on a variable opens a shorter menu:
 Set Value…, Break When Value Changes, View as Table, Add Watch… and Debug Console.
 
-**Changing a variable.** Set Value… opens a field holding the variable's value; type the new one
-in the program's language and press Enter. The adapter (`setVariable`) answers with the value as
-it now reads, shown in the panel and in the status bar; the watches are evaluated again. When it
+**Changing a variable.** Set Value… opens a field holding the variable's value. Type the new one
+in the program's language and press Enter. The panel and status bar show the value returned by
+the adapter, including with `lldb-dap` 20, and the watches are evaluated again. When the adapter
 refuses, the status bar says why and nothing changes.
 
 **Values under the pointer.** While the program is stopped, rest the pointer on a name in a file

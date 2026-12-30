@@ -211,6 +211,16 @@ u64 lsp_request_at(LspDoc *doc, const char *method, u32 offset, LspExtra extra, 
                    void *user, u64 tag);
 u64 lsp_request_range(LspDoc *doc, const char *method, u32 start, u32 end, LspExtra extra,
                       LspCallback fn, void *user, u64 tag);
+// How many servers of one file lsp_request_all_at is asked to reach, by those who keep the ids.
+#define LSP_ASK_MAX 4
+
+// The same request to every server of the file that offers what the method needs: the
+// language's own and its additional servers, but for one whose "features" do not name it.
+// What several servers know about one place (completions, hover) is theirs to give together.
+// Returns how many requests were sent, at most `cap`, with their ids in `ids`; each reply's
+// doc is its server's document and its tag is tag + k, k counting the requests sent from 0.
+u32 lsp_request_all_at(LspDoc *doc, const char *method, u32 offset, LspExtra extra, LspCallback fn,
+                       void *user, u64 tag, u64 *ids, u32 cap);
 // With a value taken from an earlier reply as parameters (".../resolve").
 u64 lsp_request_value(LspDoc *doc, const char *method, const JsonValue *params, LspCallback fn,
                       void *user, u64 tag);
@@ -273,6 +283,7 @@ typedef struct LspCompletionItem {
     u32 start, end;              // what to replace, in the snapshot of the request
     const JsonValue *additional; // additionalTextEdits, or NULL
     const JsonValue *raw;        // for completionItem/resolve
+    LspDoc *doc;                 // the document of the server that gave it; NULL for none
 } LspCompletionItem;
 u32 lsp_parse_completion(const LspReply *reply, Arena *arena, LspCompletionItem **out,
                          bool *incomplete);
@@ -368,6 +379,28 @@ typedef struct LspLink {
     const JsonValue *raw; // for documentLink/resolve
 } LspLink;
 u32 lsp_parse_links(const LspReply *reply, Arena *arena, LspLink **out);
+
+// textDocument/documentColor: the colors written in the text, each channel from 0 to 1.
+typedef struct LspColor {
+    u32 start, end; // in the snapshot of the request
+    f32 red, green, blue, alpha;
+} LspColor;
+// In the order of the text. Ranges that are empty or overlap an earlier one are left out.
+u32 lsp_parse_colors(const LspReply *reply, Arena *arena, LspColor **out);
+
+// textDocument/linkedEditingRange: the ranges that hold one text, such as the two names of a
+// tag, in the order of the text. Fewer than two, or ranges that overlap or differ in length,
+// are none.
+u32 lsp_parse_linked_ranges(const LspReply *reply, Arena *arena, LspRange **out);
+
+// textDocument/inlineCompletion: text offered at the cursor, to show before it is taken.
+typedef struct LspInlineCompletion {
+    Str text;       // what replaces the range; a snippet's text as the server wrote it
+    bool has_range; // false: it is inserted at the position asked about
+    u32 start, end; // in the snapshot of the request
+} LspInlineCompletion;
+// Items without text are left out.
+u32 lsp_parse_inline_completions(const LspReply *reply, Arena *arena, LspInlineCompletion **out);
 
 // textDocument/foldingRange: rows, the first one staying visible.
 typedef struct LspFold {

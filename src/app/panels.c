@@ -1354,6 +1354,8 @@ static void draw_picker_row_buttons(App *app) {
     p->button_item = on;
     FontMetrics m = fontset_metrics(app->win->ui_fonts);
     f32 bh = m.line_height + px(app, 6), by = row.y + roundf((row.h - bh) * 0.5f);
+    // Under what a row of two lines says at its right, not over it.
+    if (p->two_lines && p->items.items[on].detail[0]) by = row.y + row.h - bh - px(app, 2);
     f32 right = row.x + row.w - px(app, UI_PANEL_PAD);
     if (p->remove) {
         p->remove_rect = (RectF){right - bh, by, bh, bh};
@@ -2054,6 +2056,11 @@ bool panels_mouse_down(App *app, const Event *ev) {
     if (ev->button == 1 && text && text->kind == TAB_TEXT && conflict_click(app, text, x, y)) {
         app_activate(app, under, under->active);
         app->win->focus = FOCUS_EDITOR;
+        return true;
+    }
+    // The code lenses above a line.
+    if (ev->button == 1 && text && text->kind == TAB_TEXT && lspx_lens_click(app, text, x, y)) {
+        app_activate(app, under, under->active);
         return true;
     }
     if (ev->button == 1 && text && text->kind == TAB_TEXT && x <= text->view.area.x + px(app, 14) &&

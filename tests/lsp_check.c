@@ -7,6 +7,7 @@
 #include "platform/os.h"
 #include "text/document.h"
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -23,9 +24,10 @@ static void message(void *user, Str text) {
 }
 
 static void on_reply(void *user, u64 tag, LspReply *reply) {
+    arena_free(g_reply.arena);
     g_reply = *reply;
     g_reply.error = str_dup(g_arena, reply->error);
-    lsp_reply_keep(reply); // leaked on purpose: this is a short-lived check
+    g_reply.arena = lsp_reply_keep(reply);
     LspCompletionItem *items;
     bool incomplete;
     // Positions need the snapshot, which lives only as long as the callback.
@@ -83,18 +85,26 @@ static u32 find(const Document *doc, const char *needle) {
 }
 
 int main(int argc, char **argv) {
+    char root[PATH_MAX];
+    if (!realpath(argc > 1 ? argv[1] : ".", root)) {
+        perror("project root");
+        return 1;
+    }
     g_arena = arena_new(0);
-    char *root = realpath(argc > 1 ? argv[1] : ".", NULL);
     char *path = str_cstr(g_arena, str_fmt(g_arena, "%s/src/text/rope.c", root));
     Document *doc = doc_open(1, path);
     if (!doc) {
         printf("cannot open %s\n", path);
+        arena_free(g_arena);
         return 1;
     }
     g_mgr = lsp_new((LspHost){.message = message}, root, NULL, NULL);
     LspDoc *ld = lsp_doc_open(g_mgr, S("c"), path, doc->buf);
     if (!ld) {
         printf("clangd is not installed\n");
+        lsp_free(g_mgr);
+        doc_free(doc);
+        arena_free(g_arena);
         return 1;
     }
     g_sent = os_now_ns();
@@ -105,11 +115,12 @@ int main(int argc, char **argv) {
     buf_edit(doc->buf, at, at, S("static void probe(Rope *r) { rope_cl }\n"));
     ask(lsp_request_at(ld, "textDocument/completion", at + 36, NO_EXTRA, on_reply, NULL, 1));
     check(g_count >= 2, "completion of rope_cl", g_count);
-    LspSignature sig;
+    LspSignature sig = {0};
     u32 call = find(doc, "rope_cl }");
     buf_edit(doc->buf, call, call + 7, S("rope_clip(r, 0, true);"));
     ask(lsp_request_at(ld, "textDocument/signatureHelp", call + 13, NO_EXTRA, on_reply, NULL, 0));
-    check(lsp_parse_signature(g_reply.result, g_arena, &sig), "signature help", sig.count);
+    bool parsed = lsp_parse_signature(g_reply.result, g_arena, &sig);
+    check(parsed, "signature help", sig.count);
 
     // Diagnostics: an error appears, and goes away with its cause.
     buf_edit(doc->buf, call, call, S("undeclared_thing(; "));
@@ -178,6 +189,8 @@ int main(int argc, char **argv) {
     lsp_doc_close(ld);
     lsp_free(g_mgr);
     doc_free(doc);
+    arena_free(g_reply.arena);
+    arena_free(g_arena);
     printf(g_failures ? "%u checks failed\n" : "all checks passed\n", g_failures);
     return g_failures ? 1 : 0;
 }

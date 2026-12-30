@@ -1,0 +1,12 @@
+# With "code_lens" off no line has a row above it.
+project servers
+lsp
+settings {"code_lens": false, "lsp": {"c": {"command": ["@BIN@/fake_lsp"]}}}
+open page.c
+---
+# The lenses are asked for once the text has rested, and then given their titles.
+advance 500
+wait-lsp swatches 2
+expect lens.lines
+expect lens 1
+quit

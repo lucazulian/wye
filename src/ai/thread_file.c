@@ -175,6 +175,8 @@ void thread_encode(const ThreadRecord *r, ByteBuf *out) {
         json_end_object(&w);
     }
     json_end_array(&w);
+    json_key(&w, "context_tokens");
+    json_write_int(&w, (i64)r->conversation.context);
     if (r->conversation.summary) {
         put_field(&w, "summary", r->conversation.summary);
         json_key(&w, "summarised");
@@ -414,6 +416,8 @@ bool thread_decode(Str json, ThreadRecord *out, Arena *arena, Str *error) {
     const JsonValue *queue = list(&rd, root, "queue", QUEUE_MAX);
     read_notes(&rd, notes, &out->transcript);
     read_messages(&rd, messages, &out->conversation);
+    i64 context = number(root, "context_tokens");
+    out->conversation.context = (u64)CLAMP(context, 0, UINT32_MAX);
     read_summary(&rd, root, &out->conversation);
     for (u32 i = 0; queue && rd.ok && i < queue->item_count; i++) {
         Str text = text_of(&rd, queue->items[i], "text"),

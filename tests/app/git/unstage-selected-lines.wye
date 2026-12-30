@@ -1,0 +1,28 @@
+# Unstage Selected Lines takes the staged changes of the selection's lines out of the index,
+# and leaves staged the other changes of the same block.
+project lines
+git
+open a.txt
+---
+key down
+text X
+key down
+key home
+text Y
+action save
+advance 1000
+action git-stage-hunk
+expect status staged
+expect-match git "show :a.txt" line 01\nXline 02\nYline 03\n
+key up
+advance 1000
+action git-unstage-lines
+expect status unstaged the line
+expect-match git "show :a.txt" line 01\nline 02\nYline 03\n
+# The file itself keeps both changes.
+expect-match file a.txt ^line 01\nXline 02\nYline 03\n
+# A line whose change is not staged has nothing to give back.
+advance 1000
+action git-unstage-lines
+expect status no staged change in the selected lines
+quit

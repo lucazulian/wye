@@ -279,7 +279,7 @@ action db-panel-escape
 action database-panel
 text ask
 action db-panel-activate
-wait 500
+wait-db source ask [password]
 shot @DIR@/password.bmp
 text smoke-pass
 key enter

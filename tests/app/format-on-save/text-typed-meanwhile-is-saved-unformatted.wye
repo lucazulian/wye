@@ -9,6 +9,7 @@ text // mine\n
 key cmd-s
 text // more\n
 disk-write other.c int other2;\n
+wait-lsp status saved; not formatted
 expect status saved; not formatted: the text changed meanwhile
 expect file held.c // mine\n// more\n// HOLD: the formatter answers once a .c file changes\nint held;   \n
 expect dirty false

@@ -1,0 +1,16 @@
+# A language server that offers inline completions is asked when typing pauses: what it
+# offers is grey text at the cursor, written with Tab.
+project servers
+lsp
+settings {"lsp": {"c": {"command": ["@BIN@/fake_lsp"]}}}
+open page.c
+---
+key cmd-down
+text inl:
+expect inline-completion
+advance 400
+wait-lsp inline-completion  by
+expect inline-completion  by the server
+key tab
+expect text int first;\n// LINK to another file\nchar *color = "#ff8000"; // and #0000ff\nint twin(void);\nint other = twin;\ninl: by the server
+quit

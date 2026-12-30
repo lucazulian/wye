@@ -1,0 +1,7 @@
+# Every key Wye binds by itself, and every key of the keymaps of other editors ("base_keymap"),
+# runs an action that exists.
+project basic
+open a.txt
+---
+expect keymap.unknown-actions 
+quit

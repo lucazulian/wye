@@ -182,12 +182,22 @@ bool color_picker_swatch_click(App *app, Tab *t, f32 x, f32 y) {
 bool color_picker_swatch_target(App *app, u32 n, f32 *x, f32 *y) {
     Tab *t = app_text_tab(app);
     if (!t || !t->view.swatches || !n) return false;
+    RectF square;
+    if (t->view.swatch_server) {
+        // The colors a language server found.
+        usize version;
+        if (n > lspx_colors(t->od, &version) ||
+            !swatch_rect(t, lspx_color_offset(t->od, n - 1), &square))
+            return false;
+        *x = square.x + square.w / 2;
+        *y = square.y + square.h / 2;
+        return true;
+    }
     ArenaMark scratch = scratch_begin(NULL);
     Str text = rope_to_str(buf_text(t->od->doc->buf), scratch.arena);
     CssColor found[64];
     u32 count = css_colors_find(text, found, ARRAY_LEN(found));
     scratch_end(scratch);
-    RectF square;
     if (n > count || !swatch_rect(t, found[n - 1].start, &square)) return false;
     *x = square.x + square.w / 2;
     *y = square.y + square.h / 2;

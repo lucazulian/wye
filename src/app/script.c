@@ -77,6 +77,10 @@
 //   clipboard-image PATH   the bytes of a picture of the project put on the (private)
 //                          clipboard, as if it had been copied
 //   wait-voice TEXT        wait until voice input's state, as text, contains TEXT
+//   wait-lsp TEXT          wait until what the language servers said of the active text (the
+//                          queries "hover", "completion", "lens.lines", "swatches",
+//                          "inline-completion", "linked-edit" and "status", each on a line
+//                          after its name) contains TEXT
 //   wait-tests TEXT        wait until the last test run's summary (the query "tests")
 //                          contains TEXT
 //   wait-coverage TEXT     wait until the coverage loaded (the queries "coverage.summary" and
@@ -191,6 +195,20 @@ static void script_mouse(App *app, EventKind kind, f32 x, f32 y, u32 clicks, u32
     script_mouse_px(app, kind, x * app->win->scale, y * app->win->scale, 1, clicks, mods);
 }
 
+// What the language servers said of the active text, for wait-lsp: a line per query.
+static Str lsp_answers_text(App *app, Arena *arena) {
+    static const char *const queries[] = {"hover",    "completion",        "lens.lines",
+                                          "swatches", "inline-completion", "linked-edit",
+                                          "status"};
+    Str text = S("");
+    for (usize i = 0; i < ARRAY_LEN(queries); i++) {
+        Str value = S(""), error = S("");
+        app_query(app, str_from_cstr(queries[i]), arena, &value, &error);
+        text = str_fmt(arena, "%.*s%s %.*s\n", STR_ARG(text), queries[i], STR_ARG(value));
+    }
+    return text;
+}
+
 // The application has nothing left to do: no frame to draw, no animation, no work on the
 // thread pool or waiting for the main thread, no scan, no change on disk not yet looked at, no
 // turn of the agent under way.
@@ -284,6 +302,7 @@ bool script_waits(App *app, Script *s, bool animating) {
         if (s->expect_voice) text = voice_state_text(app, scratch.arena);
         if (s->expect_record) text = record_script_text(app, scratch.arena);
         if (s->expect_tests) text = tests_summary(app, scratch.arena);
+        if (s->expect_lsp) text = lsp_answers_text(app, scratch.arena);
         if (s->expect_coverage)
             text = str_fmt(scratch.arena, "%.*s\n%.*s",
                            STR_ARG(coverage_query(app, S("coverage.summary"), scratch.arena)),
@@ -941,9 +960,10 @@ bool script_step(App *app, Script *s) {
                    !strcmp(cmd, "wait-db") || !strcmp(cmd, "wait-docker") ||
                    !strcmp(cmd, "wait-podman") || !strcmp(cmd, "wait-kube") ||
                    !strcmp(cmd, "wait-voice") || !strcmp(cmd, "wait-tests") ||
-                   !strcmp(cmd, "wait-python") || !strcmp(cmd, "wait-notebook") ||
-                   !strcmp(cmd, "wait-data") || !strcmp(cmd, "wait-record") ||
-                   !strcmp(cmd, "wait-coverage") || !strcmp(cmd, "wait-browser")) {
+                   !strcmp(cmd, "wait-lsp") || !strcmp(cmd, "wait-python") ||
+                   !strcmp(cmd, "wait-notebook") || !strcmp(cmd, "wait-data") ||
+                   !strcmp(cmd, "wait-record") || !strcmp(cmd, "wait-coverage") ||
+                   !strcmp(cmd, "wait-browser")) {
             snprintf(s->expect, sizeof s->expect, "%s", arg);
             s->expect_debug = !strcmp(cmd, "wait-debug");
             s->expect_db = !strcmp(cmd, "wait-db");
@@ -954,6 +974,7 @@ bool script_step(App *app, Script *s) {
             s->expect_voice = !strcmp(cmd, "wait-voice");
             s->expect_record = !strcmp(cmd, "wait-record");
             s->expect_tests = !strcmp(cmd, "wait-tests");
+            s->expect_lsp = !strcmp(cmd, "wait-lsp");
             s->expect_coverage = !strcmp(cmd, "wait-coverage");
             s->expect_python = !strcmp(cmd, "wait-python");
             s->expect_notebook = !strcmp(cmd, "wait-notebook");

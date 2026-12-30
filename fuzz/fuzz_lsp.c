@@ -77,6 +77,27 @@ static void check_parsers(Arena *a, Str s) {
     LspLink *links;
     n = lsp_parse_links(&reply, a, &links);
     for (u32 i = 0; i < n; i++) ASSERT(links[i].start < links[i].end && links[i].end <= len);
+    LspColor *colors;
+    n = lsp_parse_colors(&reply, a, &colors);
+    for (u32 i = 0; i < n; i++) {
+        ASSERT(colors[i].start < colors[i].end && colors[i].end <= len);
+        ASSERT(!i || colors[i - 1].end <= colors[i].start);
+        ASSERT(colors[i].red >= 0 && colors[i].red <= 1 && colors[i].alpha >= 0 &&
+               colors[i].alpha <= 1);
+    }
+    n = lsp_parse_linked_ranges(&reply, a, &ranges);
+    ASSERT(n != 1);
+    for (u32 i = 0; i < n; i++) {
+        ASSERT(ranges[i].start <= ranges[i].end && ranges[i].end <= len);
+        ASSERT(!i || ranges[i - 1].end <= ranges[i].start);
+    }
+    LspInlineCompletion *inline_items;
+    n = lsp_parse_inline_completions(&reply, a, &inline_items);
+    for (u32 i = 0; i < n; i++) {
+        ASSERT(inline_items[i].text.len);
+        if (inline_items[i].has_range)
+            ASSERT(inline_items[i].start <= inline_items[i].end && inline_items[i].end <= len);
+    }
     LspFold *folds;
     n = lsp_parse_folds(v, a, &folds);
     for (u32 i = 0; i < n; i++) ASSERT(folds[i].start_row < folds[i].end_row);

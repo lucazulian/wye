@@ -90,6 +90,9 @@ struct TagLink {
     u32 head;
     Anchor a0, a1, b0, b1; // the name at the cursor, and its pair's
     char name[LINKED_NAME_MAX];
+    // The pair asked of the file's language server, where Wye does not read the tags itself:
+    // the answer awaited is the one with this number.
+    u64 asked;
 };
 
 static struct TagLink *tag_link_of(App *app) {
@@ -136,11 +139,54 @@ static void link_arm(App *app, Tab *t, TagKind k) {
     UNUSED(app);
 }
 
+// The server's answer about the cursor: two ranges that hold one text are followed as a pair
+// of tag names is.
+static void on_linked_ranges(void *user, u64 asked, LspReply *reply) {
+    App *app = user;
+    struct TagLink *lk = app->tag_link;
+    if (!lk || asked != lk->asked || !lk->od || lk->od->lsp != reply->doc) return;
+    if (reply->error.len || !reply->doc_unchanged) return;
+    ArenaMark scratch = scratch_begin(NULL);
+    Buffer *buf = lk->od->doc->buf;
+    LspRange *r;
+    u32 n = lsp_parse_linked_ranges(reply, scratch.arena, &r);
+    // The range the cursor is in, and the other one.
+    u32 at = n == 2 && lk->head >= r[0].start && lk->head <= r[0].end   ? 0
+             : n == 2 && lk->head >= r[1].start && lk->head <= r[1].end ? 1
+                                                                        : 2;
+    if (at < 2 && r[at].end - r[at].start < LINKED_NAME_MAX) {
+        const LspRange *a = &r[at], *b = &r[1 - at];
+        lk->armed = true;
+        lk->a0 = buf_anchor_at(buf, a->start, BIAS_LEFT);
+        lk->a1 = buf_anchor_at(buf, a->end, BIAS_RIGHT);
+        lk->b0 = buf_anchor_at(buf, b->start, BIAS_LEFT);
+        lk->b1 = buf_anchor_at(buf, b->end, BIAS_RIGHT);
+        u32 len = rope_read(buf_text(buf), a->start, a->end, lk->name);
+        lk->name[len] = 0;
+    }
+    scratch_end(scratch);
+}
+
+// Text a server's linked ranges may hold: one word of anything, on one line.
+static bool linked_text(Str text) {
+    if (text.len >= LINKED_NAME_MAX || !utf8_valid(text)) return false;
+    for (usize i = 0; i < text.len; i++)
+        if ((u8)text.ptr[i] <= ' ') return false;
+    return true;
+}
+
+const char *tags_linked_text(App *app) {
+    return app->tag_link && app->tag_link->armed ? app->tag_link->name : "";
+}
+
 void tags_tick(App *app) {
     struct TagLink *lk = tag_link_of(app);
     Tab *t = app->settings.linked_edits ? editing_tab(app) : NULL;
     TagKind k = t ? kind_of(app, t->od) : TAGS_NONE;
-    if (k == TAGS_NONE || k == TAGS_CSS) {
+    // Where Wye does not read the tags, the file's language server may know what is linked.
+    bool server = t && (k == TAGS_NONE || k == TAGS_CSS) &&
+                  lsp_doc_can(t->od->lsp, "linkedEditingRangeProvider");
+    if (!server && (k == TAGS_NONE || k == TAGS_CSS)) {
         lk->od = NULL;
         lk->armed = false;
         return;
@@ -160,8 +206,9 @@ void tags_tick(App *app) {
         // The name at the cursor changed, its pair did not: the pair follows. A name that is
         // no longer one (a space typed after it) leaves the pair alone; an empty one is
         // followed too, so that a name can be deleted and typed again.
-        if (head >= a0 && head <= a1 && !str_eq(now, old) && str_eq(other, old) &&
-            (valid_name(now) || !now.len) && (b1 <= a0 || b0 >= a1)) {
+        bool valid = server ? linked_text(now) : valid_name(now) || !now.len;
+        if (head >= a0 && head <= a1 && !str_eq(now, old) && str_eq(other, old) && valid &&
+            (b1 <= a0 || b0 >= a1)) {
             Replacement r = {b0, b1, now};
             editor_apply(t->ed, &r, 1);
             memcpy(lk->name, now.ptr, now.len);
@@ -171,10 +218,18 @@ void tags_tick(App *app) {
         scratch_end(scratch);
     }
     lk->od = t->od;
-    // Found again from the text, unless an empty name, which no tag has, is being typed.
-    if (!keep || lk->name[0]) link_arm(app, t, k);
     lk->edits = buf_text_edit_count(buf);
     lk->head = sel_head(editor_primary(t->ed));
+    if (server) {
+        // A pair that followed stays as it is; any other place is asked about.
+        if (keep) return;
+        lk->armed = false;
+        lsp_request_at(t->od->lsp, "textDocument/linkedEditingRange", lk->head, (LspExtra){0},
+                       on_linked_ranges, app, ++lk->asked);
+        return;
+    }
+    // Found again from the text, unless an empty name, which no tag has, is being typed.
+    if (!keep || lk->name[0]) link_arm(app, t, k);
 }
 
 // --- Emmet ------------------------------------------------------------------------------------

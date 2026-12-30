@@ -3,7 +3,53 @@
 Every key in Wye runs a named action (see [Commands and menus](commands-and-menus.md)). The
 default keys are built in; your own go in `keymap.json` in the configuration folder (see
 [Settings](settings.md) for where that is) and win over the defaults. This page describes the
-file, how keys are written, which binding a key press finds, and lists every default key.
+list that changes a key without opening the file, the keys of other editors, the file, how
+keys are written, which binding a key press finds, and lists every default key.
+
+## Key Bindings
+
+![The list of key bindings narrowed to the actions about lines](screenshots/key-bindings.png)
+
+Wye > Settings > Key Bindings… (`edit-key-bindings`, Cmd+K Cmd+S) lists every binding in
+force and, after them, every action that has no keys. Each row shows the action, its keys,
+where they apply (`anywhere` or a context) and where the binding comes from: `yours`
+(`keymap.json`), `base keymap`, `default` or `extension`. Type a part of an action's name or of
+its keys (`cmd-b`) to find a row.
+
+| To | Do |
+| --- | --- |
+| Give an action other keys | Enter on its row, press the keys (one, or a sequence of up to four), then Enter. Escape cancels |
+| Take the keys away from an action | The cross at the right of the row, or `picker-remove-item` (Cmd+Shift+Backspace) |
+
+While keys are recorded the status bar shows them, and no key runs anything. A sequence of
+four keys is written as soon as its fourth is pressed. What is written is `keymap.json`, and
+nothing else of the file changes: the new keys go in the group of the row's context, the keys
+the row had are taken out of the file when they were yours, and unbound there with `null`
+when they were a default's. When the new keys ran another action, the status bar says which.
+Taking away keys of yours that hid a default brings the default back.
+
+## The keys of another editor
+
+`"base_keymap"` in `settings.json` puts the keys of another editor over Wye's defaults:
+
+```jsonc
+{
+    // "wye" (Wye's keys alone), "vscode", "jetbrains" or "sublime"; default: "wye".
+    "base_keymap": "wye"
+}
+```
+
+| Value | The keys of |
+| --- | --- |
+| `vscode` | Visual Studio Code |
+| `jetbrains` | IntelliJ IDEA, PyCharm and the other JetBrains editors (the macOS keymap on macOS, the default one elsewhere) |
+| `sublime` | Sublime Text |
+
+A base keymap is a table of that editor's own default keys for what Wye also does (Cmd+D
+duplicates a line with `jetbrains` and selects the next occurrence with `vscode`). Its
+bindings are looked up after those of your `keymap.json` and before Wye's defaults, so a key
+it does not name keeps what Wye gives it. The Key Bindings list shows what is in force, with
+`base keymap` on the rows that come from it.
 
 ## `keymap.json`
 
@@ -83,10 +129,10 @@ On keyboards where a character needs Shift (`/` is Shift+7 on an Italian keyboar
 that is not bound itself is also looked up by the character it typed, without Shift. So
 `cmd-/` works there as Cmd+Shift+7, unless `cmd-shift-7` is bound to something.
 
-### Sequences of two keys
+### Sequences of keys
 
-Two keys separated by one space are pressed one after the other: `"ctrl-c ctrl-a"`,
-`"cmd-k cmd-s"`, `"ctrl-x w"`.
+Keys separated by one space are pressed one after the other: `"ctrl-c ctrl-a"`,
+`"cmd-k cmd-s"`, `"ctrl-x w"`, `"ctrl-x g e"`. A sequence has at most four keys.
 
 ```jsonc
 [
@@ -100,17 +146,17 @@ Two keys separated by one space are pressed one after the other: `"ctrl-c ctrl-a
 ]
 ```
 
-- The first key waits for the second, and the status bar shows it (`ctrl-c ...`). There is no
-  time limit.
-- The second key runs the action. A key that ends no sequence of the first one does nothing
-  but say so (`ctrl-c q is not bound`); Escape ends the wait without a message. Modifier keys
-  pressed on the way to the second key do not end it.
-- The character of the second key is not typed: `ctrl-x w` does not write a `w`.
+- Each key but the last waits for the next, and the status bar shows the keys so far
+  (`ctrl-c ...`, `ctrl-x g ...`). There is no time limit.
+- The last key runs the action. A key that goes on with no sequence of the keys before it
+  does nothing but say so (`ctrl-c q is not bound`) and ends the sequence; Escape ends the
+  wait without a message. Modifier keys pressed on the way to the next key do not end it.
+- The characters of the keys after the first are not typed: `ctrl-x w` does not write a `w`.
 - The first key of a sequence is a key like any other: the first binding that uses it, in the
   order below, decides. A sequence in your `keymap.json` that starts with a key the defaults
   use (`cmd-k`) takes it, and `"cmd-k": null` turns off the sequences that start with it.
-- The second key is found the same way, among the sequences that start with the first: it can
-  be a key with a binding of its own (`cmd-k cmd-s` does not save).
+- The keys after the first are found the same way, among the sequences that start with the
+  keys so far: each can be a key with a binding of its own (`cmd-k cmd-s` does not save).
 
 
 ## Contexts
@@ -200,8 +246,9 @@ Wye tries these steps in order and stops at the first that handles the key:
    `editor`, and `debug-console`, `console`, `http`, `python-cells`, `notebook-cell`,
    `notebook-input`, `git-log`, `git-rebase` and `hosting-log` to `editor`. The `notebook`
    context does not fall back: with a cell selected, a letter is a command.
-8. Otherwise: the bindings of the current context and the bindings without a context, in the
-   order of the table, your `keymap.json` first. The first match wins.
+8. Otherwise: the bindings of the current context and the bindings without a context: your
+   `keymap.json` first, then the base keymap when `base_keymap` names one, then the defaults
+   in the order of the table. The first match wins.
 
 The order of the default table matters where a key is bound both with and without a context.
 Context bindings come first and win in their context: in the `find` context `alt-cmd-r` toggles
@@ -355,6 +402,7 @@ context, an earlier row wins over a later one with the same key.
 | `cmd-shift-\` | `split-down` |  |
 | `shift-escape` | `toggle-zoom` |  |
 | `cmd-k cmd-right` | `focus-next-pane` |  |
+| `cmd-k cmd-s` | `edit-key-bindings` |  |
 | `cmd-b` | `toggle-sidebar` |  |
 | `cmd-shift-e` | `focus-file-tree` |  |
 | `cmd-,` | `open-settings` |  |
@@ -1025,8 +1073,8 @@ See [Settings editor](settings-editor.md). Typing goes to the search.
 
 ## Limits
 
-- A binding is one key or a sequence of two; there are no sequences of three keys.
-- A sequence waits for its second key as long as it takes; there is no time after which the
+- A binding is one key or a sequence of at most four.
+- A sequence waits for its next key as long as it takes; there is no time after which the
   first key runs a binding of its own when a key both is bound and starts a
   sequence.
 - The menu bar of macOS shows one key for each item: an item whose only binding is a sequence
@@ -1034,7 +1082,19 @@ See [Settings editor](settings-editor.md). Typing goes to the search.
 - In a terminal, a sequence can start only with a key the keymap takes there: a `terminal`
   binding, or one with Command held. `ctrl-c` there goes to the program, not to a sequence.
 - Extensions cannot ask for a sequence.
-- There is no editor for key bindings; they are edited as JSON.
+- The Key Bindings list changes or removes the keys a row has; a second binding for the same
+  action, a binding for an action with an argument (`open-project:PATH`), and a binding in
+  another context than the row's are written in `keymap.json` by hand. Enter and Escape
+  without a modifier end the recording, so they are bound as the first key of a binding only
+  in the file. With `keymap.json` open and unsaved the list writes nothing and says so.
+- A base keymap has the keys its editor gives to what Wye also does, not all of that
+  editor's keys, and none of an editor's settings. The tables were written from each editor's
+  default keymap and are checked by tests only for keys that parse and actions that exist: a
+  key that is not the editor's is a mistake to report.
+- The list and the recording are application code: they are covered by the application tests
+  of `tests/app/keymap/`, with no property test or mutation run; the reading and writing under
+  them (`workspace/keymap.c`) has unit tests, a property test and the fuzz target
+  `fuzz_keymap`.
 - An action name that does not exist is not reported until its key is pressed.
 - An action with its argument holds at most 47 bytes, a key 39 and a context 15. A binding
   with a longer one is skipped: `open-project:` with a long path does not fit.

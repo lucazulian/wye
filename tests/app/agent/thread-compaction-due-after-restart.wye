@@ -1,0 +1,15 @@
+# The first request after a restart still needs a summary of the full thread.
+project basic
+model
+---
+action agent-panel
+text fill the context
+key enter
+expect-match agent.usage ctx 170k/200k
+restart
+action agent-panel
+text what do you remember
+key enter
+expect agent.compacted 2
+expect agent.last messages=1 summary=Summary of 3 messages. Last asked: fill the context
+quit

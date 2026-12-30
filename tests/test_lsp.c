@@ -586,6 +586,160 @@ TEST(lsp_markup_kinds) {
     arena_free(a);
 }
 
+// Colors written in the text, the ranges that are edited as one, and text offered at the
+// cursor.
+TEST(lsp_colors_linked_ranges_and_inline_completions) {
+    Fixture *f = setup("--utf16", S("é = \"#ff8000\"; b = \"#0000ff\";\n<twin></twin>\ninl:\n"));
+    WAIT_FOR(f, lsp_doc_ready(f->doc));
+    CHECK(lsp_doc_can(f->doc, "colorProvider"));
+    CHECK(lsp_doc_can(f->doc, "linkedEditingRangeProvider"));
+    CHECK(lsp_doc_can(f->doc, "inlineCompletionProvider"));
+    Str text = rope_to_str(buf_text(f->buf), f->arena);
+
+    LspColor *colors;
+    ASK(f, lsp_request_doc(f->doc, "textDocument/documentColor", NO_EXTRA, on_reply, f, 0));
+    CHECK_EQ(lsp_parse_colors(&f->reply, f->arena, &colors), 2);
+    CHECK_STR(str_sub(text, colors[0].start, colors[0].end), S("#ff8000"));
+    CHECK(colors[0].red == 1 && colors[0].blue == 0 && colors[0].alpha == 1);
+    CHECK(colors[0].green > 0.5f && colors[0].green < 0.51f);
+    CHECK_STR(str_sub(text, colors[1].start, colors[1].end), S("#0000ff"));
+    CHECK(colors[1].blue == 1 && colors[1].red == 0);
+
+    LspRange *r;
+    u32 twin = (u32)str_find(text, S("twin")) + 2;
+    ASK(f,
+        lsp_request_at(f->doc, "textDocument/linkedEditingRange", twin, NO_EXTRA, on_reply, f, 0));
+    CHECK_EQ(lsp_parse_linked_ranges(&f->reply, f->arena, &r), 2);
+    CHECK_EQ(r[0].start, twin - 2);
+    CHECK_STR(str_sub(text, r[1].start, r[1].end), S("twin"));
+    CHECK(r[1].start > r[0].end);
+    // A place that is linked to nothing.
+    ASK(f, lsp_request_at(f->doc, "textDocument/linkedEditingRange", 0, NO_EXTRA, on_reply, f, 0));
+    CHECK_EQ(lsp_parse_linked_ranges(&f->reply, f->arena, &r), 0);
+
+    LspInlineCompletion *items;
+    u32 end = (u32)str_find(text, S("inl:")) + 4;
+    LspExtra automatic = {"context", S("{\"triggerKind\":2}")};
+    ASK(f, lsp_request_at(f->doc, "textDocument/inlineCompletion", end, automatic, on_reply, f, 0));
+    CHECK_EQ(lsp_parse_inline_completions(&f->reply, f->arena, &items), 1);
+    CHECK_STR(items[0].text, S("inl: by the server"));
+    CHECK(items[0].has_range);
+    CHECK_EQ(items[0].start, end - 4);
+    CHECK_EQ(items[0].end, end);
+    ASK(f, lsp_request_at(f->doc, "textDocument/inlineCompletion", 0, automatic, on_reply, f, 0));
+    CHECK_EQ(lsp_parse_inline_completions(&f->reply, f->arena, &items), 0);
+    teardown(f);
+}
+
+// What a server may answer about colors, linked ranges and inline completions, well formed or
+// not.
+TEST(lsp_parse_colors_linked_ranges_and_inline_completions_of_any_shape) {
+    Fixture *f = setup("--utf8", S("abcdef\nabcdef\n"));
+    WAIT_FOR(f, lsp_doc_ready(f->doc));
+    ASK(f, lsp_request_doc(f->doc, "textDocument/documentColor", NO_EXTRA, on_reply, f, 0));
+    LspReply reply = f->reply;
+#define RANGE(l, a, b)                                                                             \
+    "{\"start\":{\"line\":" #l ",\"character\":" #a "},\"end\":{\"line\":" #l ",\"character\":" #b \
+    "}}"
+    // Channels out of range are brought back; a color without a range, an empty one and one
+    // inside another are left out; the rest comes in the order of the text.
+    reply.result = json_parse(
+        f->arena,
+        S("[{\"range\":" RANGE(
+            1, 0, 3) ",\"color\":{\"red\":7,\"green\":-1,\"blue\":0.25}},"
+                     "{\"color\":{\"red\":1}},{\"range\":" RANGE(
+                         0, 2, 2) ",\"color\":{}},"
+                                  "{\"range\":" RANGE(
+                                      0, 1, 4) ",\"color\":{\"alpha\":\"x\"}},"
+                                               "{\"range\":" RANGE(
+                                                   0, 2,
+                                                   3) ",\"color\":{}},{\"range\":" RANGE(0, 4,
+                                                                                         6) "},7]"),
+        NULL);
+    LspColor *colors;
+    CHECK_EQ(lsp_parse_colors(&reply, f->arena, &colors), 2);
+    CHECK_EQ(colors[0].start, 1);
+    CHECK_EQ(colors[0].end, 4);
+    CHECK(colors[0].alpha == 0);
+    CHECK_EQ(colors[1].start, 7);
+    CHECK(colors[1].red == 1 && colors[1].green == 0 && colors[1].blue == 0.25f);
+    reply.result = json_parse(f->arena, S("{\"range\":1}"), NULL);
+    CHECK_EQ(lsp_parse_colors(&reply, f->arena, &colors), 0);
+    // A color that starts where another ends is kept; an empty one is not, wherever it is.
+    reply.result =
+        json_parse(f->arena,
+                   S("[{\"range\":" RANGE(1, 3, 5) ",\"color\":{}},{\"range\":" RANGE(
+                       1, 0, 3) ",\"color\":{}},{\"range\":" RANGE(1, 6, 6) ",\"color\":{}}]"),
+                   NULL);
+    CHECK_EQ(lsp_parse_colors(&reply, f->arena, &colors), 2);
+    CHECK_EQ(colors[0].end, 10);
+    CHECK_EQ(colors[1].start, 10);
+
+    LspRange *r;
+    reply.result = json_parse(
+        f->arena, S("{\"ranges\":[" RANGE(1, 1, 3) "," RANGE(0, 1, 3) "," RANGE(0, 4, 6) "]}"),
+        NULL);
+    CHECK_EQ(lsp_parse_linked_ranges(&reply, f->arena, &r), 3);
+    CHECK_EQ(r[0].start, 1);
+    CHECK_EQ(r[1].start, 4);
+    CHECK_EQ(r[2].start, 8);
+    CHECK_EQ(r[2].end, 10);
+    // One range, ranges of different lengths, ranges that overlap, the same range twice, and
+    // a range that is none: nothing is linked.
+    const char *const none[] = {"{\"ranges\":[" RANGE(0, 1, 3) "]}",
+                                "{\"ranges\":[" RANGE(0, 1, 3) "," RANGE(1, 1, 4) "]}",
+                                "{\"ranges\":[" RANGE(0, 1, 3) "," RANGE(0, 2, 4) "]}",
+                                "{\"ranges\":[" RANGE(0, 1, 3) "," RANGE(0, 1, 3) "]}",
+                                "{\"ranges\":[" RANGE(0, 1, 3) ",4]}",
+                                "{\"ranges\":[4," RANGE(0, 1, 1) "," RANGE(1, 2, 2) "]}",
+                                "{\"ranges\":7}",
+                                "[" RANGE(0, 1, 3) "," RANGE(1, 1, 3) "]",
+                                "null"};
+    for (usize i = 0; i < ARRAY_LEN(none); i++) {
+        reply.result = json_parse(f->arena, str_from_cstr(none[i]), NULL);
+        CHECK_EQ(lsp_parse_linked_ranges(&reply, f->arena, &r), 0);
+    }
+    // Empty ranges at different places are linked: a name still to be typed.
+    reply.result =
+        json_parse(f->arena, S("{\"ranges\":[" RANGE(0, 1, 1) "," RANGE(1, 2, 2) "]}"), NULL);
+    CHECK_EQ(lsp_parse_linked_ranges(&reply, f->arena, &r), 2);
+    // So are two that touch.
+    reply.result =
+        json_parse(f->arena, S("{\"ranges\":[" RANGE(0, 1, 3) "," RANGE(0, 3, 5) "]}"), NULL);
+    CHECK_EQ(lsp_parse_linked_ranges(&reply, f->arena, &r), 2);
+
+    // A list or an object with one; text as a string or as a snippet; an item without text
+    // or with a range that is none is left out.
+    LspInlineCompletion *items;
+    reply.result = json_parse(
+        f->arena,
+        S("[{\"insertText\":\"one\"},{\"insertText\":{\"kind\":\"snippet\",\"value\":\"two\"},"
+          "\"range\":" RANGE(1, 2, 4) "},{\"insertText\":\"\"},{\"filterText\":\"x\"},"
+                                      "{\"insertText\":\"bad\",\"range\":3},5]"),
+        NULL);
+    CHECK_EQ(lsp_parse_inline_completions(&reply, f->arena, &items), 2);
+    CHECK_STR(items[0].text, S("one"));
+    CHECK(!items[0].has_range);
+    CHECK_STR(items[1].text, S("two"));
+    CHECK(items[1].has_range);
+    CHECK_EQ(items[1].start, 9);
+    CHECK_EQ(items[1].end, 11);
+    reply.result = json_parse(f->arena, S("{\"items\":[{\"insertText\":\"three\"}]}"), NULL);
+    CHECK_EQ(lsp_parse_inline_completions(&reply, f->arena, &items), 1);
+    CHECK_STR(items[0].text, S("three"));
+    // An empty range is one: the text goes in there.
+    reply.result =
+        json_parse(f->arena, S("[{\"insertText\":\"four\",\"range\":" RANGE(0, 2, 2) "}]"), NULL);
+    CHECK_EQ(lsp_parse_inline_completions(&reply, f->arena, &items), 1);
+    CHECK(items[0].has_range);
+    CHECK_EQ(items[0].start, 2);
+    CHECK_EQ(items[0].end, 2);
+    reply.result = json_parse(f->arena, S("{\"items\":3}"), NULL);
+    CHECK_EQ(lsp_parse_inline_completions(&reply, f->arena, &items), 0);
+#undef RANGE
+    teardown(f);
+}
+
 // The requests beyond the first ones: highlights, lenses, links, folds, selection ranges,
 // prepared renames, hierarchies, and formatting a range or as one types.
 TEST(lsp_more_requests) {
@@ -779,6 +933,17 @@ static void on_actions(void *user, u64 tag, LspReply *reply) {
     got->tags[got->count++] = tag;
 }
 
+static void on_hovers(void *user, u64 tag, LspReply *reply) {
+    ActionReplies *got = user;
+    if (got->count == ARRAY_LEN(got->tags)) return;
+    ArenaMark scratch = scratch_begin(NULL);
+    Str text = lsp_parse_markup(json_get(reply->result, "contents"), scratch.arena);
+    snprintf(got->titles[got->count], sizeof got->titles[0], "%.*s", STR_ARG(text));
+    scratch_end(scratch);
+    got->docs[got->count] = reply->doc;
+    got->tags[got->count++] = tag;
+}
+
 // Three servers for one file: the language's own offers only hover; one more is asked first
 // for hover; the third answers what the others lack. Problems come from all three.
 TEST(lsp_several_servers) {
@@ -836,6 +1001,44 @@ TEST(lsp_several_servers) {
                   got.tags[i] == 0x501 ? S("ruff Fix 1") : S("third Fix 1"));
     }
     CHECK(got.docs[0] != got.docs[1]);
+    // Hover from every server that offers it and is not kept to other features: the
+    // language's own, the one that names hover and the one that names nothing.
+    ActionReplies hovers = {0};
+    u64 ids[4] = {0};
+    CHECK_EQ(lsp_request_all_at(f->doc, "textDocument/hover", 9, NO_EXTRA, on_hovers, &hovers,
+                                0x700, ids, 4),
+             3);
+    CHECK(ids[0] && ids[1] && ids[2] && ids[0] != ids[1] && ids[1] != ids[2]);
+    WAIT_FOR(f, hovers.count == 3);
+    bool seen[3] = {false, false, false};
+    for (u32 i = 0; i < hovers.count; i++) {
+        u64 k = hovers.tags[i] - 0x700;
+        CHECK(k < 3);
+        if (k >= 3) continue;
+        seen[k] = true;
+        static const char *const k_want[] = {"own word alpha", "ruff word alpha",
+                                             "third word alpha"};
+        CHECK_STR(str_from_cstr(hovers.titles[i]), str_from_cstr(k_want[k]));
+        CHECK((hovers.docs[i] == f->doc) == (k == 0));
+    }
+    CHECK(seen[0] && seen[1] && seen[2]);
+    // No more than the caller has room for, and none for what no server offers.
+    hovers = (ActionReplies){0};
+    CHECK_EQ(lsp_request_all_at(f->doc, "textDocument/hover", 9, NO_EXTRA, on_hovers, &hovers,
+                                0x700, ids, 2),
+             2);
+    WAIT_FOR(f, hovers.count == 2);
+    CHECK_EQ(lsp_request_all_at(f->doc, "textDocument/declaration", 9, NO_EXTRA, on_hovers, &hovers,
+                                0x700, ids, 4),
+             0);
+    // References: only the third offers them.
+    hovers = (ActionReplies){0};
+    CHECK_EQ(lsp_request_all_at(f->doc, "textDocument/references", 9, NO_EXTRA, on_hovers, &hovers,
+                                0x900, ids, 4),
+             1);
+    WAIT_FOR(f, hovers.count == 1);
+    CHECK_EQ(hovers.tags[0], 0x900);
+    CHECK(hovers.docs[0] == third);
     // An action goes back to the server that offered it, not to the one routing would pick.
     ASK(f, lsp_request_to(third, "fake/text", NULL, on_reply, f, 0));
     CHECK(f->reply.doc == third);

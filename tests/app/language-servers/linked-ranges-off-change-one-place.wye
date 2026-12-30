@@ -1,0 +1,13 @@
+# With "linked_edits" off the server is not asked, and typing changes one place.
+project servers
+lsp
+settings {"linked_edits": false, "lsp": {"c": {"command": ["@BIN@/fake_lsp"]}}}
+open page.c
+---
+click text 4:9
+advance 500
+wait-lsp lens.lines 1,4,5
+expect linked-edit
+text s
+expect text int first;\n// LINK to another file\nchar *color = "#ff8000"; // and #0000ff\nint twins(void);\nint other = twin;\n
+quit

@@ -476,7 +476,8 @@ u32 lsp_parse_completion(const LspReply *reply, Arena *arena, LspCompletionItem 
     *out = arena_alloc_n(arena, LspCompletionItem, MAX(count, 1));
     for (u32 i = 0; i < count; i++) {
         const JsonValue *it = list->items[i];
-        LspCompletionItem item = {.label = json_str(json_get(it, "label"), S("")), .raw = it};
+        LspCompletionItem item = {
+            .label = json_str(json_get(it, "label"), S("")), .raw = it, .doc = reply->doc};
         if (!item.label.len) continue;
         item.detail = json_str(json_get(it, "detail"), S(""));
         item.filter = json_str(json_get(it, "filterText"), item.label);
@@ -705,6 +706,77 @@ u32 lsp_parse_links(const LspReply *reply, Arena *arena, LspLink **out) {
         if (!snapshot_range(reply, json_get(it, "range"), &l.start, &l.end) || l.end == l.start)
             continue;
         (*out)[n++] = l;
+    }
+    return n;
+}
+
+static f32 channel(const JsonValue *color, const char *key) {
+    const JsonValue *v = json_get(color, key);
+    f64 n = v && v->type == JSON_NUMBER ? v->number : 0;
+    return n >= 0 && n <= 1 ? (f32)n : n > 1 ? 1 : 0; // a NaN is 0
+}
+
+static int color_cmp(const void *a, const void *b) {
+    const LspColor *x = a, *y = b;
+    return (x->start > y->start) -
+           (x->start < y->start); // mutate: ignore (equal starts: one is dropped)
+}
+
+u32 lsp_parse_colors(const LspReply *reply, Arena *arena, LspColor **out) {
+    const JsonValue *v = as_array(reply->result);
+    u32 count = v ? v->item_count : 0, n = 0;
+    *out = arena_alloc_n(arena, LspColor, MAX(count, 1)); // mutate: ignore (room, unused)
+    for (u32 i = 0; i < count; i++) {
+        const JsonValue *color = json_get(v->items[i], "color");
+        LspColor c = {.red = channel(color, "red"),
+                      .green = channel(color, "green"),
+                      .blue = channel(color, "blue"),
+                      .alpha = channel(color, "alpha")};
+        if (color && snapshot_range(reply, json_get(v->items[i], "range"), &c.start, &c.end) &&
+            c.end > c.start)
+            (*out)[n++] = c;
+    }
+    qsort(*out, n, sizeof(LspColor), color_cmp);
+    u32 kept = 0;
+    for (u32 i = 0; i < n; i++)
+        if (!kept || (*out)[i].start >= (*out)[kept - 1].end) (*out)[kept++] = (*out)[i];
+    return kept;
+}
+
+u32 lsp_parse_linked_ranges(const LspReply *reply, Arena *arena, LspRange **out) {
+    const JsonValue *v = as_array(json_get(reply->result, "ranges"));
+    u32 count = v ? v->item_count : 0, n = 0;
+    *out = arena_alloc_n(arena, LspRange, MAX(count, 1)); // mutate: ignore (room, unused)
+    for (u32 i = 0; i < count; i++) {
+        LspRange r = {0};
+        if (!snapshot_range(reply, v->items[i], &r.start, &r.end) || r.end < r.start) return 0;
+        (*out)[n++] = r;
+    }
+    qsort(*out, n, sizeof(LspRange), range_cmp);
+    for (u32 i = 1; i < n; i++) {
+        const LspRange *a = &(*out)[i - 1], *b = &(*out)[i];
+        if (b->start < a->end || b->start == a->start || b->end - b->start != a->end - a->start)
+            return 0;
+    }
+    return n < 2 ? 0 : n;
+}
+
+u32 lsp_parse_inline_completions(const LspReply *reply, Arena *arena, LspInlineCompletion **out) {
+    // A list of items, or an object that holds one.
+    const JsonValue *v = as_array(reply->result);
+    if (!v) v = as_array(json_get(reply->result, "items"));
+    u32 count = v ? v->item_count : 0, n = 0;
+    *out = arena_alloc_n(arena, LspInlineCompletion, MAX(count, 1)); // mutate: ignore (the same)
+    for (u32 i = 0; i < count; i++) {
+        const JsonValue *text = json_get(v->items[i], "insertText");
+        // A snippet comes as {"kind": "snippet", "value": "..."}.
+        if (text && text->type == JSON_OBJECT) text = json_get(text, "value");
+        LspInlineCompletion c = {.text = json_str(text, S(""))};
+        if (!c.text.len) continue;
+        const JsonValue *range = json_get(v->items[i], "range");
+        c.has_range = range && snapshot_range(reply, range, &c.start, &c.end) && c.end >= c.start;
+        if (range && !c.has_range) continue;
+        (*out)[n++] = c;
     }
     return n;
 }

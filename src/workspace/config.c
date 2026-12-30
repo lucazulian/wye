@@ -955,6 +955,8 @@ bool settings_load(Settings *s, Str json, Arena *arena, Str *error) {
         copy_str(s->icon_theme, sizeof s->icon_theme, icon_theme->string);
     s->tree_indent_guides = json_bool(json_get(root, "tree_indent_guides"), s->tree_indent_guides);
     read_keystrokes(json_get(root, "keystrokes"), &s->keystrokes);
+    static const char *const base_keymap[] = {"wye", "vscode", "jetbrains", "sublime"};
+    s->base_keymap = pick(json_get(root, "base_keymap"), base_keymap, 4, s->base_keymap);
     static const char *const modal_editing[] = {"off", "vim", "helix"};
     s->modal_editing = pick(json_get(root, "modal_editing"), modal_editing, 3, s->modal_editing);
     read_modal(json_get(root, "modal"), &s->modal);
@@ -1448,6 +1450,9 @@ void settings_write(JsonWriter *w, const Settings *s) {
     key_color(w, "background", k->background);
     key_color(w, "text", k->text);
     json_end_object(w);
+
+    static const char *const base_keymap[] = {"wye", "vscode", "jetbrains", "sublime"};
+    key_name(w, "base_keymap", base_keymap, 4, s->base_keymap);
 
     // Modal editing
     static const char *const modal_editing[] = {"off", "vim", "helix"};

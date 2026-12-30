@@ -635,8 +635,9 @@ static void stage_hunk(App *app, bool stage) {
                stage ? "staged" : "unstaged");
 }
 
-// The changed lines of the selection, the cursor's line when nothing is selected.
-static void stage_lines(App *app) {
+// The changed lines of the selection, the cursor's line when nothing is selected: into the
+// index, or their staged changes out of it.
+static void stage_lines(App *app, bool stage) {
     Tab *t = app_text_tab(app);
     if (!t) return;
     SelRange sel = editor_primary(t->ed);
@@ -658,14 +659,20 @@ static void stage_lines(App *app) {
     GitJob *j = job_new(app);
     GitDoc *d = od->git;
     Str text = rope_to_str(rope, j->arena);
-    Str next = git_stage_lines(j->arena, d->index, text, first, MAX(first, upto));
+    Str next = stage
+                   ? git_stage_lines(j->arena, d->index, text, first, MAX(first, upto))
+                   : git_unstage_lines(j->arena, d->head, d->index, text, first, MAX(first, upto));
     if (str_eq(next, d->index)) {
-        app_set_status(app, "no unstaged change in the selected lines");
+        app_set_status(app, stage ? "no unstaged change in the selected lines"
+                                  : "no staged change in the selected lines");
         job_free(j);
         return;
     }
     u32 lines = MAX(first, upto) - first + 1;
-    stage_text(app, od, j, next, lines == 1 ? "staged the line" : "staged the lines");
+    if (stage)
+        stage_text(app, od, j, next, lines == 1 ? "staged the line" : "staged the lines");
+    else
+        stage_text(app, od, j, next, lines == 1 ? "unstaged the line" : "unstaged the lines");
 }
 
 // Gives git the new content of a file's index entry.
@@ -968,11 +975,16 @@ static void need_message(App *app) {
     g->message_view.plain = g->message_view.wrap = true;
 }
 
-// Git stages what is on disk: save first what is only in the editor.
-static void save_before(App *app, const char *path) {
-    OpenDoc *od = app_find_doc(app, path);
-    if (od && doc_is_dirty(od->doc) && doc_disk_state(od->doc) != DISK_MODIFIED)
-        app_save_now(app, od);
+// Git sees only the disk. An edit that has never been saved is absent from git status too.
+static bool save_all_in_repo(App *app, bool *wrote) {
+    if (wrote) *wrote = false;
+    for (usize i = 0; i < app->docs.len; i++) {
+        OpenDoc *od = app->docs.items[i];
+        if (!repo_path(app, od).len || !app_needs_saving(od)) continue;
+        if (!app_save_now(app, od)) return false;
+        if (wrote) *wrote = true;
+    }
+    return true;
 }
 
 static void toggle_file(App *app, u32 index) {
@@ -984,17 +996,20 @@ static void toggle_file(App *app, u32 index) {
     if (is_staged(f) && !is_partly(f)) {
         add(j, "reset", "-q", "--", path, f.from.len ? str_cstr(j->arena, f.from) : NULL);
     } else {
-        save_before(app, str_cstr(j->arena, str_fmt(j->arena, "%s/%s", g->top, path)));
+        const char *abs = str_cstr(j->arena, str_fmt(j->arena, "%s/%s", g->top, path));
+        OpenDoc *od = app_find_doc(app, abs);
+        if (od && app_needs_saving(od) && !app_save_now(app, od)) {
+            job_free(j);
+            return;
+        }
         add(j, "add", "-A", "--", path, NULL);
     }
     run(j);
 }
 
 static void stage_all(App *app, bool stage) {
+    if (stage && !save_all_in_repo(app, NULL)) return;
     GitJob *j = job_new(app);
-    for (u32 i = 0; stage && i < app->git.status.count; i++)
-        save_before(app, str_cstr(j->arena, str_fmt(j->arena, "%s/%.*s", app->git.top,
-                                                    STR_ARG(app->git.status.files[i].path))));
     if (stage)
         add(j, "add", "-A", NULL, NULL, NULL);
     else
@@ -1626,21 +1641,6 @@ static void pick_branch(App *app) {
 
 // --- stashes -------------------------------------------------------------------------------
 
-// Git stashes what is on disk: what is only in the editor is saved first, so it goes too.
-static u32 save_all_in_repo(App *app) {
-    Str top = str_from_cstr(app->git.top);
-    u32 saved = 0;
-    for (usize i = 0; i < app->docs.len; i++) {
-        OpenDoc *od = app->docs.items[i];
-        Str path = str_from_cstr(od->path ? od->path : "");
-        if (path.len <= top.len || !str_starts_with(path, top) || path.ptr[top.len] != '/')
-            continue;
-        saved += doc_is_dirty(od->doc);
-        save_before(app, od->path);
-    }
-    return saved;
-}
-
 // After a command that rewrote files of the work tree: the open ones that are not being edited
 // show what is on disk now, without waiting for the watcher.
 static void reload_repo_docs(App *app, GitJob *j) {
@@ -1661,7 +1661,9 @@ static void stash_changes(App *app) {
         app_set_status(app, "there is no commit yet to stash against");
         return;
     }
-    if (!save_all_in_repo(app) && !app->git.status.count) {
+    bool wrote;
+    if (!save_all_in_repo(app, &wrote)) return;
+    if (!wrote && !app->git.status.count) {
         app_set_status(app, "nothing to stash");
         return;
     }
@@ -1673,8 +1675,8 @@ static void stash_changes(App *app) {
 }
 
 static void stash_run(App *app, const char *verb, u32 number) {
+    if (strcmp(verb, "drop") != 0 && !save_all_in_repo(app, NULL)) return;
     GitJob *j = job_new(app);
-    if (strcmp(verb, "drop") != 0) save_all_in_repo(app);
     add(j, "stash", verb, str_cstr(j->arena, str_fmt(j->arena, "stash@{%u}", number)), NULL, NULL);
     j->done = !strcmp(verb, "pop")     ? "applied and dropped the stash"
               : !strcmp(verb, "apply") ? "applied the stash"
@@ -1774,7 +1776,11 @@ static void mark_resolved(App *app) {
         app_set_status(app, "%u conflict%s left in this file", left, left == 1 ? "" : "s");
         return;
     }
-    save_before(app, od->path);
+    if (od->load || doc_disk_state(od->doc) != DISK_UNCHANGED) {
+        app_set_status(app, od->load ? "still loading" : "not resolved: the file changed on disk");
+        return;
+    }
+    if (app_needs_saving(od) && !app_save_now(app, od)) return;
     GitJob *j = job_new(app);
     add(j, "add", "--", str_cstr(j->arena, rel), NULL, NULL);
     j->done = "marked resolved";
@@ -1805,7 +1811,7 @@ static void go_on_or_abort(App *app, bool abort) {
         app_ask(app, title, choices, 2, abort_answer);
         return;
     }
-    save_all_in_repo(app);
+    if (!save_all_in_repo(app, NULL)) return;
     // In a terminal: hooks may print, and a rebase may stop again. The message is git's own.
     static char *const env[] = {"GIT_EDITOR=true", NULL};
     char command[80], label[40];
@@ -2085,7 +2091,7 @@ static void onto_answer(App *app, const PickItem *item, Str text) {
     if (!item->icon) return;
     bool rebase = app->git.onto_rebase;
     // What is only in the editor would be lost under files git rewrites.
-    save_all_in_repo(app);
+    if (!save_all_in_repo(app, NULL)) return;
     GitJob *j = job_new(app);
     char *name = str_cstr(j->arena, str_from_cstr(item->label));
     if (rebase)
@@ -2324,7 +2330,7 @@ static void rebase_list(App *app, Str commit) {
     }
     if (!commit.len || commit.len >= 79) return;
     // git refuses to rebase over changes that are not committed: say it before asking.
-    save_all_in_repo(app);
+    if (!save_all_in_repo(app, NULL)) return;
     RebaseJob *r = calloc(1, sizeof *r);
     ASSERT(r);
     r->app = app;
@@ -2472,7 +2478,7 @@ static void rebase_start(App *app) {
         terminal |=
             a == REBASE_REWORD || a == REBASE_EDIT || a == REBASE_SQUASH || a == REBASE_OTHER;
     }
-    save_all_in_repo(app);
+    if (!save_all_in_repo(app, NULL)) return;
     GitJob *j = job_new(app);
     char tmp[] = "/tmp/wye-rebase-XXXXXX";
     if (!os_temp_file(tmp) || !os_write_file(tmp, rebase_serialize(&g->rebase_todo, j->arena))) {
@@ -2583,10 +2589,95 @@ static void in_terminal(App *app, const char *label, const char *command) {
     terminal_run(app, label, str_from_cstr(command), app->git.top, NULL);
 }
 
+// --- fetch, pull and push ------------------------------------------------------------------
+//
+// They run in the background, where git can ask nothing: one that fails says why, and can be
+// run again in a terminal, where git asks for a password.
+
+typedef struct RemoteJob {
+    App *app;
+    Arena *arena;
+    char *dir;
+    const char *args[12];
+    GitResult result;
+} RemoteJob;
+
+static Str last_line(Str s) {
+    s = str_trim(s);
+    usize start = s.len;
+    while (start && s.ptr[start - 1] != '\n') start--;
+    return str_sub(s, start, s.len);
+}
+
+static void failed_answer(App *app, const PickItem *item, Str text) {
+    UNUSED(text);
+    if (item->ref == 1) in_terminal(app, app->git.remote_label, app->git.remote_command);
+}
+
+static void remote_done(void *arg) {
+    RemoteJob *j = arg;
+    App *app = j->app;
+    Git *g = &app->git;
+    g->remote_busy = false;
+    const char *label = g->remote_label;
+    if (j->result.code != 0) {
+        // git's last line is the one that says what went wrong ("fatal: ...").
+        Str why = last_line(j->result.err.len ? j->result.err : j->result.out);
+        app_set_status(app, "%s failed: %.*s", label, (int)MIN(why.len, 200), why.ptr);
+        static const char *const choices[] = {"Close", "Run in a Terminal"};
+        char title[300];
+        snprintf(title, sizeof title, "%s failed: %.*s", label, (int)MIN(why.len, 200), why.ptr);
+        if (!g->closing) app_ask(app, title, choices, 2, failed_answer);
+    } else {
+        // What a pull did is on the last line of what it wrote: "Already up to date.".
+        Str said = last_line(j->result.out);
+        app_set_status(app, "%s: %.*s", label, (int)MIN(said.len ? said.len : 4, 200),
+                       said.len ? said.ptr : "done");
+    }
+    g->bases_stale = true;
+    refresh(app);
+    arena_free(j->arena);
+    free(j);
+}
+
+static void remote_work(void *arg) {
+    RemoteJob *j = arg;
+    j->result = git_run_remote(j->arena, j->dir, j->args);
+    pool_post_main(j->app->pool, remote_done, j);
+}
+
+// `command` is git's command line as a terminal would take it, of plain words: "git push".
+static void remote_run(App *app, const char *label, const char *command) {
+    Git *g = &app->git;
+    if (g->remote_busy) {
+        app_set_status(app, "%s is still running", g->remote_label);
+        return;
+    }
+    RemoteJob *j = calloc(1, sizeof *j);
+    ASSERT(j);
+    j->app = app;
+    j->arena = arena_new(0);
+    j->dir = str_cstr(j->arena, str_from_cstr(g->top));
+    u32 n = 0;
+    for (Str rest = str_from_cstr(command); rest.len && n + 1 < ARRAY_LEN(j->args);) {
+        usize sp = MIN(str_find_char(rest, ' '), rest.len);
+        Str word = str_sub(rest, 0, sp);
+        rest = str_sub(rest, MIN(sp + 1, rest.len), rest.len);
+        // The command's own "git" is the program.
+        if (word.len && !(n == 0 && str_eq(word, S("git"))))
+            j->args[n++] = str_cstr(j->arena, word);
+    }
+    snprintf(g->remote_label, sizeof g->remote_label, "%s", label);
+    snprintf(g->remote_command, sizeof g->remote_command, "%s", command);
+    g->remote_busy = true;
+    app_set_status(app, "%s…", label);
+    pool_submit_named(app->pool, "Git", remote_work, j);
+}
+
 static void force_answer(App *app, const PickItem *item, Str text) {
     UNUSED(text);
     if (item->ref != 1) return;
-    in_terminal(app, "git push", git_push_command(app->git.status.upstream, true));
+    remote_run(app, "git push", git_push_command(app->git.status.upstream, true));
 }
 
 void act_git(App *app, int what, int b) {
@@ -2645,6 +2736,7 @@ void act_git(App *app, int what, int b) {
     case GIT_STAGE_HUNK:
     case GIT_UNSTAGE_HUNK:
     case GIT_STAGE_LINES:
+    case GIT_UNSTAGE_LINES:
         g->wanted = what;
         break;
     case GIT_REVERT_HUNK:
@@ -2665,8 +2757,8 @@ void act_git(App *app, int what, int b) {
     case GIT_BRANCH:
         pick_branch(app);
         break;
-    case GIT_PUSH: // in a terminal: they may ask for a password
-        in_terminal(app, "git push", git_push_command(g->status.upstream, false));
+    case GIT_PUSH:
+        remote_run(app, "git push", git_push_command(g->status.upstream, false));
         break;
     case GIT_PUSH_FORCE: {
         static const char *const choices[] = {"Cancel", "Force push"};
@@ -2679,13 +2771,13 @@ void act_git(App *app, int what, int b) {
         break;
     }
     case GIT_PULL:
-        in_terminal(app, "git pull", git_pull_command(app->settings.git.pull));
+        remote_run(app, "git pull", git_pull_command(app->settings.git.pull));
         break;
     case GIT_PULL_BY_REBASE:
-        in_terminal(app, "git pull", git_pull_command(GIT_PULL_REBASE));
+        remote_run(app, "git pull", git_pull_command(GIT_PULL_REBASE));
         break;
     case GIT_PULL_BY_MERGE:
-        in_terminal(app, "git pull", git_pull_command(GIT_PULL_MERGE));
+        remote_run(app, "git pull", git_pull_command(GIT_PULL_MERGE));
         break;
     case GIT_GENERATE_MESSAGE:
         generate_message(app);
@@ -2733,7 +2825,7 @@ void act_git(App *app, int what, int b) {
         app->dirty = true;
         break;
     case GIT_FETCH:
-        in_terminal(app, "git fetch", "git fetch --all --prune");
+        remote_run(app, "git fetch", "git fetch --all --prune");
         break;
     case GIT_HISTORY: {
         Str cmd = str_fmt(scratch.arena, "git --literal-pathspecs log --stat --decorate%s%.*s",
@@ -2891,8 +2983,8 @@ void git_tick(App *app) {
         if (!here || !here->git->loading) {
             int wanted = g->wanted;
             g->wanted = 0;
-            if (wanted == GIT_STAGE_LINES)
-                stage_lines(app);
+            if (wanted == GIT_STAGE_LINES || wanted == GIT_UNSTAGE_LINES)
+                stage_lines(app, wanted == GIT_STAGE_LINES);
             else
                 stage_hunk(app, wanted == GIT_STAGE_HUNK);
         }

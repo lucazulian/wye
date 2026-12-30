@@ -274,13 +274,14 @@ To search every file of the project, see [Search](search.md).
   no byte for a character of the text, the save is refused and the status bar says which
   character and where; see [Encodings](encodings.md).
 - A file that does not exist opens empty and is created by the first save.
-- Save As writes the text under the new name and only then gives the tab that name. When the
-  file cannot be written, the tab keeps its name, its unsaved changes and its file; nothing is
-  created.
+- Save As uses the new name's [EditorConfig](editorconfig.md) rules for the encoding and
+  line endings on the first write. If the write fails, the tab keeps its original name,
+  encoding, line endings and unsaved changes.
 - Save As to a file that exists asks first: `NAME exists: replace it?`, Replace or Cancel.
   When that file changes on disk while the question is open, it is asked again. Save As to a
-  file open in another tab or window, or to a folder, is refused (`... is already open`,
-  `... is a folder`). Save As to the file's own name is Save.
+  file open in any project window, or to a folder, is refused (`... is already open`,
+  `... is a folder`). Wye checks again for an open file when you choose Replace.
+  Save As to the file's own name is Save.
 - A question about a save stays with the file it asked about: answering it after choosing
   another tab saves that file, and closing the file's last tab meanwhile drops the question.
 - Images, PDFs, workbooks (`.xlsx`, `.ods`...) and binary STL models are only shown: Save, Save
@@ -321,8 +322,9 @@ above a file can turn the first two on or off for it, and set its line endings a
 | `"on_window_change"` | Every changed file, when the window loses the keyboard to another program |
 | `{"after_delay": {"milliseconds": 1000}}` | Once nothing was typed in it for that long (50 to 600000 ms; `"after_delay"` alone is 1000) |
 
-Save All asks nothing: an untitled file and a file changed on disk are left as they are, and the
-status bar counts them (`saved 3 files, 1 need attention`).
+Save All leaves untitled files and files changed on disk alone. The count in the status bar
+(`saved 3 files, 1 need attention`) includes those files and any that Wye could not encode
+or write. The other files are still saved.
 
 Autosave writes the text as it is: it does not format the file or apply
 `remove_trailing_whitespace_on_save` and `ensure_final_newline_on_save`, which would move the

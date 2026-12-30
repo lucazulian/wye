@@ -1,0 +1,15 @@
+# The picture of a predicted edit of whole lines in the README and
+# documentation/edit-predictions.md: a comment that asks for a function, and the function
+# offered under it as ghost lines, from tests/fake_model.c started as llama-server.
+wait 600
+key cmd-p
+text circle.c
+key enter
+wait 1500
+key down
+key down
+text // the area of a circle
+wait 1500
+expect prediction ghost, 3 lines above
+shot @OUT@/edit-prediction-lines.bmp
+quit

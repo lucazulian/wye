@@ -21,5 +21,7 @@ action debug-console
 text count + 40\n
 wait-for 43
 action debug-stop
-wait-debug state: ended
+# An adapter may report the program's exit code before it answers disconnect.
+settle
+expect-match debug ^state: (ended|exited with code -?[0-9]+)\n
 quit

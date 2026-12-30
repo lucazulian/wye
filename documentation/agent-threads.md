@@ -81,7 +81,8 @@ A closed thread shows its branch, when it was last active and its agent.
 Search Threads… (`agent-search-threads`, in the Agent menu and the panel's context menu) looks
 for what you type in what was said in every thread of the project: the thread shown first,
 then the other open ones in the order of their tabs, then the closed ones, the last updated
-first. Within a thread the last message comes first.
+first. Within a thread the last message comes first. Each window keeps its own search.
+Searching or closing the list in one window leaves the other window's results in place.
 
 Each result is a message: the line that holds what was typed, who said it (`You` or `Agent`),
 and under it the thread's title and when it was said. A long line is cut around the match.

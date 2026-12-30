@@ -1,0 +1,16 @@
+# Where the language server says two ranges hold one text, typing in one changes the other.
+project servers
+lsp
+settings {"lsp": {"c": {"command": ["@BIN@/fake_lsp"]}}}
+open page.c
+---
+click text 4:9
+wait-lsp linked-edit twin
+expect linked-edit twin
+text s
+expect text int first;\n// LINK to another file\nchar *color = "#ff8000"; // and #0000ff\nint twins(void);\nint other = twins;\n
+expect linked-edit twins
+key backspace
+key backspace
+expect text int first;\n// LINK to another file\nchar *color = "#ff8000"; // and #0000ff\nint twi(void);\nint other = twi;\n
+quit

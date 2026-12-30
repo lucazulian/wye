@@ -38,6 +38,7 @@
 //   cleanup.c      the files Wye keeps for itself: their size, the warning, Clean Up Files…
 //   tray.c         the icon in the system's menu bar and its menu
 //   defaults.c     the default settings and keys, as read-only tabs
+//   keymap_edit.c  the list of key bindings: keys recorded and written to keymap.json
 //   assist.c       what language servers offer: completion (with user snippets), hover...
 //   lsp_more.c     more of it: highlights, code lenses, links, hierarchies, file renames...
 //   spell.c        spell checking: dictionaries, the words each view marks, suggestions
@@ -139,6 +140,7 @@
 #include "text/multibuffer.h"
 #include "ui/layout.h"
 #include "workspace/config.h"
+#include "workspace/keymap.h"
 #include "workspace/python_env.h"
 #include "workspace/conflict.h"
 #include "workspace/disk_usage.h"
@@ -261,8 +263,10 @@ typedef struct ViewHooks {
                  u32 cap);
 } ViewHooks;
 
+#define BAND_LENS UINT32_MAX // ViewBand.conflict of a band that holds a line's code lenses
 typedef struct ViewBand {
     u32 row, conflict;
+    u32 line; // of a band of code lenses: the line of the text they are about
 } ViewBand;
 
 // A button drawn in a band: what it does to which conflict (ConflictAct).
@@ -321,11 +325,12 @@ typedef struct EditorView {
     const Editor *wide_ed;
     u32 wide_tab, wide_cols;
     u64 seen_revision;
-    // The squares of color of a stylesheet (color swatches): whether this view has them,
-    // and the text edits they account for.
-    bool swatches;
+    // The squares of color (color swatches) of a stylesheet, or of the colors a language
+    // server finds in another file: whether this view has them, whether they are the
+    // server's, and the text edits and the server's answer they account for.
+    bool swatches, swatch_server;
     u32 swatch_count;
-    usize swatch_edits;
+    usize swatch_edits, swatch_version;
     u64 blink_epoch_ns;
     bool plain;     // no line numbers: the commit message
     char note[200]; // shown after the line note_row: who wrote it
@@ -336,8 +341,15 @@ typedef struct EditorView {
     Anchor peek_at; // start of the change's first line
     u32 gap_at, gap_rows;
     RectF peek_buttons[3]; // stage or unstage, revert, close
+    // Rows left empty for whole lines that are offered and not in the text (a predicted
+    // edit, predict.c, which draws them): ghost_rows rows under the line of the offset
+    // ghost_offset, or over it with ghost_above. They are above the display row ghost_at,
+    // and above its gap and bands.
+    u32 ghost_rows, ghost_offset, ghost_at;
+    bool ghost_above;
     // A band of one row above the first line of each conflict, for its buttons (conflicts.c),
-    // in the order of the text: the display row it is above, and the conflict's index.
+    // and above each line a language server has code lenses for (lsp_more.c), in the order
+    // of the text: the display row it is above, and the conflict's index or BAND_LENS.
     ViewBand *bands;
     u32 band_count, band_cap;
     // The buttons of the bands drawn in the last frame, for clicks; for the text they were
@@ -397,7 +409,15 @@ void eview_scroll_by(EditorView *view, f64 dx, f64 dy, bool smooth);
 f64 eview_max_scroll(EditorView *view);
 // Where a display row is, and which one is there, from the top of the text.
 f64 eview_row_y(const EditorView *view, u32 row);
+// Where the view's ghost rows start, as eview_row_y.
+f64 eview_ghost_y(const EditorView *view);
 u32 eview_row_at(const EditorView *view, f64 y, bool *in_gap);
+// The band of code lenses at a window height: the line of the text it is about. False
+// elsewhere.
+bool eview_lens_band_at(const EditorView *view, f32 y, u32 *line);
+// The middle of the band of code lenses above a line of the text, in the window. False when
+// the line has none.
+bool eview_lens_band_place(const EditorView *view, u32 line, f32 *x, f32 *y);
 // Buffer offset under a point.
 u32 eview_hit(EditorView *view, f32 x, f32 y);
 void eview_mouse_down(EditorView *view, f32 x, f32 y, u32 clicks, bool extend, bool add);
@@ -844,6 +864,10 @@ typedef struct ModelCall ModelCall; // ai/provider.h
 
 typedef struct Git {
     bool checked, repo, refreshing, refresh_again, busy, closing;
+    // A fetch, pull or push under way in the background, and the last one that failed: its
+    // name and command, to run it again in a terminal.
+    bool remote_busy;
+    char remote_label[16], remote_command[96];
     bool blame_gutter; // the blame column: "git.blame_gutter", until Show Blame Column flips it
     bool bases_stale;  // the commit or the index is not the one the documents were compared with
     int wanted; // GIT_STAGE_HUNK, _UNSTAGE_HUNK or _STAGE_LINES, as soon as what we know is current
@@ -948,6 +972,11 @@ typedef struct PickerFooter {
     const char *label, *action;
 } PickerFooter;
 
+typedef struct ThreadMatch {
+    char id[40];
+    u32 note;
+} ThreadMatch;
+
 typedef struct Picker {
     bool open;
     PickerKind kind;
@@ -957,6 +986,9 @@ typedef struct Picker {
     usize seen_edits;
     Array(PickItem) items;
     Array(PickItem) all; // PICK_LIST: what `items` is filtered from
+    // PICK_THREAD_SEARCH: windows share threads but each has its own search.
+    struct ThreadIndex *thread_index;
+    Array(ThreadMatch) thread_matches; // the choice survives picker_close until accepted
     u32 selected, first_visible;
     u32 preselect; // PICK_LIST: the item selected while nothing is typed
     PickAccept accept;
@@ -971,6 +1003,7 @@ typedef struct Picker {
     // when nothing matches ("Create branch"), and a rect to hang under rather than float in
     // the middle of the window.
     bool two_lines;
+    bool match_detail; // a list whose rows are found by their detail too: the keys of a binding
     const char *tabs[4];
     u32 tab_count, tab;
     void (*on_tab)(App *app, u32 tab); // called when another tab is chosen
@@ -1106,14 +1139,23 @@ typedef struct ContextMenu {
     f32 row_h, keys_w;
 } ContextMenu;
 
-// One key press, or a sequence of two ("cmd-k cmd-s"): then mods1 and key1 are the first press
-// and mods and key the second; key1 is 0 for a single press.
+// Where a binding comes from, in the order bindings are looked up.
+typedef enum BindingSource {
+    BINDING_USER,      // keymap.json
+    BINDING_BASE,      // the keymap of another editor, "base_keymap"
+    BINDING_DEFAULT,   // Wye's own
+    BINDING_EXTENSION, // asked for by an extension
+} BindingSource;
+
+// One key press, or a sequence of up to KEY_SEQUENCE_MAX ("cmd-k cmd-s"): its presses in
+// order.
 typedef struct Binding {
-    u32 mods1, key1;
-    u32 mods, key;
+    KeyPress press[KEY_SEQUENCE_MAX];
+    u32 count;
     char context[16];
     char action[48];
     char keys[40];
+    BindingSource source;
 } Binding;
 
 typedef struct DemoPeer {
@@ -1135,8 +1177,17 @@ typedef struct Place {
 typedef struct Completion {
     bool open;
     Tab *tab;
+    // The list on its way: `request` and `more_requests` are the ids of the requests still
+    // unanswered, one per server of the file that completes (`request` is 0 once all have
+    // answered), `waiting` how many, `parts` how many answers the list on screen is made of.
     u64 request, resolve_request;
+    u64 more_requests[LSP_ASK_MAX - 1];
+    u32 waiting, parts;
+    // `arena` holds the items and `reply_arena` the first answer; `more` what the answers of
+    // the other servers added.
     Arena *arena, *reply_arena;
+    Arena *more[2 * (LSP_ASK_MAX - 1)];
+    u32 more_count;
     LspCompletionItem *items;
     u32 count;
     bool incomplete;
@@ -1157,6 +1208,10 @@ typedef struct Popup {
     bool open;
     Tab *tab;
     u64 request;
+    // Hover: the requests to the file's other servers, and how many answers are still to
+    // come.
+    u64 more_requests[LSP_ASK_MAX - 1];
+    u32 waiting;
     char *text;
     u32 strong_start, strong_end; // part drawn in the accent color
     bool markdown;                // what follows that part is Markdown
@@ -1202,6 +1257,9 @@ typedef struct EditGroup {
 typedef struct Assist {
     Completion menu;
     Popup hover, signature;
+    // What the servers asked about the hover's place said so far, one under the other.
+    char *hover_said;
+    bool hover_said_markdown;
     u32 debug_hovers_asked, debug_hovers_answered; // the debugger answers in order
     f32 mouse_x, mouse_y;
     u64 symbols_request;            // the last workspace/symbol request, cancelled by the next
@@ -1275,13 +1333,24 @@ struct AppWindow {
     // as ui_fonts (term_fonts: as fonts).
     FontSet *tab_fonts, *tree_fonts, *status_fonts, *term_fonts;
     UiLayout layout;
-    // The first press of a sequence of keys, waiting for the second (key 0 when none). The text
-    // of a key the sequence took is not typed: eat_text drops the text event that follows it.
+    // The presses of a sequence of keys made so far, waiting for the next (count 0 when
+    // none). The text of a key the sequence took is not typed: eat_text drops the text event
+    // that follows it.
     struct {
-        u32 mods, key;
+        KeyPress press[KEY_SEQUENCE_MAX];
+        u32 count;
         char keys[40];
         bool eat_text;
     } chord;
+    // keymap_edit.c: the keys being pressed for an action, to be written as its binding in a
+    // context; `replaces` is the binding they take the place of, "" for none.
+    struct KeyRecord {
+        bool on;
+        char action[48], context[16], replaces[40];
+        BindingSource replaces_source;
+        KeyPress press[KEY_SEQUENCE_MAX];
+        u32 count;
+    } key_record;
     u32 key_down_mods; // the modifiers of the key press being dispatched, 0 outside one
     u8 test_window_focus;
     // tab_switcher.c: the tabs listed, in the order last used; `held` while it was opened with
@@ -1417,7 +1486,7 @@ struct AppWindow {
     // on it when it last moved.
     RectF title_project;
     bool title_project_hot;
-    f32 title_inset;    // pixels from its left edge that the buttons take
+    f32 title_inset;                       // pixels from its left edge that the buttons take
     StatusItem status_items[STATUS_ITEMS]; // of the last frame
     // The file headers of the tabs of excerpts drawn in the last frame, for clicks.
     MultiHead multi_heads[MULTI_HEADS];
@@ -1902,6 +1971,16 @@ u32 tree_targets(App *app, Arena *arena, Str **paths);
 const char *app_binding_for(App *app, const char *action);
 u32 app_action_count(void);
 const char *app_action_name(u32 index);
+// "select-next-occurrence" as a person reads it: "Select next occurrence".
+void app_action_title(const char *name, char *out, usize cap);
+// keymap_edit.c: the list of key bindings, and the keys recorded for one. While keys are
+// recorded every press is theirs: key_record_press takes it and answers true.
+void act_edit_key_bindings(App *app, int a, int b);
+bool key_record_on(const App *app);
+// The bindings of the default keys and of every base keymap whose action does not exist, as
+// "KEYMAP KEYS ACTION" lines: empty when the tables are right.
+Str keymap_unknown_actions(Arena *arena);
+bool key_record_press(App *app, u32 mods, u32 key);
 Str app_display_path(App *app, const OpenDoc *od, Arena *arena);
 
 // Shuts the workspace down and starts it again on the same project and configuration, as a
@@ -2605,13 +2684,13 @@ bool app_window_focused(App *app);
 // "editorconfig" setting or app->ec_generation changed since they were last read; all unset
 // for a document that is not a local file or when the setting is off.
 const EditorConfig *editorconfig_rules(App *app, OpenDoc *od);
-// What the rules change of the settings, written only where they say something: indentation,
-// and what saving does to whitespace.
+// Only the indentation, line endings and encoding the rules specify are changed.
 void editorconfig_indent(App *app, OpenDoc *od, u32 *indent, u32 *tab, bool *use_tabs);
-void editorconfig_on_save(App *app, OpenDoc *od, bool *trim, bool *newline);
+void editorconfig_file_format(const EditorConfig *ec, Document *doc);
 // The encoding and byte order mark the file's "charset" rule makes of the document as it is.
 // False when no rule names one.
-bool editorconfig_charset(App *app, OpenDoc *od, Encoding *encoding, bool *bom);
+bool editorconfig_charset(const EditorConfig *ec, const Document *doc, Encoding *encoding,
+                          bool *bom);
 
 // encoding.c: the encoding of a file. app_choose_encoding lists the encodings, to read the
 // active file again as one (Reopen with Encoding) or, with `save`, to write it in one (Save
@@ -2638,6 +2717,8 @@ void tags_typed(App *app, Str s); // after text was typed in the editor
 // Expand Selection to Tag in the tab's HTML, XML or JSX; says so in the status bar elsewhere.
 void tags_expand_selection(App *app, Tab *t);
 void tags_tick(App *app);
+// The text at the cursor that is typed in two places at once (linked edits); "" when none is.
+const char *tags_linked_text(App *app);
 // Whether Tab would expand an Emmet abbreviation before the cursor ("emmet" key context).
 bool emmet_tab_applies(App *app);
 void act_emmet_expand(App *app, int from_tab, int b);
@@ -2895,6 +2976,10 @@ void lspx_doc_free(OpenDoc *od);
 const MarkRange *lspx_highlights(const OpenDoc *od, u32 *count);
 // What the code lenses of a row say, "1 reference | Run"; NULL when it has none.
 const char *lspx_lens(const OpenDoc *od, u32 row);
+// The lines that have code lenses to show, in order.
+const u32 *lspx_lens_lines(const OpenDoc *od, u32 *count);
+// A click on the band of a line's code lenses runs the one it has, or lists them.
+bool lspx_lens_click(App *app, Tab *t, f32 x, f32 y);
 // After a character was typed in a tab: formatting by the server if it asks for that one.
 void lspx_typed(App *app, Tab *t, char c);
 // The fold of the cursor's line from the server's ranges; false when it has none for this file
@@ -2917,6 +3002,16 @@ void lspx_open_target(App *app, Str target);
 void lspx_paths_changed(App *app, const char *const *paths, u32 count);
 // Opens the link the server reports at an offset of a tab; false when there is none.
 bool lspx_open_link_at(App *app, Tab *t, u32 offset);
+// The colors the document's server finds in the text (textDocument/documentColor), in its
+// order: how many, with a number that changes when they do; where one is now; and the color
+// written at an offset, false when none is.
+u32 lspx_colors(const OpenDoc *od, usize *version);
+u32 lspx_color_offset(const OpenDoc *od, u32 index);
+bool lspx_color_at(const OpenDoc *od, u32 offset, Color *out);
+// The links the document's server reports, for the view to underline: how many, and where
+// the one at `index` is now.
+u32 lspx_link_count(const OpenDoc *od);
+void lspx_link(const OpenDoc *od, u32 index, u32 *start, u32 *end);
 void act_lspx(App *app, int what, int b);
 
 // spell.c: spell checking of comments, strings and text (workspace/spell.h does the words).

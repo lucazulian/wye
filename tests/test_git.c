@@ -306,6 +306,65 @@ TEST(git_log_graph_shapes) {
     arena_free(a);
 }
 
+// A command for a remote is run so that nothing asks on a terminal: git is told not to, and
+// ssh is given a program to ask that answers nothing, unless the person has one of their own.
+TEST(git_run_remote_asks_nothing_on_a_terminal) {
+    Arena *a = arena_new(0);
+    const char *const say[] = {
+        "-c",
+        "alias.say=!echo $GIT_TERMINAL_PROMPT ${SSH_ASKPASS:-none} ${SSH_ASKPASS_REQUIRE:-none}",
+        "say", NULL};
+    GitResult r = git_run_remote(a, "/tmp", say);
+    CHECK_EQ(r.code, 0);
+    if (!getenv("SSH_ASKPASS")) CHECK_STR(str_trim(r.out), S("0 false force"));
+    CHECK(str_starts_with(r.out, S("0 ")));
+    // The same command run plainly is left as it is.
+    r = git_run(a, "/tmp", say);
+    CHECK_EQ(r.code, 0);
+    if (!getenv("GIT_TERMINAL_PROMPT") && !getenv("SSH_ASKPASS_REQUIRE"))
+        CHECK(str_ends_with(str_trim(r.out), S(" none")) && !str_starts_with(r.out, S("0 ")));
+    // A remote that is not there fails, with git's words.
+    const char *const fetch[] = {"ls-remote", "/nowhere/at/all.git", NULL};
+    r = git_run_remote(a, "/tmp", fetch);
+    CHECK(r.code != 0);
+    CHECK(r.err.len > 0);
+    arena_free(a);
+}
+
+TEST(git_unstage_lines_examples) {
+    Arena *a = arena_new(0);
+    Str head = S("a\nb\nc\nd\n");
+    // B and C are staged, nothing else changed: one goes back, the other stays.
+    Str index = S("a\nB\nC\nd\n");
+    CHECK_STR(git_unstage_lines(a, head, index, index, 1, 1), S("a\nb\nC\nd\n"));
+    CHECK_STR(git_unstage_lines(a, head, index, index, 2, 2), S("a\nB\nc\nd\n"));
+    CHECK_STR(git_unstage_lines(a, head, index, index, 1, 2), head);
+    CHECK_STR(git_unstage_lines(a, head, index, index, 0, 9), head);
+    // Lines with no staged change, or no lines.
+    CHECK_STR(git_unstage_lines(a, head, index, index, 0, 0), index);
+    CHECK_STR(git_unstage_lines(a, head, index, index, 3, 3), index);
+    CHECK_STR(git_unstage_lines(a, head, index, index, 2, 1), index);
+    // Two lines added and staged: the second leaves the index.
+    Str added = S("a\nx\ny\nb\nc\nd\n");
+    CHECK_STR(git_unstage_lines(a, head, added, added, 2, 2), S("a\nx\nb\nc\nd\n"));
+    CHECK_STR(git_unstage_lines(a, head, added, added, 1, 2), head);
+    // A staged removal comes back from the line after it, where its mark is.
+    Str removed = S("a\nd\n");
+    CHECK_STR(git_unstage_lines(a, head, removed, removed, 1, 1), head);
+    CHECK_STR(git_unstage_lines(a, head, removed, removed, 0, 0), removed);
+    // The text has moved on since: a line added above shifts the rows, and is in none of the
+    // index's.
+    Str text = S("new\na\nB\nC\nd\n");
+    CHECK_STR(git_unstage_lines(a, head, index, text, 2, 2), S("a\nb\nC\nd\n"));
+    CHECK_STR(git_unstage_lines(a, head, index, text, 0, 0), index);
+    CHECK_STR(git_unstage_lines(a, head, index, text, 0, 2), S("a\nb\nC\nd\n"));
+    // A line staged and then changed again: its staged change goes back all the same.
+    CHECK_STR(git_unstage_lines(a, head, index, S("a\nB2\nC\nd\n"), 1, 1), S("a\nb\nC\nd\n"));
+    // Lines the text added at the end are past the index's.
+    CHECK_STR(git_unstage_lines(a, head, index, S("a\nB\nC\nd\ne\nf\n"), 4, 5), index);
+    arena_free(a);
+}
+
 TEST(git_stage_lines_examples) {
     Arena *a = arena_new(0);
     Str index = S("a\nb\nc\nd\n");

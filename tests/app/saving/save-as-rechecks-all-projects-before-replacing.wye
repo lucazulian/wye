@@ -1,0 +1,21 @@
+# Another window opens the target while the replacement question is up.
+project basic
+open a.txt
+---
+action open-project-in-new-window:@PROJECT@/sub
+window 1
+text edit
+action save-as
+key cmd-a
+text sub/c.txt
+key enter
+expect picker c.txt exists: replace it?
+window 2
+click tree "c.txt"
+window 1
+key enter
+expect-match status /c\.txt is already open$
+expect tab a.txt
+expect dirty true
+expect file sub/c.txt nested file\n
+quit

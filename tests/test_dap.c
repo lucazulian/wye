@@ -1319,6 +1319,21 @@ TEST(dap_data_breakpoints) {
     teardown(f);
 }
 
+TEST(dap_set_variable_lldb20) {
+    Fixture *f = setup();
+    DapSession *s = f->s;
+    CHECK(dap_break_toggle(s, PROGRAM, 2));
+    start(f, "\"fake\":\"lldb20\"");
+    WAIT_FOR(f, settled(f));
+    u32 name = (u32)var_named(s, "name");
+    dap_var_set(s, name, S("\"editor\""), on_answer, f);
+    WAIT_FOR(f, f->answers == 1);
+    CHECK(f->answer_ok);
+    CHECK_STR(str_from_cstr(f->answer), S("\"editor\""));
+    CHECK_STR(str_from_cstr(dap_var(s, name).value), S("\"editor\""));
+    teardown(f);
+}
+
 TEST(dap_set_variable) {
     Fixture *f = setup();
     DapSession *s = f->s;

@@ -1,0 +1,49 @@
+# Git must keep all stages of a real conflict until the resolution reaches disk.
+project lines
+git
+open a.txt
+---
+action git-switch-branch
+text topic
+key enter
+text T
+action save
+action git-stage-all
+action git-panel
+action git-commit-message
+text On topic
+action git-commit
+action git-switch-branch
+text main
+key enter
+click text 1:1
+text M
+action save
+action git-stage-all
+action git-commit-message
+text On main
+action git-commit
+action git-merge-branch
+key enter
+expect conflicts 1
+action conflict-next
+action conflict-use-theirs
+expect conflicts 0
+click text 1:1
+text Ω
+disk-write .editorconfig <<
+root = true
+[*.txt]
+charset = latin1
+>>
+action git-mark-resolved
+expect-match status cannot write
+expect dirty true
+expect-match git "ls-files -u" a\.txt
+expect-match file a.txt <<<<<<<
+action undo
+action git-mark-resolved
+expect status marked resolved
+expect git "ls-files -u"
+expect-match git "show :a.txt" ^Tline 01
+quit

@@ -1,0 +1,33 @@
+# Windows on one project share the threads. Each chooses from the messages it found.
+project basic
+model
+settings {"ai": {"base_url": "@MODEL@", "keep_threads": false}}
+---
+action agent-panel
+text say hello
+key enter
+action agent-new-thread
+text slow
+key enter
+action agent-search-threads
+text slowly
+expect picker.items 1
+key cmd-a
+text hello
+expect picker.items 2
+action new-window-on-project
+window 2
+action agent-search-threads
+text slowly
+expect picker.items 1
+window 1
+expect picker.item 1 Hello, wörld ✓
+key enter
+expect agent.thread say hello
+window 2
+key cmd-a
+text slow
+expect picker.items 2
+key enter
+expect agent.thread slow
+quit

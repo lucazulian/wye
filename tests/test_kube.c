@@ -465,6 +465,12 @@ TEST(kube_engine_lists_and_watches_the_demo) {
     kube_engine_free(e);
 }
 
+// The 410 can arrive before the last kind finishes its first list. This scenario has
+// no object events, so the extra generation can only be the new list of pods.
+static bool pods_listed_again(KubeEngine *e) {
+    return kube_engine_synced(e) && kube_engine_cluster(e)->generation > KUBE_KIND_COUNT;
+}
+
 TEST(kube_engine_lists_again_when_the_watch_is_too_old) {
     char path[1024];
     scenario(path, "{\"contexts\":[{\"name\":\"c\"}],\"current\":\"c\",\"gone_once\":[\"Pod\"],"
@@ -472,15 +478,9 @@ TEST(kube_engine_lists_again_when_the_watch_is_too_old) {
                    "\"n\"}}]}");
     KubeEngineOptions o = {.kubectl = WYE_FAKE_KUBE, .retry_min_ms = 50, .retry_max_ms = 200};
     KubeEngine *e = kube_engine_new(&o, NULL, NULL);
-    CHECK(poll_until(e, synced));
-    u64 before = kube_engine_requests(e);
-    // The first watch of pods says 410: a second list follows, and a second watch.
-    u64 end = os_now_ns() + 3000000000ull;
-    while (os_now_ns() < end && kube_engine_requests(e) < before + 2) {
-        kube_engine_poll(e, os_now_ns());
-        os_sleep_ms(5);
-    }
-    CHECK(kube_engine_requests(e) >= before + 2);
+    CHECK(poll_until(e, pods_listed_again));
+    // /version, a list and a watch per kind, then another list and watch for pods.
+    CHECK(kube_engine_requests(e) >= 1 + 2 * KUBE_KIND_COUNT + 2);
     CHECK_EQ(kube_engine_cluster(e)->objects[KUBE_POD].len, 1);
     CHECK_EQ(kube_engine_state(e), KUBE_READY);
     kube_engine_free(e);

@@ -3,6 +3,7 @@
 #include "platform/os.h"
 #include "ui/layout.h"
 #include "workspace/config.h"
+#include "workspace/keymap.h"
 #include "workspace/project.h"
 #include "workspace/settings_schema.h"
 
@@ -598,6 +599,30 @@ TEST(config_zen_mode_settings) {
     CHECK(s.zen.full_screen && !s.zen.center_layout);
     CHECK(settings_load(&s, S("{\"font_size\": 13}"), a, &err)); // none: kept
     CHECK(s.zen.full_screen && !s.zen.center_layout);
+    arena_free(a);
+}
+
+TEST(config_base_keymap) {
+    Arena *a = arena_new(0);
+    Settings s;
+    settings_default(&s);
+    Str err = {0};
+    CHECK_EQ(s.base_keymap, BASE_KEYMAP_WYE);
+    CHECK(settings_load(&s, S("{\"base_keymap\": \"jetbrains\"}"), a, &err));
+    CHECK_EQ(s.base_keymap, BASE_KEYMAP_JETBRAINS);
+    CHECK(settings_load(&s, S("{\"base_keymap\": \"emacs\"}"), a, &err));
+    CHECK_EQ(s.base_keymap, BASE_KEYMAP_JETBRAINS); // an unknown name is ignored
+    CHECK(settings_load(&s, S("{\"base_keymap\": \"sublime\"}"), a, &err));
+    CHECK_EQ(s.base_keymap, BASE_KEYMAP_SUBLIME);
+    CHECK(settings_load(&s, S("{\"base_keymap\": \"vscode\"}"), a, &err));
+    CHECK_EQ(s.base_keymap, BASE_KEYMAP_VSCODE);
+    CHECK(settings_load(&s, S("{\"base_keymap\": \"wye\"}"), a, &err));
+    CHECK_EQ(s.base_keymap, BASE_KEYMAP_WYE);
+    // The names the setting takes after "wye" are the keymaps there are, in their order.
+    CHECK_EQ(keymap_base_count(), 3);
+    CHECK_STR(str_from_cstr(keymap_base_name(BASE_KEYMAP_VSCODE - 1)), S("vscode"));
+    CHECK_STR(str_from_cstr(keymap_base_name(BASE_KEYMAP_JETBRAINS - 1)), S("jetbrains"));
+    CHECK_STR(str_from_cstr(keymap_base_name(BASE_KEYMAP_SUBLIME - 1)), S("sublime"));
     arena_free(a);
 }
 

@@ -22,7 +22,7 @@ There is nothing to do. With `"hot_exit": true`, the default:
 | Wye starts, or the folder is opened | Every kept text comes back in a tab |
 | A file is saved (Cmd+S, Save All, autosave) | Its kept text is removed |
 | A tab with unsaved changes is closed | Wye asks, as always: save, discard, or cancel. Discarding removes the kept text |
-| A window is closed while its project has another | Wye asks about the files only that window shows: that window does not come back, so its changes would have nowhere to return to |
+| A window is closed while its project has another | Wye asks about unsaved files whose last view closes with that window, including files edited only through search results or other excerpts |
 
 What comes back with a text:
 

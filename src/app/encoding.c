@@ -108,8 +108,8 @@ static void save_with(App *app, Encoding encoding, bool bom) {
     // A save applies the rules of the .editorconfig files, which would undo the choice.
     Encoding rule;
     bool rule_bom;
-    bool overruled =
-        editorconfig_charset(app, od, &rule, &rule_bom) && (rule != encoding || rule_bom != bom);
+    bool overruled = editorconfig_charset(editorconfig_rules(app, od), od->doc, &rule, &rule_bom) &&
+                     (rule != encoding || rule_bom != bom);
     if (overruled)
         app_set_status(app, "an .editorconfig file sets this file's charset: change it there");
     if (overruled || app_refuse_unencodable(app, od)) {

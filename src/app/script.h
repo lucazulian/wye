@@ -29,6 +29,7 @@ typedef struct Script {
     bool expect_voice;    // in voice input's state
     bool expect_record;   // in the state of screen recording
     bool expect_tests;    // in the summary of the last test run
+    bool expect_lsp;      // in what the language servers said of the active text
     bool expect_coverage; // in the coverage loaded: its summary and its reports
     bool expect_python;   // in the Python console
     bool expect_notebook; // in the notebook's state: kernel, cells, outputs, input

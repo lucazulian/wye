@@ -1306,7 +1306,8 @@ static void on_set_variable(DapSession *s, Pending p, bool ok, const JsonValue *
         if (p.fn) p.fn(p.user, false, why);
         return;
     }
-    Str value = json_str(json_get(body, "value"), S(""));
+    // lldb-dap 20 answers setVariable with the same field as evaluate.
+    Str value = json_str(json_get(body, "value"), json_str(json_get(body, "result"), S("")));
     for (usize i = 0; current && i < s->vars.len; i++) {
         Node *n = &s->vars.items[i];
         if (n->serial != p.tag) continue;

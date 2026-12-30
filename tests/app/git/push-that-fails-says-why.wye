@@ -1,0 +1,18 @@
+# A push that git refuses says why in a question, which can run it again in a terminal, where
+# git can ask for a password.
+project lines
+git
+open a.txt
+---
+expect-match git "remote add origin ../missing.git" ^$
+action git-push
+expect-match status ^git push failed: 
+expect-match picker ^git push failed: 
+expect picker.item 2 Run in a Terminal
+key escape
+expect tabs *a.txt
+action git-push
+key down
+key enter
+expect-match tabs git push
+quit

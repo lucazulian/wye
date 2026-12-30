@@ -964,6 +964,22 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
     } else if (str_starts_with(name, S("hosting.")) && hosting_query(app, name, arg, arena, out)) {
     } else if (str_starts_with(name, S("review."))) {
         return review_query(app, name, arg, arena, out, error);
+    } else if (IS("keymap.recording")) {
+        // The action keys are being recorded for and the keys so far, or "off".
+        const struct KeyRecord *r = &app->win->key_record;
+        char keys[64] = "";
+        keymap_keys_text(r->press, r->count, keys, sizeof keys);
+        *out = r->on ? str_fmt(arena, "%s: %s", r->action, keys) : S("off");
+    } else if (IS("keymap.file")) {
+        // keymap.json as it is on disk, or "(missing)".
+        char *path =
+            str_cstr(arena, str_fmt(arena, "%.*s/keymap.json", STR_ARG(config_dir(arena))));
+        if (!os_read_file(arena, path, out)) *out = S("(missing)");
+    } else if (IS("keymap.unknown-actions")) {
+        // The bindings of Wye's own keys and of every base keymap whose action is not one.
+        *out = keymap_unknown_actions(arena);
+    } else if (IS("prediction")) {
+        *out = predict_look(app, arena);
     } else if (IS("voice.microphone")) {
         const char *mic = voice_microphone(app);
         *out = str_dup(arena, str_from_cstr(mic[0] ? mic : "(default)"));
@@ -1048,6 +1064,20 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
         NEEDS(parse_index(arg, &n), "give a line number, from 1");
         const char *lens = lspx_lens(text_tab->od, n - 1);
         *out = str_from_cstr(lens ? lens : "");
+    } else if (IS("lens.lines")) {
+        // The lines of the active text that have a band of code lenses above them: "1,3".
+        NEEDS(text_tab, "the active tab holds no text");
+        *out = S("");
+        for (u32 i = 0; i < text_tab->view.band_count; i++)
+            if (text_tab->view.bands[i].conflict == BAND_LENS)
+                *out = str_fmt(arena, "%.*s%s%u", STR_ARG(*out), out->len ? "," : "",
+                               text_tab->view.bands[i].line + 1);
+    } else if (IS("linked-edit")) {
+        // The text at the cursor that typing changes in two places at once; "" when none is.
+        *out = str_dup(arena, str_from_cstr(tags_linked_text(app)));
+    } else if (IS("inline-completion")) {
+        // The completion shown as grey text at the cursor; "" when none is.
+        *out = str_dup(arena, str_from_cstr(agent_ghost_text(app)));
     } else if (IS("doc.links")) {
         // The links a hover or completion documentation shows: "text -> target", by " | ".
         Str all = S("");
@@ -1154,6 +1184,9 @@ Str app_query_dump(App *app, Arena *arena) {
                                           "scrollbars",
                                           "minimap",
                                           "swatches",
+                                          "lens.lines",
+                                          "inline-completion",
+                                          "linked-edit",
                                           "scrollbar.marks",
                                           "focus",
                                           "dirty",
@@ -1608,6 +1641,13 @@ bool app_target(App *app, Str spec, f32 *x, f32 *y, Arena *arena, Str *error) {
     } else if (str_eq(kind, S("grid-column"))) {
         if (!grid_header_target(app, arg, &r))
             return fail(arena, error, spec, "no such column of a grid on screen");
+    } else if (str_eq(kind, S("lens"))) {
+        // "lens 3": the code lenses above line 3 of the active text.
+        Tab *t = app_text_tab(app);
+        u32 n;
+        if (!t || !parse_index(arg, &n) || !eview_lens_band_place(&t->view, n - 1, x, y))
+            return fail(arena, error, spec, "no code lens above that line");
+        centre = false;
     } else if (str_eq(kind, S("swatch"))) {
         u32 n;
         if (!parse_index(arg, &n) || !color_picker_swatch_target(app, n, x, y))

@@ -1,0 +1,21 @@
+# Save As writes the bytes the new path calls for on the very first save.
+project basic
+open a.txt
+---
+disk-write .editorconfig <<
+root = true
+[sub/*.txt]
+charset = utf-16le
+end_of_line = crlf
+>>
+key cmd-a
+text é\n
+action save-as
+key cmd-a
+text sub/new.txt
+key enter
+expect tab new.txt
+expect file.hex sub/new.txt ff fe e9 00 0d 00 0a 00
+expect encoding utf-16le-bom
+expect dirty false
+quit

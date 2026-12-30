@@ -1,0 +1,15 @@
+# Typing something else than the completion drops it; with "inline_completions" off the
+# server is not asked.
+project servers
+lsp
+settings {"lsp": {"c": {"command": ["@BIN@/fake_lsp"]}}}
+open page.c
+---
+key cmd-down
+text inl:
+advance 400
+wait-lsp inline-completion  by
+expect inline-completion  by the server
+text x
+expect inline-completion
+quit

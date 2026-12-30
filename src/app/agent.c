@@ -889,8 +889,6 @@ void agent_shutdown(App *app) {
     if (a->rows_arena) arena_free(a->rows_arena);
     search_free(a->find);
     array_free(&a->find_spans);
-    thread_index_free(a->search);
-    array_free(&a->searched);
     array_free(&a->slots);
     // After the threads, whose calls under way give their delegations up as they go.
     while (a->delegations.len) agent_delegation_remove(a, a->delegations.len - 1);
@@ -1683,17 +1681,18 @@ static void thread_opened(App *app, const PickItem *item, Str text) {
 // --- every thread searched -------------------------------------------------------------------
 
 void agent_search_closed(App *app) {
-    Agent *a = app->agent;
-    thread_index_free(a->search);
-    a->search = NULL;
+    Picker *p = &app->win->picker;
+    thread_index_free(p->thread_index);
+    p->thread_index = NULL;
 }
 
 // The message chosen: its thread shown, opened again when it was closed, at that message, with
 // the find bar on what was looked for.
 static void search_chosen(App *app, const PickItem *item, Str text) {
     Agent *a = app->agent;
-    if (item->ref >= a->searched.len) return;
-    Searched to = a->searched.items[item->ref];
+    const Picker *p = &app->win->picker;
+    if (item->ref >= p->thread_matches.len) return;
+    ThreadMatch to = p->thread_matches.items[item->ref];
     if (!thread_open_id(app, to.id)) return;
     app_show_side(app, SIDE_AGENT);
     app->win->focus = FOCUS_AGENT;
@@ -1705,14 +1704,13 @@ static void search_chosen(App *app, const PickItem *item, Str text) {
 }
 
 void agent_search_threads(App *app, Str query) {
-    Agent *a = app->agent;
     Picker *p = &app->win->picker;
-    array_clear(&a->searched);
+    array_clear(&p->thread_matches);
     app->dirty = true;
-    if (!a->search) return;
+    if (!p->thread_index) return;
     ArenaMark scratch = scratch_begin(NULL);
     ThreadFound *found;
-    u32 n = thread_index_search(a->search, query, SEARCH_SHOWN, scratch.arena, &found);
+    u32 n = thread_index_search(p->thread_index, query, SEARCH_SHOWN, scratch.arena, &found);
     for (u32 i = 0; i < n; i++) {
         PickItem item = {.ref = i};
         char when[80] = "";
@@ -1723,9 +1721,9 @@ void agent_search_threads(App *app, Str query) {
         snprintf(item.sub, sizeof item.sub, "%s%s%s", found[i].title, when[0] ? " \xc2\xb7 " : "",
                  when);
         array_push(&p->items, item);
-        Searched s = {.note = found[i].note};
+        ThreadMatch s = {.note = found[i].note};
         snprintf(s.id, sizeof s.id, "%s", found[i].id);
-        array_push(&a->searched, s);
+        array_push(&p->thread_matches, s);
     }
     scratch_end(scratch);
 }
@@ -1735,8 +1733,7 @@ void agent_search_threads(App *app, Str query) {
 // from their files, the last updated first.
 void agent_search_threads_open(App *app) {
     Agent *a = app->agent;
-    agent_search_closed(app);
-    a->search = thread_index_new();
+    ThreadIndex *index = thread_index_new();
     for (u32 i = 0; i < a->slots.len; i++) {
         u32 k = i == 0 ? a->current : i <= a->current ? i - 1 : i;
         Slot s = agent_slot_at(a, k);
@@ -1744,10 +1741,11 @@ void agent_search_threads_open(App *app) {
         if (!t || !s.meta.id[0]) continue;
         char title[96];
         agent_slot_title(&s, title, sizeof title);
-        thread_index_add(a->search, s.meta.id, title, t);
+        thread_index_add(index, s.meta.id, title, t);
     }
-    if (a->threads_dir) thread_index_add_dir(a->search, a->threads_dir);
+    if (a->threads_dir) thread_index_add_dir(index, a->threads_dir);
     picker_open(app, PICK_THREAD_SEARCH, "Search the messages of every thread...", search_chosen);
+    app->win->picker.thread_index = index;
     app->win->picker.two_lines = true;
 }
 

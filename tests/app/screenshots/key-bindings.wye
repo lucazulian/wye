@@ -1,0 +1,13 @@
+# The picture of the list of key bindings in the README and in documentation/keymap.md:
+# `make screenshots`. The list is narrowed to the actions about lines, each with its keys.
+project code
+open main.c
+tags screenshot
+window 1440 900
+---
+action edit-key-bindings
+expect picker Key bindings: an action or its keys
+text line
+shot build/screenshots/key-bindings.bmp
+key escape
+quit

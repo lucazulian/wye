@@ -30,6 +30,7 @@ make screenshots                    # macOS: the tests tagged screenshot, which 
                                     # and git.png, and tests/app/pictures.sh for those
                                     # that need a program beside Wye (language-servers.png,
                                     # terminal.png, data-sources.png, edit-predictions.png,
+                                    # edit-prediction-lines.png,
                                     # embedded.png, collaboration.png,
                                     # remote-development.png, voice-input.png, recording.png)
 ```
@@ -167,6 +168,12 @@ of frames: how many frames are drawn while a job runs depends on how fast the ma
 so a count of them failed tests on a machine that drew fast while its programs ran slowly.
 `nosettle` before a command skips this once, to check a state in between. `settle` settles
 explicitly.
+
+A language server may still have a request to answer when the editor settles. Use
+`wait-lsp TEXT` to wait for a substring of its visible results. It checks `hover`, `completion`,
+`lens.lines`, `swatches`, `inline-completion`, `linked-edit` and `status`, each followed by a
+space and the query's value. For example, `wait-lsp status saved` waits for the save after a
+formatting request.
 
 The first command runs once the project has been scanned and the first frame drawn.
 
@@ -413,7 +420,7 @@ An `agent.` query is about the thread shown; `agent.last:2` asks the same of the
 | `dock.header` | The tabs at the top of the dock that holds the files: the first one's title (`project` for the project's name, or the panel's, `Agent`...), then the others, drawn as icons: `files`, and `git` with the number of changed files beside it; the one shown is marked with `*`: `*Agent, files, git 3` |
 | `window.opacity` | How opaque the window is, in hundredths: `100` hides what is behind it |
 | `tab.preview` | `true` when the active tab is a preview, which the next file opened by one click in the tree replaces |
-| `swatches` | How many colors of the active stylesheet have a square of their color beside them |
+| `swatches` | How many colors of the active file have a square of their color beside them: a stylesheet's, or those a language server finds |
 | `minimap` | `off`, or what the active editor's minimap shows: `rows 1-200 of 950, view 1-28` (the rows in the strip, of how many, and the rows on screen) |
 | `scrollbar.marks` | The matches of the find bar and the diagnostics marked on the active editor's scroll bar, each as its kind (`match`, `error`, `warning`, `information`, `hint`; `uncovered` for a line a coverage report says did not run) and where it is on the track in percent: `match 12%, error 40%`. Matches come first; several that fall on the same place of the track are one mark |
 | `scrollbar.git` | The changes marked on the active editor's scroll bar, each as its kind (`added`, `changed`, `removed`), `staged` if it is, and where it starts on the track in percent: `changed 0%, added 55%`; empty when there are none or `scrollbar.git_diff` is off |
@@ -431,6 +438,9 @@ An `agent.` query is about the thread shown; `agent.last:2` asks the same of the
 | `icon-theme` | Name of the icon theme whose drawings are in use; `wye` for Wye's own, also when the one asked for did not load |
 | `theme.color NAME` | A color of the theme in use, by its name in [Themes](themes.md#all-colors), as `#rrggbbaa` (`theme.color background` -> `#1e1e2eff`) |
 | `binding ACTION` | The key bound to an action, as the menus show it |
+| `keymap.file` | `keymap.json` of the configuration folder as it is on disk; `(missing)` when there is none |
+| `keymap.recording` | `off`, or the action keys are being recorded for and the keys pressed so far: `toggle-sidebar: cmd-k cmd-b` |
+| `keymap.unknown-actions` | The bindings of the default keys and of each base keymap whose action does not exist, one per line as `KEYMAP KEYS ACTION`; empty when there is none |
 | `clipboard` | The clipboard's text. A hidden window has a clipboard of its own, never the system's |
 | `remote.cursors` | Carets of other replicas in the active file |
 | `conflicts` | Number of merge conflicts in the active file |
@@ -443,6 +453,9 @@ An `agent.` query is about the thread shown; `agent.last:2` asks the same of the
 | `misspelled` | The misspelled words of the active file, comma separated, in order |
 | `highlights` | Number of uses of the name at the cursor the language server pointed out |
 | `lens N` | What the code lenses of line `N` say, `1 reference \| Run`; empty for none |
+| `lens.lines` | The lines of the active text that have a row of code lenses above them, `1,4,5`; empty for none |
+| `inline-completion` | The inline completion shown as grey text at the cursor, from where it was offered; empty when none is |
+| `linked-edit` | The text at the cursor that typing changes in two places at once (a tag's name, or what the language server links); empty when none is |
 | `about` | `open` or `closed`: the About panel |
 | `storage` | What the files that can be cleaned up take, as the About panel says it: `1.5 KB`, or `1.5 KB, over the limit of 1.0 KB` |
 | `performance` | `open` or `closed`: the performance panel |
@@ -464,6 +477,7 @@ An `agent.` query is about the thread shown; `agent.last:2` asks the same of the
 | `telemetry` | `closed`, or the page the telemetry panel shows: `metrics`, `events`, `reports` |
 | `update` | The check for a newer Wye: `off`, `not checked`, `checking`, `up to date`, `failed`, or what was found as the card titles it (`Wye 99.1.0 is available`, `6 new commits on main`), with ` (skipped)` after one the person skipped |
 | `update.card` | `closed`, or the card's lines: the title, what this build is, each note (`- text`) or commit (`SHORT text`), the count of the rest, then each button as `[Label]` |
+| `prediction` | How the predicted edit on screen is shown: `none`, `box`, `ghost` (text on one line), or `ghost, 2 lines below` (`above`) for whole lines |
 | `voice.model` | The Whisper model for the language in use (`"models"`, else `"model"`) |
 | `voice.language` | The language voice input transcribes: `auto` or a code |
 | `voice.microphone` | The recording device voice input uses, `(default)` for the system's |
@@ -564,6 +578,7 @@ the last frame drawn, so it follows the layout, the font size and the window siz
 | `browser-page X,Y` | A point of the page the Browser tab shows, in the page's own points, wherever the picture is drawn. A click there reaches the page only after Take Over |
 | `grid-column NAME` | The header of the column `NAME` of the grid in front, or of the dock's |
 | `sheet NAME` | The button of the sheet `NAME` below the table of the workbook in front |
+| `lens N` | The row of code lenses above line `N` of the active text |
 | `swatch N` | The square of color before the `N`-th color of the active file, from 1 (among its first 64), when it is on screen |
 | `color-square S,V` | The point of the color picker's square at saturation `S` and value `V`, in percent |
 | `color-hue H` | The point of the color picker's bar of hues at `H` degrees |

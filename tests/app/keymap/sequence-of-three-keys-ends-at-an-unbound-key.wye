@@ -1,0 +1,20 @@
+# The third key of a sequence that no binding goes on with ends the sequence, says so, and is
+# neither run nor typed.
+project basic
+open a.txt
+keymap [{"context": "editor", "bindings": {"ctrl-x g e": "move-line-end"}}]
+---
+key ctrl-x
+key g
+key z
+expect status ctrl-x g z is not bound
+expect cursor 1:1
+expect text line one\nline two\nline three\n
+# Escape ends a sequence without a word
+key ctrl-x
+key g
+key escape
+expect status 
+key e
+expect cursor 1:1
+quit

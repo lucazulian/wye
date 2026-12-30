@@ -85,6 +85,8 @@ save with an encoding that has it (UTF-8 has them all).
 `utf-8-bom`, `latin1` (ISO 8859-1), `utf-16be`, `utf-16le`. A file written as UTF-16 for the
 first time gets a byte order mark; one that is UTF-16 already keeps what it has. Save with
 Encoding does not go against the rule: it says that an `.editorconfig` sets the file's charset.
+Save As checks the text against the new path's charset before it writes anything. If a
+character cannot be written, the original tab keeps its encoding.
 See [EditorConfig](editorconfig.md).
 
 ### What else reads files this way
@@ -128,8 +130,8 @@ read (Reopen with Encoding reads it again).
   and Save with Encoding choose otherwise.
 - A file whose text starts with the character U+FEFF, saved without a byte order mark in a
   Unicode encoding, is read back as a file with a mark.
-- Changes of a file that is not UTF-8 are staged whole, from the git panel: Stage Change and
-  Stage Selected Lines refuse it.
+- Changes of a file that is not UTF-8 are staged whole, from the git panel: Stage Change,
+  Stage Selected Lines and Unstage Selected Lines refuse it.
 - The review takes a file with zero bytes near its start for binary, which a UTF-16 file is to
   it; project search and tabs read it.
 - The agent's tools read a file on disk only when it is UTF-8; a file in another encoding is

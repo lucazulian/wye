@@ -157,6 +157,21 @@ void predictor_ask(Predictor *p, u64 now_ms);
 // The change to show: the nearest to the cursor of those left. False when there is none,
 // or when the text no longer is what the prediction was made for (it is then dropped).
 bool predictor_shown(Predictor *p, const PredictDoc *doc, PredictShown *out);
+// How a change is put on the screen. An insertion that fits around the lines that are there
+// is ghost text: the part that stays on the line of `start`, and whole lines above or below
+// that line. Anything else (text replaced, or new lines in the middle of a line) is shown
+// beside the text, in a box.
+typedef struct PredictLayout {
+    bool ghost;
+    Str on_line; // ghost text at `start`; empty for none
+    Str lines;   // ghost lines, without the newline that ends the last one
+    u32 line_count;
+    bool above; // the lines go above the line of `start`, not below it
+} PredictLayout;
+
+// `text` is the text the change is made on; the layout's strings are parts of `with`.
+PredictLayout predict_layout(const Rope *text, u32 start, u32 end, Str with);
+
 // The change predictor_shown gave is about to be applied whole by the caller.
 void predictor_accept(Predictor *p, const PredictDoc *doc);
 void predictor_dismiss(Predictor *p);

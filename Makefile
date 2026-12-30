@@ -36,7 +36,7 @@
 #   make smoke-control  a shell script drives a running Wye with `wye ctl`: a thread in a worktree
 #   make smoke-browser  an agent and `wye ctl browser` drive the scripted browser: a page, a picture, a video
 #   make browser        the same module against a real Chromium and pages served here (not in CI)
-#   make smoke-predict  edit predictions from a scripted local model: ghost text, a box, Tab and undo
+#   make smoke-predict  edit predictions from a scripted local model: ghost text, ghost lines, a box, Tab and undo
 #   make smoke-voice    voice input from a scripted whisper-server: dictation and spoken commands
 #   make smoke-record   screen recording: the window with sound, a pause, a tab; the videos checked
 #   make smoke-ext  an extension brings a language and a command
@@ -105,7 +105,7 @@ test: debug tsan
 
 fuzz: sanopt
 	@for t in utf8 rope ops converge editor regex json diff term sixel syntax lsp snippets preview multi \
-			dap net http wasm pg sql sqlite mysql tds git telemetry docker kube voice icons thread history control http_file testresults bookmarks spell merge3 hosting proposal plan pcb uf2 gdbmi svd code_stats editorconfig emmet html_tags inline_assist html_text rule python_env pip_list python_code notebook zmtp jupyter_msg python_data instance jsonc_edit update encoding hot_exit macro agent_plan zip office import oauth mcp_remote receipt mesh a11y dbus coverage site_rules search cdp snapshot; do \
+			dap net http wasm pg sql sqlite mysql tds git telemetry docker kube voice icons thread history control http_file testresults bookmarks spell merge3 hosting proposal plan pcb uf2 gdbmi svd code_stats editorconfig emmet html_tags inline_assist html_text rule python_env pip_list python_code notebook zmtp jupyter_msg python_data instance jsonc_edit keymap update encoding hot_exit macro agent_plan zip office import oauth mcp_remote receipt mesh a11y dbus coverage site_rules search cdp snapshot; do \
 		echo "== fuzz_$$t ($(FUZZ_SECONDS)s)"; \
 		build/sanopt/fuzz_$$t --seconds $(FUZZ_SECONDS) || exit 1; \
 	done
@@ -156,10 +156,10 @@ screenshots: debug
 		sips -s format png build/screenshots/$$name.bmp \
 			--out documentation/screenshots/review-$$name.png > /dev/null || exit 1; \
 	done
-	@for name in agent-threads agent-threads-overview agent-plan agent-delegate agent-follow agent-find markdown-preview mermaid notebook python data-table spreadsheet settings-editor update theme-picker containers podman kubernetes modal-editing accessibility 3d-model 3d-model-text circuit-board circuit-board-text debugger http-client merge-conflict opened-change project-list coverage menu-bar-icon about; do \
+	@for name in agent-threads agent-threads-overview agent-plan agent-delegate agent-follow agent-find markdown-preview mermaid notebook python data-table spreadsheet settings-editor update theme-picker key-bindings containers podman kubernetes modal-editing accessibility 3d-model 3d-model-text circuit-board circuit-board-text debugger http-client merge-conflict opened-change project-list coverage menu-bar-icon about; do \
 		sips -s format png build/screenshots/$$name.bmp \
 			--out documentation/screenshots/$$name.png > /dev/null || exit 1; \
-	done; echo "screenshots: documentation/screenshots/review-*.png, agent-threads*.png, agent-plan.png, agent-delegate.png, agent-follow.png, agent-find.png, markdown-preview.png, mermaid.png, notebook.png, python.png, data-table.png, spreadsheet.png, settings-editor.png, update.png, theme-picker.png, containers.png, podman.png, kubernetes.png, modal-editing.png, accessibility.png, 3d-model.png, 3d-model-text.png, circuit-board.png, circuit-board-text.png, debugger.png, http-client.png, merge-conflict.png, opened-change.png, project-list.png, coverage.png, menu-bar-icon.png, about.png"
+	done; echo "screenshots: documentation/screenshots/review-*.png, agent-threads*.png, agent-plan.png, agent-delegate.png, agent-follow.png, agent-find.png, markdown-preview.png, mermaid.png, notebook.png, python.png, data-table.png, spreadsheet.png, settings-editor.png, update.png, theme-picker.png, key-bindings.png, containers.png, podman.png, kubernetes.png, modal-editing.png, accessibility.png, 3d-model.png, 3d-model-text.png, circuit-board.png, circuit-board-text.png, debugger.png, http-client.png, merge-conflict.png, opened-change.png, project-list.png, coverage.png, menu-bar-icon.png, about.png"
 	@rm -rf $(README_SHOTS) && mkdir -p $(README_SHOTS)/project/queries $(README_SHOTS)/project/tests
 	@cp -R documentation extensions icons src AGENTS.md CMakeLists.txt Makefile README.md $(README_SHOTS)/project/
 	@cp -R queries/c $(README_SHOTS)/project/queries/ && cp tests/*.c tests/*.h $(README_SHOTS)/project/tests/
@@ -167,11 +167,11 @@ screenshots: debug
 		&& git -C $(README_SHOTS)/project -c user.name=wye -c user.email=wye@example.com \
 			-c commit.gpgsign=false commit -q -m "Sources"
 	@sh tests/app/pictures.sh build/debug build/screenshots $(README_SHOTS)/project
-	@for name in language-servers terminal data-sources edit-predictions embedded collaboration remote-development voice-input recording agent-browser; do \
+	@for name in language-servers terminal data-sources edit-predictions edit-prediction-lines embedded collaboration remote-development voice-input recording agent-browser; do \
 		test -f build/screenshots/$$name.bmp || continue; \
 		sips -s format png build/screenshots/$$name.bmp \
 			--out documentation/screenshots/$$name.png > /dev/null || exit 1; \
-	done; echo "screenshots: documentation/screenshots/language-servers.png, terminal.png, data-sources.png, edit-predictions.png, embedded.png, collaboration.png, remote-development.png, voice-input.png, recording.png, agent-browser.png"
+	done; echo "screenshots: documentation/screenshots/language-servers.png, terminal.png, data-sources.png, edit-predictions.png, edit-prediction-lines.png, embedded.png, collaboration.png, remote-development.png, voice-input.png, recording.png, agent-browser.png"
 	@for name in editor search preview project-statistics hex-editor compare git; do \
 		rm -rf $(README_SHOTS)/config && mkdir -p $(README_SHOTS)/config; \
 		WYE_CONFIG_DIR=$(CURDIR)/$(README_SHOTS)/config build/debug/wye --test tests/app/readme/$$name.wye \
@@ -353,7 +353,8 @@ smoke-terminal: debug
 	@grep -q task $(TERM_RUN)/project/task.txt && echo "smoke-terminal: ok"
 
 # Tests run from the gutter, on a Go module made for the run. Go's cache stays in the run's
-# folder, and no toolchain is downloaded. Without go there is nothing to run: it says so.
+# folder, and no toolchain is downloaded. Build the module before the first timed wait so
+# that compiling Go's standard library from scratch cannot use up the wait for a test result.
 smoke-tests: debug
 	$(eval TESTS_RUN := $(CURDIR)/build/smoke-tests/$(shell date +%s))
 	@if ! command -v go >/dev/null; then echo "smoke-tests: skipped, go is not installed"; \
@@ -362,8 +363,9 @@ smoke-tests: debug
 	printf 'module example.com/m\n\ngo 1.21\n' > $(TESTS_RUN)/project/go.mod && \
 	cp tests/data/tests/math_test.go tests/data/tests/math.go $(TESTS_RUN)/project/ && \
 	sed "s|@DIR@|$(TESTS_RUN)|" tests/app/tests.script > $(TESTS_RUN)/script && \
-	GOCACHE=$(TESTS_RUN)/gocache GOTOOLCHAIN=local GOFLAGS=-mod=mod SHELL=/bin/sh \
-		WYE_CONFIG_DIR=$(TESTS_RUN)/config build/debug/wye --hidden --no-lsp --no-session \
+	export GOCACHE=$(TESTS_RUN)/gocache GOTOOLCHAIN=local GOFLAGS=-mod=mod && \
+	go -C $(TESTS_RUN)/project test -run '^$$' . && \
+	SHELL=/bin/sh WYE_CONFIG_DIR=$(TESTS_RUN)/config build/debug/wye --hidden --no-lsp --no-session \
 		--script $(TESTS_RUN)/script $(TESTS_RUN)/project && echo "smoke-tests: ok"
 
 # Git, on a repository made for the run.
@@ -502,7 +504,8 @@ smoke-gdb: debug
 # Three processes: the relay, the host's window and the guest's. Both type in
 # one file while the relay hangs up on them four times; the guest then edits a
 # second file, and the host writes both. What the host has on disk and what
-# the guest was looking at must be the same bytes.
+# the guest was looking at must be the same bytes. The host takes its picture when it
+# sees the guest's first edit. Wait for that before disconnecting them, even on a slow start.
 smoke-collab: debug
 	$(eval COLLAB_RUN := $(CURDIR)/build/smoke-collab/$(shell date +%s))
 	@mkdir -p $(COLLAB_RUN)/host $(COLLAB_RUN)/guest $(COLLAB_RUN)/config-host $(COLLAB_RUN)/config-guest
@@ -520,7 +523,8 @@ smoke-collab: debug
 	for i in $$(seq 200); do test -s $(COLLAB_RUN)/invitation && break; sleep 0.1; done; \
 	WYE_CONFIG_DIR=$(COLLAB_RUN)/config-guest build/debug/wye --hidden --no-lsp \
 		--no-session --script $(COLLAB_RUN)/guest.script $(COLLAB_RUN)/guest 2> $(COLLAB_RUN)/guest.err & GUEST=$$!; \
-	sleep 4; for i in 1 2 3 4; do kill -USR1 $$RELAY; sleep 2; done; \
+	for i in $$(seq 200); do test -s $(COLLAB_RUN)/host-panel.bmp && break; sleep 0.1; done; \
+	for i in 1 2 3 4; do kill -USR1 $$RELAY; sleep 2; done; \
 	wait $$GUEST; wait $$HOST; \
 	cat $(COLLAB_RUN)/host.err $(COLLAB_RUN)/guest.err; test ! -s $(COLLAB_RUN)/host.err && test ! -s $(COLLAB_RUN)/guest.err
 	@test $$(grep -c 'hanging up on 2 connections' $(COLLAB_RUN)/relay.log) -ge 3
@@ -648,7 +652,8 @@ smoke-agent: debug
 		&& echo "smoke-agent: ok"
 
 # Edit predictions: the scripted model is started as llama-server on a Unix
-# socket, offers an edit as ghost text and a rename in a box; nothing is downloaded.
+# socket, offers an edit as ghost text, whole lines as ghost lines and a rename in a box;
+# nothing is downloaded.
 smoke-predict: debug
 	$(eval PREDICT_RUN := $(CURDIR)/build/smoke-predict/$(shell date +%s))
 	@mkdir -p $(PREDICT_RUN)/project $(PREDICT_RUN)/config
@@ -657,6 +662,7 @@ smoke-predict: debug
 	@printf 'int renamed_value = 1;\nint keep = 2;\nint z = 3;\nint use = old_value;\nint more = old_value;\n' \
 		> $(PREDICT_RUN)/project/names.c
 	@printf 'int first_todo;\n' > $(PREDICT_RUN)/project/dismissed.c
+	@printf 'int before;\n\nint after;\n' > $(PREDICT_RUN)/project/lines.c
 	@printf 'load-ms 100\n' > $(PREDICT_RUN)/model.gguf
 	@printf '{ "inline_blame": false, "edit_predictions": { "enabled": true, "model": "custom", "server_path": "%s", "custom": { "prompt_format": "sweep", "debounce_ms": 50, "model_path": "%s" } } }\n' \
 		"$(CURDIR)/build/debug/fake_model" "$(PREDICT_RUN)/model.gguf" \
@@ -670,6 +676,8 @@ smoke-predict: debug
 	@grep -q 'return s.w \* s.h \* s.depth;' $(PREDICT_RUN)/project/kept.c
 	@test "$$(grep -c renamed_value $(PREDICT_RUN)/project/names.c)" = 3
 	@grep -q 'first_todo' $(PREDICT_RUN)/project/dismissed.c
+	@printf 'int before;\n// the area of a circle\ndouble circle_area(double r) {\n    return 3.14159 * r * r;\n}\nint after; // add a line here\nint added_line;\n' \
+		| cmp -s - $(PREDICT_RUN)/project/lines.c
 	@! pgrep -f "$(PREDICT_RUN)/model.gguf" > /dev/null && echo "smoke-predict: ok"
 
 # Voice input against a scripted whisper-server (tests/fake_whisper.c started as the real one
@@ -994,7 +1002,7 @@ dap: debug
 	WYE_CONFIG_DIR=$(DAP_RUN)/config build/debug/wye --hidden --no-lsp --no-session \
 		--script $(DAP_RUN)/script $(DAP_RUN)/project 2> $(DAP_RUN)/errors.txt; \
 		cat $(DAP_RUN)/errors.txt; test ! -s $(DAP_RUN)/errors.txt
-	@grep -q '^state: stopped: exception (EXC_BAD_ACCESS' $(DAP_RUN)/crash.txt
+	@grep -Eq '^state: stopped: exception \((EXC_BAD_ACCESS|signal SIGSEGV)' $(DAP_RUN)/crash.txt
 	@grep -q '^frame: \* poke .*tests/dap_crash.c:10$$' $(DAP_RUN)/crash.txt
 	@grep -q '^frame:   fill .*tests/dap_crash.c:19$$' $(DAP_RUN)/crash.txt
 	@grep -q '^mark: .*tests/dap_crash.c:10$$' $(DAP_RUN)/crash.txt

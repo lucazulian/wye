@@ -37,8 +37,8 @@ The toggle lasts until the settings are next read.
 
 **Uses of a name and code lenses.** Resting the cursor on a name tints its other uses, as the
 language server reports them (`document_highlights`). Code lenses, a server's notes about a
-line such as "3 references", are drawn dimmed after the end of their line (`code_lens`); the
-blame note of the cursor's line takes their place there. See
+line such as "3 references", are drawn dimmed in a row of their own above the line
+(`code_lens`). See
 [Language servers](language-servers.md).
 
 For a language without a grammar in Wye, whose language server reports folding ranges, folds
@@ -98,7 +98,7 @@ strings and comments keep their color.
 **Diagnostics in the line.** With `"diagnostics": {"inline": {"enabled": true}}` the worst
 thing a language server says about a line is written after the line's text, in the color of
 its severity: the first line of the message, 240 bytes at most. Where the line already ends
-with something else (who last changed it, a code lens, the name of a conflict's side, a
+with something else (who last changed it, the name of a conflict's side, a
 folded part) that is shown instead.
 
 **Squares of color.** In CSS, SCSS and Less, a color written as a value has a small square of
@@ -107,6 +107,8 @@ that color before it: `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, `rgb()`, `rgba()`
 comma or a slash. The square takes two cells of the line and is not part of the text: the
 cursor steps over it and nothing of it is saved. Clicking it opens the
 [color picker](color-picker.md) on its color. `"color_swatches": false` takes them away.
+In a file of another language, the squares are those of the colors its language server
+finds, where it finds any (see [Language servers](language-servers.md)).
 
 **The minimap.** With `"minimap": {"show": "always"}` a strip left of the scroll bar shows the
 file in small: one thin line for each row, each word a bar in the color of its syntax, the
@@ -504,7 +506,8 @@ icons are in [Projects and files](projects-and-files.md); the terminal's font in
             "enabled": false,          // a line's worst diagnostic after its text;
         },                             // default: false
     },
-    "color_swatches": true,            // squares of color in CSS, SCSS, Less; default: true
+    "color_swatches": true,            // squares of color in CSS, SCSS, Less, and where a
+                                       // language server finds colors; default: true
     "minimap": {
         "show": "never",               // "never" or "always"; default: "never"
     },
@@ -536,7 +539,7 @@ icons are in [Projects and files](projects-and-files.md); the terminal's font in
     "show_whitespace": "none",
     "inlay_hints": false,              // from language servers; default: false
     "document_highlights": true,       // uses of the name at the cursor; default: true
-    "code_lens": true,                 // a server's notes after a line; default: true
+    "code_lens": true,                 // a server's notes above a line; default: true
     "breadcrumbs": true,               // path and symbols under the tab bar; default: true
     "sticky_scroll": true,             // scope headers stay at the top; default: true
     "show_tab_bar": true,              // default: true

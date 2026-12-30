@@ -1,0 +1,11 @@
+# Save All must skip a tab without a name before any formatting touches its text.
+project basic
+settings {"ensure_final_newline_on_save": true}
+---
+key cmd-n
+text no newline
+action save-all
+expect status saved 0 files, 1 need attention
+expect text no newline
+expect dirty true
+quit

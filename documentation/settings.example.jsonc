@@ -213,7 +213,7 @@
     "inlay_hints": true,                // default: false
     "semantic_highlighting": true,      // default: true
     "document_highlights": true,        // other uses of the name at the cursor; default: true
-    "code_lens": true,                  // a server's notes after a line; default: true
+    "code_lens": true,                  // a server's notes above a line; default: true
     "format_on_type": true,             // a server formats as ; } or the like are typed;
                                         // default: true
     // The index of a registry of extensions, for Wye > Extensions > Browse Registry… and
@@ -452,6 +452,13 @@
         "background": "#000000cc",      // #rgb, #rrggbb or #rrggbbaa; default: black at 80%
         "text": "#ffffff",              // default: white
     },
+
+    // --- Keys ----------------------------------------------------------------------
+
+    // The keys of another editor over Wye's own defaults (documentation/keymap.md):
+    // "wye" (Wye's alone), "vscode", "jetbrains" or "sublime"; default: "wye". The
+    // bindings of keymap.json win over both.
+    "base_keymap": "wye",
 
     // --- Modal editing -------------------------------------------------------------
 
@@ -748,11 +755,12 @@
             "initialization_options": {},                       // sent with initialize
             // More servers for the language, at most 8; each takes the same keys as above
             // but "additional_servers", plus "features": what it is asked first for. Without
-            // "features", it answers only what the others lack. Problems and code actions
-            // come from all. Features: completion, hover, signature_help, definition,
-            // type_definition, implementation, references, symbols, rename, formatting,
-            // inlay_hints, semantic_tokens, highlights, code_lens, links, folding, selection,
-            // hierarchy. Default: none.
+            // "features", it answers only what the others lack. Problems, code actions,
+            // completions and hover come from all. Features: completion, hover,
+            // signature_help, definition, type_definition, implementation, references,
+            // symbols, rename, formatting, inlay_hints, semantic_tokens, highlights,
+            // code_lens, links, folding, selection, hierarchy, colors, linked_editing,
+            // inline_completion. Default: none.
             "additional_servers": [
                 { "command": ["ruff", "server"], "features": ["formatting"] },
             ],

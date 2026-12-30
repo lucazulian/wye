@@ -63,7 +63,7 @@ struct AiAgent {
     u32 server_count;
     Array(Offered) offered;
     u64 input_tokens, output_tokens;
-    u64 cache_read, cache_write, context;
+    u64 cache_read, cache_write;
     f64 last_rate;
     bool last_estimated;
     MessageQueue queue;
@@ -884,7 +884,8 @@ static void start_request(AiAgent *a) {
 // name, and there is something a summary could stand for.
 static bool compaction_due(const AiAgent *a) {
     u64 window = ai_context_window(a->config);
-    return window && a->config->compact_at && a->context * 100 >= window * a->config->compact_at &&
+    return window && a->config->compact_at &&
+           a->conversation.context * 100 >= window * a->config->compact_at &&
            compactable(a) > a->conversation.summarised;
 }
 
@@ -1237,7 +1238,7 @@ static void compacted(AiAgent *a) {
         array_append(&n->detail, (const u8 *)summary.ptr, summary.len);
         // What the model reads next is the summary: about its own length, until an answer
         // says how long the request was.
-        a->context = tokens;
+        a->conversation.context = tokens;
     }
     array_free(&said); // mutate: ignore (without it, a leak no test here sees)
     if (!wrong && then_ask) start_request(a);
@@ -1252,7 +1253,8 @@ static void answer_arrived(AiAgent *a) {
     a->cache_write += s->cache_write;
     // What the model read this time: the whole conversation, cached or not.
     if (s->input_tokens + s->cache_read + s->cache_write)
-        a->context = s->input_tokens + s->cache_read + s->cache_write + s->output_tokens;
+        a->conversation.context =
+            s->input_tokens + s->cache_read + s->cache_write + s->output_tokens;
     bool estimated;
     f64 rate = rate_value(&s->meter, s->output_tokens, &estimated);
     if (rate > 0) {
@@ -1631,7 +1633,7 @@ void ai_agent_stats(const AiAgent *a, AiUsage *out) {
                      .output = a->output_tokens,
                      .cache_read = a->cache_read,
                      .cache_write = a->cache_write,
-                     .context = a->context,
+                     .context = a->conversation.context,
                      .window = ai_context_window(a->config),
                      .rate = a->last_rate,
                      .estimated = a->last_estimated};

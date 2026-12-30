@@ -155,8 +155,8 @@ Two ways to set the models:
   - A space is put in front of the text when it would otherwise run into the word before.
   - What Whisper writes for what is not speech (`[BLANK_AUDIO]`, `(music)`) is left out.
 - **Commands** (Ctrl+Alt+C): what you say is read as one of the phrases below, in English or in
-  Italian, or as the name of an action said as words ("toggle soft wrap" runs
-  `toggle-soft-wrap`).
+  Italian, or as the name of an action said as words ("toggle zen mode" runs
+  `toggle-zen-mode`).
 
 Recording ends by itself after `silence_ms` of silence following speech, or when you press the
 shortcut again, or Enter. Escape drops it. Hold the shortcut while you speak and let go when you

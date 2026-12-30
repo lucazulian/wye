@@ -125,7 +125,7 @@ typedef struct SettingRow {
     X(inlay_hints, "inlay_hints", BOOL, 0, "Language servers", 0, 0, NULL, "The server's hints in the text: types, parameter names") \
     X(semantic_highlighting, "semantic_highlighting", BOOL, 0, "Language servers", 0, 0, NULL, "Colors from the server's understanding of the code") \
     X(document_highlights, "document_highlights", BOOL, 0, "Language servers", 0, 0, NULL, "The other uses of the name at the cursor") \
-    X(code_lens, "code_lens", BOOL, 0, "Language servers", 0, 0, NULL, "The server's notes after a line: references, Run test") \
+    X(code_lens, "code_lens", BOOL, 0, "Language servers", 0, 0, NULL, "The server's notes above a line: references, Run test") \
     X(format_on_type, "format_on_type", BOOL, 0, "Language servers", 0, 0, NULL, "The server formats as ; } and the like are typed") \
     X(extension_registry, "extension_registry", STRING, 0, "Extensions", 0, 0, NULL, "The index of a registry of extensions: https://, file:// or a path") \
     X(spell_enabled, "spell_check.enabled", BOOL, 0, "Spell checking", 0, 0, NULL, "Spelling of comments, strings and text files") \
@@ -221,6 +221,7 @@ typedef struct SettingRow {
     X(keys_mouse, "keystrokes.mouse_clicks", BOOL, 0, "Keystrokes", 0, 0, NULL, "Mouse clicks too") \
     X(keys_background, "keystrokes.background", COLOR, 0, "Keystrokes", 0, 0, NULL, "The color behind the keys") \
     X(keys_text, "keystrokes.text", COLOR, 0, "Keystrokes", 0, 0, NULL, "The color of the keys") \
+    X(base_keymap, "base_keymap", ENUM, 0, "Keys", 0, 0, "wye|vscode|jetbrains|sublime", "The keys of another editor over Wye's own defaults; wye for Wye's alone") \
     X(modal_editing, "modal_editing", ENUM, 0, "Modal editing", 0, 0, "off|vim|helix", "Vim's or Helix's modal keys over Wye's own; off for neither") \
     X(modal_default_mode, "modal.default_mode", ENUM, 0, "Modal editing", 0, 0, "normal|insert", "The mode an editor starts in") \
     X(modal_system_clipboard, "modal.system_clipboard", ENUM, 0, "Modal editing", 0, 0, "always|never|on_yank", "Whether the unnamed register is the system clipboard: always, never, or for yanks only") \

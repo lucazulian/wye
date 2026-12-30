@@ -144,20 +144,21 @@ static void event(ByteBuf *b, const char *name, const char *json) {
     put(b, "\n\n");
 }
 
-// The start of an answer to a request that was `input_tokens` long.
-static void message_start_after(ByteBuf *b, int input_tokens) {
-    char json[320];
+// The provider counts the parts read from and written to the cache separately.
+static void message_start_after(ByteBuf *b, int input_tokens, int cache_read, int cache_write) {
+    char json[384];
     snprintf(json, sizeof json,
              "{\"type\":\"message_start\",\"message\":{\"id\":\"msg_fake\",\"type\":\"message\","
              "\"role\":\"assistant\",\"model\":\"fake\",\"content\":[],\"stop_reason\":null,"
-             "\"usage\":{\"input_tokens\":%d,\"output_tokens\":1}}}",
-             input_tokens);
+             "\"usage\":{\"input_tokens\":%d,\"cache_read_input_tokens\":%d,"
+             "\"cache_creation_input_tokens\":%d,\"output_tokens\":1}}}",
+             input_tokens, cache_read, cache_write);
     event(b, "message_start", json);
     event(b, "ping", "{\"type\":\"ping\"}");
 }
 
 static void message_start(ByteBuf *b) {
-    message_start_after(b, 11);
+    message_start_after(b, 11, 0, 0);
 }
 
 static void block_stop(ByteBuf *b, int index) {
@@ -476,11 +477,11 @@ static void anthropic(int fd, const JsonValue *req, Str key, Str version) {
                                             messages->item_count, STR_ARG(summary_of(messages)))));
         message_end(&b, "end_turn");
     } else if (has(said, "fill the context")) {
-        message_start_after(&b, 170000);
+        message_start_after(&b, 10000, 150000, 10000);
         text_block(&b, &index, "The context is nearly full.");
         message_end(&b, "end_turn");
     } else if (has(said, "read then fill")) {
-        message_start_after(&b, turn == 0 ? 170000 : 11);
+        message_start_after(&b, turn == 0 ? 170000 : 11, 0, 0);
         if (turn == 0) {
             tool_block(&b, &index, "toolu_fill", "read_file", "{\"path\": \"a.txt\"}");
             message_end(&b, "tool_use");
@@ -1485,6 +1486,12 @@ static Str predict_rewrite(Arena *a, Str w) {
     w = replace_all(a, w, S("first_todo"), S("first_done"));
     w = replace_all(a, w, S("second_todo"), S("second_done"));
     w = replace_all(a, w, S("// add a line here"), S("// add a line here\nint added_line;"));
+    // A function is written under the comment that asks for it.
+    Str asked = S("// the area of a circle\n"), body = S("double circle_area(double r) {\n");
+    if (str_find(w, body) == STR_NPOS)
+        w = replace_all(a, w, asked,
+                        S("// the area of a circle\ndouble circle_area(double r) {\n"
+                          "    return 3.14159 * r * r;\n}\n"));
     return w;
 }
 

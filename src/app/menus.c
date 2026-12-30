@@ -33,6 +33,7 @@ static const MenuDef k_bar[] = {
     {2, "Open Default Settings", "open-default-settings"},
     {2, "Open Keymap", "open-keymap"},
     {2, "Open Default Keymap", "open-default-keymap"},
+    {2, "Key Bindings…", "edit-key-bindings"},
     {2, "Configure Snippets", "configure-snippets"},
     {2, "-", NULL},
     {2, "Theme…", "choose-theme"},
@@ -351,6 +352,7 @@ static const MenuDef k_bar[] = {
     {1, "Stage Change", "git-stage-hunk"},
     {1, "Stage Selected Lines", "git-stage-lines"},
     {1, "Unstage Change", "git-unstage-hunk"},
+    {1, "Unstage Selected Lines", "git-unstage-lines"},
     {1, "Revert Change", "git-revert-hunk"},
     {1, "Show Change", "git-show-change"},
     {1, "Next Change", "git-next-change"},
@@ -731,6 +733,7 @@ static const RowDef k_editor_menu[] = {
     {"Show Change", "git-show-change"},
     {"Stage Change", "git-stage-hunk"},
     {"Stage Selected Lines", "git-stage-lines"},
+    {"Unstage Selected Lines", "git-unstage-lines"},
     {"Revert Change", "git-revert-hunk"},
     {"-", NULL},
     {"Toggle Breakpoint", "debug-toggle-breakpoint"},
@@ -1420,7 +1423,8 @@ bool menus_enabled(App *app, const char *action) {
     if (!strcmp(action, "git-stage-hunk") || !strcmp(action, "git-unstage-hunk") ||
         !strcmp(action, "git-revert-hunk") || !strcmp(action, "git-show-change"))
         return git_hunk_here(app);
-    if (!strcmp(action, "git-stage-lines")) return git_hunk_here(app);
+    if (!strcmp(action, "git-stage-lines") || !strcmp(action, "git-unstage-lines"))
+        return git_hunk_here(app);
     if (!strncmp(action, "spell-", 6) || !strcmp(action, "toggle-spell-check"))
         return spell_enabled(app, action);
     if (!strcmp(action, "conflict-merge-editor") || !strcmp(action, "merge-reset-result"))

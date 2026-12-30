@@ -485,7 +485,7 @@ changes the colors (see [Themes](themes.md)).
 {
     "file_icons": true,        // icons in the file tree and the file finder; default: true
     "file_icon_colors": true,  // each kind in its own color; false: like the text; default: true
-    "tab_icons": false,        // icons in the tabs as well; default: false
+    "tab_icons": true,         // icons in the tabs as well; default: true
     "icon_theme": "wye",       // "wye" or the name of an icon theme; default: "wye"
 }
 ```

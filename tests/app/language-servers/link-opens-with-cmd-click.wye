@@ -1,0 +1,13 @@
+# A link the language server reports opens with Cmd+click (Ctrl+click elsewhere); the same
+# click on any other word asks for its definition.
+project servers
+lsp
+settings {"lsp": {"c": {"command": ["@BIN@/fake_lsp"]}}}
+open page.c
+---
+advance 500
+# The links come before the titles of the lenses.
+wait-lsp lens.lines 1,4,5
+click text 2:5 cmd
+expect tab two.c
+quit

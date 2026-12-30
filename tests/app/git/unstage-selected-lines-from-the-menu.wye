@@ -1,0 +1,25 @@
+# Unstage Selected Lines is in the Git menu and in the text's context menu, for several lines
+# at once.
+project lines
+git
+open a.txt
+---
+key down
+text X
+key down
+key home
+text Y
+key down
+key home
+text Z
+action save
+advance 1000
+action git-stage-hunk
+expect status staged
+key up
+key shift-up
+advance 1000
+menu Git > Unstage Selected Lines
+expect status unstaged the lines
+expect-match git "show :a.txt" line 01\nline 02\nline 03\nZline 04\n
+quit

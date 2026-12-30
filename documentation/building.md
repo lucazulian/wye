@@ -166,18 +166,19 @@ machine. Each prints `NAME: ok` at the end when it passes.
 | `make smoke-windows` | Two windows on one project: a shared edit and one language server for both, a tab moved to a window of its own, `wye PATH` from a second command opening in the running Wye, every window back after a restart |
 | `make smoke-a11y` | The panels toured with the tree a screen reader is given (`"screen_reader": "on"`): after each stop nothing that can be pressed or focused is without a name |
 | `make smoke-keycast` | The keystrokes overlay: keys shown, toggled, faded, and its settings |
-| `make smoke-tests` | Go tests run from the gutter's ▶: a failure and its excerpt, the failures run again, the results list, a test run with coverage and its marks. Needs `go`; without it, it says so and passes |
+| `make smoke-tests` | Builds the Go module in a fresh cache before the timed checks. Runs tests from the gutter's ▶ and checks a failure, its excerpt, a rerun, the results list and coverage marks. Skips the check if `go` is missing |
 | `make smoke-search` | A replacement across 20 files, reviewed in one tab |
 | `make smoke-terminal` | A shell, `vi` and a task in the terminal panel, and a task whose coverage report is read |
 | `make smoke-git` | Staging, commits and branches on a temporary repository |
 | `make smoke-review` | A branch reviewed: files marked, a comment, the guide, an edit through it |
+| `make smoke-compare` | `wye --diff` on two files: both layouts, an edit saved, the patch copied |
 | `make smoke-share` | Two instances editing one file over a Unix socket |
 | `make smoke-debug` | Breakpoints, stepping and variables, against a scripted debug adapter |
 | `make smoke-gdb` | A board debugged through gdb, against a scripted gdb behind the real adapter |
 | `make smoke-device` | A board on USB: the serial monitor and a flash, against a scripted board |
 | `make smoke-notebook` | A notebook run in a kernel, against the scripted kernel `tests/fake_kernel.c`: cells run, an error, a line asked for, an interrupt, a picture, a restart; the outputs are then looked for in the saved file |
 | `make smoke-remote` | Open Remote Project over a scripted `ssh` and in a scripted container, against `tests/fake_remote.c` and the real `wye-host --stdio` |
-| `make smoke-collab` | A relay, a host and a guest, with the relay hanging up four times |
+| `make smoke-collab` | Once the host sees the guest's first edit, the relay hangs up four times as both keep typing. The two copies must agree |
 | `make smoke-agent` | A scripted model proposes a change to several files, accepted in parts |
 | `make smoke-control` | A shell script (`tests/app/control.sh`) drives a running Wye with `wye ctl`: a thread in a worktree, waited for, its diff |
 | `make smoke-browser` | The agent's browser, against the scripted browser `tests/fake_browser.c`: a thread asks about a site and opens a page, a shell script (`tests/app/browser.sh`) reads it, clicks, types and takes a picture with `wye ctl browser`, records a video that `record_check` reads back, lists and calls the tools through `wye ctl mcp`, and is refused a denied site |
@@ -187,16 +188,19 @@ machine. Each prints `NAME: ok` at the end when it passes.
 | `make smoke-ext` | An extension brings a language, a theme and a command |
 | `make smoke-db` | The Database panel, a table and a SQL console, against a scripted server |
 | `make smoke-containers` | The Containers tab against a scripted Docker serving 34 containers in 9 projects: the graph, a stop from the context menu, the detail, the logs, a removal declined |
+| `make smoke-kube` | The Kubernetes tab against a scripted `kubectl` (`tests/fake_kube.c`): the graph by namespace, a change from a watch, the detail and its pods, logs and describe in a terminal, another context |
+| `make screenshots` | macOS: takes the pictures of `documentation/screenshots/` again, from `tests/app/screenshots/*.wye`, `tests/app/readme/*.wye` and `tests/app/pictures.sh`. See [Application tests](testing.md) |
 
 ### Checks that need something outside the repository
 
 | Command | What it does | Needs |
 | --- | --- | --- |
 | `make lsp` | Checks the language server client on Wye's own sources | `clangd` on the `PATH` |
-| `make dap` | Checks the debugger on a program made to crash, then in the editor | `lldb-dap` (Xcode, or LLVM 18 and later) and a window server |
+| `make dap` | Checks the debugger on a program made to crash and on Wye's unit tests, then inspects the crash in the editor. It checks for `EXC_BAD_ACCESS` on macOS or `SIGSEGV` on Linux | `lldb-dap` (Xcode, or LLVM 18 and later), a window server and permission to debug local processes. On macOS a prompt may ask you to approve debugging |
 | `make jupyter` | Checks the notebook's kernel client against a real ipykernel: the handshake, cells run, an interrupt and tables of NumPy, pandas and polars values where those are installed. `JUPYTER_PYTHON=/path/to/python` names an interpreter that has ipykernel; without it a virtual environment is made in `build/jupyter/venv` and ipykernel installed there | `python3`; the network when the environment has to be made |
 | `make browser` | Checks the agent's browser against a real one, on pages of `tests/data/browser/site` served on this machine: a page opened and read, a click, a form filled with its password masked, a picture, the screencast, a request to another site refused. `BROWSER=/path/to/program` names the browser; without it the first one found runs. Not part of CI | Chrome, Chromium, Edge or Brave installed |
 | `make pg` | Checks data sources against a real PostgreSQL started for the run, in `build/pg/cluster`; takes a little over a minute | `initdb`, `pg_ctl` and `postgres` on the `PATH` |
+| `make sqlite` | Checks SQLite data sources through the real `sqlite3` program, on a database made in `build/sqlite`: the catalog, table pages, values, a rollback, a cancel, read-only and safe mode | `sqlite3` 3.37 or later on the `PATH` (macOS has it) |
 | `make docker` | Brings up a throwaway Compose project (Postgres, Redis, RabbitMQ, Nginx and two services, `tests/docker/compose.yml`) as `wye-docker-check`, checks the links and the stats the Containers tab's engine finds, then takes it down; pulls the images the first time | Docker running, the `docker` program, network the first time |
 | `make servers` | Downloads every language server Wye knows into `build/servers` (about 600 MB) and checks that each starts | Network |
 | `make predict MODEL=sweep-1.5b` | Runs the edit prediction cases of `tests/data/predict/cases` against a real model; downloads `llama-server` and the model into `build/predict` (1.5 GB, or 5.1 GB for `MODEL=zeta-2.1`) | Network |

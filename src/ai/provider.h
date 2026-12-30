@@ -118,6 +118,7 @@ typedef struct AiMessage {
 // the first `summarised` of them in what the model is sent: see ai_conversation_view.
 typedef struct AiConversation {
     Array(AiMessage) messages;
+    u64 context;      // tokens last reported, so the next request can compact even after a restart
     char *summary;    // NULL: none
     usize summarised; // 0 without a summary; never the place of a message of tool results
 } AiConversation;

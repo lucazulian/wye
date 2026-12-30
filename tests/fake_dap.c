@@ -362,9 +362,9 @@ static void on_request(const JsonValue *req) {
         else {
             snprintf(g_name, sizeof g_name, "%.*s", STR_ARG(value));
             reply(req, str_fmt(g_arena,
-                               "{\"value\":%.*s,\"type\":\"const char *\","
+                               "{\"%s\":%.*s,\"type\":\"const char *\","
                                "\"variablesReference\":0}",
-                               STR_ARG(quoted(value))));
+                               fake("lldb20") ? "result" : "value", STR_ARG(quoted(value))));
         }
     } else if (str_eq(command, S("disassemble"))) {
         Str ref = json_str(json_get(args, "memoryReference"), S(""));

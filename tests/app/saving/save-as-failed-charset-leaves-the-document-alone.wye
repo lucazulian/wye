@@ -1,0 +1,23 @@
+# An incompatible destination must leave the original name and encoding in place.
+project basic
+open a.txt
+---
+disk-write .editorconfig <<
+root = true
+[other.txt]
+charset = latin1
+end_of_line = crlf
+>>
+text Ω
+action save-as
+key cmd-a
+text other.txt
+key enter
+expect-match status cannot write
+expect file other.txt (missing)
+expect tab a.txt
+expect encoding utf-8
+expect dirty true
+action save
+expect file a.txt Ωline one\nline two\nline three\n
+quit

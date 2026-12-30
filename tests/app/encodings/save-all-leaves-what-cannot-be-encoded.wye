@@ -9,6 +9,7 @@ text utf8.txt
 key enter
 text x
 key alt-cmd-s
+expect status saved 1 files, 1 need attention
 expect file.hex latin1.txt 63 61 66 e9 0a 6e 61 ef 76 65 0a
 expect-match file utf8.txt ^xplain
 expect dirty false

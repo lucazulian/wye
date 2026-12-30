@@ -14,6 +14,7 @@
 #include "debug/dap.h"
 #include "platform/os.h"
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -100,11 +101,6 @@ static u32 var_index(const char *name) {
     return UINT32_MAX;
 }
 
-static bool stopped_settled(void) {
-    return settled() || (dap_state(g_s) == DAP_STOPPED && dap_frame_count(g_s) &&
-                         dap_var_count(g_s) > 1 && !dap_watch_count(g_s));
-}
-
 static bool ends_with(const char *s, const char *tail) {
     return str_ends_with(str_from_cstr(s), str_from_cstr(tail));
 }
@@ -144,18 +140,7 @@ static void print_stack(void) {
     }
 }
 
-int main(int argc, char **argv) {
-    if (argc < 3) {
-        printf("usage: dap_check PROJECT_ROOT CRASH_PROGRAM\n");
-        return 2;
-    }
-    g_arena = arena_new(0);
-    char *root = realpath(argv[1], NULL), *crash = realpath(argv[2], NULL);
-    if (!root || !crash) {
-        printf("cannot find %s or %s\n", argv[1], argv[2]);
-        return 1;
-    }
-    g_s = dap_new((DapHost){.output = on_output});
+static int check_programs(const char *root, const char *crash) {
     char detail[256];
 
     // --- 1. the program that crashes ---
@@ -240,7 +225,7 @@ int main(int argc, char **argv) {
     dap_func_break_add(g_s, S("poke"), NULL);
     array_clear(&g_out);
     check(start(root, crash, ""), "the adapter starts", "");
-    wait_for(60, stopped_settled);
+    wait_for(60, settled);
     const char *i_value = var_value("i");
     snprintf(detail, sizeof detail, "line %u, i = %s", dap_frame(g_s, 0).row + 1,
              i_value ? i_value : "?");
@@ -254,17 +239,21 @@ int main(int argc, char **argv) {
     check(g_answer_ok && dap_can_data_break(g_s), "a breakpoint on data is taken", detail);
     dap_break_toggle(g_s, source, loop);
     dap_continue(g_s);
-    wait_for(30, stopped_settled);
+    wait_for(30, settled);
     snprintf(detail, sizeof detail, "%s", dap_status(g_s));
-    check(strstr(dap_stop_reason(g_s), "data") != NULL, "it stops when the data is written",
-          detail);
+    // Some lldb-dap versions report both kinds of stop as just "breakpoint".
+    const char *written = var_value("total");
+    check(dap_data_break(g_s, 0).verified == 1 && written && !strcmp(written, "3") &&
+              (strstr(dap_stop_reason(g_s), "data") || strstr(dap_stop_text(g_s), "watchpoint")),
+          "it stops when the data is written", detail);
     dap_data_break_remove(g_s, 0);
 
     dap_continue(g_s);
-    wait_for(30, stopped_settled);
+    wait_for(30, settled);
     top = dap_frame(g_s, 0);
     snprintf(detail, sizeof detail, "%s, %s", top.name, dap_status(g_s));
-    check(strstr(top.name, "poke") && strstr(dap_stop_reason(g_s), "function"),
+    check(dap_func_break(g_s, 0).verified == 1 && strstr(top.name, "poke") &&
+              strstr(dap_stop_reason(g_s), "breakpoint"),
           "a breakpoint on a function", detail);
     check(str_find((Str){(const char *)g_out.items, g_out.len}, S("total is 3")) != STR_NPOS,
           "a logpoint logs instead of stopping", "total is 3");
@@ -298,7 +287,7 @@ int main(int argc, char **argv) {
              current < UINT32_MAX ? dap_instruction(g_s, current).address : "");
     dap_step_by_instruction(g_s, true);
     dap_step_over(g_s);
-    wait_for(30, stopped_settled);
+    wait_for(30, settled);
     serial = dap_disassembly_serial(g_s);
     asked = dap_disassemble(g_s);
     for (int i = 0; i < 20000 && asked && dap_disassembly_serial(g_s) == serial; i++) {
@@ -357,8 +346,25 @@ int main(int argc, char **argv) {
     dap_stop(g_s);
     check(wait_for(20, off), "the run ends when told", dap_status(g_s));
 
-    dap_free(g_s);
-    array_free(&g_out);
     printf(g_failures ? "%u checks failed\n" : "all checks passed\n", g_failures);
     return g_failures ? 1 : 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc < 3) {
+        printf("usage: dap_check PROJECT_ROOT CRASH_PROGRAM\n");
+        return 2;
+    }
+    char root[PATH_MAX], crash[PATH_MAX];
+    if (!realpath(argv[1], root) || !realpath(argv[2], crash)) {
+        printf("cannot find %s or %s\n", argv[1], argv[2]);
+        return 1;
+    }
+    g_arena = arena_new(0);
+    g_s = dap_new((DapHost){.output = on_output});
+    int result = check_programs(root, crash);
+    dap_free(g_s);
+    array_free(&g_out);
+    arena_free(g_arena);
+    return result;
 }

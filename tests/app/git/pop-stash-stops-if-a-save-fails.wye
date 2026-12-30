@@ -1,0 +1,14 @@
+# A failed save must leave both the stash and the working files alone.
+project encodings
+stash utf8.txt
+open latin1.txt
+---
+text Ω
+action git-stash-pop
+expect picker.items 1
+key enter
+expect-match status cannot write
+expect-match git "stash list" kept for later
+expect file utf8.txt plain café\n
+expect dirty true
+quit

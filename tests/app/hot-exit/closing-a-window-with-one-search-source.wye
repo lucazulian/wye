@@ -1,0 +1,18 @@
+# Even a single file can lose its last view when the results window closes.
+project basic
+open a.txt
+---
+action new-window-on-project
+action find-in-project
+text beta
+key enter
+key cmd-enter
+text edited
+click search-row replace-all
+expect dirty true
+action close-window
+expect picker 1 file has unsaved changes
+key enter
+expect-match windows ^1\n
+expect file b.txt edited file\nwith two lines\n
+quit

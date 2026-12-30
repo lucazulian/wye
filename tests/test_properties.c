@@ -98,6 +98,7 @@
 #include "voice/voice.h"
 #include "workspace/editorconfig.h"
 #include "workspace/config.h"
+#include "workspace/keymap.h"
 #include "workspace/conflict.h"
 #include "workspace/code_stats.h"
 #include "workspace/disk_usage.h"
@@ -1510,6 +1511,25 @@ PROP(git_prop_stage_lines_in_two_parts, 300) {
               STR_ARG(text), cut);
     Str half = git_stage_lines(a, index, text, 0, cut);
     PROP_CHECK_STR(git_stage_lines(a, half, text, cut + 1, rows), text);
+}
+
+// Unstaging lines: all of them make the index the commit's text again, some and then all of
+// them too, none leave it, and with nothing staged there is nothing to take back.
+PROP(git_prop_unstage_lines_undoes_staging, 300) {
+    Arena *a = prop_arena(p);
+    Str alphabet = S("ab\n\n");
+    Str head = prop_from(p, alphabet, 24), text = prop_from(p, alphabet, 24);
+    u32 rows = 1;
+    for (usize i = 0; i < text.len; i++) rows += text.ptr[i] == '\n';
+    u32 first = prop_u32(p, rows), last = first + prop_u32(p, rows);
+    prop_note(p, "head \"%.*s\", text \"%.*s\", rows %u to %u", STR_ARG(head), STR_ARG(text), first,
+              last);
+    PROP_CHECK_STR(git_unstage_lines(a, head, text, text, 0, rows), head);
+    PROP_CHECK_STR(git_unstage_lines(a, head, text, text, 1, 0), text);
+    PROP_CHECK_STR(git_unstage_lines(a, head, head, text, first, last), head);
+    // Whatever lines left the index first, all of them leave it the commit's text.
+    Str once = git_unstage_lines(a, head, text, text, first, last);
+    PROP_CHECK_STR(git_unstage_lines(a, head, once, once, 0, rows + 24), head);
 }
 
 // What a worktree's HEAD file says is checked out: a branch written after "ref: refs/heads/"
@@ -5266,6 +5286,20 @@ PROP(ai_transcript_prop_turn_ends_at_its_latest_note, 300) {
     array_free(&json);
     arena_free(arena);
     thread_record_free(&r);
+}
+
+// The count used to decide whether to compact survives closing and reopening a thread.
+PROP(threads_prop_context_survives_the_file, 100) {
+    ThreadRecord r = {.id = "test"}, back;
+    r.conversation.context = prop_u32(p, 10000000);
+    ByteBuf json = {0};
+    thread_encode(&r, &json);
+    Str why;
+    PROP_CHECK(
+        thread_decode((Str){(const char *)json.items, json.len}, &back, prop_arena(p), &why));
+    PROP_CHECK_EQ(back.conversation.context, r.conversation.context);
+    thread_record_free(&back);
+    array_free(&json);
 }
 
 // --- what a compacted conversation sends (ai/provider) ------------------------------------------
@@ -13815,4 +13849,136 @@ PROP(threads_prop_pins_survive_the_file, 150) {
     }
     array_free(&json);
     transcript_clear(&r.transcript);
+}
+
+// A predicted insertion shown as ghost text is the insertion: what stays on the line and the
+// lines above or below it, put together, are the text the change would add, at a place where
+// no line that is there has to move its end.
+PROP(predict_prop_layout_of_ghost_text_is_the_insertion, 300) {
+    Str text = prop_from(p, S("ab \n\n"), 24);
+    Str with = prop_from(p, S("xy \n\n"), 12);
+    u32 start = prop_u32(p, (u32)text.len);
+    u32 end = prop_chance(p, 15) ? prop_range_u32(p, start, (u32)text.len) : start;
+    prop_note(p, "%u..%u", start, end);
+    Rope rope = rope_from_str(text);
+    PredictLayout l = predict_layout(&rope, start, end, with);
+    rope_free(&rope);
+    bool has_newline = false;
+    for (usize i = 0; i < with.len; i++) has_newline |= with.ptr[i] == '\n';
+    bool line_start = start == 0 || text.ptr[start - 1] == '\n';
+    bool line_end = start == text.len || text.ptr[start] == '\n';
+    if (!l.ghost) {
+        // A box only for what cannot be ghost text.
+        bool whole_lines = line_start && with.len && with.ptr[with.len - 1] == '\n';
+        PROP_CHECK(start != end || !with.len || (has_newline && !whole_lines && !line_end));
+        return;
+    }
+    PROP_CHECK_EQ(start, end);
+    PROP_CHECK(with.len > 0);
+    for (usize i = 0; i < l.on_line.len; i++) PROP_CHECK(l.on_line.ptr[i] != '\n');
+    u32 newlines = 0;
+    for (usize i = 0; i < l.lines.len; i++) newlines += l.lines.ptr[i] == '\n';
+    PROP_CHECK_EQ(l.line_count, has_newline ? newlines + 1 : 0);
+    Arena *a = prop_arena(p);
+    Str whole = l.on_line;
+    if (l.line_count && l.above) {
+        PROP_CHECK(line_start);
+        PROP_CHECK_EQ(l.on_line.len, 0);
+        whole = str_fmt(a, "%.*s\n", STR_ARG(l.lines));
+    } else if (l.line_count) {
+        PROP_CHECK(line_end);
+        whole = str_fmt(a, "%.*s\n%.*s", STR_ARG(l.on_line), STR_ARG(l.lines));
+    }
+    PROP_CHECK_STR(whole, with);
+}
+
+// Keys written by keymap_keys_text are read back as the same presses, whatever the presses.
+PROP(keymap_prop_keys_written_are_read_back, 300) {
+    static const u32 k_keys[] = {'a',           'z',      '0',           '-',        '/',
+                                 '\\',          '`',      KEY_ENTER,     KEY_ESCAPE, KEY_TAB,
+                                 KEY_BACKSPACE, KEY_LEFT, KEY_PAGE_DOWN, KEY_F1,     KEY_F12};
+    KeyPress presses[KEY_SEQUENCE_MAX], back[KEY_SEQUENCE_MAX];
+    u32 count = prop_range_u32(p, 1, KEY_SEQUENCE_MAX);
+    for (u32 i = 0; i < count; i++)
+        presses[i] = (KeyPress){prop_u32(p, 15), k_keys[prop_pick(p, ARRAY_LEN(k_keys))]};
+    char text[160];
+    PROP_CHECK(keymap_keys_text(presses, count, text, sizeof text));
+    prop_note(p, "%s", text);
+    PROP_CHECK_EQ(keymap_parse_keys(str_from_cstr(text), back), count);
+    for (u32 i = 0; i < count; i++) {
+        // Outside macOS "cmd" is Control: the two modifiers are one there.
+        u32 mods = presses[i].mods;
+        if (OS_CMD_MOD == MOD_CTRL && (mods & MOD_SUPER)) mods = (mods & ~(u32)MOD_SUPER);
+        if (OS_CMD_MOD != MOD_CTRL || !(presses[i].mods & MOD_SUPER)) {
+            PROP_CHECK_EQ(back[i].mods, mods);
+        }
+        PROP_CHECK_EQ(back[i].key, presses[i].key);
+    }
+}
+
+// A binding written into a keymap.json is the one keymap_load then finds first for its keys
+// in its context, and every other binding of the file is still there with its action.
+PROP(keymap_prop_a_binding_set_is_found_and_the_rest_is_kept, 200) {
+    static const char *const k_contexts[] = {"", "editor", "tree"};
+    static const char *const k_some_keys[] = {"cmd-d", "f5", "cmd-k cmd-s", "alt-up", "ctrl-x g e"};
+    Arena *a = prop_arena(p);
+    // A file of a few groups, as a person writes it.
+    Str file = S("// keys\n[\n");
+    u32 groups = 0;
+    while (prop_more(p, &groups, 2, 4)) {
+        file = str_fmt(a, "%.*s    {\n", STR_ARG(file));
+        const char *context = k_contexts[prop_pick(p, ARRAY_LEN(k_contexts))];
+        if (context[0])
+            file = str_fmt(a, "%.*s        \"context\": \"%s\",\n", STR_ARG(file), context);
+        file = str_fmt(a, "%.*s        \"bindings\": {\n", STR_ARG(file));
+        u32 n = 0;
+        while (prop_more(p, &n, 2, 4))
+            file = str_fmt(a, "%.*s            \"%s\": \"action-%u\",\n", STR_ARG(file),
+                           k_some_keys[prop_pick(p, ARRAY_LEN(k_some_keys))], prop_u32(p, 9));
+        file = str_fmt(a, "%.*s        }\n    },\n", STR_ARG(file));
+    }
+    file = str_fmt(a, "%.*s]\n", STR_ARG(file));
+    Str context = str_from_cstr(k_contexts[prop_pick(p, ARRAY_LEN(k_contexts))]);
+    Str keys = str_from_cstr(k_some_keys[prop_pick(p, ARRAY_LEN(k_some_keys))]);
+    bool remove = prop_chance(p, 25);
+    Str action = prop_chance(p, 20) ? S("") : S("the-new-action");
+    prop_note(p, "%.*s", STR_ARG(file));
+    prop_note(p, "[%.*s] %.*s -> %.*s%s", STR_ARG(context), STR_ARG(keys), STR_ARG(action),
+              remove ? " (remove)" : "");
+    Keymap before = {0}, after = {0};
+    Str out = {0}, error = {0};
+    PROP_CHECK(keymap_load(&before, file, a, NULL));
+    PROP_CHECK(keymap_set(file, context, keys, action, remove, a, &out, &error));
+    PROP_CHECK(keymap_load(&after, out, a, NULL));
+    // The binding itself.
+    const KeyBinding *found = NULL;
+    for (usize i = 0; i < after.len && !found; i++)
+        if (str_eq(str_from_cstr(after.items[i].context), context) &&
+            str_eq(str_from_cstr(after.items[i].keys), keys))
+            found = &after.items[i];
+    if (remove) {
+        PROP_CHECK(!found);
+    } else {
+        PROP_CHECK(found != NULL);
+        if (found) PROP_CHECK_STR(str_from_cstr(found->action), action);
+    }
+    // The others, in their order.
+    usize k = 0;
+    for (usize i = 0; i < before.len; i++) {
+        const KeyBinding *b = &before.items[i];
+        if (str_eq(str_from_cstr(b->context), context) && str_eq(str_from_cstr(b->keys), keys))
+            continue;
+        while (k < after.len && str_eq(str_from_cstr(after.items[k].context), context) &&
+               str_eq(str_from_cstr(after.items[k].keys), keys))
+            k++;
+        PROP_CHECK(k < after.len);
+        if (k < after.len) {
+            PROP_CHECK_STR(str_from_cstr(after.items[k].keys), str_from_cstr(b->keys));
+            PROP_CHECK_STR(str_from_cstr(after.items[k].action), str_from_cstr(b->action));
+            PROP_CHECK_STR(str_from_cstr(after.items[k].context), str_from_cstr(b->context));
+        }
+        k++;
+    }
+    array_free(&before);
+    array_free(&after);
 }

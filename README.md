@@ -152,6 +152,11 @@ changes.
 
 | | |
 | --- | --- |
+| ![A comment typed above an empty place, and the three lines of the function it calls for offered as ghost text under it](documentation/screenshots/edit-prediction-lines.png) | ![The list of key bindings narrowed to the actions about lines: each action with its keys, and where the keys come from](documentation/screenshots/key-bindings.png) |
+| [Edit predictions](documentation/edit-predictions.md): whole lines a prediction adds are ghost text where they would go | [Key bindings](documentation/keymap.md): every action and its keys in one list, changed by pressing the new keys; the keys of VS Code, JetBrains or Sublime Text as a base |
+
+| | |
+| --- | --- |
 | ![A shared project seen by its host: the invitation, the two people, and the guest's selection in the file](documentation/screenshots/collaboration.png) | ![A folder of another machine opened over ssh: a file of it and a terminal there](documentation/screenshots/remote-development.png) |
 | [Collaboration](documentation/collaboration.md): a project shared through a relay that sees no text, each person's cursor and selection in the file | [Remote development](documentation/remote-development.md): a folder over ssh or in a container, its files and its shell |
 
@@ -256,8 +261,9 @@ containers are built and tested by machine, some not yet with a real counterpart
   tree-sitter queries.
   Completion, diagnostics (and all of the project's in one editable Problems view that
   follows the servers), navigation, call and type hierarchies, rename, formatting, code
-  lenses and the uses of a name from language servers, which Wye downloads by itself; several
-  servers for one language, and folders added to the project, are supported. Spell
+  lenses, links, colors, linked edits, inline completions and the uses of a name from
+  language servers, which Wye downloads by itself; several servers for one language, whose
+  completions and hover are shown together, and folders added to the project, are supported. Spell
   checking of comments, strings and text, with the system's word lists.
 - **Windows**: one Wye holds any number of windows. Several windows on one project share
   its documents, language servers and git state; a tab moves to a window of its own or to
@@ -336,7 +342,7 @@ other side of the protocol, so the outcome is the same on every run.
 | Accessibility | [Accessibility](documentation/accessibility.md) | built, not yet heard by a person with a screen reader. The tree, its comparison and the text queries checked with unit and property tests, a fuzz target and a mutation run; what the window declares, the keyboard commands and the announcements with application tests and `make smoke-a11y`, on hidden windows that publish nothing. The macOS bridge compiles and is run by no test. Linux (AT-SPI): the D-Bus messages, the answers and the signals checked with unit tests and a fuzz target, the connection against both buses played by a test; never run with a real bus or Orca, and the file that joins it to the window is not compiled by CI. Sounds: their samples and which a line plays checked by tests; never heard, as hidden windows play nothing |
 | Hot exit | [Hot exit](documentation/hot-exit.md) | built; kept texts checked with unit and property tests, a fuzz target and a mutation run, what comes back with application tests, and a Wye killed and started again with `make smoke-hot-exit`, all on hidden windows. Not yet used day to day; a full disk and a machine losing power were not tried |
 | Syntax | [Languages](documentation/languages.md) | done |
-| Language servers | [Language servers](documentation/language-servers.md) | done |
+| Language servers | [Language servers](documentation/language-servers.md) | done; colors, linked edits and inline completions from a server are tested with a scripted one only |
 | Project search and multibuffer | [Search](documentation/search.md) | done |
 | Terminal and tasks | [Terminal and tasks](documentation/terminal-and-tasks.md) | done, needs hands-on use |
 | Git | [Git](documentation/git.md) | done; Wye's own commits still to be made with it |
@@ -468,6 +474,7 @@ make smoke-kube      # the Kubernetes tab against a scripted kubectl: graph, wat
 make collab-soak     # five processes typing at each other (DURATION=seconds)
 make jupyter         # the notebook's kernel client against a real ipykernel (JUPYTER_PYTHON, or a venv in build/jupyter)
 make pg              # data sources against a real PostgreSQL started for the run (initdb on the PATH)
+make sqlite          # SQLite data sources through the real sqlite3 program (3.37 or later on the PATH)
 make docker          # the Containers tab's engine against the real Docker, on a throwaway project
 make browser         # the agent's browser against a real Chrome, Chromium, Edge or Brave (BROWSER=program)
 make predict         # edit predictions against a real model (downloads 1.5 GB; MODEL=zeta-2.1: 5.1 GB)
@@ -529,7 +536,7 @@ applies at once.
 | File | What it holds | Opened by | Documented in |
 | --- | --- | --- | --- |
 | `settings.json` | Every setting; write only what you change | Cmd+, (`open-settings`), or the Settings tab (`open-settings-editor`) | [Settings](documentation/settings.md), [Settings editor](documentation/settings-editor.md) |
-| `keymap.json` | Your key bindings, which win over the defaults | `open-keymap` | [Keymap](documentation/keymap.md) |
+| `keymap.json` | Your key bindings, which win over the defaults; one key or a sequence of up to four. Wye > Settings > Key Bindings… (`edit-key-bindings`) changes them from a list, and `"base_keymap"` puts the keys of VS Code, JetBrains or Sublime Text under them | `open-keymap` | [Keymap](documentation/keymap.md) |
 | `themes/NAME.json` | Your themes; View > Theme… (`choose-theme`) picks one | | [Themes](documentation/themes.md) |
 | `icon_themes/NAME.json` | Your icon themes, with their SVG files beside them; View > Icon Theme… (`choose-icon-theme`) or `"icon_theme": "NAME"` picks one | | [Icon themes](documentation/icon-themes.md) |
 | `tasks.json`, `debug.json` | Tasks and debug configurations for every project | | [Terminal and tasks](documentation/terminal-and-tasks.md), [Debugger](documentation/debugger.md) |

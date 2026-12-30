@@ -1,0 +1,11 @@
+# With one language server the hover box holds its answer and nothing else.
+project formatting
+lsp
+settings {"lsp": {"c": {"command": ["@BIN@/fake_lsp"]}}}
+open other.c
+---
+click text 1:6
+action hover
+wait-lsp hover word
+expect hover word other
+quit

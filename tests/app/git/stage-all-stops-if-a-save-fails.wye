@@ -1,0 +1,12 @@
+# Do not stage a stale version when saving fails.
+project encodings
+git
+open latin1.txt
+---
+disk-write utf8.txt another edit\n
+text Ω
+action git-stage-all
+expect-match status cannot write
+expect dirty true
+expect git "diff --cached --name-only"
+quit

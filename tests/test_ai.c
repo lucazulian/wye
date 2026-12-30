@@ -1467,7 +1467,7 @@ TEST(ai_rules_capped) {
     ArenaMark scratch = scratch_begin(NULL);
     // Exactly the limit: whole.
     ByteBuf b = {0};
-    while (b.len < RULES_MAX) array_push(&b, b.len % 64 == 63 ? '\n' : 'x');
+    for (usize i = 0; i < RULES_MAX; i++) array_push(&b, i % 64 == 63 ? '\n' : 'x');
     rules_write(root, "AGENTS.md", buf_str(&b));
     ProjectRules r;
     CHECK(rules_read(root, scratch.arena, &r));
@@ -2782,7 +2782,7 @@ TEST(ai_compact_by_itself_when_the_context_fills) {
     AiUsage u;
     ai_agent_stats(a, &u);
     CHECK_EQ(u.window, 200000);
-    CHECK(u.context >= 170000);
+    CHECK_EQ(u.context, 170007); // input, cache reads and writes, and the answer
     u64 full = u.context;
     CHECK(compact_note(a) == NULL);
     run_agent(w, a, "what do you remember");
@@ -3081,6 +3081,9 @@ TEST(ai_compact_restored_thread_keeps_its_summary) {
     ai_agent_restore(a, &r.conversation, &r.transcript, &r.queue);
     CHECK(r.conversation.summary == NULL); // taken over
     CHECK_EQ(ai_agent_conversation(a)->summarised, 2);
+    AiUsage usage;
+    ai_agent_stats(a, &usage);
+    CHECK_EQ(usage.context, 7);
     run_agent(w, a, "what do you remember");
     CHECK_STR(last_note(a, NOTE_ASSISTANT),
               S("messages=1 summary=Summary of 3 messages. Last asked: say hello"));

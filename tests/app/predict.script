@@ -1,7 +1,7 @@
 # Edit predictions against a scripted server (tests/fake_model.c started as llama-server).
 # A field typed into a struct offers the change to the function below it as ghost text:
 # Tab takes it, one undo takes it back. In a second file a rename is offered in a box
-# beside the lines, one change after the other. Run with `make smoke-predict`; @DIR@ is
+# beside the lines, one change after the other. Whole lines are offered as ghost lines. Run with `make smoke-predict`; @DIR@ is
 # the folder of the run.
 wait 600
 key cmd-p
@@ -73,6 +73,31 @@ wait 1500
 key escape
 wait 200
 key tab
+key cmd-s
+wait 300
+# whole lines: a function under the comment that asks for it, as ghost lines above the line
+# that follows; then one more line the same way
+key cmd-p
+text lines.c
+key enter
+wait 600
+key down
+text // the area of a circle
+wait 1500
+expect prediction ghost, 3 lines above
+shot @DIR@/lines.bmp
+wait 50
+key tab
+wait-for return 3.14159 * r * r;
+expect prediction none
+key cmd-down
+key up
+key end
+text  // add a line here
+wait 1500
+expect prediction ghost, 1 line above
+key tab
+wait-for int added_line;
 key cmd-s
 wait 300
 action prediction-stats
