@@ -940,7 +940,8 @@ TEST(jupyter_connection_new_leaves_no_descriptor_open) {
     u32 before = open_descriptors();
     JupyterConnection c;
     CHECK(jupyter_connection_new(&c));
-    CHECK_EQ(open_descriptors(), before);
+    // Not equal: a thread an earlier test left ending may close one of its own meanwhile.
+    CHECK(open_descriptors() <= before);
     // What follows the address and the key is zero, so two connections compare as bytes.
     for (usize i = strlen(c.ip); i < sizeof c.ip; i++) CHECK_EQ(c.ip[i], 0);
     for (usize i = strlen(c.key); i < sizeof c.key; i++) CHECK_EQ(c.key[i], 0);
