@@ -1447,7 +1447,8 @@ bool menus_enabled(App *app, const char *action) {
     if (!strncmp(action, "local-history", 13)) return localhist_enabled(app, action);
     if (!strcmp(action, "terminal-copy")) return tab && terminal_has_selection(tab);
     if (!strcmp(action, "open-excerpt")) return tab && tab->od->multi;
-    if (!strcmp(action, "trust-folder")) return app->lsp && lsp_wants_trust(app->lsp);
+    if (!strcmp(action, "trust-folder"))
+        return (app->lsp && lsp_wants_trust(app->lsp)) || app->git.refused[0];
     if (!strcmp(action, "reveal-in-file-tree")) return tab && tab->od->path && app->project != NULL;
     if (!strcmp(action, "tree-new-file") || !strcmp(action, "tree-new-folder") ||
         !strcmp(action, "find-in-project") || !strcmp(action, "replace-in-project") ||

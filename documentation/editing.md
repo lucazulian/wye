@@ -257,9 +257,9 @@ To search every file of the project, see [Search](search.md).
 - A dot on a tab marks unsaved changes; with `"autosave"` files are also saved by themselves
   (see below).
 - Saving writes a temporary file next to the original and renames it over, keeping the file's
-  permissions, line endings (LF or CRLF), encoding and byte order mark. A new file gets the
-  permissions the process's umask leaves. When the write fails at any step (disk full, no
-  permission, a permission that cannot be kept), the original file is left as it was, the
+  permissions and group, line endings (LF or CRLF), encoding and byte order mark. A new file
+  gets the permissions the process's umask leaves. When the write fails at any step (disk full,
+  no permission, a permission that cannot be kept), the original file is left as it was, the
   temporary file is removed, and the status bar says `cannot save: REASON`; the tab keeps its
   unsaved changes.
 - A symbolic link is followed: the file it names is written (made, when it does not exist yet)
@@ -270,6 +270,10 @@ To search every file of the project, see [Search](search.md).
   extended attributes. Its old bytes are first copied to a private file beside it
   (`NAME.wye-` and 12 digits); when the write fails, they are written back and the copy is
   removed. Only when writing them back fails too does the copy stay, with the old text.
+- The same is done for a file whose group cannot be given to a new file (a group you are not
+  in), and for a file in a folder that takes no new file (one you may not write in, while the
+  file itself is yours to write). In such a folder there is no copy beside the file: the old
+  bytes are held in memory until the write is over, and written back if it fails.
 - A file that is not UTF-8 is written in the encoding it was read in. When that encoding has
   no byte for a character of the text, the save is refused and the status bar says which
   character and where; see [Encodings](encodings.md).
@@ -392,13 +396,20 @@ Closing and renaming HTML tags and Emmet are in [HTML tags and Emmet](html-tags-
   and they are not kept when the tab closes.
 - Folds are not part of undo: undoing a line move restores the text, and a fold it carried opens.
 - Case mapping is one character to one character: no "ß" to "SS", no Turkish dotted i.
-- Saving renames a new file over the old one, except for a file with hard links or another
-  owner: the extended attributes and ACLs of a file of your own with one name are not copied,
-  only its permissions.
-- A file written into (hard links, another owner) can be seen half written by another program
-  while the save runs, and a power loss in the middle leaves it half written, with the copy of
-  its old bytes beside it. When writing the old bytes back fails, the status bar says why the
-  save failed but not that the copy was left.
+- Saving renames a new file over the old one, except for a file that is written into (see
+  Saving): the extended attributes and ACLs of a file of your own with one name are not copied,
+  only its permissions and its group.
+- A file written into (hard links, another owner, a group that cannot be given, a folder that
+  takes no new file) can be seen half written by another program while the save runs, and a
+  power loss in the middle leaves it half written, with the copy of its old bytes beside it.
+  When writing the old bytes back fails, the status bar says why the save failed but not that
+  the copy was left. In a folder that takes no new file there is no copy: a power loss, or a
+  write back that fails, leaves the file half written and the old text only in the tab's undo.
+- A new file cannot be made in a folder you may not write in: only a file that is there is
+  written.
+- Keeping the group, and writing into a file whose group cannot be given, are tested where the
+  user running the tests is in more than one group; the refusal itself is made by the tests,
+  not by the system.
 - Writing into a file of another owner is checked by hand only: the tests make files with hard
   links, which take the same path, since a test cannot make a file of another user without
   being root.

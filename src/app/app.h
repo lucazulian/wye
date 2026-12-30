@@ -365,6 +365,7 @@ typedef struct EditorView {
     bool wrap;
     bool focused;
     f32 scrollbar_alpha; // 1 drawn, 0 hidden, between while fading (app_scrollbar_alpha)
+    usize git_marks;     // changes marked on the scroll bar's track in the last frame
     int drag; // 0 none, 1 by character, 2 by word, 3 by line, 4 by column, 5 in the minimap
     DisplayPoint col_tail; // where an Alt-drag column selection started
     f32 drag_x, drag_y;
@@ -882,6 +883,10 @@ typedef struct Git {
     u64 next_stamp_ns;
     u64 refresh_due_ns, generation;
     char top[4096]; // the repository's folder
+    // Why git is not run here: a command the repository's configuration names, in a folder
+    // that is not trusted. Empty when it is run.
+    char refused[400];
+    bool trust_asked; // the question about it was put, once
     // The folder of the project git is asked about: the project's own, or one added to it,
     // that of the file tree's selection or of the file in front, whichever moved last. Empty
     // for the project's own.

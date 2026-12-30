@@ -495,13 +495,17 @@ TEST(hot_exit_failed_write_preserves_previous_backup) {
     HotExitBackup old = backup_of_text(S("old")), new = backup_of_text(S("new"));
     CHECK(hot_exit_write(dir, name, &old));
     char *cdir = str_cstr(arena, dir);
-    CHECK_EQ(chmod(cdir, 0500), 0); // no new file can be made in it
-    bool root = geteuid() == 0;     // root writes anyway: nothing to see then
+    char *file = str_cstr(arena, str_fmt(arena, "%.*s/%.*s", STR_ARG(dir), STR_ARG(name)));
+    // No new file can be made in the folder, and the one that is there cannot be written into.
+    CHECK_EQ(chmod(cdir, 0500), 0);
+    CHECK_EQ(chmod(file, 0400), 0);
+    bool root = geteuid() == 0; // root writes anyway: nothing to see then
     if (!root) {
         CHECK(!hot_exit_prepare(dir, name, 3, &new));
         CHECK(!hot_exit_write(dir, name, &new));
     }
     CHECK_EQ(chmod(cdir, 0700), 0);
+    CHECK_EQ(chmod(file, 0600), 0);
     CHECK_STR(kept_text(arena, dir, name), S("old"));
     Str *names;
     CHECK_EQ(hot_exit_list(arena, dir, &names), 1);

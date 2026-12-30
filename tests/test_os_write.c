@@ -87,6 +87,13 @@ static int fault_fchmod(int fd, int mode) {
     }
     return os_write_calls.fchmod(fd, mode);
 }
+static int fault_chgrp(int fd, unsigned group) {
+    if (fails_now("chgrp")) {
+        errno = g_fault.error;
+        return -1;
+    }
+    return os_write_calls.chgrp(fd, group);
+}
 static int fault_fsync(int fd) {
     if (fails_now("fsync")) {
         errno = g_fault.error;
@@ -118,8 +125,8 @@ static int fault_open(const char *path) {
     return os_write_calls.open(path);
 }
 
-static const OsWriteCalls k_faulty = {fault_create, fault_write,  fault_fchmod, fault_fsync,
-                                      fault_close,  fault_rename, fault_open};
+static const OsWriteCalls k_faulty = {fault_create, fault_write, fault_fchmod, fault_chgrp,
+                                      fault_fsync,  fault_close, fault_rename, fault_open};
 
 static bool write_with(const char *path, Str data, Fault fault) {
     g_fault = fault;
@@ -759,4 +766,167 @@ TEST(os_write_into_a_file_says_the_failure_not_what_close_left) {
         remove_tree(l.dir);
         arena_free(a);
     }
+}
+
+// --- a folder that takes no new file ---------------------------------------------------------
+
+static int create_refused(const char *path, int mode) {
+    UNUSED(path);
+    UNUSED(mode);
+    errno = EACCES;
+    return -1;
+}
+
+// A file that can be written, in a folder that refuses a new file beside it (create fails with
+// EACCES every time): the file itself is written, and stays the file it was.
+TEST(os_write_in_a_folder_that_takes_no_new_file_writes_into_the_file) {
+    Arena *a = arena_new(0);
+    char *dir = fresh_dir(a);
+    char *path = str_cstr(a, str_fmt(a, "%s/file.txt", dir));
+    CHECK(os_write_file(path, S("old, with more bytes than the new\n")));
+    CHECK_EQ(chmod(path, 0640), 0);
+    ino_t inode = inode_of(path);
+    CHECK(write_with(path, S("new\n"), (Fault){.call = "create", .error = EACCES}));
+    CHECK_STR(contents(a, path), S("new\n"));
+    CHECK_EQ(inode_of(path), inode);
+    CHECK_EQ(mode_of(path), 0640);
+    CHECK_EQ(entries(dir), 1);
+    remove_tree(dir);
+    arena_free(a);
+}
+
+// The same on a real folder closed to new files. Not for the administrator, to whom no folder
+// is closed.
+TEST(os_write_in_a_read_only_folder_writes_into_the_file) {
+    if (geteuid() == 0) return;
+    Arena *a = arena_new(0);
+    char *dir = fresh_dir(a);
+    char *path = str_cstr(a, str_fmt(a, "%s/file.txt", dir));
+    CHECK(os_write_file(path, S("old\n")));
+    CHECK_EQ(chmod(dir, 0555), 0);
+    CHECK(os_write_file(path, S("new\n")));
+    CHECK_STR(contents(a, path), S("new\n"));
+    // A file that is not there cannot be made, and the failure says why.
+    char *missing = str_cstr(a, str_fmt(a, "%s/missing.txt", dir));
+    errno = 0;
+    CHECK(!os_write_file(missing, S("new\n")));
+    CHECK_EQ(errno, EACCES);
+    CHECK_EQ(chmod(dir, 0755), 0);
+    CHECK_EQ(entries(dir), 1);
+    remove_tree(dir);
+    arena_free(a);
+}
+
+// Only a folder that refuses the file: a disk with no room for it fails the write.
+TEST(os_write_in_a_folder_with_no_room_does_not_write_into_the_file) {
+    check_failure("create", EROFS);
+    check_failure("create", EPERM);
+}
+
+// Nothing is beside the file to put back: when the write into it fails, the bytes read before
+// are written again from memory.
+TEST(os_write_into_a_file_without_a_copy_puts_the_old_bytes_back) {
+    Arena *a = arena_new(0);
+    char *dir = fresh_dir(a);
+    char *path = str_cstr(a, str_fmt(a, "%s/file.txt", dir));
+    CHECK(os_write_file(path, S("original\n")));
+    OsWriteCalls calls = k_faulty;
+    calls.create = create_refused;
+    g_fault = (Fault){.call = "write", .error = ENOSPC, .times = 1};
+    errno = 0;
+    CHECK(!os_write_file_with(path, S("new, cut short by a failure\n"), &calls));
+    CHECK_EQ(errno, ENOSPC);
+    g_fault = (Fault){0};
+    CHECK_STR(contents(a, path), S("original\n"));
+    CHECK_EQ(entries(dir), 1);
+    remove_tree(dir);
+    arena_free(a);
+}
+
+// A file with two names there is written into as anywhere, without the copy beside it.
+TEST(os_write_of_a_hard_linked_file_in_a_folder_that_takes_no_new_file) {
+    Arena *a = arena_new(0);
+    Linked l = linked_file(a, 0644);
+    CHECK(write_with(l.path, S("new\n"), (Fault){.call = "create", .error = EACCES}));
+    CHECK_STR(contents(a, l.path), S("new\n"));
+    CHECK_STR(contents(a, l.other), S("new\n"));
+    CHECK_EQ(entries(l.dir), 2);
+    remove_tree(l.dir);
+    arena_free(a);
+}
+
+// --- the group -------------------------------------------------------------------------------
+
+static u32 group_of(const char *path) {
+    struct stat st;
+    return stat(path, &st) == 0 ? (u32)st.st_gid : UINT32_MAX;
+}
+
+// Gives the file a group that a new file made beside it would not have, and returns it; false
+// where this user has no such group to give.
+static bool give_another_group(const char *path, u32 *out) {
+    gid_t groups[64];
+    int count = getgroups((int)ARRAY_LEN(groups), groups);
+    u32 made_with = group_of(path);
+    for (int i = -1; i < count; i++) {
+        gid_t group = i < 0 ? getegid() : groups[i];
+        if ((u32)group == made_with || chown(path, (uid_t)-1, group) != 0) continue;
+        *out = (u32)group;
+        return true;
+    }
+    return false;
+}
+
+// The new file is given the group of the one it replaces, not the one its folder gives.
+TEST(os_write_keeps_the_group) {
+    Arena *a = arena_new(0);
+    char *dir = fresh_dir(a);
+    char *path = str_cstr(a, str_fmt(a, "%s/file.txt", dir));
+    CHECK(os_write_file(path, S("old\n")));
+    u32 group;
+    if (give_another_group(path, &group)) {
+        ino_t inode = inode_of(path);
+        CHECK(os_write_file(path, S("new\n")));
+        CHECK_STR(contents(a, path), S("new\n"));
+        CHECK_EQ(group_of(path), group);
+        CHECK(inode_of(path) != inode); // replaced, not written into
+        CHECK_EQ(entries(dir), 1);
+    }
+    remove_tree(dir);
+    arena_free(a);
+}
+
+// A group that cannot be given to the new file: the old one is written into, and keeps it.
+TEST(os_write_of_a_file_whose_group_cannot_be_given_writes_into_it) {
+    Arena *a = arena_new(0);
+    char *dir = fresh_dir(a);
+    char *path = str_cstr(a, str_fmt(a, "%s/file.txt", dir));
+    CHECK(os_write_file(path, S("old, with more bytes than the new\n")));
+    u32 group;
+    if (give_another_group(path, &group)) {
+        ino_t inode = inode_of(path);
+        CHECK(write_with(path, S("new\n"), (Fault){.call = "chgrp", .error = EPERM}));
+        CHECK_STR(contents(a, path), S("new\n"));
+        CHECK_EQ(group_of(path), group);
+        CHECK_EQ(inode_of(path), inode);
+        CHECK_EQ(entries(dir), 1);
+    }
+    remove_tree(dir);
+    arena_free(a);
+}
+
+// A change of group that is refused and changes nothing (the new file has the group already)
+// is no failure: the file is replaced.
+TEST(os_write_with_a_refused_change_to_the_same_group_replaces_the_file) {
+    Arena *a = arena_new(0);
+    char *dir = fresh_dir(a);
+    char *path = str_cstr(a, str_fmt(a, "%s/file.txt", dir));
+    CHECK(os_write_file(path, S("old\n")));
+    ino_t inode = inode_of(path);
+    CHECK(write_with(path, S("new\n"), (Fault){.call = "chgrp", .error = EPERM}));
+    CHECK_STR(contents(a, path), S("new\n"));
+    CHECK(inode_of(path) != inode);
+    CHECK_EQ(entries(dir), 1);
+    remove_tree(dir);
+    arena_free(a);
 }

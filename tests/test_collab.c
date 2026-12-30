@@ -259,7 +259,8 @@ TEST(project_host_save_all_keeps_what_it_cannot_write) {
     }
     CHECK(rmdir(file) == 0);
 
-    // A folder nothing can be written in (the administrator can, whatever the folder says).
+    // A folder nothing can be written in, with a file that cannot be written into (the
+    // administrator can, whatever they say).
     CHECK(os_write_file(file, S("one\n")));
     p = project_host_new(dir, false);
     CHECK(p != NULL);
@@ -268,9 +269,9 @@ TEST(project_host_save_all_keeps_what_it_cannot_write) {
         CHECK(buf != NULL);
         if (buf) {
             buf_edit(buf, 0, 0, S("w"));
-            CHECK(chmod(dir, 0500) == 0);
+            CHECK(chmod(dir, 0500) == 0 && chmod(file, 0400) == 0);
             HostSaved all = project_host_save_all(p, str_from_cstr(keep));
-            CHECK(chmod(dir, 0700) == 0);
+            CHECK(chmod(dir, 0700) == 0 && chmod(file, 0600) == 0);
             CHECK_EQ(all.saved, 0);
             CHECK_EQ(all.kept, 1);
             Str disk;

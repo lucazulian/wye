@@ -1,0 +1,33 @@
+# A repository whose own configuration has git run a command (a filter) is not asked anything
+# until the folder is trusted: the status bar says why, the question is put once, and Help >
+# Trust This Folder… puts it again.
+project lines
+git
+---
+expect git.trust
+expect title project main
+disk-append .git/config [filter "probe"] clean = cat
+disk-append a.txt more
+advance 200
+expect git.trust the folder is not trusted to run filter.probe.clean in .git/config
+expect picker Trust this repository's authors? Git is not run here: the folder is not trusted to run filter.probe.clean in .git/config
+expect picker.item 1 Not now
+expect picker.item 2 Trust this folder
+key enter
+expect picker closed
+expect status git is not run here: the folder is not trusted to run filter.probe.clean in .git/config
+expect title project
+# Asked once: git stays off, and silent, as the files change.
+disk-append a.txt more
+advance 200
+expect picker closed
+expect git.trust the folder is not trusted to run filter.probe.clean in .git/config
+menu Help > Trust This Folder…
+expect picker Trust this repository's authors? Git is not run here: the folder is not trusted to run filter.probe.clean in .git/config
+key down
+key enter
+advance 200
+expect git.trust
+expect title project main
+expect git "config --get filter.probe.clean" cat
+quit

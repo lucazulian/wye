@@ -768,13 +768,12 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
         NEEDS(text_tab, "the active tab holds no text");
         *out = number(arena, eview_row_at(&text_tab->view, text_tab->view.scroll_y, NULL) + 1);
     } else if (IS("scrollbar.git")) {
-        // The changes marked on the scroll bar, each as its kind and where it starts on the
-        // track, in percent: "added 40%, removed staged 90%".
+        // The changes the last frame marked on the scroll bar, each as its kind and where it
+        // starts on the track, in percent: "added 40%, removed staged 90%".
         NEEDS(text_tab, "the active tab holds no text");
         GitScrollMark marks[64];
-        usize n = g_look.scrollbar_git_diff && g_look.scrollbar_show != SCROLLBAR_NEVER
-                      ? eview_scrollbar_git(&text_tab->view, marks, ARRAY_LEN(marks))
-                      : 0;
+        usize shown = MIN(text_tab->view.git_marks, ARRAY_LEN(marks));
+        usize n = eview_scrollbar_git(&text_tab->view, marks, shown);
         static const char *const kinds[] = {"same", "added", "changed", "removed"};
         Str s = S("");
         for (usize i = 0; i < n; i++)

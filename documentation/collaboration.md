@@ -180,8 +180,10 @@ It prints `wye-relay: listening on port N` (and `, with a password` when one is 
 until Ctrl+C or SIGTERM.
 
 The relay knows rooms, not text: it copies encrypted bytes between the host and the guests of a
-room and cannot read them. It drops connections that stall, are silent for 40 seconds, or do not
-finish their greeting in 10 seconds, and forgets a room 10 minutes after its host left.
+room and cannot read them. It drops connections that are silent for 60 seconds, that take
+nothing of what is queued for them for 30 seconds, or that do not finish their greeting in 10
+seconds, and forgets a room 10 minutes after its host left. Wye, for its part, gives up on a
+relay it has not heard for 40 seconds (it sends a ping every 10) and connects again.
 
 `wye-relay` needs no graphics libraries and builds on Linux too. There is no TLS on the relay
 connection itself; what travels over it is encrypted by the hosts and guests (see

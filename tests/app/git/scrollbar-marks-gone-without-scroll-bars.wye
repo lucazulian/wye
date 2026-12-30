@@ -1,0 +1,11 @@
+# With "scrollbar.show" at "never" there is no scroll bar, and no change marked where it was.
+project lines
+git
+open a.txt
+window 800 300
+settings {"scrollbar": {"show": "never"}}
+---
+text X
+advance 1000
+expect scrollbar.git 
+quit

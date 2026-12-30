@@ -252,13 +252,13 @@ containers are built and tested by machine, some not yet with a real counterpart
 - **Languages**: syntax highlighting, folding, outline (panel, breadcrumbs, sticky lines) and
   indentation from tree-sitter for C, C++, Arduino sketches, Objective-C, Rust, Java, Kotlin, Scala,
   C#, F# (and its signature files), Swift, JavaScript, TypeScript, TSX, Python, PHP, Elixir, Erlang,
-  Go, Zig, Ruby, Perl, R, Julia, Nim, Elm, Ada, Prolog, Lua, Clojure, Racket, Common Lisp, Emacs
-  Lisp, the other Lisps (Scheme, Fennel, Hy, LFE, Arc), Nix, Gleam, Roc, Haskell, OCaml, Lean, Bash,
-  HTML, XML, DTD, CSS, SCSS, Less, Dockerfile, Caddyfile, Makefile, JSON (and JSON Lines), YAML,
-  TOML, INI, `.env` files, CSV and TSV, gettext's PO files, Protocol Buffers, GraphQL, HCL and
-  Terraform, OpenSCAD, STL (text), STEP and IFC (text), Raspberry Pi Pico PIO assembly, Markdown
-  (and Livebook's `.livemd`), LaTeX, SQL, diffs and patches, git commit messages, assembly and
-  tree-sitter queries.
+  Go (and `go.mod`), Zig, Ruby, Perl, AWK, R, Julia, Nim, Elm, Ada, Prolog, Lua, Clojure, Racket,
+  Common Lisp, Emacs Lisp, the other Lisps (Scheme, Fennel, Hy, LFE, Arc), Nix, Gleam, Roc,
+  Haskell, OCaml, Lean, Bash, HTML, XML, DTD, CSS, SCSS, Less, Dockerfile, Caddyfile, Makefile,
+  CMake, JSON (and JSON Lines), YAML, TOML, INI, `.env` files, CSV and TSV, gettext's PO files,
+  Protocol Buffers, GraphQL, HCL and Terraform, OpenSCAD, STL (text), STEP and IFC (text),
+  Raspberry Pi Pico PIO assembly, Markdown (and Livebook's `.livemd`), LaTeX, SQL, diffs and
+  patches, git commit messages, assembly and tree-sitter queries.
   Completion, diagnostics (and all of the project's in one editable Problems view that
   follows the servers), navigation, call and type hierarchies, rename, formatting, code
   lenses, links, colors, linked edits, inline completions and the uses of a name from
@@ -408,11 +408,7 @@ each with its keys, menus and settings. Start from:
 | [Icon themes](documentation/icon-themes.md) | Wye's file icons, and icon themes that replace them |
 | [Commands and menus](documentation/commands-and-menus.md) | The command palette, the menus, every action |
 
-The other pages (editing, display, projects and files, search, previews, languages, language
-servers, accessibility, hot exit, local history, terminal and tasks, code coverage, git, review, pull requests, debugger, Python,
-boards and microcontrollers, data sources, containers, project statistics, telemetry,
-updates, cleaning up files, collaboration, AI agent, inline assistant, EditorConfig, HTML tags and Emmet, edit
-predictions, extensions) are listed in
+The other pages, one for each feature, are listed in
 [documentation/README.md](documentation/README.md).
 
 ## Building
@@ -548,7 +544,7 @@ applies at once.
 A project can add its own `.wye/tasks.json`, `.wye/debug.json` and `.wye/data_sources.json`,
 and `.editorconfig` files for indentation and white space (see
 [EditorConfig](documentation/editorconfig.md)); there are no per-project settings. Nothing a project defines (its servers, tasks, extensions
-with native code) runs before you trust the folder. Downloaded language servers and models go
+with native code, the filters of its git configuration) runs before you trust the folder. Downloaded language servers and models go
 to a separate data folder (`$WYE_DATA_DIR`, else `~/.local/share/wye`).
 
 A short `settings.json`:
@@ -629,6 +625,8 @@ src/platform   headless: clock, files, child processes, pty, sockets, file watch
                accessibility.h: what a screen reader is given; accessibility_cocoa.m on macOS
                (Objective-C), accessibility_atspi.c elsewhere
                record.c, record_avf.m: the system's video encoder (AVFoundation on macOS)
+src/telemetry  what the editor measures about itself: metrics kept in memory, an event log,
+               hangs and crash reports, who used the processor and the memory
 src/text       metric tree, rope, CRDT buffer, operation codec, documents on disk and the
                encodings they are read and written in, line diff,
                patch, three-way merge, multibuffer, search, Markdown parsing, Jupyter
@@ -678,10 +676,14 @@ src/voice      voice input: WAV, speech detection, Whisper requests, spoken comm
 src/record     screen recording: the clock of frames and sound, frames fitted and the pointer drawn,
                the encoder's thread, ffmpeg fed a Matroska stream
 src/ext        WebAssembly interpreter, extension loader
-src/db         PostgreSQL protocol, connections, catalog, SQL tokenizer and its dialects, data
-               source settings, query plans (plan.c), changes turned into SQL (edit.c), files
-               read for import (import.c)
-src/docker     Docker: endpoint, Engine API engine, decoders, Compose topology, graph layout
+src/db         the protocols of PostgreSQL, MySQL and SQL Server (pg.c, mysql.c, tds.c), the
+               sqlite3 program as a session (sqlite.c), connections, catalog, SQL tokenizer and
+               its dialects, data source settings, query plans (plan.c), changes turned into
+               SQL (edit.c), files read for import (import.c) and written for export (export.c)
+src/docker     Docker and Podman: endpoint, Engine API engine, decoders, Compose topology and
+               pods, graph layout, the podman program asked for a socket (podman.c)
+src/kube       Kubernetes, read only: objects and their decoders, the cluster as lists kept by
+               watches, cards and links, `kubectl proxy` and what goes through it
 src/pcb        circuit boards: Gerber, Excellon and KiCad readers, a renderer on the processor
 src/mesh       3D models: the STL reader, a renderer on the processor
 src/gfx        renderer (Metal on macOS, OpenGL elsewhere), fonts, shaping, glyph atlas
@@ -692,14 +694,15 @@ fuzz           fuzz targets, usable with libFuzzer or the bundled driver
 queries        Wye's own tree-sitter queries (folds, indentation, outline)
 extensions     the extension API (wye.h) and an example
 icons          Wye's own SVG icons, embedded at build time
-tools          generators (grammars, Unicode tables)
+tools          generators (grammars, Unicode tables), mutation testing (mutate.py), the check
+               that src/app keeps no state in globals (check_app_globals.py)
 third_party    vendored tree-sitter runtime and grammars, at pinned commits
 documentation  the documentation, one page per feature, and settings.example.jsonc
 ```
 
 Modules only depend on the ones listed before them, and everything except `src/gfx`,
-`window_sdl.c` and `src/app` is headless: it is what the tests, the fuzzers, `wye-relay` and
-`wye-host` link. [AGENTS.md](AGENTS.md) has the exact graph.
+`window_sdl.c` and `src/app` is headless: it is what the tests, the fuzzers, `wye-relay`,
+`wye-host` and `wye-gdb` link. [AGENTS.md](AGENTS.md) has the exact graph.
 
 ## Decisions
 

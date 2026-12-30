@@ -13417,6 +13417,10 @@ static int save_fault_fchmod(int fd, int mode) {
     if (save_fault_now()) return errno = g_save_fault.error, -1;
     return os_write_calls.fchmod(fd, mode);
 }
+// The group is the one the new file has already, so that a failure here would not be one.
+static int save_plain_chgrp(int fd, unsigned group) {
+    return os_write_calls.chgrp(fd, group);
+}
 static int save_fault_fsync(int fd) {
     if (save_fault_now()) return errno = g_save_fault.error, -1;
     return os_write_calls.fsync(fd);
@@ -13457,20 +13461,23 @@ PROP(os_prop_failed_write_keeps_the_file, 200) {
     prop_note(p, "call %u of %u fails with %s", g_save_fault.fail_at + 1, calls,
               strerror(g_save_fault.error));
     static const OsWriteCalls faulty = {save_fault_create, save_fault_write, save_fault_fchmod,
-                                        save_fault_fsync,  save_fault_close, save_fault_rename,
-                                        save_fault_open};
+                                        save_plain_chgrp,  save_fault_fsync, save_fault_close,
+                                        save_fault_rename, save_fault_open};
+    // A folder that takes no new file (the first call, create, refused with EACCES) is not a
+    // failure: the file itself is written, with no call left to fail.
+    bool into = g_save_fault.fail_at == 0 && g_save_fault.error == EACCES;
     errno = 0;
     bool ok = os_write_file_with(path, after, &faulty);
     int error = errno;
-    PROP_CHECK(!ok);
-    PROP_CHECK_EQ(error, g_save_fault.error);
+    PROP_CHECK(ok == into);
+    if (!into) PROP_CHECK_EQ(error, g_save_fault.error);
     Str now;
     PROP_CHECK(os_read_file(a, path, &now));
-    PROP_CHECK_STR(now, before);
+    PROP_CHECK_STR(now, into ? after : before);
     PROP_CHECK_EQ(save_prop_entries(dir), linked ? 2 : 1);
     if (linked) {
         PROP_CHECK(os_read_file(a, other, &now));
-        PROP_CHECK_STR(now, before);
+        PROP_CHECK_STR(now, into ? after : before);
     }
     g_save_fault = (SaveFault){0};
     save_prop_dir_free(dir);

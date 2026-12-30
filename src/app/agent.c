@@ -3119,8 +3119,8 @@ void agent_queue_edit(App *app, int which) {
             // shown as (a pasted picture's).
             const char *path = m->files[i].name;
             Str shown = path ? str_from_cstr(path) : str_fmt(scratch.arena, "file %u", i + 1);
-            if (root_len && shown.len > root_len + 1 && !strncmp(path, app->root, root_len) &&
-                path[root_len] == '/')
+            if (path && root_len && shown.len > root_len + 1 &&
+                !strncmp(path, app->root, root_len) && path[root_len] == '/')
                 shown = str_sub(shown, root_len + 1, shown.len);
             agent_attached_add(a, shown, S(""));
             if (path && path[0] == '/') agent_attached_place(a, path, 0, 0);

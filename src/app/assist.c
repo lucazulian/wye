@@ -2030,6 +2030,7 @@ static bool parent_is_safe(Str parent) {
 void app_trust_changed(App *app) {
     if (app->lsp) lsp_set_trusted(app->lsp, config_is_trusted(str_from_cstr(app->root)));
     python_refresh(app);
+    git_refresh(app);
 }
 
 bool app_trust(App *app, Str folder) {
@@ -2052,8 +2053,9 @@ static void trust_answer(App *app, const PickItem *item, Str text) {
 static void ask_trust(App *app) {
     const char *server = app->lsp ? lsp_wants_trust(app->lsp) : NULL;
     if (!server) {
-        // No server waits: the project's own Python may.
-        if (!python_ask_trust(app)) app_set_status(app, "nothing here needs it");
+        // No server waits: git may, or the project's own Python.
+        if (!git_ask_trust(app) && !python_ask_trust(app))
+            app_set_status(app, "nothing here needs it");
         return;
     }
     Str root = str_from_cstr(app->root), parent = parent_folder(root);

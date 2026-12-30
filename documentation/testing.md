@@ -423,7 +423,7 @@ An `agent.` query is about the thread shown; `agent.last:2` asks the same of the
 | `swatches` | How many colors of the active file have a square of their color beside them: a stylesheet's, or those a language server finds |
 | `minimap` | `off`, or what the active editor's minimap shows: `rows 1-200 of 950, view 1-28` (the rows in the strip, of how many, and the rows on screen) |
 | `scrollbar.marks` | The matches of the find bar and the diagnostics marked on the active editor's scroll bar, each as its kind (`match`, `error`, `warning`, `information`, `hint`; `uncovered` for a line a coverage report says did not run) and where it is on the track in percent: `match 12%, error 40%`. Matches come first; several that fall on the same place of the track are one mark |
-| `scrollbar.git` | The changes marked on the active editor's scroll bar, each as its kind (`added`, `changed`, `removed`), `staged` if it is, and where it starts on the track in percent: `changed 0%, added 55%`; empty when there are none or `scrollbar.git_diff` is off |
+| `scrollbar.git` | The changes marked on the active editor's scroll bar, each as its kind (`added`, `changed`, `removed`), `staged` if it is, and where it starts on the track in percent: `changed 0%, added 55%`; empty when there are none, `scrollbar.git_diff` is off or `scrollbar.show` is `"never"` |
 | `folded N` | `true` when line `N` starts a fold |
 | `file PATH` | Contents of a file of the project on disk; `(missing)` when there is none |
 | `file.hex PATH` | The bytes of a file of the project, in hexadecimal with a blank between them (`63 61 66 e9 0a`), for files that are not UTF-8; `(missing)` when there is none |
@@ -485,6 +485,7 @@ An `agent.` query is about the thread shown; `agent.last:2` asks the same of the
 | `device` | A line `flash: none`, or `flash: working: ...`, `done: ...`, `failed: ...` with the flash's last words; then a line for each serial monitor, `monitor: open PORT BAUD`, `waiting` or `held` (left to a flash) |
 | `http.response` | The text of the Response tab of the HTTP client; empty when there is none |
 | `git.message` | The text of the commit message field |
+| `git.trust` | Why git is not run in the folder: `the folder is not trusted to run filter.NAME.clean in .git/config`; empty when git is run |
 | `git.message-state` | `writing` while the model is asked for a commit message, else `idle` |
 | `git.blame-column` | `off`, `on` (asked for, not drawn in the active tab) or `shown` |
 | `git.blame N` | The blame column's cell for line `N`, without its age: `Ada Lovelace`, `not committed`, or `-` for a line with none |

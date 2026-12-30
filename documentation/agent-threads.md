@@ -337,10 +337,12 @@ a window (an action, a file opened) acts in the one used last.
 
 | Command | What it does |
 | --- | --- |
+| `wye ctl ping` | Answers when a Wye has the project open: prints the project's folder (with `--json`, its process id too) |
 | `wye ctl threads` | One line per open thread: id, state, agent, branch (of its worktree, or of the one its agent made), title |
 | `wye ctl new [--worktree NAME] [--agent NAME] [PROMPT...]` | Opens a thread, prints its id; with a prompt, sends it (once the worktree is made) |
 | `wye ctl send ID TEXT...` | Sends a message |
 | `wye ctl wait ID [--until STATE] [--timeout SECONDS]` | Waits until the thread no longer works, or reaches STATE; prints the state. SECONDS is a whole number (0: no timeout); anything else is a mistake in the command, exit 2 |
+| `wye ctl state ID` | Prints the thread's state, without waiting |
 | `wye ctl read ID [--transcript]` | The agent's last answer, or the conversation as Markdown |
 | `wye ctl diff ID` | A unified diff of the changes the thread proposed that are still to review |
 | `wye ctl answer ID yes\|no` | Answers the thread's question |
@@ -367,7 +369,9 @@ The protocol is JSON-RPC 2.0, one message per line. Methods: `ping`, `actions`, 
 (`name`), `query` (`query`), `file.open` (`path`, `line`), `thread.list`, `thread.new`
 (`agent`, `worktree`, `prompt`), `thread.send` (`id`, `text`), `thread.state` (`id`),
 `thread.wait` (`id`, `until`, `timeout_ms`), `thread.read` (`id`, `transcript`), `thread.diff`
-(`id`), `thread.stop` (`id`), `thread.answer` (`id`, `allow`), `thread.mode` (`id`, `mode`).
+(`id`), `thread.stop` (`id`), `thread.answer` (`id`, `allow`), `thread.mode` (`id`, `mode`),
+and for a thread's browser `browser.call` (`id`, `tool`, `input`), `browser.record` (`id`,
+`on`) and `browser.close` (`id`).
 
 The skill (`documentation/skills/wye/SKILL.md`) can be copied where an agent looks for skills,
 for example `.claude/skills/wye/` of a project.

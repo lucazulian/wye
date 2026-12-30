@@ -198,6 +198,10 @@ nobody saved, and says how many.
 | `PGPASSFILE` | `wye` | The PostgreSQL password file. Default `~/.pgpass`. See [Data sources](data-sources.md) |
 | `DOCKER_HOST` | `wye` | Where the Containers tab finds Docker, when it is `unix://` and the setting `containers.host` is empty. See [Containers](containers.md) |
 | `DOCKER_CONFIG`, `DOCKER_CONTEXT` | `wye` | Where Docker's `config.json` and contexts are, and which context is current, for the Containers tab |
+| `CONTAINER_HOST` | `wye` | Where the Podman tab finds Podman, when it is `unix://` and the setting `podman.host` is empty. See [Podman](podman.md) |
+| `VIRTUAL_ENV`, `PYENV_ROOT` | `wye` | The Python environment Wye was started in, and pyenv's folder (default `~/.pyenv`), when the project's interpreter is looked for. See [Python](python.md) |
+| `SSH_ASKPASS` | `wye` | When set, the program ssh asks a passphrase with during Fetch, Pull and Push; without it ssh is told to ask nothing. See [Git](git.md) |
+| `DBUS_SESSION_BUS_ADDRESS` | `wye` | Linux: the bus on which a screen reader is found; else `$XDG_RUNTIME_DIR/bus`. See [Accessibility](accessibility.md) |
 | `XDG_RUNTIME_DIR` | `wye` | Where rootless Docker's socket is looked for, and where the control sockets and the socket a second `wye` reaches the first through go (`wye-<uid>/`) |
 | `TMPDIR` | `wye` | Where the local model server's socket goes when the data folder's path is too long; where the control sockets and the single instance's socket go when `XDG_RUNTIME_DIR` is not set; where an agent's command gets its own temporary folder |
 | `WYE_SOCKET` | `wye ctl` | The control socket to talk to, instead of the one of the project holding the current folder |

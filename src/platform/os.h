@@ -49,15 +49,16 @@ bool os_read_file_chunked(Arena *arena, const char *path, Str *out, usize chunk,
 // another owner, is replaced: `data` goes to a temporary file beside it, which is then renamed
 // over it, so a reader sees the old bytes or the new, never a part, and a failure leaves the
 // old file as it was. Such a file keeps its permissions (a private one stays private, an
-// executable one executable) but not its ACLs or extended attributes; a new one gets 0666
-// less the umask. Once renamed, the folder is flushed too, as far as the system lets: a
-// failure there is not reported, the new file being in place.
-// A regular file with other names (hard links) or another owner is written into instead, so
-// that it keeps them, its permissions and its attributes: its old bytes are first copied to a
-// private file beside it, written back if the write fails, and that copy is removed unless
-// writing them back failed too. A reader may then see a part of the new bytes.
-// False with errno set when a link could not be followed, or the file could not be made, given
-// its permissions, written, flushed to the disk or renamed; the temporary file is removed then.
+// executable one executable) and its group, but not its ACLs or extended attributes; a new
+// one gets 0666 less the umask. Once renamed, the folder is flushed too, as far as the system lets:
+// a failure there is not reported, the new file being in place. A regular file with other names
+// (hard links) or another owner is written into instead, so that it keeps them, its permissions and
+// its attributes: its old bytes are first copied to a private file beside it, written back if the
+// write fails, and that copy is removed unless writing them back failed too. A reader may then see
+// a part of the new bytes. So is a file whose group cannot be given to a new one, and one in a
+// folder that takes no new file (EACCES), where the old bytes are held in memory alone. False with
+// errno set when a link could not be followed, or the file could not be made, given its
+// permissions, written, flushed to the disk or renamed; the temporary file is removed then.
 bool os_write_file(const char *path, Str data);
 // The calls os_write_file makes, for tests that make one of them fail. `create` opens a new
 // file for writing and fails when it exists (O_EXCL); `open` opens one that exists for
@@ -66,6 +67,7 @@ typedef struct OsWriteCalls {
     int (*create)(const char *path, int mode);
     long (*write)(int fd, const void *data, usize len);
     int (*fchmod)(int fd, int mode);
+    int (*chgrp)(int fd, unsigned group);
     int (*fsync)(int fd);
     int (*close)(int fd);
     int (*rename)(const char *from, const char *to);

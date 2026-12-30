@@ -159,7 +159,7 @@ stays pinned at the top of the view, five at most. A click on one goes to it. Se
   trackpad keeps to the axis it began on, so the tree does not slide sideways while it is read
   down.
 - `scrollbar.git_diff: false` removes the marks of lines changed since the last commit from an
-  editor's scroll bar (see [Git](git.md)).
+  editor's scroll bar (see [Git](git.md)). Those marks stay when the bar fades.
 - An editor's scroll bar also marks the matches of the find bar, at the left of its track in
   the color of the current match, and what a language server reports, at the right in the
   color of each severity. Matches that fall on the same place of the track are one mark.

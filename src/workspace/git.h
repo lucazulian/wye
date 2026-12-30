@@ -3,6 +3,11 @@
 // Everything here blocks and belongs on the thread pool. Commands that only
 // look take no locks, so they never get in the way of a git running elsewhere,
 // and do not start the file monitor a repository may have configured.
+//
+// A repository's own configuration can have git run commands on the files it reads, whatever
+// git was asked: the filters of .gitattributes. Where neither the folder nor the file that
+// names such a command is trusted (config_is_trusted), git is not run at all, and submodules,
+// which have configurations of their own, are not looked into.
 #ifndef WYE_GIT_H
 #define WYE_GIT_H
 
@@ -14,6 +19,9 @@
 typedef struct GitResult {
     int code;
     Str out, err;
+    // Not run: the folder is not trusted to run a command the repository's configuration
+    // names, which `err` says.
+    bool untrusted;
 } GitResult;
 
 // Runs git in dir; the arguments end with NULL. Paths are taken as they are: no wildcards.

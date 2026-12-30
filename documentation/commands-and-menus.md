@@ -1629,7 +1629,7 @@ is where the action is in the menu bar, when it is there.
 | `tree-select-previous` | `shift-up` |  | Adds the previous row to the file tree's selection |
 | `tree-trash` | `cmd-backspace`, `delete` | Tree context menu > Move to Trash | Moves the selected files to the Trash |
 | `trim-trailing-whitespace` |  | Edit > Lines > Trim Trailing Whitespace | Removes blanks at the end of lines |
-| `trust-folder` |  | Help > Trust This Folder… | Trusts the project folder to run its own programs (asks first) |
+| `trust-folder` |  | Help > Trust This Folder… | Trusts the project folder to run its own programs (asks first); enabled when a language server or git waits for it |
 | `undo` | `cmd-z` | Edit > Undo | Undoes your last edit; in the hex editor, the last byte changed |
 | `unique-lines` |  | Edit > Lines > Remove Duplicate Lines | Removes duplicate lines from the selection |
 | `update-copy-command` |  | The update card's Copy Update Command | Unstable channel: copies `git pull && make release` |

@@ -150,6 +150,7 @@ typedef struct StatusJob {
     Arena *arena;
     GitStatus status;
     bool repo;
+    char refused[sizeof((Git *)0)->refused];
 } StatusJob;
 
 static void load_base(App *app, OpenDoc *od);
@@ -181,6 +182,10 @@ static void status_done(void *arg) {
     }
     g->checked = true;
     g->repo = j->repo;
+    // Said when it starts, and again only for another reason.
+    if (j->refused[0] && strcmp(j->refused, g->refused) != 0)
+        app_set_status(app, "git is not run here: %s", j->refused);
+    snprintf(g->refused, sizeof g->refused, "%s", j->refused);
     snprintf(g->top, sizeof g->top, "%s", j->top);
     snprintf(g->git_dir, sizeof g->git_dir, "%s", j->git_dir);
     // The documents are compared again only when the commit or the index moved.
@@ -208,6 +213,7 @@ static void status_work(void *arg) {
     GitResult top =
         git_run(j->arena, j->root, (const char *[]){"rev-parse", "--show-toplevel", NULL});
     Str path = first_line(top.out);
+    if (top.untrusted) snprintf(j->refused, sizeof j->refused, "%.*s", STR_ARG(top.err));
     j->repo = top.code == 0 && path.len && path.len < sizeof j->top;
     if (j->repo) {
         memcpy(j->top, path.ptr, path.len);
@@ -239,6 +245,23 @@ static void refresh(App *app) {
 
 void git_refresh(App *app) {
     app->git.refresh_due_ns = app->now_ns + 150000000ull; // a burst of changes counts once
+}
+
+static void trust_answer(App *app, const PickItem *item, Str text) {
+    UNUSED(text);
+    if (item->ref == 1) app_trust(app, str_from_cstr(git_folder(app)));
+}
+
+bool git_ask_trust(App *app) {
+    if (!app->git.refused[0]) return false;
+    char title[sizeof app->git.refused + 80];
+    // The question first: a long name is cut where the title ends.
+    snprintf(title, sizeof title, "Trust this repository's authors? Git is not run here: %s",
+             app->git.refused);
+    // "Not now" comes first: an Enter meant for the editor must not say yes.
+    static const char *const choices[] = {"Not now", "Trust this folder"};
+    app_ask(app, title, choices, 2, trust_answer);
+    return true;
 }
 
 // --- what changed in a document -----------------------------------------------------------
@@ -1121,7 +1144,8 @@ static void message_posted(void *arg) {
 
 static void message_work(void *arg) {
     MessageJob *m = arg;
-    const char *const diff[] = {"diff", "--cached", "--no-color", "--no-ext-diff", NULL};
+    const char *const diff[] = {"diff",          "--cached",      "--no-color",
+                                "--no-ext-diff", "--no-textconv", NULL};
     const char *const log[] = {"log", "-n", "10", "--format=%s", NULL};
     GitResult r = git_run(m->arena, m->dir, diff);
     m->ok = r.code == 0;
@@ -1202,6 +1226,8 @@ bool git_query(App *app, Str name, Str arg, Arena *arena, Str *out) {
     Git *g = &app->git;
     if (str_eq(name, S("git.message"))) {
         *out = g->message_buf ? rope_to_str(buf_text(g->message_buf), arena) : S("");
+    } else if (str_eq(name, S("git.trust"))) {
+        *out = str_from_cstr(g->refused);
     } else if (str_eq(name, S("git.message-state"))) {
         *out = g->message_asking || g->message_call ? S("writing") : S("idle");
     } else if (str_eq(name, S("git.blame-column"))) {
@@ -2970,6 +2996,10 @@ void git_tick(App *app) {
     if (g->refresh_due_ns && app->now_ns > g->refresh_due_ns) {
         g->refresh_due_ns = 0;
         refresh(app);
+    }
+    if (g->refused[0] && !g->trust_asked && !app->win->picker.open) {
+        g->trust_asked = true;
+        git_ask_trust(app);
     }
     if (!g->repo) return;
     // A commit or an "add" in a terminal touches nothing but git's own files.

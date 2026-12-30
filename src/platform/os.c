@@ -121,11 +121,15 @@ static int sys_fchmod(int fd, int mode) {
 static int sys_open(const char *path) {
     return open(path, O_WRONLY | O_TRUNC | O_CLOEXEC);
 }
+static int sys_chgrp(int fd, unsigned group) {
+    return fchown(fd, (uid_t)-1, (gid_t)group);
+}
 
 const OsWriteCalls os_write_calls = {
     .create = sys_create,
     .write = sys_write,
     .fchmod = sys_fchmod,
+    .chgrp = sys_chgrp,
     .fsync = fsync,
     .close = close,
     .rename = rename,
@@ -173,6 +177,19 @@ static bool keep_mode(const OsWriteCalls *c, int fd, mode_t mode) {
     return false;
 }
 
+// The group of the file replaced, which the new file is not made with where a folder gives its
+// own to what is made in it: read by its members would be read by another's. A chgrp that
+// cannot be made fails, unless the file has the group.
+static bool keep_group(const OsWriteCalls *c, int fd, gid_t group) {
+    // As in keep_mode, a chgrp that worked leaves the group the fstat below finds.
+    if (c->chgrp(fd, (unsigned)group) == 0) return true; // mutate: ignore, see above
+    int error = errno;
+    struct stat st;
+    if (fstat(fd, &st) == 0 && st.st_gid == group) return true;
+    errno = error; // mutate: ignore (an fstat that worked leaves errno as it was)
+    return false;
+}
+
 // Asks for the rename to reach the disk. Some systems cannot flush a folder: not an error.
 // What it does is seen only after a power loss, which no test makes: its lines are not mutated.
 static void flush_folder(const char *path) {
@@ -199,9 +216,11 @@ static char *name_beside(const char *path, usize *cap) {
 }
 
 // Writes `data` to a new file beside `path` and renames it over `path`. `old` is the file
-// replaced, NULL when there is none.
-static bool replace_file(const char *path, Str data, const struct stat *old,
-                         const OsWriteCalls *c) {
+// replaced, NULL when there is none. `*unlike` says, of a write that failed, that no new file
+// could stand for the old one: its folder takes none, or its group cannot be given to another
+// file. Nothing was written then.
+static bool replace_file(const char *path, Str data, const struct stat *old, const OsWriteCalls *c,
+                         bool *unlike) {
     usize cap;
     char *tmp = name_beside(path, &cap);
     // 0666: a new file gets what the umask leaves, which only open can apply without changing
@@ -209,13 +228,17 @@ static bool replace_file(const char *path, Str data, const struct stat *old,
     int fd = create_beside(c, path, tmp, cap, 0666);
     if (fd < 0) {
         int error = errno;
+        *unlike = error == EACCES;
         free(tmp);
         errno = error; // mutate: ignore (free does not change errno here; C does not promise it)
         return false;
     }
-    // The permissions first, so the text of a private file is never readable by others.
-    bool ok =
-        (!old || keep_mode(c, fd, old->st_mode)) && write_all(c, fd, data) && c->fsync(fd) == 0;
+    // The group and the permissions first, so the text of a private file is never readable by
+    // others; the group before the permissions, some of which a change of group takes away.
+    bool grouped = !old || keep_group(c, fd, old->st_gid);
+    *unlike = !grouped;
+    bool ok = grouped && (!old || keep_mode(c, fd, old->st_mode)) && write_all(c, fd, data) &&
+              c->fsync(fd) == 0;
     int error = errno;
     if (c->close(fd) != 0 && ok) {
         ok = false;
@@ -248,10 +271,15 @@ static bool write_into(const OsWriteCalls *c, const char *path, Str data) {
     return ok;
 }
 
-// A copy of `data` in a new private file beside `path`, on the disk; its name in `tmp`.
-static bool keep_copy(const OsWriteCalls *c, const char *path, Str data, char *tmp, usize cap) {
+// Where the old bytes of a file written into are until the write is over.
+typedef enum Kept { KEPT_NOWHERE, KEPT_BESIDE, KEPT_IN_MEMORY } Kept;
+
+// A copy of `data` in a new private file beside `path`, on the disk; its name in `tmp`. In a
+// folder that takes no new file there is no copy, and `data` itself is all that is kept.
+static Kept keep_copy(const OsWriteCalls *c, const char *path, Str data, char *tmp, usize cap) {
     int fd = create_beside(c, path, tmp, cap, 0600);
-    if (fd < 0) return false; // mutate: ignore (descriptor 0 is never free: it is stdin)
+    // mutate: ignore below (descriptor 0 is never free: it is stdin)
+    if (fd < 0) return errno == EACCES ? KEPT_IN_MEMORY : KEPT_NOWHERE; // mutate: ignore
     bool ok = write_all(c, fd, data) && c->fsync(fd) == 0;
     int error = errno;
     if (c->close(fd) != 0 && ok) {
@@ -260,21 +288,25 @@ static bool keep_copy(const OsWriteCalls *c, const char *path, Str data, char *t
     }
     if (!ok) unlink(tmp);
     errno = error;
-    return ok;
+    return ok ? KEPT_BESIDE : KEPT_NOWHERE;
 }
 
-// A file with other names (hard links) or another owner keeps them only if its own bytes are
-// written, which a rename cannot do. The old bytes are first kept in a copy beside it; a write
-// that fails puts them back, and the copy is left there only when that fails too.
+// A file with other names (hard links), another owner or a group no new file can have keeps
+// them only if its own bytes are written, which a rename cannot do; and in a folder that takes
+// no new file there is nothing to rename. The old bytes are first kept in a copy beside it,
+// or in memory alone where the folder refuses the copy; a write that fails puts them back, and
+// the copy is left there only when that fails too.
 static bool rewrite_file(const char *path, Str data, const OsWriteCalls *c) {
     Arena *arena = arena_new(0); // mutate: ignore (another block size reads the same)
     Str before;
     usize cap;
     char *copy = name_beside(path, &cap);
-    bool kept = os_read_file(arena, path, &before) && keep_copy(c, path, before, copy, cap);
-    bool ok = kept && write_into(c, path, data);
+    Kept kept =
+        os_read_file(arena, path, &before) ? keep_copy(c, path, before, copy, cap) : KEPT_NOWHERE;
+    bool ok = kept != KEPT_NOWHERE && write_into(c, path, data);
     int error = errno;
-    if (kept && (ok || write_into(c, path, before))) unlink(copy);
+    bool whole = ok || (kept != KEPT_NOWHERE && write_into(c, path, before));
+    if (kept == KEPT_BESIDE && whole) unlink(copy);
     free(copy);        // mutate: ignore (a leak, which LeakSanitizer does not run to see here)
     arena_free(arena); // mutate: ignore (the same)
     errno = error;     // mutate: ignore (a restore that works leaves errno as it found it)
@@ -315,14 +347,18 @@ static char *follow_links(const char *path) {
 
 static bool write_resolved(const char *path, Str data, const OsWriteCalls *c) {
     struct stat old;
-    if (stat(path, &old) != 0) return replace_file(path, data, NULL, c);
+    bool unlike = false; // mutate: ignore (replace_file says it whenever it fails)
+    if (stat(path, &old) != 0) return replace_file(path, data, NULL, c, &unlike);
     if (S_ISDIR(old.st_mode)) {
         errno = EISDIR;
         return false;
     }
-    if (S_ISREG(old.st_mode) && (old.st_nlink > 1 || old.st_uid != geteuid()))
+    bool regular = S_ISREG(old.st_mode);
+    if (regular && (old.st_nlink > 1 || old.st_uid != geteuid()))
         return rewrite_file(path, data, c);
-    return replace_file(path, data, &old, c);
+    if (replace_file(path, data, &old, c, &unlike)) return true;
+    // What no new file can stand for is written into, as it can be.
+    return regular && unlike && rewrite_file(path, data, c);
 }
 
 bool os_write_file_with(const char *path, Str data, const OsWriteCalls *c) {

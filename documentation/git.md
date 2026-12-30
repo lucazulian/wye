@@ -11,6 +11,9 @@ Wye runs the `git` command for all of this, so git must be installed. Your hooks
 worktrees and configuration apply as usual. Repositories that use SHA-256 object names work like
 any other, since git itself reads them.
 
+A repository whose own configuration has git run a command on its files is used only once you
+have trusted its folder: see [A repository that runs commands](#a-repository-that-runs-commands).
+
 In this document "Cmd" means Command on macOS and Control on Linux. A few keys are different on
 Linux; they are marked.
 
@@ -47,9 +50,9 @@ and `bad` colors (see [themes.md](themes.md)).
 The editor's scroll bar marks the same changes: each one where its lines are in the
 whole file, in the same colors, fainter once staged, under the thumb. A glance at the scroll bar
 shows where a long file was changed; F7 and Shift+F7 go to the next and previous change (the
-scroll bar itself cannot be clicked or dragged). The marks show and fade with the scroll bar:
-with `"scrollbar": { "show": "auto" }`, while the file scrolls or the pointer is over its right
-edge (see [Display](display.md)).
+scroll bar itself cannot be clicked or dragged). The marks are there from the moment the file is
+opened and stay when the scroll bar fades (`"scrollbar": { "show": "auto" }`, see
+[Display](display.md)); with `"show": "never"` there are none.
 `"scrollbar": { "git_diff": false }` turns these marks off; `"git": { "git_gutter": "hide" }`
 turns off the bars beside the line numbers. A multibuffer's scroll bar has no marks.
 
@@ -76,7 +79,7 @@ Stage, which keeps the new lines, red for Revert, which keeps the ones shown in 
 frame or a fill of its own; each is lit under the pointer. The buttons stop where the minimap
 begins. One change is open at a time in each view.
 
-![A change opened in place: the line that was there in red above the new one, and Stage, Revert and the cross at the right of the band](screenshots/opened-change.png)
+![A change opened in place: the line that was there in red above the new one, Stage, Revert and the cross at the right of the band, and the change marked at the right edge, where the scroll bar has faded](screenshots/opened-change.png)
 
 Staging a change works on the text as it is in the editor, even unsaved. Wye keeps the line
 endings, the byte order mark and the file mode the index has. It refuses when:
@@ -486,7 +489,7 @@ a Terminal**: the same command in a terminal tab (see
 | Git > Pull with Rebase | `git pull --rebase`: your commits again, on top of the remote's |
 | Git > Pull with Merge | `git pull --no-rebase`: a merge commit when both moved |
 | Git > Push | `git push`, or `git push -u origin HEAD` when the branch follows nothing yet |
-| Git > Force Push… | After a question with Cancel first: `git push --force-with-lease` |
+| Git > Force Push… | After a question with Cancel first: `git push --force-with-lease`, with `-u origin HEAD` when the branch follows nothing yet |
 
 Force Push… is for a branch whose history you rewrote (an amend, a rebase). It replaces the
 remote branch only when the remote is still where your last fetch saw it; when someone pushed
@@ -521,6 +524,37 @@ comments. Enter on a file in the git panel opens the review at that file. See
 Git > Pull Requests… opens a pull request of the remote `origin` in the review, on GitHub,
 GitLab (merge requests) or Bitbucket Cloud, with its threads, viewed files and checks, and Git >
 Submit Review… sends the review back. See [hosting.md](hosting.md).
+
+## A repository that runs commands
+
+The configuration of a repository (`.git/config`, and the files it includes) can name commands
+that git runs by itself on the files it reads: the filters of `.gitattributes`
+(`filter.NAME.clean`, `smudge` and `process`). Git runs them for a plain `git status`, which Wye
+asks for as soon as a folder is opened. A folder that came from an archive or a shared disk
+brings its `.git/config` with it, so opening it would run what its author wrote there.
+
+Where a repository's configuration names such a command, Wye does not run git in it until the
+folder is trusted:
+
+- The status bar says `git is not run here: the folder is not trusted to run filter.NAME.clean
+  in .git/config`, and Wye asks once "Trust this repository's authors?", with **Not now** first
+  and **Trust this folder** second. **Help > Trust This Folder…** asks again.
+- Until then the folder is shown as one without a repository: no branch, no change marks, no git
+  panel, and every git action says why it was not run.
+- Once the folder is trusted, git runs in it as anywhere else, its filters included.
+
+A filter of your own configuration (`~/.gitconfig`, where Git LFS writes its own) is yours and
+needs no trust. A worktree made elsewhere, as an agent thread's, goes by the trust of the
+repository it belongs to. A file the configuration includes counts as part of it, unless it is
+in a folder you trusted.
+
+In a folder that is not trusted, Wye also does not look inside submodules, which are
+repositories with a configuration of their own: `git status` and `git diff` are run with
+`--ignore-submodules=dirty`, so a submodule shows as changed when it is at another commit, not
+when files in it were edited.
+
+Folder trust is described in
+[Projects and files](projects-and-files.md#folder-trust).
 
 ## Actions
 
@@ -647,6 +681,14 @@ Submit Review… sends the review back. See [hosting.md](hosting.md).
   changes close together count once. Once a second Wye also checks whether `HEAD`, the index or
   the branch's log changed, so commits and `git add` made in a terminal show up too.
 - Opening a folder runs `git status` in it.
+- In a folder that is not trusted, each git command is preceded by one that only reads the
+  configuration (`git config --show-scope --show-origin --includes --get-regexp` for the filter
+  keys). A filter the repository's own configuration names, in a file that is not in a trusted
+  folder, stops the command before git is run. `git status` and `git diff` are then given
+  `--ignore-submodules=dirty`.
+- The diff of the staged changes that a commit message is written from is read with
+  `--no-ext-diff` and `--no-textconv`, and blame with `--no-textconv`: the diff programs a
+  repository configures are not run for them.
 - Staging lines builds the new content of the index from the selected lines, the same way a
   change is staged, with the same refusals.
 - An interactive rebase takes two runs of git. The first is `git rebase -i` with a sequence
@@ -687,6 +729,18 @@ Submit Review… sends the review back. See [hosting.md](hosting.md).
 - Unstaging lines follows staging them: within a change, the n-th line of the index goes back
   to the n-th line of the commit, and the newline at the end of the file goes with the last
   line. Lines the text gained since they were staged are in no line of the index.
+- What is held back in a folder that is not trusted is what git would run without being asked:
+  filters, and the same in submodules. What you ask git for runs as git runs it in a terminal:
+  a commit runs the repository's hooks, a fetch or a push its credential helper and ssh command,
+  a merge its merge drivers. Do not commit, pull or push in a repository whose authors you do
+  not trust.
+- The check costs one more run of git before every git command in a folder that is not trusted.
+  It needs git 2.26 or later; with an older git the configuration cannot be listed, and git is
+  not run there until the folder is trusted.
+- When the project is a folder inside a repository, trusting it does not cover the
+  repository's configuration above it: open the repository's own folder and trust that. The
+  question does not offer to trust every project of the folder above, as the one for language
+  servers does.
 - The log shows at most 3,000 commits. A search is one of the four kinds, not several at once,
   and does not start an interactive rebase. The graph is drawn with characters, in
   the text's color.

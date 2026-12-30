@@ -1140,19 +1140,21 @@ usize eview_scrollbar_git(EditorView *view, GitScrollMark *out, usize max) {
 }
 
 // What changed since the last commit, as marks on the scroll bar's track under the thumb.
-// Staged changes are fainter, as in the gutter.
-static void draw_scrollbar_git(EditorView *view, Renderer *r, RectF track, f32 scale, f32 alpha) {
+// Staged changes are fainter, as in the gutter. They stay when the bar fades: where a file was
+// changed is worth seeing without scrolling it.
+static void draw_scrollbar_git(EditorView *view, Renderer *r, RectF track, f32 scale) {
     ArenaMark scratch = scratch_begin(NULL);
     usize max = 4096;
     GitScrollMark *marks = arena_alloc_n(scratch.arena, GitScrollMark, max);
     usize n = eview_scrollbar_git(view, marks, max);
+    view->git_marks = n;
     f32 least = MAX(2, roundf(2 * scale));
     for (usize i = 0; i < n; i++) {
         GitScrollMark m = marks[i];
         Color c = m.kind == GIT_ADDED     ? g_theme.git_added
                   : m.kind == GIT_CHANGED ? g_theme.git_modified
                                           : g_theme.git_deleted;
-        c = color_alpha(c, m.staged ? 0.4f * alpha : alpha);
+        if (m.staged) c = color_alpha(c, 0.4f);
         f32 top = track.y + m.top * track.h;
         f32 height = MAX(m.height * track.h, least);
         // A removal has no lines of its own: a thin mark centred on where they were.
@@ -1945,22 +1947,19 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
 #undef ROW_Y
 
     if (view->minimap.w > 0) draw_minimap(view, r, scale);
-    // Scrollbar thumb.
+    // The scroll bar down the right edge: the marks on its track, then the thumb.
     f64 max_scroll = eview_max_scroll(view);
-    if (max_scroll > 0 && g_look.scrollbar_show != SCROLLBAR_NEVER && view->scrollbar_alpha > 0) {
+    f32 bar_w = roundf((g_look.scrollbar_width > 0 ? g_look.scrollbar_width : 8) * scale);
+    RectF bar = {area.x + area.w - bar_w - roundf(3 * scale), area.y, bar_w, area.h};
+    bool has_bar = max_scroll > 0 && g_look.scrollbar_show != SCROLLBAR_NEVER;
+    view->git_marks = 0;
+    if (has_bar && g_look.scrollbar_git_diff) draw_scrollbar_git(view, r, bar, scale);
+    if (has_bar && view->scrollbar_alpha > 0) {
+        draw_scrollbar_marks(view, r, bar, scale, view->scrollbar_alpha);
         f32 thumb_h = MAX(roundf(24 * scale), area.h * area.h / (f32)(max_scroll + area.h));
         f32 thumb_y = area.y + (area.h - thumb_h) * (f32)(view->scroll_y / max_scroll);
-        f32 w = roundf((g_look.scrollbar_width > 0 ? g_look.scrollbar_width : 8) * scale);
-        if (g_look.scrollbar_git_diff)
-            draw_scrollbar_git(view, r,
-                               (RectF){area.x + area.w - w - roundf(3 * scale), area.y, w, area.h},
-                               scale, view->scrollbar_alpha);
-        draw_scrollbar_marks(view, r,
-                             (RectF){area.x + area.w - w - roundf(3 * scale), area.y, w, area.h},
-                             scale, view->scrollbar_alpha);
         Color c = color_alpha(g_theme.scrollbar, view->scrollbar_alpha);
-        gfx_rect_styled(r, (RectF){area.x + area.w - w - roundf(3 * scale), thumb_y, w, thumb_h}, c,
-                        w * 0.5f, 0, c);
+        gfx_rect_styled(r, (RectF){bar.x, thumb_y, bar_w, thumb_h}, c, bar_w * 0.5f, 0, c);
     }
     // Sideways, along the bottom of the text (not under the gutter), short of the corner the
     // other bar is drawn in.

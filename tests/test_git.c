@@ -591,3 +591,325 @@ TEST(git_message_clean_examples) {
     CHECK_STR(git_message_clean(S("```\n```"), a), S(""));
     arena_free(a);
 }
+
+// --- a repository that is not trusted ---------------------------------------------------------
+
+#include "platform/os.h"
+
+#include <stdlib.h>
+#include <sys/stat.h>
+#include <sys/time.h>
+#include <unistd.h>
+
+// What a test of trust works in: a repository "repo" with one commit, in a folder of its own,
+// and a configuration folder of its own, where nothing is trusted yet. The person's own
+// configuration of git is left out too.
+typedef struct TrustCase {
+    Arena *arena;
+    char *dir, *top, *mark;
+    char *saved_config, *saved_global;
+} TrustCase;
+
+static GitResult trust_git(TrustCase *t, const char *dir, const char *const *args) {
+    const char *argv[32] = {"-c", "user.name=Test",       "-c", "user.email=test@example.com",
+                            "-c", "commit.gpgsign=false", "-c", "protocol.file.allow=always"};
+    u32 n = 8;
+    for (u32 i = 0; args[i] && n + 1 < ARRAY_LEN(argv); i++) argv[n++] = args[i];
+    argv[n] = NULL;
+    return git_run(t->arena, dir, argv);
+}
+
+static void trust_git_ok(TrustCase *t, const char *dir, const char *const *args) {
+    GitResult r = trust_git(t, dir, args);
+    if (r.code != 0) test_fail(__FILE__, __LINE__, "git %s: %.*s", args[0], STR_ARG(r.err));
+}
+
+static char *trust_path(TrustCase *t, const char *name) {
+    return str_cstr(t->arena, str_fmt(t->arena, "%s/%s", t->dir, name));
+}
+
+static void trust_write(TrustCase *t, const char *name, const char *text) {
+    CHECK(os_write_file(trust_path(t, name), str_from_cstr(text)));
+}
+
+static char *saved_env(const char *name) {
+    const char *value = getenv(name);
+    return value ? strdup(value) : NULL;
+}
+
+static void restore_env(const char *name, char *saved) {
+    if (saved)
+        setenv(name, saved, 1);
+    else
+        unsetenv(name);
+    free(saved);
+}
+
+static TrustCase trust_case(void) {
+    TrustCase t = {.arena = arena_new(0)};
+    char made[] = "/tmp/wye_git_trust_XXXXXX", resolved[1024];
+    ASSERT(mkdtemp(made) && realpath(made, resolved));
+    t.dir = str_cstr(t.arena, str_from_cstr(resolved));
+    t.top = trust_path(&t, "repo");
+    t.mark = trust_path(&t, "ran");
+    t.saved_config = saved_env("WYE_CONFIG_DIR");
+    t.saved_global = saved_env("GIT_CONFIG_GLOBAL");
+    setenv("WYE_CONFIG_DIR", trust_path(&t, "config"), 1);
+    trust_write(&t, "gitconfig", "");
+    setenv("GIT_CONFIG_GLOBAL", trust_path(&t, "gitconfig"), 1);
+    CHECK(os_make_dir(t.top));
+    trust_git_ok(&t, t.top, (const char *const[]){"init", "--quiet", "-b", "main", NULL});
+    trust_write(&t, "repo/a.txt", "one\n");
+    trust_git_ok(&t, t.top, (const char *const[]){"add", "a.txt", NULL});
+    trust_git_ok(&t, t.top, (const char *const[]){"commit", "--quiet", "-m", "one", NULL});
+    return t;
+}
+
+static void trust_case_end(TrustCase *t) {
+    restore_env("WYE_CONFIG_DIR", t->saved_config);
+    restore_env("GIT_CONFIG_GLOBAL", t->saved_global);
+    CHECK(os_remove_tree(t->dir));
+    arena_free(t->arena);
+}
+
+// The repository at `top` gets a filter "probe" for every file, whose command leaves the mark,
+// written in `config` (a file of git's configuration), and a.txt a change git has to read.
+static void trust_add_filter(TrustCase *t, const char *top, const char *config) {
+    char *command = str_cstr(t->arena, str_fmt(t->arena, "touch %s; cat", t->mark));
+    trust_git_ok(
+        t, top,
+        (const char *const[]){"config", "--file", config, "filter.probe.clean", command, NULL});
+    CHECK(os_write_file(str_cstr(t->arena, str_fmt(t->arena, "%s/.gitattributes", top)),
+                        S("* filter=probe\n")));
+    // As long as the old text, so that only reading the file tells them apart.
+    CHECK(os_write_file(str_cstr(t->arena, str_fmt(t->arena, "%s/a.txt", top)), S("two\n")));
+}
+
+static const char *const k_status[] = {"status", "--porcelain", NULL};
+
+TEST(git_run_refuses_a_command_of_a_repository_that_is_not_trusted) {
+    TrustCase t = trust_case();
+    GitResult before = git_run(t.arena, t.top, k_status);
+    CHECK_EQ(before.code, 0);
+    CHECK(!before.untrusted);
+    trust_add_filter(&t, t.top, trust_path(&t, "repo/.git/config"));
+    GitResult r = git_run(t.arena, t.top, k_status);
+    CHECK(r.untrusted);
+    CHECK_EQ(r.code, -1);
+    CHECK_STR(r.out, S(""));
+    CHECK_STR(r.err, S("the folder is not trusted to run filter.probe.clean in .git/config"));
+    CHECK(!os_file_info(t.mark).exists);
+    // Asked from a folder inside it too, and whatever is asked.
+    CHECK(os_make_dir(trust_path(&t, "repo/sub")));
+    r = git_run(t.arena, trust_path(&t, "repo/sub"),
+                (const char *const[]){"rev-parse", "--show-toplevel", NULL});
+    CHECK(r.untrusted);
+    CHECK(!os_file_info(t.mark).exists);
+    // And a command that talks to a remote.
+    r = git_run_remote(t.arena, t.top, (const char *const[]){"fetch", "--quiet", NULL});
+    CHECK(r.untrusted);
+    CHECK(!os_file_info(t.mark).exists);
+    trust_case_end(&t);
+}
+
+TEST(git_run_runs_the_commands_of_a_trusted_repository) {
+    TrustCase t = trust_case();
+    trust_add_filter(&t, t.top, trust_path(&t, "repo/.git/config"));
+    CHECK(config_trust(str_from_cstr(t.top)));
+    GitResult r = git_run(t.arena, t.top, k_status);
+    CHECK(!r.untrusted);
+    CHECK_EQ(r.code, 0);
+    CHECK(str_find(r.out, S("a.txt")) != STR_NPOS);
+    CHECK(os_file_info(t.mark).exists);
+    trust_case_end(&t);
+}
+
+// What the person wrote in their own configuration is theirs: no trust is asked for it.
+TEST(git_run_runs_the_commands_of_the_persons_own_configuration) {
+    TrustCase t = trust_case();
+    trust_add_filter(&t, t.top, trust_path(&t, "gitconfig"));
+    GitResult r = git_run(t.arena, t.top, k_status);
+    CHECK(!r.untrusted);
+    CHECK_EQ(r.code, 0);
+    CHECK(os_file_info(t.mark).exists);
+    trust_case_end(&t);
+}
+
+// The person's own filter, which git tells first, does not stand for the repository's.
+TEST(git_run_refuses_the_command_of_a_repository_beside_the_persons_own) {
+    TrustCase t = trust_case();
+    trust_git_ok(&t, t.top,
+                 (const char *const[]){"config", "--file", trust_path(&t, "gitconfig"),
+                                       "filter.own.clean", "cat", NULL});
+    trust_add_filter(&t, t.top, trust_path(&t, "repo/.git/config"));
+    GitResult r = git_run(t.arena, t.top, k_status);
+    CHECK(r.untrusted);
+    CHECK_STR(r.err, S("the folder is not trusted to run filter.probe.clean in .git/config"));
+    CHECK(!os_file_info(t.mark).exists);
+    trust_case_end(&t);
+}
+
+// A file the repository's configuration includes is part of it, wherever it is; one in a
+// trusted folder is the person's.
+TEST(git_run_follows_the_files_a_configuration_includes) {
+    TrustCase t = trust_case();
+    char *included = trust_path(&t, "elsewhere/more.cfg");
+    CHECK(os_make_dir(trust_path(&t, "elsewhere")));
+    trust_add_filter(&t, t.top, included);
+    trust_git_ok(&t, t.top, (const char *const[]){"config", "include.path", included, NULL});
+    GitResult r = git_run(t.arena, t.top, k_status);
+    CHECK(r.untrusted);
+    CHECK_STR(r.err, str_fmt(t.arena, "the folder is not trusted to run filter.probe.clean in %s",
+                             included));
+    CHECK(!os_file_info(t.mark).exists);
+    CHECK(config_trust(str_from_cstr(trust_path(&t, "elsewhere"))));
+    r = git_run(t.arena, t.top, k_status);
+    CHECK(!r.untrusted);
+    CHECK(os_file_info(t.mark).exists);
+    trust_case_end(&t);
+}
+
+// A worktree elsewhere, as an agent thread's: its configuration is its repository's, and so
+// is the trust.
+TEST(git_run_in_a_worktree_goes_by_the_trust_of_its_repository) {
+    TrustCase t = trust_case();
+    char *tree = trust_path(&t, "tree");
+    trust_git_ok(&t, t.top,
+                 (const char *const[]){"worktree", "add", "--quiet", "-b", "other", tree, NULL});
+    trust_add_filter(&t, tree, trust_path(&t, "repo/.git/config"));
+    GitResult r = git_run(t.arena, tree, k_status);
+    CHECK(r.untrusted);
+    CHECK(!os_file_info(t.mark).exists);
+    CHECK(config_trust(str_from_cstr(t.top)));
+    r = git_run(t.arena, tree, k_status);
+    CHECK(!r.untrusted);
+    CHECK_EQ(r.code, 0);
+    CHECK(os_file_info(t.mark).exists);
+    trust_case_end(&t);
+}
+
+// A configuration of the worktree alone is the repository's too.
+TEST(git_run_refuses_a_command_of_the_worktrees_own_configuration) {
+    TrustCase t = trust_case();
+    trust_git_ok(&t, t.top,
+                 (const char *const[]){"config", "extensions.worktreeConfig", "true", NULL});
+    trust_add_filter(&t, t.top, trust_path(&t, "repo/.git/config.worktree"));
+    GitResult r = git_run(t.arena, t.top, k_status);
+    CHECK(r.untrusted);
+    CHECK(!os_file_info(t.mark).exists);
+    trust_case_end(&t);
+}
+
+// A submodule has a configuration of its own, which a status of the repository around it would
+// run the filters of: where the folder is not trusted, what is in the submodule is not read.
+TEST(git_run_does_not_look_into_the_submodules_of_a_repository_that_is_not_trusted) {
+    TrustCase t = trust_case();
+    char *inner = trust_path(&t, "repo/mod");
+    trust_git_ok(&t, t.top,
+                 (const char *const[]){"submodule", "--quiet", "add", t.top, "mod", NULL});
+    trust_git_ok(&t, t.top, (const char *const[]){"commit", "--quiet", "-m", "two", NULL});
+    GitResult where =
+        trust_git(&t, inner, (const char *const[]){"rev-parse", "--git-path", "config", NULL});
+    char *config = str_cstr(t.arena, str_trim(where.out));
+    trust_add_filter(&t, inner, config[0] == '/' ? config : trust_path(&t, config));
+    // With git's own options before the command, as the worktree of a thread is asked.
+    static const char *const status[] = {"-c", "core.hooksPath=/dev/null", "status", "--porcelain",
+                                         NULL};
+    static const char *const diff[] = {"diff", "--name-only", NULL};
+    GitResult r = git_run(t.arena, t.top, status);
+    CHECK(!r.untrusted);
+    CHECK_EQ(r.code, 0);
+    CHECK_STR(r.out, S(""));
+    r = git_run(t.arena, t.top, diff);
+    CHECK_EQ(r.code, 0);
+    CHECK_STR(r.out, S(""));
+    CHECK(!os_file_info(t.mark).exists);
+    // Trusted, the submodule is looked into as git does, and its change is told.
+    CHECK(config_trust(str_from_cstr(t.top)));
+    r = git_run(t.arena, t.top, status);
+    CHECK(str_find(r.out, S("mod")) != STR_NPOS);
+    CHECK(os_file_info(t.mark).exists);
+    trust_case_end(&t);
+}
+
+// An option without its value is git's to refuse: the command is not looked for past it.
+TEST(git_run_leaves_an_option_cut_short_to_git) {
+    TrustCase t = trust_case();
+    static const char *const cut_short[] = {"-c", NULL};
+    GitResult r = git_run(t.arena, t.top, cut_short);
+    CHECK(!r.untrusted);
+    CHECK(r.code > 0);
+    CHECK(r.err.len > 0);
+    trust_case_end(&t);
+}
+
+// The program a repository names to watch its files is a command too, which no trust is asked
+// for: git is told not to ask it.
+TEST(git_run_does_not_start_the_file_monitor_a_repository_names) {
+    TrustCase t = trust_case();
+    char *monitor = trust_path(&t, "monitor.sh");
+    trust_write(&t, "monitor.sh",
+                str_cstr(t.arena, str_fmt(t.arena, "#!/bin/sh\ntouch %s\n", t.mark)));
+    CHECK_EQ(chmod(monitor, 0700), 0);
+    trust_git_ok(&t, t.top, (const char *const[]){"config", "core.fsmonitor", monitor, NULL});
+    GitResult r = git_run(t.arena, t.top, k_status);
+    CHECK(!r.untrusted);
+    CHECK_EQ(r.code, 0);
+    CHECK(!os_file_info(t.mark).exists);
+    trust_case_end(&t);
+}
+
+// Asking does not write in the repository: a status that finds a file touched leaves the index
+// as it is, so that it never holds the lock another git waits for.
+TEST(git_run_asking_does_not_write_the_index) {
+    TrustCase t = trust_case();
+    char *file = trust_path(&t, "repo/a.txt"), *index = trust_path(&t, "repo/.git/index");
+    struct timeval long_ago[2] = {{.tv_sec = 1000000000}, {.tv_sec = 1000000000}};
+    CHECK_EQ(utimes(file, long_ago), 0);
+    Str before = {0}, after = {0};
+    CHECK(os_read_file(t.arena, index, &before));
+    GitResult r = git_run(t.arena, t.top, k_status);
+    CHECK_EQ(r.code, 0);
+    CHECK_STR(r.out, S(""));
+    CHECK(os_read_file(t.arena, index, &after));
+    CHECK(before.len > 0);
+    CHECK(str_eq(before, after));
+    trust_case_end(&t);
+}
+
+// A name is a name: "[id].tsx" is not the pattern that also matches "i.tsx".
+TEST(git_run_takes_a_path_as_a_name_and_not_as_a_pattern) {
+    TrustCase t = trust_case();
+    trust_write(&t, "repo/[id].tsx", "x\n");
+    trust_write(&t, "repo/i.tsx", "y\n");
+    trust_git_ok(&t, t.top, (const char *const[]){"add", "[id].tsx", "i.tsx", NULL});
+    GitResult r =
+        git_run(t.arena, t.top, (const char *const[]){"ls-files", "--", "[id].tsx", NULL});
+    CHECK_EQ(r.code, 0);
+    CHECK_STR(r.out, S("[id].tsx\n"));
+    trust_case_end(&t);
+}
+
+// A configuration that cannot be read may name anything: git is not run on it.
+TEST(git_run_refuses_a_configuration_it_cannot_read) {
+    TrustCase t = trust_case();
+    trust_write(&t, "repo/.git/config", "[core\n");
+    GitResult r = git_run(t.arena, t.top, k_status);
+    CHECK(r.untrusted);
+    CHECK_EQ(r.code, -1);
+    CHECK(str_starts_with(
+        r.err, S("the folder is not trusted to run the configuration of the repository")));
+    trust_case_end(&t);
+}
+
+// Where there is no repository there is nothing to trust: git says so itself.
+TEST(git_run_outside_a_repository_is_not_a_matter_of_trust) {
+    TrustCase t = trust_case();
+    CHECK(os_make_dir(trust_path(&t, "plain")));
+    GitResult r = git_run(t.arena, trust_path(&t, "plain"),
+                          (const char *const[]){"rev-parse", "--show-toplevel", NULL});
+    CHECK(!r.untrusted);
+    CHECK(r.code > 0);
+    CHECK(r.err.len > 0);
+    trust_case_end(&t);
+}

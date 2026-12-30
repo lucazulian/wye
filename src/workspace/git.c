@@ -9,22 +9,8 @@
 #include <stdlib.h>
 #include <unistd.h>
 
-// Runs git after `before`, the words that come first on its command line (through NULL).
-static GitResult run_git(Arena *arena, const char *dir, const char *const *before,
-                         const char *const *args) {
-    u32 n = 0, lead = 0;
-    while (args[n]) n++;
-    while (before[lead]) lead++;
-    const char **argv = arena_alloc_n(arena, const char *, lead + n + 6);
-    memcpy(argv, before, lead * sizeof *before);
-    argv += lead;
-    argv[0] = "git";
-    argv[1] = "-c";
-    argv[2] = "core.fsmonitor=false";
-    argv[3] = "--no-optional-locks";
-    argv[4] = "--literal-pathspecs"; // "[id].tsx" is a name, not a pattern
-    memcpy(argv + 5, args, n * sizeof *args);
-    argv -= lead;
+// Runs a program in dir and waits for it; what it wrote as errors is kept apart.
+static GitResult run(Arena *arena, const char *dir, const char *const *argv) {
     char errors[] = "/tmp/wye-git-XXXXXX";
     int fd = mkstemp(errors);
     if (fd >= 0) close(fd);
@@ -46,6 +32,89 @@ static GitResult run_git(Arena *arena, const char *dir, const char *const *befor
     return r;
 }
 
+// Cuts the next piece, up to a separator.
+static Str cut(Str *s, char sep) {
+    usize n = MIN(str_find_char(*s, sep), s->len);
+    Str piece = str_sub(*s, 0, n);
+    *s = str_sub(*s, n + 1, s->len);
+    return piece;
+}
+
+// --- a repository that is not trusted ---------------------------------------------------
+
+// The filters of .gitattributes: the commands a repository's configuration has git run on the
+// files it reads, whatever git was asked for, a status among it.
+#define FILTER_KEYS "^filter\\..*\\.(clean|smudge|process)$"
+
+// The first command the configuration of dir's own repository has git run by itself, as
+// "filter.x.clean in .git/config", or why that configuration cannot be read; empty when it
+// names none. The person's own configuration is theirs to write, and so is a file in a folder
+// they trusted: a worktree elsewhere has the configuration of its repository.
+static Str unsafe_command(Arena *arena, const char *dir) {
+    static const char *const list[] = {"git",           "config",     "--show-scope",
+                                       "--show-origin", "--includes", "-z",
+                                       "--get-regexp",  FILTER_KEYS,  NULL};
+    GitResult r = run(arena, dir, list);
+    // 1 says that no key is one of these, as it is where there is no repository.
+    if (r.code > 1)
+        return str_fmt(arena, "the configuration of the repository cannot be read: %.*s",
+                       STR_ARG(r.err));
+    // The scope, where it is written, then the key and its value on two lines, each ended by
+    // a NUL.
+    for (Str rest = r.out; rest.len;) {
+        Str scope = cut(&rest, 0), origin = cut(&rest, 0), entry = cut(&rest, 0);
+        if (!str_eq(scope, S("local")) && !str_eq(scope, S("worktree"))) continue;
+        if (str_starts_with(origin, S("file:"))) origin = str_sub(origin, 5, origin.len);
+        if (config_is_trusted(origin)) continue;
+        Str key = cut(&entry, '\n');
+        return str_fmt(arena, "%.*s in %.*s", STR_ARG(key), STR_ARG(origin));
+    }
+    return S("");
+}
+
+// Where git's command is among its arguments: after the "-c name=value" given before it.
+static u32 command_at(const char *const *args) {
+    u32 at = 0;
+    while (args[at] && args[at + 1] && !strcmp(args[at], "-c")) at += 2;
+    return at;
+}
+
+// Runs git after `before`, the words that come first on its command line (through NULL),
+// unless the folder is not trusted and its repository has git run a command of its own.
+static GitResult run_git(Arena *arena, const char *dir, const char *const *before,
+                         const char *const *args) {
+    bool trusted = config_is_trusted(str_from_cstr(dir));
+    Str command = trusted ? S("") : unsafe_command(arena, dir);
+    if (command.len)
+        return (GitResult){
+            .code = -1,
+            .err = str_fmt(arena, "the folder is not trusted to run %.*s", STR_ARG(command)),
+            .untrusted = true};
+    u32 n = 0; // mutate: ignore (a list names a command at least)
+    u32 lead = 0;
+    while (args[n]) n++;
+    while (before[lead]) lead++;
+    u32 room = lead + n + 7; // mutate: ignore (a slot more is not seen)
+    const char **argv = arena_alloc_n(arena, const char *, room);
+    memcpy(argv, before, lead * sizeof *before);
+    u32 k = lead;
+    argv[k++] = "git";
+    argv[k++] = "-c";
+    argv[k++] = "core.fsmonitor=false";
+    argv[k++] = "--no-optional-locks";
+    argv[k++] = "--literal-pathspecs"; // "[id].tsx" is a name, not a pattern
+    u32 at = command_at(args);
+    for (u32 i = 0; i < n; i++) {
+        argv[k++] = args[i];
+        // A submodule is a repository with a configuration of its own, which a look inside it
+        // would run the commands of: only the commit it is at is looked at.
+        if (i == at && !trusted && (!strcmp(args[i], "status") || !strcmp(args[i], "diff")))
+            argv[k++] = "--ignore-submodules=dirty";
+    }
+    argv[k] = NULL; // mutate: ignore (the arena's memory is zero already)
+    return run(arena, dir, argv);
+}
+
 GitResult git_run(Arena *arena, const char *dir, const char *const *args) {
     static const char *const none[] = {NULL};
     return run_git(arena, dir, none, args);
@@ -61,14 +130,6 @@ GitResult git_run_remote(Arena *arena, const char *dir, const char *const *args)
 }
 
 // --- status -----------------------------------------------------------------------------
-
-// Cuts the next piece, up to a separator.
-static Str cut(Str *s, char sep) {
-    usize n = MIN(str_find_char(*s, sep), s->len);
-    Str piece = str_sub(*s, 0, n);
-    *s = str_sub(*s, n + 1, s->len);
-    return piece;
-}
 
 static u32 number(Str s) {
     u32 n = 0;

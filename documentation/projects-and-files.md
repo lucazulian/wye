@@ -369,8 +369,13 @@ the data sources a project defines in `.wye/data_sources.json` connect to databa
 not start those until you have trusted the folder. The status bar's language server menu says
 "waiting for trust" for such a server.
 
-To trust a folder, choose **Help > Trust This Folder…** (enabled when a server is waiting), or
-**Trust This Folder** in the language servers menu of the status bar. The question offers:
+Git is one of them when the repository's own configuration names a filter, a command git runs
+on the files it reads: Wye does not run git in such a repository until its folder is trusted,
+and asks once. See [Git](git.md#a-repository-that-runs-commands).
+
+To trust a folder, choose **Help > Trust This Folder…** (enabled when a server or git is
+waiting), or **Trust This Folder** in the language servers menu of the status bar. The question
+offers:
 
 | Choice | Effect |
 | --- | --- |
@@ -386,8 +391,8 @@ the line from the file.
 ["/Users/me/src/myproject", "/Users/me/work"]
 ```
 
-See [Language servers](language-servers.md) and [Data sources](data-sources.md) for what each
-does before and after trust.
+See [Language servers](language-servers.md), [Data sources](data-sources.md) and
+[Git](git.md#a-repository-that-runs-commands) for what each does before and after trust.
 
 ### Large files
 

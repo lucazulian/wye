@@ -10,6 +10,9 @@
 void git_tick(App *app);
 // Something may have changed: look again shortly.
 void git_refresh(App *app);
+// Asks whether to trust the folder, when git is not run in it for want of that (the query
+// `git.trust` says why). False when git is run.
+bool git_ask_trust(App *app);
 // The folder git looks at: the project's own, or one added to it (see Git.root).
 const char *git_folder(const App *app);
 bool git_on_project(const App *app); // that folder is the project's own

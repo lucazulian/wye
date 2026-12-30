@@ -1,0 +1,17 @@
+# With "scrollbar.show" at "auto", the changes since the last commit are marked at the right
+# edge from the moment the file is opened, and stay there once the scroll bar has faded.
+project lines
+git
+window 800 300
+---
+disk-append a.txt new\n
+click tree "a.txt"
+expect scrollbars hidden
+expect scrollbar.git added 61%
+scroll pane 1 by 0 100
+expect scrollbars shown
+expect scrollbar.git added 61%
+advance 1400
+expect scrollbars hidden
+expect scrollbar.git added 61%
+quit

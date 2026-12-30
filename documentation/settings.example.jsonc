@@ -102,7 +102,9 @@
                                         // "system" means "auto"
         "git_diff": true,               // the lines changed since the last commit marked on
                                         // an editor's scroll bar: true (default)
-                                        // or false (no marks; the gutter keeps its bars)
+                                        // or false (no marks; the gutter keeps its bars).
+                                        // They stay when the bar fades; "show": "never"
+                                        // hides them too
         "diagnostics": "all",           // what a language server reports, marked there at
                                         // the right of the track: "all" (default),
                                         // "information" (and what is worse), "warning",

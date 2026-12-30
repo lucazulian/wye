@@ -297,6 +297,9 @@ src/platform   os.c files/clock, process.c, pty.c, socket.c, watch.c, channel.c,
                glue to a11y/atspi_bridge.h)
                record_avf.m: Objective-C, the system's video encoder (AVFoundation); record.c
                is the same interface where there is none
+src/telemetry  what the editor measures about itself: latencies, counts and gauges kept in
+               memory, an event log, hangs and crash reports (telemetry.c, diagnostics.c), who
+               used the processor (cpu.c) and the memory (memory.c). Nothing leaves the machine
 src/text       metric tree, rope, CRDT buffer, operation codec, documents, the encodings
                files are read and written in (encoding.c), diff, patch,
                three-way merge (merge3.c), multibuffer, search, the find bar's search of rows a
@@ -418,7 +421,7 @@ Modules are stacked; a module may only include modules below it. The CMake targe
 exact graph:
 
 ```
-wye_base <- wye_os <- wye_text <- wye_language <- wye_display <- wye_editor
+wye_base <- wye_os <- wye_telemetry <- wye_text <- wye_language <- wye_display <- wye_editor
 wye_text <- wye_workspace (also holds src/ui/layout.c)
 wye_base <- wye_term
 wye_text <- wye_a11y <- wye_window (the tree's texts are ropes)
@@ -600,7 +603,15 @@ TEST(rope_insert_at_end) {
 
 One behaviour per file: a header (`project FIXTURE`, `open PATH`, `settings JSON`, `keymap
 JSON`, `window W H`, `tags ...`, `watcher`, `exits N`, `model` for the scripted model, `git` for
-a project that is a repository, `github` (`gitlab`, `bitbucket`) for one with a scripted GitHub (GitLab, Bitbucket Cloud) of its own, `stash FILE` for one with a stashed change to `FILE`, `docker NAME` and `kube NAME` for a scripted Docker or kubectl playing `tests/data/docker/NAME.json` or `tests/data/kube/NAME.json`, `browser NAME` for a scripted browser playing `tests/data/browser/NAME.json`, `podman NAME` for a scripted podman program that serves `tests/data/docker/NAME.json`), a line `---`, then script commands, ending
+a project that is a repository, `github` (`gitlab`, `bitbucket`) for one with a scripted GitHub
+(GitLab, Bitbucket Cloud) of its own, `stash FILE` for one with a stashed change to `FILE`,
+`docker NAME` and `kube NAME` for a scripted Docker or kubectl playing
+`tests/data/docker/NAME.json` or `tests/data/kube/NAME.json`, `browser NAME` for a scripted
+browser playing `tests/data/browser/NAME.json`, `podman NAME` for a scripted podman program that
+serves `tests/data/docker/NAME.json`, `lsp` for one whose language servers start (the scripted
+`tests/fake_lsp.c`, named in `settings`), `signed-out` for a repository with a GitHub remote and
+no sign-in, `repo FOLDER NAME BRANCH` for a second repository beside the project), a line `---`,
+then script commands, ending
 with `quit`. `make app-test` runs them (`build/debug/wye_app_test`), each as
 `wye --test FILE --no-lsp PROJECT` with its own copy of `tests/app/fixtures/FIXTURE` and its own
 `WYE_CONFIG_DIR` under `build/app-test/`. In a test the clock moves only with `advance MS`, the

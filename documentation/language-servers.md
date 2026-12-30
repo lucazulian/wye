@@ -115,7 +115,7 @@ features, open the file first with Alt+Enter.
 | `toggle-inlay-hints` | | View > Toggle Inlay Hints | Inlay hints on or off for this run |
 | `language-servers` | | View > Language Servers | The list of servers (see below) |
 | `restart-language-servers` | | Help > Restart Language Servers | Stops every server and starts it again |
-| `trust-folder` | | Help > Trust This Folder… | Asks again whether to trust the project |
+| `trust-folder` | | Help > Trust This Folder… | Asks again whether to trust the project: for a server that waits, else for git, else for the project's own Python |
 | `server-log:NAME` | | | Opens the log of the server NAME, for example `server-log:clangd` |
 
 In completion, Up and Down (or Ctrl+P and Ctrl+N) choose an item, Enter and Tab accept it.
@@ -137,7 +137,8 @@ A server's error output goes to `logs/<server>.log` in the configuration folder 
 
 ## Default servers
 
-Each language has at most one server. The keys are the language names used in the settings.
+Each language has at most one server by default; `additional_servers` in the settings adds
+others. The keys are the language names used in the settings.
 
 | Language (settings name) | Server | How Wye gets it | Waits for trust |
 | --- | --- | --- | --- |
@@ -281,7 +282,7 @@ where it is and how it is read.
     // The other uses of the name at the cursor, tinted. Default: true.
     "document_highlights": true,
 
-    // A server's notes after a line ("3 references", "Run test"). Default: true.
+    // A server's notes above a line ("3 references", "Run test"). Default: true.
     "code_lens": true,
 
     // The server formats as you type its trigger characters (";", "}"...). Default: true.
