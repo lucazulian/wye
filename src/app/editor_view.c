@@ -558,6 +558,10 @@ static void update_swatches(EditorView *view) {
     scratch_end(scratch);
 }
 
+f32 eview_minimap_cell(f32 scale) {
+    return MAX(1, roundf(scale));
+}
+
 bool eview_update(EditorView *view, f64 dt, FontMetrics m, RectF area, f32 scale, u64 now_ns) {
     Editor *ed = view->ed;
     const Rope *rope = buf_text(editor_buffer(ed));
@@ -581,11 +585,11 @@ bool eview_update(EditorView *view, f64 dt, FontMetrics m, RectF area, f32 scale
         view->gutter_w += view->blame_w;
     }
     view->text_x = area.x + view->gutter_w + pad;
-    // The minimap: a strip left of the scroll bar, one pixel a column and two a row (times
-    // the display's scale), in a view of a file wide enough to spare it.
+    // The minimap: a strip left of the scroll bar, one point a column and two a row, in a view
+    // of a file wide enough to spare it.
     f32 map_w = roundf(MINIMAP_COLUMNS * scale), bar_w = roundf(14 * scale);
-    bool has_map = g_look.minimap && !view->plain && !(view->od && view->od->multi) &&
-                   area.w >= MINIMAP_MIN_WIDTH * map_w;
+    bool has_map = g_look.minimap && view->minimap_fonts && !view->plain &&
+                   !(view->od && view->od->multi) && area.w >= MINIMAP_MIN_WIDTH * map_w;
     view->minimap =
         has_map ? (RectF){area.x + area.w - bar_w - map_w, area.y, map_w, area.h} : (RectF){0};
     view->minimap_line = roundf(2 * scale);
@@ -1204,8 +1208,21 @@ bool eview_minimap(EditorView *view, u32 *rows, u32 *first, u32 *last, u32 *top,
     return true;
 }
 
-// The whole text in small: each row a thin line of runs in the colors of its syntax, the
-// rows on screen under a lighter band.
+// The glyph of a character of the minimap. Those of ASCII, nearly all of them, are found once
+// for each drawing.
+static AtlasGlyph minimap_glyph(FontSet *fonts, Str text, AtlasGlyph *ascii, bool *known) {
+    u8 ch = (u8)text.ptr[0];
+    bool plain = text.len == 1 && ch < 128;
+    if (plain && known[ch]) return ascii[ch];
+    const ShapedLine *line = fontset_shape(fonts, text);
+    AtlasGlyph g = {0};
+    if (line->count) g = fontset_glyph(fonts, line->glyphs[0].font, line->glyphs[0].glyph_id, 0);
+    if (plain) ascii[ch] = g, known[ch] = true;
+    return g;
+}
+
+// The whole text in small letters, each row in the colors of its syntax, the rows on screen
+// under a lighter band.
 static void draw_minimap(EditorView *view, Renderer *r, f32 scale) {
     RectF strip = view->minimap;
     DisplayMap *dm = editor_display(view->ed);
@@ -1213,7 +1230,7 @@ static void draw_minimap(EditorView *view, Renderer *r, f32 scale) {
     u32 rows = dmap_row_count(dm), fit = minimap_fit(view);
     u32 first = minimap_first(view);
     u32 last = MIN(first + fit, rows);
-    f32 line = view->minimap_line, cell = MAX(1, roundf(scale));
+    f32 line = view->minimap_line, cell = eview_minimap_cell(scale);
     gfx_clip(r, &strip);
     gfx_rect(r, strip, g_theme.background);
     gfx_rect(r, (RectF){strip.x, strip.y, MAX(1, roundf(scale)), strip.h}, g_theme.gutter_line);
@@ -1229,29 +1246,20 @@ static void draw_minimap(EditorView *view, Renderer *r, f32 scale) {
         syntax_highlight(view->syntax, from, to, bytes);
         styles = (Styles){bytes, from, to};
     }
+    AtlasGlyph ascii[128];
+    bool known[128] = {0};
+    f32 left = strip.x + roundf(3 * scale);
     for (u32 k = 0; k < n; k++) {
         const DisplayRow *row = &drows[k];
-        f32 y = strip.y + (f32)k * line;
-        u32 i = 0;
-        while (i < row->count && row->clusters[i].col < MINIMAP_COLUMNS) {
+        f32 baseline = strip.y + (f32)k * line + roundf(line * 0.75f);
+        for (u32 i = 0; i < row->count && row->clusters[i].col < MINIMAP_COLUMNS; i++) {
             const DisplayCluster *c = &row->clusters[i];
-            if (is_blank(c) || c->kind == CLUSTER_INLAY) {
-                i++;
-                continue;
-            }
-            // A run of what is not blank in one color.
-            u8 style = style_at(&styles, c->offset);
-            u32 j = i + 1;
-            while (j < row->count && !is_blank(&row->clusters[j]) &&
-                   row->clusters[j].kind == CLUSTER_TEXT &&
-                   style_at(&styles, row->clusters[j].offset) == style)
-                j++;
-            u32 end = MIN(row->clusters[j - 1].col + row->clusters[j - 1].width, MINIMAP_COLUMNS);
-            gfx_rect(r,
-                     (RectF){strip.x + roundf(3 * scale) + (f32)c->col * cell, y,
-                             (f32)(end - c->col) * cell, MAX(1, line - cell)},
-                     color_alpha(theme_syntax(style), 0.6f));
-            i = j;
+            if (is_blank(c) || c->kind == CLUSTER_INLAY) continue;
+            AtlasGlyph g = minimap_glyph(view->minimap_fonts, c->text, ascii, known);
+            if (!g.w) continue;
+            gfx_glyph(r, left + (f32)c->col * cell + (f32)g.left, baseline - (f32)g.top, (f32)g.w,
+                      (f32)g.h, (f32)g.x, (f32)g.y, theme_syntax(style_at(&styles, c->offset)),
+                      g.color);
         }
     }
     scratch_end(scratch);

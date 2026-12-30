@@ -111,9 +111,9 @@ cursor steps over it and nothing of it is saved. Clicking it opens the
 In a file of another language, the squares are those of the colors its language server
 finds, where it finds any (see [Language servers](language-servers.md)).
 
-**The minimap.** A file opens with a strip left of the scroll bar that shows it in small: one
-thin line for each row, each word a bar in the color of its syntax, the first 90 columns. A
-lighter band covers the rows on screen. Drag the band and the text follows it: from the top of
+**The minimap.** A file opens with a strip left of the scroll bar that shows it in small: its
+text in tiny letters of the editor's font, in the colors of the syntax, one point a column and
+two a row, the first 90 columns. A lighter band covers the rows on screen. Drag the band and the text follows it: from the top of
 the strip to its bottom is the whole file. A press outside the band first brings the row under
 the pointer to the middle of the view, and a drag goes on from there. When the file has more
 rows than the strip has lines, the strip shows a window of them that moves with the scrolling,
@@ -657,12 +657,14 @@ stays. Numbers out of range are clamped.
 - `windows.quit_when_last_window_closes` has a test of how it is read, not of what it does:
   a hidden run always ends with its last window.
 - Font zoom is not saved, and Reset Zoom ignores `font_size`.
-- The minimap has no marks of its own (changes, diagnostics, matches: those are on the scroll
-  bar), shows no more than the first 90 columns, and is not drawn in a view narrower than six
-  times its width, in a tab of excerpts (search results, a review), or in a field. It is
-  either always there or never: it does not come and go with the scrolling. Words are bars,
-  not small letters. Of a line that is not wrapped it reads the first 1440 bytes, and over
-  more than 1 MB of text it has one color.
+- The minimap has no marks of its own (changes, diagnostics, matches: those are on the scroll bar),
+  shows no more than the first 90 columns, and is not drawn in a view narrower than six times its
+  width, in a tab of excerpts (search results, a review), in the sides of the merge editor, a
+  notebook's cell or a field. It is either always there or never: it does not come and go with the
+  scrolling. Its letters can be told apart on a display of high density; on one of 1 pixel a point a
+  letter is a dot. They are all in the regular style, without bold, italics or ligatures. Of a line
+  that is not wrapped it reads the first 1440 bytes, and over more than 1 MB of text it has one
+  color.
 - Indent guides do not mark the level the cursor is in, and are not drawn in tabs of
   excerpts. Their step is the indent width of the tab, not what a file's own lines suggest.
 - Without a syntax tree, quotes pair only within one line of 64 KB at most, and a quote

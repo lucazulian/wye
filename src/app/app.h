@@ -378,6 +378,7 @@ typedef struct EditorView {
     // the height of one of its lines; while it is dragged, where the pointer took it and how
     // far down the text was scrolled then (0 to 1).
     RectF minimap;
+    FontSet *minimap_fonts; // what it is written in; a view without them has no minimap
     f32 minimap_line;
     f32 minimap_grab_y;
     f64 minimap_grab_scrolled;
@@ -406,6 +407,8 @@ const ViewRun *eview_run_on_row(EditorView *view, u32 row);
 // A runnable of the file at path, its templates filled for that file.
 void eview_fill_run(const Runnable *f, const char *path, ViewRun *out);
 // Lays out, follows the cursor and advances animations. True while moving.
+// The width of a character in the minimap, in pixels.
+f32 eview_minimap_cell(f32 scale);
 bool eview_update(EditorView *view, f64 dt, FontMetrics metrics, RectF area, f32 scale, u64 now_ns);
 void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 now_ns);
 void eview_scroll_by(EditorView *view, f64 dx, f64 dy, bool smooth);
@@ -1335,6 +1338,7 @@ struct AppWindow {
     // The sets below are those of this group, which other windows may draw with too.
     FontGroup *font_group;
     FontSet *fonts;    // the text's
+    FontSet *minimap_fonts; // the text's, in the size of the minimap's cells
     FontSet *ui_fonts; // lists, tabs, bars and menus; the same set unless the settings differ
     // Parts of the window with a font of their own in the settings; otherwise the same set
     // as ui_fonts (term_fonts: as fonts).

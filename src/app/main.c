@@ -90,6 +90,7 @@ struct FontGroup {
     char sizes[768];      // their sizes in pixels, line heights and features, as set now
     u32 users;            // windows drawing with it
     FontSet *fonts, *ui_fonts, *area[4];
+    FontSet *minimap; // the text's fonts in the size of the minimap's cells
     // What the settings' font names were found as: the text's font and its fallbacks.
     char text_paths[5][1024];
     u32 text_count;
@@ -167,6 +168,7 @@ static void font_group_free(Wye *wye, FontGroup *g) {
     for (u32 i = 0; i < ARRAY_LEN(g->area); i++)
         if (g->area[i] != g->ui_fonts && g->area[i] != g->fonts) fontset_free(g->area[i]);
     if (g->ui_fonts != g->fonts) fontset_free(g->ui_fonts);
+    fontset_free(g->minimap);
     fontset_free(g->fonts);
     free(g);
 }
@@ -181,6 +183,7 @@ static void window_take_fonts(App *app, FontGroup *g) {
     w->font_group = g;
     w->fonts = g ? g->fonts : NULL;
     w->ui_fonts = g ? g->ui_fonts : NULL;
+    w->minimap_fonts = g ? g->minimap : NULL;
     w->tab_fonts = g ? g->area[0] : NULL;
     w->tree_fonts = g ? g->area[1] : NULL;
     w->status_fonts = g ? g->area[2] : NULL;
@@ -199,7 +202,7 @@ static bool area_own(const AreaFont *a) {
 
 // What the sizes of a group are for these settings on a display of this density.
 typedef struct FontSizes {
-    f32 size, ui_size, area[4], area_line[4];
+    f32 size, ui_size, minimap_cell, area[4], area_line[4];
     const char *area_features[4];
 } FontSizes;
 
@@ -207,6 +210,11 @@ static void font_group_resize(FontGroup *g, const Settings *s, const FontSizes *
     if (fontset_metrics(g->fonts).size != z->size) fontset_set_size(g->fonts, z->size);
     fontset_set_line_height(g->fonts, s->line_height);
     fontset_set_features(g->fonts, s->font_features);
+    // The size at which a character of the text is as wide as a cell of the minimap.
+    FontMetrics m = fontset_metrics(g->fonts);
+    f32 small = m.size * z->minimap_cell / MAX(m.space_width, 1);
+    if (g->minimap && fontset_metrics(g->minimap).size != small)
+        fontset_set_size(g->minimap, small);
     if (g->ui_fonts != g->fonts) {
         if (fontset_metrics(g->ui_fonts).size != z->ui_size)
             fontset_set_size(g->ui_fonts, z->ui_size);
@@ -243,6 +251,7 @@ static FontGroup *font_group_new(App *app, const char *made_from, bool own_ui, b
         free(g);
         return NULL;
     }
+    g->minimap = fontset_new_shared(g->fonts, paths, count, 2);
     g->ui_fonts = g->fonts;
     const char *ui_paths[1 + ARRAY_LEN(paths)];
     u32 ui_count = 0;
@@ -285,7 +294,7 @@ bool app_update_fonts(App *app) {
              s->font_fallbacks[0], s->font_fallbacks[1], s->font_fallbacks[2], s->font_fallbacks[3],
              s->ui_font, own_ui, areas[0]->font, areas[1]->font, areas[2]->font, areas[3]->font,
              area_own(areas[0]), area_own(areas[1]), area_own(areas[2]), term_own);
-    FontSizes z = {.size = s->font_size * w->scale};
+    FontSizes z = {.size = s->font_size * w->scale, .minimap_cell = eview_minimap_cell(w->scale)};
     f32 ui_pt = s->ui_font_size > 0 ? s->ui_font_size : s->font_size;
     z.ui_size = ui_pt * w->scale;
     for (u32 i = 0; i < ARRAY_LEN(areas); i++) {
@@ -372,6 +381,7 @@ static bool update_views(App *app, Pane *p, f64 dt, FontMetrics m) {
     if (p->tabs.items[p->active]->kind != TAB_TEXT)
         return preview_update(app, p->tabs.items[p->active], dt, p->content);
     Tab *t = p->tabs.items[p->active];
+    t->view.minimap_fonts = app->win->minimap_fonts;
     f64 x = t->view.scroll_x, y = t->view.scroll_y;
     bool moving =
         eview_update(&t->view, dt, m, merge_layout(app, t, compare_layout(app, t, p->content)),
@@ -384,6 +394,7 @@ static bool update_views(App *app, Pane *p, f64 dt, FontMetrics m) {
 static void draw_frame(App *app) {
     const FontGroup *g = app->win->font_group;
     fontset_begin_frame(g->fonts);
+    if (g->minimap) fontset_begin_frame(g->minimap);
     if (g->ui_fonts != g->fonts) fontset_begin_frame(g->ui_fonts);
     for (u32 i = 0; i < ARRAY_LEN(g->area); i++)
         if (g->area[i] != g->fonts && g->area[i] != g->ui_fonts) fontset_begin_frame(g->area[i]);
