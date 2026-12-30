@@ -82,6 +82,9 @@ contents are what its last revision holds adds nothing. Damaged files are not tr
 of an index that does not parse is left out, contents that are not what their name says are
 not shown, and a kept undo that does not read back is dropped.
 
+Wye > Clean Up Files… removes the history of every project, kept undo included: see
+[Clean up files](clean-up.md).
+
 ## Limits
 
 - Only files inside the project folder are recorded; folders added to the project, files

@@ -295,7 +295,8 @@ containers are built and tested by machine, some not yet with a real counterpart
   graph by namespace, read only through kubectl, with health, pods, events and logs; statistics of the project
   or a folder (languages, lines of code, comments, folders, the longest files). Wye says when
   a newer release, or new commits of `main`, exist ([Updates](documentation/updates.md)); it
-  installs nothing.
+  installs nothing. It also says when its own logs, downloads and history take more than a
+  limit, and removes them when asked ([Clean up files](documentation/clean-up.md)).
 - **Working with others and with models**: a folder shared over the network through a relay
   that cannot read the traffic, a remote folder edited over ssh or inside a container
   (`wye-host` on the far side), an AI agent that follows the project's rules file
@@ -375,6 +376,7 @@ other side of the protocol, so the outcome is the same on every run.
 | Circuit boards | [Circuit boards](documentation/circuit-boards.md) | built; checked with unit, property and application tests and a fuzz target on small hand-written boards, not yet on boards from real projects |
 | 3D models | [3D models](documentation/3d-models.md) | built; the STL reader and the renderer checked with unit, property and mutation tests and a fuzz target, the tab with application tests on two small hand-written models on macOS (Metal); not yet on models from real projects, nor on Linux |
 | Updates | [Updates](documentation/updates.md) | built; the answers read checked with unit, property and mutation tests and a fuzz target, Check for Updates, the status bar's item and the card with application tests against a scripted GitHub; the check made by itself at start and a request to the real GitHub not yet seen by a person |
+| Clean up files | [Clean up files](documentation/clean-up.md) | built; what is measured, removed and kept checked with unit, property and mutation tests on folders made for the test, the About panel, the list and the warning with application tests; a clean up of a real configuration not yet done by a person |
 | Application tests | [Application tests](documentation/testing.md) | assertions, named targets, runner, fixtures and controlled clock built; no golden images, no events through SDL, no record and replay |
 
 Every page ends with a "Limits" section that says what the feature does not do.
@@ -400,7 +402,7 @@ each with its keys, menus and settings. Start from:
 The other pages (editing, display, projects and files, search, previews, languages, language
 servers, accessibility, hot exit, local history, terminal and tasks, code coverage, git, review, pull requests, debugger, Python,
 boards and microcontrollers, data sources, containers, project statistics, telemetry,
-updates, collaboration, AI agent, inline assistant, EditorConfig, HTML tags and Emmet, edit
+updates, cleaning up files, collaboration, AI agent, inline assistant, EditorConfig, HTML tags and Emmet, edit
 predictions, extensions) are listed in
 [documentation/README.md](documentation/README.md).
 
@@ -591,7 +593,7 @@ its range. Settings of one feature are on its page: language servers (`lsp`,
 (`inline_blame`, `git`: blame column, commit messages, pull, pull requests), large files (`large_files`: read in the background, plain, read-only), the project scan (`file_scan_exclusions`,
 `file_scan_inclusions`), the review (`review`), code coverage (`coverage`), comparing two files (`compare`), collaboration (`collab`), the agent (`ai`,
 `mcp_servers`, `agents`), edit predictions (`edit_predictions`), voice input (`voice`), screen recording (`record`), data sources
-(`data_sources`), local history (`local_history`), modal editing (`modal_editing`, `modal`), zen mode (`zen_mode`), accessibility (`accessibility`), telemetry (`telemetry`) and the check for a newer Wye (`updates`); [documentation/settings.md](documentation/settings.md#settings-described-elsewhere)
+(`data_sources`), local history (`local_history`), modal editing (`modal_editing`, `modal`), zen mode (`zen_mode`), accessibility (`accessibility`), telemetry (`telemetry`) the check for a newer Wye (`updates`) and the limit of the files it keeps (`storage`); [documentation/settings.md](documentation/settings.md#settings-described-elsewhere)
 has the table.
 
 Secrets are never written in the settings. The model key is read from the environment variable

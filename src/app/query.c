@@ -983,6 +983,11 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
         *out = http_client_response(app, arena);
     } else if (IS("about")) {
         *out = app->win->about_open ? S("open") : S("closed");
+    } else if (IS("storage")) {
+        // What Wye's own files take, as the About panel says it.
+        char text[64];
+        cleanup_usage_text(app, text, sizeof text);
+        *out = str_dup(arena, str_from_cstr(text));
     } else if (IS("macro.recording")) {
         *out = macro_recording(app) ? S("true") : S("false");
     } else if (IS("macro.steps")) {
@@ -1178,6 +1183,7 @@ Str app_query_dump(App *app, Arena *arena) {
                                           "remote.cursors",
                                           "conflicts",
                                           "about",
+                                          "storage",
                                           "performance",
                                           "telemetry",
                                           "device",

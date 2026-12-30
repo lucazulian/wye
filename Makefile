@@ -156,10 +156,10 @@ screenshots: debug
 		sips -s format png build/screenshots/$$name.bmp \
 			--out documentation/screenshots/review-$$name.png > /dev/null || exit 1; \
 	done
-	@for name in agent-threads agent-threads-overview agent-plan agent-delegate agent-follow markdown-preview mermaid notebook python data-table spreadsheet settings-editor update theme-picker containers podman kubernetes modal-editing accessibility 3d-model 3d-model-text circuit-board circuit-board-text debugger http-client merge-conflict opened-change project-list coverage menu-bar-icon; do \
+	@for name in agent-threads agent-threads-overview agent-plan agent-delegate agent-follow markdown-preview mermaid notebook python data-table spreadsheet settings-editor update theme-picker containers podman kubernetes modal-editing accessibility 3d-model 3d-model-text circuit-board circuit-board-text debugger http-client merge-conflict opened-change project-list coverage menu-bar-icon about; do \
 		sips -s format png build/screenshots/$$name.bmp \
 			--out documentation/screenshots/$$name.png > /dev/null || exit 1; \
-	done; echo "screenshots: documentation/screenshots/review-*.png, agent-threads*.png, agent-plan.png, agent-delegate.png, agent-follow.png, markdown-preview.png, mermaid.png, notebook.png, python.png, data-table.png, spreadsheet.png, settings-editor.png, update.png, theme-picker.png, containers.png, podman.png, kubernetes.png, modal-editing.png, accessibility.png, 3d-model.png, 3d-model-text.png, circuit-board.png, circuit-board-text.png, debugger.png, http-client.png, merge-conflict.png, opened-change.png, project-list.png, coverage.png, menu-bar-icon.png"
+	done; echo "screenshots: documentation/screenshots/review-*.png, agent-threads*.png, agent-plan.png, agent-delegate.png, agent-follow.png, markdown-preview.png, mermaid.png, notebook.png, python.png, data-table.png, spreadsheet.png, settings-editor.png, update.png, theme-picker.png, containers.png, podman.png, kubernetes.png, modal-editing.png, accessibility.png, 3d-model.png, 3d-model-text.png, circuit-board.png, circuit-board-text.png, debugger.png, http-client.png, merge-conflict.png, opened-change.png, project-list.png, coverage.png, menu-bar-icon.png, about.png"
 	@rm -rf $(README_SHOTS) && mkdir -p $(README_SHOTS)/project/queries $(README_SHOTS)/project/tests
 	@cp -R documentation extensions icons src AGENTS.md CMakeLists.txt Makefile README.md $(README_SHOTS)/project/
 	@cp -R queries/c $(README_SHOTS)/project/queries/ && cp tests/*.c tests/*.h $(README_SHOTS)/project/tests/

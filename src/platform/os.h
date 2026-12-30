@@ -76,6 +76,10 @@ bool os_write_file_with(const char *path, Str data, const OsWriteCalls *calls);
 // The system's calls, for a test that replaces only some of them.
 extern const OsWriteCalls os_write_calls;
 bool os_remove_file(const char *path);
+// Removes a file, or a folder with everything in it. A symbolic link is removed, never
+// followed. True when nothing is left at `path`; false, with the rest removed, when something
+// could not be.
+bool os_remove_tree(const char *path);
 // Whether Alt with a key types a character of its own (Option on macOS), so that it cannot
 // also be a terminal's Meta.
 bool os_alt_types_text(void);
@@ -134,5 +138,9 @@ typedef struct OsChildUsage {
 } OsChildUsage;
 // The children of this process and the processes named above, up to cap. Returns how many.
 u32 os_children_usage(OsChildUsage *out, u32 cap);
+
+// Whether another process of this user was started with `path`, or something under it, in its
+// command line: the program itself, or the script or the model it was given.
+bool os_path_running(const char *path);
 
 #endif

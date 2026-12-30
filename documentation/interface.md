@@ -75,7 +75,7 @@ one column.
 - A comment in the review is at most 760 points wide, so that its lines stay readable; the
   card of a file is as wide as the view. Their right edges differ on a wide window.
 - Lists of rows (the file tree, the git panel, the picker) keep their own row heights.
-- The two buttons of the About panel, the Revert of a change in the review and the small
+- The three buttons of the About panel, the Revert of a change in the review and the small
   buttons over a message of the agent are still drawn by their own code, with the same corners.
 - How the controls are drawn is not pinned by a headless test: no property or mutation test
   reaches drawing code. The application tests click the controls by name, and the pictures of

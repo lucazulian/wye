@@ -204,6 +204,11 @@ typedef struct TelemetrySettings {
     bool status_bar;  // its button beside the CPU meter, while either is on
 } TelemetrySettings;
 
+// "storage": the files Wye keeps for itself and can do without (workspace/storage.h).
+typedef struct StorageSettings {
+    f32 limit_mb; // more than this is warned about; 0: never
+} StorageSettings;
+
 // "updates": whether a newer Wye is looked for, and of which kind.
 typedef enum UpdateChannel {
     UPDATES_STABLE,   // releases
@@ -630,6 +635,7 @@ typedef struct Settings {
     CompareSettings compare;
     TelemetrySettings telemetry;
     UpdateSettings updates;
+    StorageSettings storage;
     ContainersSettings containers;
     KubernetesSettings kubernetes;
     PodmanSettings podman;

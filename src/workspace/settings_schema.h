@@ -300,6 +300,7 @@ typedef struct SettingRow {
     X(telemetry_status_bar, "telemetry.status_bar", BOOL, 0, "Telemetry", 0, 0, NULL, "The Telemetry button in the status bar") \
     X(updates_channel, "updates.channel", ENUM, 0, "Updates", 0, 0, "stable|unstable|off", "What is looked for: releases, commits of the main branch, or nothing") \
     X(updates_api, "updates.api", STRING, 0, "Updates", 0, 0, NULL, "The repository asked, in the hosting service's API; empty for Wye's own") \
+    X(storage_limit, "storage.limit_mb", NUMBER, SETTING_ZERO, "Storage", 0.001, 1000000, NULL, "Files Wye can do without that take more MB than this are warned about; 0 for no warning") \
     X(containers_host, "containers.host", STRING, 0, "Containers", 0, 0, NULL, "Where Docker listens, unix:///path; empty to find it") \
     X(containers_stats, "containers.stats", BOOL, 0, "Containers", 0, 0, NULL, "Live CPU and memory on the cards") \
     X(containers_interval, "containers.stats_interval_ms", NUMBER, SETTING_INTEGER, "Containers", 1000, 30000, NULL, "Milliseconds between two readings of the stats") \

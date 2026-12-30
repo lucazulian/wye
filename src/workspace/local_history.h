@@ -80,6 +80,9 @@ typedef struct LhistPruned {
 // Applies the limits as of now_ms: drops what is older than max_age_ms, then the oldest
 // revisions until the contents take at most max_bytes, then removes the blobs nothing names.
 void lhist_prune(Str dir, i64 now_ms, const LhistLimits *limits, LhistPruned *out);
+// Forgets the whole history of a project, kept undo included. False when a part of it could not
+// be removed.
+bool lhist_forget(Str dir);
 // Bytes the contents take now.
 u64 lhist_size(Str dir);
 

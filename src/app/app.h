@@ -35,6 +35,7 @@
 //   pcb_view.c     circuit boards drawn from their Gerber, drill and KiCad files
 //   mesh_view.c    3D models drawn from their STL files, turned with the pointer
 //   about.c        the About panel
+//   cleanup.c      the files Wye keeps for itself: their size, the warning, Clean Up Files…
 //   tray.c         the icon in the system's menu bar and its menu
 //   defaults.c     the default settings and keys, as read-only tabs
 //   assist.c       what language servers offer: completion (with user snippets), hover...
@@ -141,6 +142,7 @@
 #include "workspace/python_env.h"
 #include "workspace/conflict.h"
 #include "workspace/disk_usage.h"
+#include "workspace/storage.h"
 #include "workspace/editorconfig.h"
 #include "workspace/git.h"
 #include "workspace/rebase.h"
@@ -915,6 +917,8 @@ typedef struct PickItem {
     u32 ref; // what the item stands for: action index, entry index, choice number
 } PickItem;
 
+typedef enum AboutButton { ABOUT_OK, ABOUT_COPY, ABOUT_CLEAN_UP, ABOUT_BUTTONS } AboutButton;
+
 typedef struct App App;
 typedef struct AppWindow AppWindow;
 typedef struct Wye Wye;
@@ -1309,8 +1313,8 @@ struct AppWindow {
     RectF peek_hot;
     ContextMenu ctx;
     bool about_open;
-    int about_button;       // 0 OK, 1 Copy
-    RectF about_buttons[2]; // where they were drawn
+    int about_button;                   // an AboutButton
+    RectF about_buttons[ABOUT_BUTTONS]; // where they were drawn
     struct {
         bool on;
         bool reveal;            // the hidden status bar is shown under the pointer
@@ -1667,6 +1671,11 @@ struct Wye {
     Array(char *) unkept;
     // update.c: the check for a newer Wye and what it found. NULL until it is first needed.
     struct UpdateCheck *update;
+    // cleanup.c: the bytes Wye's own files take, by StorageKind, as last measured.
+    struct {
+        bool asked, measured, over;
+        u64 bytes[STORAGE_KINDS];
+    } storage;
     // tray.c: the icon in the system's menu bar.
     struct {
         bool shown;
@@ -2706,6 +2715,16 @@ void about_draw(App *app);
 bool about_event(App *app, const Event *ev);
 // "0.6.0+release.7.c976cc0a1b2c"
 void about_version(char *out, usize cap);
+
+// cleanup.c
+// The first call of the process measures the files Wye keeps. Any measure that finds them gone
+// over "storage.limit_mb" warns in the status bar.
+void cleanup_tick(App *app);
+// Measures them again, in the background.
+void cleanup_measure(App *app);
+// "6.4 MB", or "2.6 GB, over the limit of 50 MB" and true.
+bool cleanup_usage_text(const App *app, char *out, usize cap);
+void act_clean_up_files(App *app, int a, int b);
 
 // menus.c
 // (Re)builds the menu bar from the keymap and the recent folders.

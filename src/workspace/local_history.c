@@ -556,6 +556,15 @@ void lhist_prune(Str dir, i64 now_ms, const LhistLimits *limits, LhistPruned *ou
     unlock();
 }
 
+bool lhist_forget(Str dir) {
+    ArenaMark scratch = scratch_begin(NULL);
+    lock(); // mutate: ignore (see lhist_list)
+    bool gone = os_remove_tree(str_cstr(scratch.arena, dir));
+    unlock();
+    scratch_end(scratch);
+    return gone;
+}
+
 u64 lhist_size(Str dir) {
     ArenaMark scratch = scratch_begin(NULL);
     Arena *a = scratch.arena;

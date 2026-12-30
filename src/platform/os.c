@@ -16,6 +16,7 @@
 #include <mach/mach.h>
 #include <mach/mach_time.h>
 #include <malloc/malloc.h>
+#include <sys/sysctl.h>
 #else
 #include <malloc.h>
 #endif
@@ -340,6 +341,24 @@ bool os_write_file(const char *path, Str data) {
 
 bool os_remove_file(const char *path) {
     return unlink(path) == 0;
+}
+
+bool os_remove_tree(const char *path) {
+    struct stat st;
+    if (lstat(path, &st) != 0) return errno == ENOENT;
+    if (!S_ISDIR(st.st_mode)) return unlink(path) == 0;
+    DIR *d = opendir(path);
+    for (struct dirent *e; d && (e = readdir(d)) != NULL;) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        usize n = strlen(path) + strlen(e->d_name) + 2;
+        char *child = malloc(n);
+        ASSERT(child);
+        snprintf(child, n, "%s/%s", path, e->d_name);
+        os_remove_tree(child); // what stays makes the rmdir below fail
+        free(child);
+    }
+    if (d) closedir(d);
+    return rmdir(path) == 0;
 }
 
 bool os_make_dir(const char *path) {
@@ -831,3 +850,93 @@ u32 os_children_usage(OsChildUsage *out, u32 cap) {
     pthread_mutex_unlock(&g_child_lock);
     return count;
 }
+
+// --- what runs from a folder -------------------------------------------------------------------
+
+// A command line, as the system keeps it: the words one after the other, each ended by a NUL.
+static bool names_path(const char *words, usize len, const char *path) {
+    usize n = strlen(path);
+    for (usize i = 0; i + n <= len; i++)
+        if (!memcmp(words + i, path, n) &&
+            (i + n == len || words[i + n] == 0 || words[i + n] == '/'))
+            return true;
+    return false;
+}
+
+#ifdef __APPLE__
+
+bool os_path_running(const char *path) {
+    int most = 0;
+    usize size = sizeof most;
+    if (sysctl((int[]){CTL_KERN, KERN_ARGMAX}, 2, &most, &size, NULL, 0) != 0) return false;
+    int all[] = {CTL_KERN, KERN_PROC, KERN_PROC_UID, (int)getuid()};
+    if (sysctl(all, 4, NULL, &size, NULL, 0) != 0) return false;
+    size += 64 * sizeof(struct kinfo_proc); // those started meanwhile
+    struct kinfo_proc *procs = malloc(size);
+    char *words = malloc((usize)most);
+    ASSERT(procs && words);
+    if (sysctl(all, 4, procs, &size, NULL, 0) != 0) size = 0;
+    bool found = false;
+    for (usize i = 0; i < size / sizeof *procs && !found; i++) {
+        int pid = procs[i].kp_proc.p_pid, argc = 0;
+        usize len = (usize)most;
+        if (pid == (int)getpid() ||
+            sysctl((int[]){CTL_KERN, KERN_PROCARGS2, pid}, 3, words, &len, NULL, 0) != 0 ||
+            len < sizeof argc)
+            continue;
+        // The number of words, the program's path, NULs, the words, then the environment,
+        // which may name the folder for reasons of its own.
+        memcpy(&argc, words, sizeof argc);
+        usize at = sizeof argc, start = at;
+        while (at < len && words[at]) at++;
+        if (names_path(words + start, at - start, path)) {
+            found = true;
+            break;
+        }
+        while (at < len && !words[at]) at++;
+        start = at;
+        for (int k = 0; k < argc && at < len; k++) {
+            while (at < len && words[at]) at++;
+            if (at < len) at++;
+        }
+        found = names_path(words + start, at - start, path);
+    }
+    free(words);
+    free(procs);
+    return found;
+}
+
+#else
+
+bool os_path_running(const char *path) {
+    DIR *d = opendir("/proc");
+    if (!d) return false;
+    bool found = false;
+    for (struct dirent *e; !found && (e = readdir(d)) != NULL;) {
+        char *end, file[64];
+        long pid = strtol(e->d_name, &end, 10);
+        if (*end || pid <= 0 || pid == (long)getpid()) continue;
+        snprintf(file, sizeof file, "/proc/%ld/cmdline", pid);
+        FILE *f = fopen(file, "r");
+        if (!f) continue;
+        char *words = NULL;
+        usize len = 0, cap = 0;
+        for (;;) {
+            if (len == cap) {
+                cap = cap ? cap * 2 : 4096;
+                words = realloc(words, cap);
+                ASSERT(words);
+            }
+            usize got = fread(words + len, 1, cap - len, f);
+            if (!got) break;
+            len += got;
+        }
+        fclose(f);
+        found = names_path(words, len, path);
+        free(words);
+    }
+    closedir(d);
+    return found;
+}
+
+#endif

@@ -81,6 +81,7 @@ each key with its default and the values it takes. All the keys together are als
 | [Kubernetes](kubernetes.md) | A cluster as a graph by namespace, read only, through kubectl: health, links, pods, events, logs |
 | [Telemetry](telemetry.md) | Local metrics, the event log, crash and hang reports, the telemetry panel |
 | [Updates](updates.md) | Being told of a newer release, or of new commits: the check, the status bar's item, the card |
+| [Clean up files](clean-up.md) | How much the files Wye keeps for itself take, the warning over a limit, and their removal |
 
 ## Working with others and with models
 

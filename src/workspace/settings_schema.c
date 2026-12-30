@@ -40,6 +40,7 @@ static const char *const k_groups[] = {
     "Local history",
     "Telemetry",
     "Updates",
+    "Storage",
     "Containers",
     "Podman",
     "Kubernetes",

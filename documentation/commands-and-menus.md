@@ -95,6 +95,7 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | --- | --- | --- |
 | About Wye | `about` |  |
 | Check for Updates… | `check-for-updates` |  |
+| Clean Up Files… | `clean-up-files` |  |
 | Settings > Settings Editor… | `open-settings-editor` |  |
 | Settings > Open Settings | `open-settings` | `cmd-,` |
 | Settings > Open Default Settings | `open-default-settings` |  |
@@ -798,7 +799,8 @@ is where the action is in the menu bar, when it is there.
 
 | Action | Default key | Menu | What it does |
 | --- | --- | --- | --- |
-| `about` |  | Wye > About Wye | Shows the About window: version and build |
+| `about` |  | Wye > About Wye | Shows the About window: version and build, and what the files Wye can do without take |
+| `clean-up-files` |  | Wye > Clean Up Files… | Lists the files Wye can do without, with their sizes, and removes the kind chosen |
 | `accessibility-help` | `alt-f1` | Help > Accessibility Help | Opens a text that says where the focus is and the keys that apply there |
 | `accessibility-where` |  | Help > Accessibility > Where Is the Focus | Says what has the keyboard, for a screen reader |
 | `accept-inline-completion` | `tab` |  | Accepts the inline completion shown as grey text |

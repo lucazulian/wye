@@ -375,6 +375,36 @@ TEST(keycast_bubbles_group_and_fade) {
     CHECK(keycast_click(&k, &s, t, KC_CMD, 1));
 }
 
+TEST(config_storage_limit) {
+    Arena *a = arena_new(0);
+    Settings s;
+    settings_default(&s);
+    CHECK(s.storage.limit_mb == 50);
+    Str err = S("");
+    CHECK(settings_load(&s, S("{\"storage\": {\"limit_mb\": 200}}"), a, &err));
+    CHECK(s.storage.limit_mb == 200);
+    CHECK(settings_load(&s, S("{\"storage\": {\"limit_mb\": \"many\"}}"), a, &err));
+    CHECK(s.storage.limit_mb == 200);
+    CHECK(settings_load(&s, S("{\"storage\": 3}"), a, &err));
+    CHECK(s.storage.limit_mb == 200);
+    CHECK(settings_load(&s, S("{\"storage\": {\"limit_mb\": 1e9}}"), a, &err));
+    CHECK(s.storage.limit_mb == 1000000);
+    CHECK(settings_load(&s, S("{\"storage\": {\"limit_mb\": -1}}"), a, &err));
+    CHECK(s.storage.limit_mb == 0);
+    s.storage.limit_mb = 1.5f;
+    ByteBuf out = {0};
+    JsonWriter w = json_writer(&out);
+    json_begin_object(&w);
+    settings_write(&w, &s);
+    json_end_object(&w);
+    Settings back;
+    settings_default(&back);
+    CHECK(settings_load(&back, (Str){(const char *)out.items, out.len}, a, &err));
+    CHECK(back.storage.limit_mb == 1.5f);
+    array_free(&out);
+    arena_free(a);
+}
+
 TEST(config_updates_settings) {
     Arena *a = arena_new(0);
     Settings s;

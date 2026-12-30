@@ -63,6 +63,9 @@ the models of edit predictions and voice input, local history (`history/`, see
 [Local history](local-history.md)), the state of reviews (`review/`, see [Review](review.md)),
 and telemetry exports and reports (`telemetry/`, `diagnostics/`, see [Telemetry](telemetry.md)).
 
+Wye > Clean Up Files… says what the logs, the local history, the downloads and the list of recent
+folders take, and removes them: see [Clean up files](clean-up.md).
+
 There are no per-project settings files. A few features read files of the project itself, in
 its `.wye/` folder: `tasks.json` ([Terminal and tasks](terminal-and-tasks.md)), `debug.json`
 ([Debugger](debugger.md)), `data_sources.json` ([Data sources](data-sources.md)), `snippets/`
@@ -487,6 +490,7 @@ need; you do not have to keep the rest.
 | `local_history` | [Local history](local-history.md) |
 | `telemetry` | [Telemetry](telemetry.md) |
 | `updates` | [Updates](updates.md#settings) |
+| `storage` | [Clean up files](clean-up.md#settings) |
 | `containers` | [Containers](containers.md) |
 | `http_client` | [HTTP client](http-client.md) |
 | `remote` | [Remote development](remote-development.md) |

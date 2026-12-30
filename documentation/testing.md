@@ -436,6 +436,7 @@ An `agent.` query is about the thread shown; `agent.last:2` asks the same of the
 | `highlights` | Number of uses of the name at the cursor the language server pointed out |
 | `lens N` | What the code lenses of line `N` say, `1 reference \| Run`; empty for none |
 | `about` | `open` or `closed`: the About panel |
+| `storage` | What the files that can be cleaned up take, as the About panel says it: `1.5 KB`, or `1.5 KB, over the limit of 1.0 KB` |
 | `performance` | `open` or `closed`: the performance panel |
 | `macro.recording` | `true` or `false`: whether a macro is being recorded |
 | `macro.steps` | Number of steps of the macro last recorded, or of the one being recorded |

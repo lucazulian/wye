@@ -25,6 +25,7 @@ static const MenuDef k_bar[] = {
     {0, "Wye", NULL},
     {1, "About Wye", "about"},
     {1, "Check for Updates…", "check-for-updates"},
+    {1, "Clean Up Files…", "clean-up-files"},
     {1, "-", NULL},
     {1, "Settings", NULL},
     {2, "Settings Editor…", "open-settings-editor"},

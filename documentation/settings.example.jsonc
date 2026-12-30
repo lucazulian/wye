@@ -1164,6 +1164,13 @@
         "api": "",
     },
 
+    // The files Wye keeps for itself and can do without (logs, local history, downloads, recent
+    // projects). See documentation/clean-up.md.
+    "storage": {
+        "limit_mb": 50, // more MB than this are warned about: 0.001..1000000, 0 for no warning;
+                        // default: 50
+    },
+
     // The Containers tab. See documentation/containers.md. Nothing talks to
     // Docker before the tab is opened.
     "containers": {

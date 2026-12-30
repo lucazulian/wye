@@ -60,6 +60,7 @@ void settings_default(Settings *s) {
                                    .quit_when_last_window_closes = WINDOWS_QUIT_AUTO,
                                    .single_instance = true,
                                    .menu_bar_icon = true};
+    s->storage.limit_mb = 50;
     s->local_history.enabled = true;
     s->local_history.max_age_days = 30;
     s->local_history.max_size_mb = 512;
@@ -970,6 +971,8 @@ bool settings_load(Settings *s, Str json, Arena *arena, Str *error) {
     read_compare(json_get(root, "compare"), &s->compare);
     read_telemetry(json_get(root, "telemetry"), &s->telemetry);
     read_updates(json_get(root, "updates"), &s->updates);
+    s->storage.limit_mb = (f32)setting_read(
+        SETTING_storage_limit, json_path(root, "storage.limit_mb"), s->storage.limit_mb);
     read_containers(json_get(root, "containers"), &s->containers);
     read_kubernetes(json_get(root, "kubernetes"), &s->kubernetes);
     read_podman(json_get(root, "podman"), &s->podman);
@@ -1600,6 +1603,12 @@ void settings_write(JsonWriter *w, const Settings *s) {
     json_begin_object(w);
     key_name(w, "channel", channels, ARRAY_LEN(channels), s->updates.channel);
     key_str(w, "api", s->updates.api);
+    json_end_object(w);
+
+    // Storage
+    json_key(w, "storage");
+    json_begin_object(w);
+    key_f32(w, "limit_mb", s->storage.limit_mb);
     json_end_object(w);
 
     // Containers

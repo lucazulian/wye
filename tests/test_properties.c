@@ -99,6 +99,7 @@
 #include "workspace/conflict.h"
 #include "workspace/code_stats.h"
 #include "workspace/disk_usage.h"
+#include "workspace/storage.h"
 #include "workspace/git.h"
 #include "workspace/local_history.h"
 #include "workspace/rebase.h"
@@ -6247,6 +6248,65 @@ PROP(disk_prop_a_folder_weighs_the_files_under_it, 40) {
     char out[16], err[64];
     usize len;
     process_capture(argv, out, sizeof out, &len, err, sizeof err, 5000);
+    arena_free(arena);
+}
+
+// Whatever files there are and whatever is chosen, the kinds chosen go whole, the others weigh
+// what they did, and a file that is of no kind stays.
+PROP(storage_prop_clean_takes_the_kinds_chosen_alone, 40) {
+    static const struct {
+        const char *folder;
+        u32 kind; // STORAGE_KINDS: none, it always stays
+    } places[] = {
+        {"config/logs", STORAGE_LOGS},
+        {"data/history/1", STORAGE_HISTORY},
+        {"data/history/2/files", STORAGE_HISTORY},
+        {"data/servers/a/1", STORAGE_DOWNLOADS},
+        {"data/predict/models", STORAGE_DOWNLOADS},
+        {"data/voice/whisper-2", STORAGE_DOWNLOADS},
+        {"config/sessions", STORAGE_KINDS},
+        {"config/threads/1", STORAGE_KINDS},
+        {"data/worktrees/1", STORAGE_KINDS},
+        {"data/predict", STORAGE_KINDS},
+        {"data/diagnostics", STORAGE_KINDS},
+    };
+    char dir[64];
+    snprintf(dir, sizeof dir, "/tmp/wye-storage-prop-XXXXXX");
+    if (!mkdtemp(dir)) {
+        PROP_CHECK(false);
+        return;
+    }
+    Arena *arena = arena_new(0);
+    u64 want[STORAGE_KINDS + 1] = {0};
+    char *stay[16];
+    u32 files = 0, stays = 0;
+    while (prop_more(p, &files, 5, 15)) {
+        u32 where = prop_pick(p, ARRAY_LEN(places)), bytes = prop_u32(p, 3000);
+        prop_note(p, "%u bytes in \"%s\"", bytes, places[where].folder);
+        char *folder = str_cstr(arena, str_fmt(arena, "%s/%s", dir, places[where].folder));
+        char *path = str_cstr(arena, str_fmt(arena, "%s/f%u", folder, files));
+        char *text = arena_alloc_n(arena, char, bytes + 1);
+        memset(text, 'x', bytes);
+        PROP_CHECK(os_make_dirs(folder) && os_write_file(path, (Str){text, bytes}));
+        want[places[where].kind] += bytes;
+        if (places[where].kind == STORAGE_KINDS) stay[stays++] = path;
+    }
+    u32 kinds = prop_u32(p, STORAGE_ALL);
+    prop_note(p, "kinds %x", kinds);
+    StorageDirs dirs = {str_fmt(arena, "%s/config", dir), str_fmt(arena, "%s/data", dir)};
+    StorageCleaned cleaned;
+    storage_clean(&dirs, kinds, &cleaned);
+    u64 left[STORAGE_KINDS], removed = 0;
+    storage_measure(&dirs, left);
+    for (u32 i = 0; i < STORAGE_KINDS; i++) {
+        bool chosen = kinds & (1u << i);
+        PROP_CHECK_EQ(left[i], chosen ? 0 : want[i]);
+        if (chosen) removed += want[i];
+    }
+    PROP_CHECK_EQ(cleaned.removed, removed);
+    PROP_CHECK(cleaned.in_use == 0 && cleaned.failed == 0);
+    for (u32 i = 0; i < stays; i++) PROP_CHECK(os_file_info(stay[i]).exists);
+    os_remove_tree(dir);
     arena_free(arena);
 }
 

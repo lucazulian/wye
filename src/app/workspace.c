@@ -2929,6 +2929,7 @@ static const Action k_actions[] = {
     {"restart-language-servers", act_lsp, LSP_RESTART, 0},
     {"trust-folder", act_lsp, LSP_TRUST, 0},
     {"about", act_about, 0, 0},
+    {"clean-up-files", act_clean_up_files, 0, 0},
     {"check-for-updates", act_update, UPDATE_CHECK, 0},
     {"toggle-update", act_update, UPDATE_TOGGLE, 0},
     {"update-view", act_update, UPDATE_VIEW, 0},
@@ -4273,6 +4274,7 @@ void app_tick(App *app) {
     }
     telemetry_tick(app);
     update_tick(app);
+    cleanup_tick(app);
     bool fs = atomic_exchange(&app->fs_changed, false);
     bool git = atomic_exchange(&app->git_changed, false) || fs;
     if (git || app->now_ns - app->disk_checked_ns > 1000000000ull) {
