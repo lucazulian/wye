@@ -2596,6 +2596,500 @@ TEST(ai_agent_restored_thread_goes_on) {
     world_free(w);
 }
 
+// --- compaction ---------------------------------------------------------------------------------
+
+static Str block_text(const AiConversation *c, usize message, usize block) {
+    if (message >= c->messages.len || block >= c->messages.items[message].blocks.len)
+        return S("(none)");
+    return str_from_cstr(c->messages.items[message].blocks.items[block].text);
+}
+
+// What is sent of a conversation: all of it, or its summary and what came after, with the
+// two sides still taking turns.
+TEST(ai_compact_view_puts_the_summary_in_place_of_what_it_stands_for) {
+    ArenaMark scratch = scratch_begin(NULL);
+    AiConversation c = {0};
+    ai_add_block(ai_add_message(&c, false), AI_TEXT, S("one"), S(""), S(""), false);
+    ai_add_block(ai_add_message(&c, true), AI_TEXT, S("two"), S(""), S(""), false);
+    ai_add_block(ai_add_message(&c, false), AI_TEXT, S("three"), S(""), S(""), false);
+    ai_add_block(ai_add_message(&c, true), AI_TEXT, S("four"), S(""), S(""), false);
+    // Without a summary: the messages as they are, as many as asked for.
+    AiConversation v = ai_conversation_view(&c, scratch.arena, 4, S(""));
+    CHECK_EQ(v.messages.len, 4);
+    CHECK_STR(block_text(&v, 3, 0), S("four"));
+    v = ai_conversation_view(&c, scratch.arena, 3, S(""));
+    CHECK_EQ(v.messages.len, 3);
+    v = ai_conversation_view(&c, scratch.arena, 99, S(""));
+    CHECK_EQ(v.messages.len, 4);
+    // What is asked last is a message of the person's after the model's, and joins theirs.
+    v = ai_conversation_view(&c, scratch.arena, 4, S("and then?"));
+    CHECK_EQ(v.messages.len, 5);
+    CHECK(!v.messages.items[4].assistant);
+    CHECK_STR(block_text(&v, 4, 0), S("and then?"));
+    v = ai_conversation_view(&c, scratch.arena, 3, S("and then?"));
+    CHECK_EQ(v.messages.len, 3);
+    CHECK_EQ(v.messages.items[2].blocks.len, 2);
+    CHECK_STR(block_text(&v, 2, 0), S("three"));
+    CHECK_STR(block_text(&v, 2, 1), S("and then?"));
+    CHECK_EQ(c.messages.items[2].blocks.len, 1); // the conversation itself is not touched
+
+    // A summary of the first two: it joins the person's message that follows.
+    ai_conversation_set_summary(&c, S("so far"), 2);
+    v = ai_conversation_view(&c, scratch.arena, 4, S(""));
+    CHECK_EQ(v.messages.len, 2);
+    CHECK(!v.messages.items[0].assistant && v.messages.items[1].assistant);
+    CHECK_EQ(v.messages.items[0].blocks.len, 2);
+    CHECK(str_starts_with(block_text(&v, 0, 0), S(AI_SUMMARY_LEAD)));
+    CHECK(str_find(block_text(&v, 0, 0), S("]\n\nso far\n\n[End of the summary.]\n\n")) !=
+          STR_NPOS);
+    CHECK_STR(block_text(&v, 0, 1), S("three"));
+    CHECK_STR(block_text(&v, 1, 0), S("four"));
+    // Of the first three: the model's message follows, so the summary is one of its own.
+    ai_conversation_set_summary(&c, S("so far"), 3);
+    v = ai_conversation_view(&c, scratch.arena, 4, S(""));
+    CHECK_EQ(v.messages.len, 2);
+    CHECK_EQ(v.messages.items[0].blocks.len, 1);
+    CHECK(!v.messages.items[0].assistant && v.messages.items[1].assistant);
+    CHECK(str_find(block_text(&v, 0, 0), S("Go on with the work")) == STR_NPOS);
+    // With a question after the model's message: the summary and the question each alone.
+    v = ai_conversation_view(&c, scratch.arena, 4, S("and then?"));
+    CHECK_EQ(v.messages.len, 3);
+    CHECK(str_starts_with(block_text(&v, 0, 0), S(AI_SUMMARY_LEAD)));
+    CHECK(str_find(block_text(&v, 0, 0), S("so far")) != STR_NPOS);
+    CHECK_STR(block_text(&v, 1, 0), S("four"));
+    CHECK_STR(block_text(&v, 2, 0), S("and then?"));
+    CHECK(!v.messages.items[2].assistant);
+    // Of everything: alone, it says to go on; with a question after it, it does not.
+    ai_conversation_set_summary(&c, S("so far"), 4);
+    v = ai_conversation_view(&c, scratch.arena, 4, S(""));
+    CHECK_EQ(v.messages.len, 1);
+    CHECK(str_find(block_text(&v, 0, 0), S("Go on with the work")) != STR_NPOS);
+    v = ai_conversation_view(&c, scratch.arena, 4, S("and then?"));
+    CHECK_EQ(v.messages.len, 1);
+    CHECK_EQ(v.messages.items[0].blocks.len, 2);
+    CHECK(str_find(block_text(&v, 0, 0), S("Go on with the work")) == STR_NPOS);
+    CHECK_STR(block_text(&v, 0, 1), S("and then?"));
+    // No summary any more: everything again.
+    ai_conversation_set_summary(&c, S(""), 3);
+    CHECK(c.summary == NULL);
+    CHECK_EQ(c.summarised, 0);
+    v = ai_conversation_view(&c, scratch.arena, 4, S(""));
+    CHECK_EQ(v.messages.len, 4);
+    ai_conversation_free(&c);
+    scratch_end(scratch);
+}
+
+TEST(ai_compact_window_is_the_settings_or_the_providers) {
+    ArenaMark scratch = scratch_begin(NULL);
+    AiConfig c = {0};
+    ai_config_load(&c, NULL);
+    CHECK_EQ(ai_context_window(&c), 200000);
+    CHECK_EQ(c.compact_at, 80);
+    ai_config_load(&c, json_parse(scratch.arena, S("{\"provider\":\"gemini\"}"), NULL));
+    CHECK_EQ(ai_context_window(&c), 1000000);
+    ai_config_load(&c, json_parse(scratch.arena, S("{\"provider\":\"ollama\"}"), NULL));
+    CHECK_EQ(ai_context_window(&c), 0);
+    ai_config_load(&c, json_parse(scratch.arena,
+                                  S("{\"provider\":\"ollama\",\"context_window\":32768,"
+                                    "\"compact_at\":50}"),
+                                  NULL));
+    CHECK_EQ(ai_context_window(&c), 32768);
+    CHECK_EQ(c.compact_at, 50);
+    // Out of range: brought within it; 0 is the provider's usual, and never.
+    ai_config_load(&c,
+                   json_parse(scratch.arena, S("{\"context_window\":12,\"compact_at\":99}"), NULL));
+    CHECK_EQ(c.context_window, 1000);
+    CHECK_EQ(c.compact_at, 95);
+    ai_config_load(&c,
+                   json_parse(scratch.arena, S("{\"context_window\":0,\"compact_at\":0}"), NULL));
+    CHECK_EQ(ai_context_window(&c), 200000);
+    CHECK_EQ(c.compact_at, 0);
+    ai_config_load(
+        &c, json_parse(scratch.arena, S("{\"context_window\":\"big\",\"compact_at\":true}"), NULL));
+    CHECK_EQ(c.context_window, 0);
+    CHECK_EQ(c.compact_at, 80);
+    ai_config_free(&c);
+    scratch_end(scratch);
+}
+
+// The line of the last compaction in the transcript.
+static const Note *compact_note(AiAgent *a) {
+    Transcript *t = ai_agent_transcript(a);
+    for (usize i = t->notes.len; i-- > 0;)
+        if (t->notes.items[i].kind == NOTE_TOOL &&
+            str_eq(buf_str(&t->notes.items[i].text), S(AI_COMPACT_LINE)))
+            return &t->notes.items[i];
+    return NULL;
+}
+
+TEST(ai_compact_when_asked) {
+    World *w = world_new(true);
+    AiAgent *a = ai_agent_new(&w->config, &w->env, NULL, NULL);
+    CHECK(!ai_agent_can_compact(a)); // nothing was said
+    CHECK(!ai_agent_compact(a));
+    run_agent(w, a, "say hello");
+    run_agent(w, a, "say hello again");
+    CHECK(ai_agent_can_compact(a));
+    CHECK(ai_agent_compact(a));
+    CHECK(ai_agent_busy(a));
+    CHECK(!ai_agent_can_compact(a)); // not twice at once
+    CHECK(!ai_agent_compact(a));
+    const Note *n = compact_note(a);
+    CHECK(n && n->status == NOTE_RUNNING);
+    u64 revision = ai_agent_transcript(a)->revision;
+    agent_settle(w, a);
+    CHECK(ai_agent_transcript(a)->revision > revision); // the panel lays the line out again
+    // What the model reads next is the summary: as long as the service said it was.
+    AiUsage u;
+    ai_agent_stats(a, &u);
+    CHECK_EQ(u.context, 7);
+    // The four messages and the question: the summary says what it was asked to stand for.
+    const AiConversation *c = ai_agent_conversation(a);
+    CHECK_EQ(c->messages.len, 4); // kept whole
+    CHECK_EQ(c->summarised, 4);
+    CHECK_STR(str_from_cstr(c->summary ? c->summary : ""),
+              S("Summary of 5 messages. Last asked: say hello again"));
+    n = compact_note(a);
+    CHECK(n && n->status == NOTE_DONE);
+    if (n) CHECK_STR(buf_str(&n->detail), S("Summary of 5 messages. Last asked: say hello again"));
+    CHECK_EQ(ai_agent_transcript(a)->notes.len, 5); // nothing of the summary as an answer
+    CHECK_STR(last_note(a, NOTE_ERROR), S("(none)"));
+    CHECK(!ai_agent_can_compact(a)); // nothing new to stand for
+    // From now on the model is sent the summary and what is said since.
+    run_agent(w, a, "what do you remember");
+    CHECK_STR(last_note(a, NOTE_ASSISTANT),
+              S("messages=1 summary=Summary of 5 messages. Last asked: say hello again"));
+    run_agent(w, a, "what do you remember");
+    CHECK_STR(last_note(a, NOTE_ASSISTANT),
+              S("messages=3 summary=Summary of 5 messages. Last asked: say hello again"));
+    CHECK_EQ(ai_agent_conversation(a)->messages.len, 8);
+    // Again: the new summary stands for the old one and what followed it.
+    CHECK(ai_agent_compact(a));
+    agent_settle(w, a);
+    CHECK_EQ(ai_agent_conversation(a)->summarised, 8);
+    CHECK_STR(str_from_cstr(ai_agent_conversation(a)->summary),
+              S("Summary of 5 messages. Last asked: what do you remember"));
+    ai_agent_free(a);
+    world_free(w);
+}
+
+// Past the share of the window the settings name, the next request waits for a summary: the
+// person's message that brought it is sent after the summary, as it was written.
+TEST(ai_compact_by_itself_when_the_context_fills) {
+    World *w = world_new(true);
+    AiAgent *a = ai_agent_new(&w->config, &w->env, NULL, NULL);
+    run_agent(w, a, "fill the context");
+    AiUsage u;
+    ai_agent_stats(a, &u);
+    CHECK_EQ(u.window, 200000);
+    CHECK(u.context >= 170000);
+    u64 full = u.context;
+    CHECK(compact_note(a) == NULL);
+    run_agent(w, a, "what do you remember");
+    CHECK_STR(last_note(a, NOTE_ASSISTANT),
+              S("messages=1 summary=Summary of 3 messages. Last asked: fill the context"));
+    const AiConversation *c = ai_agent_conversation(a);
+    CHECK_EQ(c->messages.len, 4);
+    CHECK_EQ(c->summarised, 2);
+    const Note *n = compact_note(a);
+    CHECK(n && n->status == NOTE_DONE);
+    // The line is where it happened: after the message, before its answer.
+    Transcript *t = ai_agent_transcript(a);
+    CHECK_EQ(t->notes.len, 5);
+    if (t->notes.len == 5) {
+        CHECK_EQ(t->notes.items[2].kind, NOTE_USER);
+        CHECK(n == &t->notes.items[3]);
+        CHECK_EQ(t->notes.items[4].kind, NOTE_ASSISTANT);
+    }
+    ai_agent_stats(a, &u);
+    CHECK(u.context < 1000); // the summary and a message, no longer the whole thread
+    // Not again while the conversation is short.
+    run_agent(w, a, "what do you remember");
+    CHECK_STR(last_note(a, NOTE_ASSISTANT),
+              S("messages=3 summary=Summary of 3 messages. Last asked: fill the context"));
+    ai_agent_free(a);
+
+    // Never, when the settings say so, or when nobody knows the window.
+    w->config.compact_at = 0;
+    a = ai_agent_new(&w->config, &w->env, NULL, NULL);
+    run_agent(w, a, "fill the context");
+    run_agent(w, a, "what do you remember");
+    CHECK_STR(last_note(a, NOTE_ASSISTANT), S("messages=3 summary="));
+    CHECK(compact_note(a) == NULL);
+    ai_agent_free(a);
+    // A window twice as large is not full at the same size.
+    w->config.compact_at = 80;
+    w->config.context_window = 400000;
+    a = ai_agent_new(&w->config, &w->env, NULL, NULL);
+    run_agent(w, a, "fill the context");
+    run_agent(w, a, "what do you remember");
+    CHECK_STR(last_note(a, NOTE_ASSISTANT), S("messages=3 summary="));
+    ai_agent_free(a);
+    // Exactly at the share is past it; a token short of it is not.
+    w->config.compact_at = 50;
+    w->config.context_window = (u32)full * 2;
+    a = ai_agent_new(&w->config, &w->env, NULL, NULL);
+    run_agent(w, a, "fill the context");
+    run_agent(w, a, "what do you remember");
+    CHECK(compact_note(a) != NULL);
+    ai_agent_free(a);
+    w->config.context_window = (u32)full * 2 + 2;
+    a = ai_agent_new(&w->config, &w->env, NULL, NULL);
+    run_agent(w, a, "fill the context");
+    run_agent(w, a, "what do you remember");
+    CHECK(compact_note(a) == NULL);
+    ai_agent_free(a);
+    world_free(w);
+}
+
+// In the middle of a turn: the calls are answered, the summary is asked for, and the turn goes
+// on from the summary alone.
+TEST(ai_compact_in_the_middle_of_a_turn) {
+    World *w = world_new(true);
+    AiAgent *a = ai_agent_new(&w->config, &w->env, NULL, NULL);
+    run_agent(w, a, "read then fill");
+    CHECK_STR(last_note(a, NOTE_ASSISTANT), S("Going on from the summary."));
+    const AiConversation *c = ai_agent_conversation(a);
+    CHECK_EQ(c->messages.len, 4);
+    CHECK_EQ(c->summarised, 3);
+    CHECK_STR(str_from_cstr(c->summary ? c->summary : ""),
+              S("Summary of 3 messages. Last asked: read then fill"));
+    CHECK_STR(last_note(a, NOTE_ERROR), S("(none)"));
+    // The call's line, then the compaction's, then the answer.
+    Transcript *t = ai_agent_transcript(a);
+    CHECK_EQ(t->notes.len, 4);
+    if (t->notes.len == 4) {
+        CHECK_EQ(t->notes.items[1].kind, NOTE_TOOL);
+        CHECK_EQ(t->notes.items[1].status, NOTE_DONE);
+        CHECK(compact_note(a) == &t->notes.items[2]);
+    }
+    ai_agent_free(a);
+    world_free(w);
+}
+
+TEST(ai_compact_says_when_a_summary_does_not_come) {
+    World *w = world_new(true);
+    AiAgent *a = ai_agent_new(&w->config, &w->env, NULL, NULL);
+    run_agent(w, a, "no summary");
+    CHECK(ai_agent_compact(a));
+    agent_settle(w, a);
+    CHECK_STR(last_note(a, NOTE_ERROR),
+              S("The conversation could not be compacted: the model wrote no summary."));
+    const Note *n = compact_note(a);
+    CHECK(n && n->status == NOTE_FAILED);
+    CHECK(ai_agent_conversation(a)->summary == NULL);
+    CHECK_EQ(ai_agent_conversation(a)->summarised, 0);
+    CHECK(ai_agent_can_compact(a)); // it can be tried again
+    // The thread goes on whole.
+    run_agent(w, a, "what do you remember");
+    CHECK_STR(last_note(a, NOTE_ASSISTANT), S("messages=3 summary="));
+    ai_agent_free(a);
+
+    // One cut at the limit of tokens, and one the model declines to write.
+    static const struct {
+        const char *say, *error;
+    } cases[] = {
+        {"cut summary",
+         "The conversation could not be compacted: the model did not finish its summary."},
+        {"decline summary",
+         "The conversation could not be compacted: the model declined to write a summary."},
+    };
+    for (usize i = 0; i < ARRAY_LEN(cases); i++) {
+        a = ai_agent_new(&w->config, &w->env, NULL, NULL);
+        run_agent(w, a, cases[i].say);
+        CHECK(ai_agent_compact(a));
+        agent_settle(w, a);
+        CHECK_STR(last_note(a, NOTE_ERROR), str_from_cstr(cases[i].error));
+        n = compact_note(a);
+        CHECK(n && n->status == NOTE_FAILED);
+        if (n) CHECK_EQ(n->detail.len, 0);
+        CHECK(ai_agent_conversation(a)->summary == NULL);
+        ai_agent_free(a);
+    }
+
+    // A service that cannot be reached: the same line, failed, and its error.
+    a = ai_agent_new(&w->config, &w->env, NULL, NULL);
+    run_agent(w, a, "say hello");
+    char *key = w->config.api_key;
+    w->config.api_key = strdup("wrong-key");
+    CHECK(ai_agent_compact(a));
+    agent_settle(w, a);
+    n = compact_note(a);
+    CHECK(n && n->status == NOTE_FAILED);
+    CHECK(str_find(last_note(a, NOTE_ERROR), S("invalid x-api-key")) != STR_NPOS);
+    CHECK(ai_agent_conversation(a)->summary == NULL);
+    free(w->config.api_key);
+    w->config.api_key = key;
+    CHECK(ai_agent_compact(a));
+    agent_settle(w, a);
+    CHECK(ai_agent_conversation(a)->summary != NULL);
+    ai_agent_free(a);
+    world_free(w);
+}
+
+TEST(ai_compact_stopped_keeps_the_conversation) {
+    World *w = world_new(true);
+    AiAgent *a = ai_agent_new(&w->config, &w->env, NULL, NULL);
+    run_agent(w, a, "say hello");
+    CHECK(ai_agent_compact(a));
+    ai_agent_stop(a);
+    CHECK(!ai_agent_busy(a));
+    CHECK(compact_note(a) == NULL); // its line went with it
+    CHECK_STR(last_note(a, NOTE_INFO), S("Stopped."));
+    CHECK(ai_agent_conversation(a)->summary == NULL);
+    // The next message is an answer, not a summary.
+    run_agent(w, a, "what do you remember");
+    CHECK_STR(last_note(a, NOTE_ASSISTANT), S("messages=3 summary="));
+    CHECK_EQ(ai_agent_conversation(a)->messages.len, 4);
+    ai_agent_free(a);
+    world_free(w);
+}
+
+// A turn stopped while it waited for its summary does not go on when a later summary comes.
+TEST(ai_compact_stopped_turn_does_not_go_on_later) {
+    World *w = world_new(true);
+    AiAgent *a = ai_agent_new(&w->config, &w->env, NULL, NULL);
+    run_agent(w, a, "fill the context");
+    CHECK(ai_agent_send(a, S("what do you remember"), S("")));
+    const Note *n = compact_note(a);
+    CHECK(n && n->status == NOTE_RUNNING); // the message waits for the summary
+    ai_agent_stop(a);
+    CHECK(compact_note(a) == NULL);
+    CHECK_EQ(ai_agent_conversation(a)->messages.len, 3);
+    // Asked for now, the summary is all that comes: the message stays unanswered.
+    CHECK(ai_agent_compact(a));
+    agent_settle(w, a);
+    CHECK_EQ(ai_agent_conversation(a)->messages.len, 3);
+    CHECK_EQ(ai_agent_conversation(a)->summarised, 2);
+    CHECK_STR(last_note(a, NOTE_ASSISTANT), S("The context is nearly full."));
+    ai_agent_free(a);
+    world_free(w);
+}
+
+// A summary small enough to fill the window by itself is not summarised again: there is
+// nothing new for another one to stand for.
+TEST(ai_compact_not_again_with_nothing_new) {
+    World *w = world_new(true);
+    w->config.context_window = 10; // smaller than the settings allow: a summary fills it
+    w->config.compact_at = 50;
+    AiAgent *a = ai_agent_new(&w->config, &w->env, NULL, NULL);
+    run_agent(w, a, "say hello");
+    CHECK(ai_agent_compact(a));
+    agent_settle(w, a);
+    run_agent(w, a, "what do you remember");
+    CHECK_STR(last_note(a, NOTE_ASSISTANT),
+              S("messages=1 summary=Summary of 3 messages. Last asked: say hello"));
+    u32 lines = 0;
+    Transcript *t = ai_agent_transcript(a);
+    for (usize i = 0; i < t->notes.len; i++)
+        lines += t->notes.items[i].kind == NOTE_TOOL &&
+                 str_eq(buf_str(&t->notes.items[i].text), S(AI_COMPACT_LINE));
+    CHECK_EQ(lines, 1);
+    ai_agent_free(a);
+    world_free(w);
+}
+
+// A service too busy for the summary is asked again, as for an answer, also after a turn that
+// gave up asking.
+TEST(ai_compact_asks_again_when_the_service_is_busy) {
+    World *w = world_new(true);
+    AiAgent *a = ai_agent_new(&w->config, &w->env, NULL, NULL);
+    run_agent(w, a, "busy summary");
+    run_agent(w, a, "always busy"); // three more tries, then the error
+    CHECK(str_find(last_note(a, NOTE_ERROR), S("Overloaded")) != STR_NPOS);
+    CHECK(ai_agent_compact(a));
+    agent_settle(w, a);
+    const Note *n = compact_note(a);
+    CHECK(n && n->status == NOTE_DONE);
+    CHECK_STR(
+        str_from_cstr(ai_agent_conversation(a)->summary ? ai_agent_conversation(a)->summary : ""),
+        S("Summary of 3 messages. Last asked: busy summary"));
+    // One line: the first try's went when it was asked again.
+    u32 lines = 0;
+    Transcript *t = ai_agent_transcript(a);
+    for (usize i = 0; i < t->notes.len; i++) lines += t->notes.items[i].kind == NOTE_TOOL;
+    CHECK_EQ(lines, 1);
+    ai_agent_free(a);
+    world_free(w);
+}
+
+// A turn ends after AGENT_MAX_STEPS answers, however many times the model calls a tool.
+TEST(ai_agent_stops_after_too_many_steps) {
+    World *w = world_new(true);
+    AiAgent *a = ai_agent_new(&w->config, &w->env, NULL, NULL);
+    run_agent(w, a, "keep reading");
+    CHECK_STR(last_note(a, NOTE_ERROR), S("Stopped after 60 steps. Say \"continue\" to go on."));
+    CHECK_EQ(ai_agent_conversation(a)->messages.len, 1 + 2 * AGENT_MAX_STEPS);
+    ai_agent_free(a);
+    world_free(w);
+}
+
+// A message from before the summary, sent again: the summary stood for messages that are gone,
+// and goes with them; one from after it keeps it.
+TEST(ai_compact_resend_before_a_summary_drops_it) {
+    World *w = world_new(true);
+    AiAgent *a = ai_agent_new(&w->config, &w->env, NULL, NULL);
+    run_agent(w, a, "say hello");
+    run_agent(w, a, "say hello again");
+    CHECK(ai_agent_compact(a));
+    agent_settle(w, a);
+    run_agent(w, a, "say hello");
+    Transcript *t = ai_agent_transcript(a);
+    CHECK_EQ(t->notes.len, 7);
+    // The message after the compaction's line.
+    CHECK(ai_agent_resend(a, 5, S("what do you remember"), S(""), NULL, 0));
+    agent_settle(w, a);
+    CHECK_STR(last_note(a, NOTE_ASSISTANT),
+              S("messages=1 summary=Summary of 5 messages. Last asked: say hello again"));
+    CHECK_EQ(ai_agent_conversation(a)->summarised, 4);
+    CHECK(compact_note(a) != NULL);
+    // The second message of the thread, which the summary stood for.
+    ArenaMark scratch = scratch_begin(NULL);
+    Str text = S("");
+    CHECK(ai_agent_sent_text(a, 2, scratch.arena, &text));
+    CHECK_STR(text, S("say hello again"));
+    scratch_end(scratch);
+    CHECK(ai_agent_resend(a, 2, S("what do you remember"), S(""), NULL, 0));
+    agent_settle(w, a);
+    CHECK_STR(last_note(a, NOTE_ASSISTANT), S("messages=3 summary="));
+    CHECK(ai_agent_conversation(a)->summary == NULL);
+    CHECK_EQ(ai_agent_conversation(a)->summarised, 0);
+    CHECK(compact_note(a) == NULL);
+    CHECK_EQ(ai_agent_conversation(a)->messages.len, 4);
+    ai_agent_free(a);
+    world_free(w);
+}
+
+// A compacted thread kept on disk goes on from its summary.
+TEST(ai_compact_restored_thread_keeps_its_summary) {
+    World *w = world_new(true);
+    AiAgent *a = ai_agent_new(&w->config, &w->env, NULL, NULL);
+    run_agent(w, a, "say hello");
+    CHECK(ai_agent_compact(a));
+    agent_settle(w, a);
+    ThreadRecord r = {0};
+    thread_new_id(r.id, sizeof r.id);
+    r.conversation = *ai_agent_conversation(a); // the agent's own: written, not freed
+    ByteBuf json = {0};
+    thread_encode(&r, &json);
+    ai_agent_free(a);
+    Arena *arena = arena_new(0);
+    Str why;
+    CHECK(thread_decode(buf_str(&json), &r, arena, &why));
+    array_free(&json);
+    a = ai_agent_new(&w->config, &w->env, NULL, NULL);
+    ai_agent_restore(a, &r.conversation, &r.transcript, &r.queue);
+    CHECK(r.conversation.summary == NULL); // taken over
+    CHECK_EQ(ai_agent_conversation(a)->summarised, 2);
+    run_agent(w, a, "what do you remember");
+    CHECK_STR(last_note(a, NOTE_ASSISTANT),
+              S("messages=1 summary=Summary of 3 messages. Last asked: say hello"));
+    thread_record_free(&r);
+    arena_free(arena);
+    ai_agent_free(a);
+    world_free(w);
+}
+
 static Transcript history_of(const char *said, const char *answer) {
     Transcript t = {0};
     transcript_add(&t, NOTE_USER, str_from_cstr(said));

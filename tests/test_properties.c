@@ -5266,6 +5266,73 @@ PROP(ai_transcript_prop_turn_ends_at_its_latest_note, 300) {
     thread_record_free(&r);
 }
 
+// --- what a compacted conversation sends (ai/provider) ------------------------------------------
+
+// Whatever the summary stands for and whatever is asked last, the view begins with the person,
+// the two sides take turns as they did, and it says the summary, every message after it and
+// the question, in that order, and nothing else. The conversation itself is not touched.
+PROP(ai_compact_prop_view_is_the_summary_then_what_followed, 300) {
+    AiConversation c = {0};
+    ByteBuf want = {0};
+    u32 count = prop_u32(p, 8);
+    for (u32 i = 0; i < count; i++) {
+        char text[16];
+        snprintf(text, sizeof text, "<m%u>", i);
+        ai_add_block(ai_add_message(&c, i % 2 == 1), AI_TEXT, str_from_cstr(text), S(""), S(""),
+                     false);
+    }
+    u32 summarised = prop_u32(p, count), upto = prop_range_u32(p, summarised, count);
+    Str summary = summarised ? prop_ascii(p, 20) : S("");
+    if (summarised && !summary.len) summary = S("s");
+    Str ask = prop_bool(p) ? S("<ask>") : S("");
+    prop_note(p, "%u messages, summary of %u, view of %u, %s", count, summarised, upto,
+              ask.len ? "asked" : "not asked");
+    ai_conversation_set_summary(&c, summary, summarised);
+    ArenaMark scratch = scratch_begin(NULL);
+    AiConversation v = ai_conversation_view(&c, scratch.arena, upto, ask);
+
+    ByteBuf got = {0};
+    for (usize i = 0; i < v.messages.len; i++) {
+        const AiMessage *m = &v.messages.items[i];
+        PROP_CHECK(m->blocks.len > 0);
+        if (i) PROP_CHECK(m->assistant != v.messages.items[i - 1].assistant);
+        for (usize k = 0; k < m->blocks.len; k++) {
+            Str text = str_from_cstr(m->blocks.items[k].text);
+            if (i == 0 && k == 0 && summarised) {
+                // The summary's block: its lead, the summary, its end.
+                PROP_CHECK(str_starts_with(text, S(AI_SUMMARY_LEAD)));
+                usize at = str_find(text, S("place:]\n\n")),
+                      end = str_find(text, S("\n\n[End of the summary."));
+                PROP_CHECK(at != STR_NPOS && end != STR_NPOS && at + 9 <= end);
+                if (at != STR_NPOS && end != STR_NPOS && at + 9 <= end)
+                    PROP_CHECK_STR(str_sub(text, at + 9, end), summary);
+                // It says to go on only when nothing follows it.
+                PROP_CHECK_EQ(str_find(text, S("Go on with the work")) != STR_NPOS,
+                              upto == summarised && !ask.len);
+                continue;
+            }
+            array_append(&got, (const u8 *)text.ptr, text.len);
+        }
+    }
+    if (v.messages.len) PROP_CHECK(!v.messages.items[0].assistant);
+    for (u32 i = summarised; i < upto; i++) {
+        const char *text = c.messages.items[i].blocks.items[0].text;
+        array_append(&want, (const u8 *)text, strlen(text));
+    }
+    array_append(&want, (const u8 *)ask.ptr, ask.len);
+    PROP_CHECK_STR(((Str){(const char *)got.items, got.len}),
+                   ((Str){(const char *)want.items, want.len}));
+    if (ask.len && v.messages.len) PROP_CHECK(!array_last(&v.messages).assistant);
+    PROP_CHECK_EQ(v.messages.len == 0, !summarised && !upto && !ask.len);
+    for (u32 i = 0; i < count; i++) PROP_CHECK_EQ(c.messages.items[i].blocks.len, 1);
+    PROP_CHECK_EQ(c.messages.len, count);
+
+    array_free(&got);
+    array_free(&want);
+    scratch_end(scratch);
+    ai_conversation_free(&c);
+}
+
 // --- rules for agents' commands (ai/command_rules) -----------------------------------------------
 
 // A rule normalized is normalized again unchanged, and the command it stands for, with any

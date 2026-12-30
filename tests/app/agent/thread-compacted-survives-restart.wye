@@ -1,0 +1,18 @@
+# A compacted thread comes back with its summary: after a restart the model is still sent the
+# summary, not the messages it stands for.
+project basic
+model
+---
+action agent-panel
+text say hello
+key enter
+action agent-compact-thread
+expect agent.compacted 2
+restart
+action agent-panel
+expect agent.compacted 2
+expect agent.summary Summary of 3 messages. Last asked: say hello
+text what do you remember
+key enter
+expect agent.last messages=1 summary=Summary of 3 messages. Last asked: say hello
+quit

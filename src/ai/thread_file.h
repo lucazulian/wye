@@ -5,8 +5,9 @@
 //
 // What is kept: the thread's name and what it talks to, what the person sees of the
 // conversation (the transcript), what the model is sent (the conversation, for Wye's own
-// agent), the messages still waiting, the draft in its field, and for an external agent the
-// session it may be able to load again. Images in the messages waiting are not kept.
+// agent, with its summary once it was compacted), the messages still waiting, the draft in its
+// field, and for an external agent the session it may be able to load again. Images in the messages
+// waiting are not kept.
 //
 // The files are written by Wye but read back as hostile input: a file that does not decode is
 // left alone and listed as broken, never trusted in part.

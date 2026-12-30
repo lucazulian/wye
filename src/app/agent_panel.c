@@ -408,7 +408,7 @@ const char *agent_rules_shown(App *app, const char *root) {
 }
 
 // The tokens of the thread and the speed of the answers, or "" while there are none.
-static void usage_text(const Agent *a, char *out, usize cap) {
+void agent_usage_text(const Agent *a, char *out, usize cap) {
     AiUsage u = {0};
     out[0] = 0;
     if (a->chosen >= 0 && a->acp)
@@ -1123,7 +1123,7 @@ void agent_panel_draw(App *app, RectF area) {
     // Over the frame: the tokens, what goes with the message, the changes to review.
     f32 y = a->box.y - gap;
     char usage[200];
-    usage_text(a, usage, sizeof usage);
+    agent_usage_text(a, usage, sizeof usage);
     if (usage[0]) {
         y -= lh;
         f32 w = text_width(app->win->ui_fonts, str_from_cstr(usage));
@@ -1862,6 +1862,7 @@ void agent_panel_context(App *app, const Event *ev) {
         {"Copy Code Block", "agent-copy-code"},
         {"Open Image", "agent-open-image"},
         {"Copy Thread", "agent-copy-thread"},
+        {"Compact Thread", "agent-compact-thread"},
         {"Edit Message", "agent-edit-message"},
         {"Cancel Editing", "agent-edit-cancel"},
         {"Restore Checkpoint", "agent-restore-checkpoint"},
@@ -2093,6 +2094,8 @@ bool agent_enabled(App *app, const char *action) {
         return agent_editing_note(a, &note);
     }
     if (!strcmp(action, "agent-stop")) return agent_busy(a);
+    if (!strcmp(action, "agent-compact-thread"))
+        return a->chosen < 0 && a->thread && ai_agent_can_compact(a->thread);
     if (!strcmp(action, "agent-sign-in"))
         return a->chosen >= 0 && a->acp && acp_auth_count(a->acp) > 0;
     if (!strcmp(action, "agent-undo-change")) {
@@ -2254,6 +2257,9 @@ void act_agent(App *app, int what, int b) {
         break;
     case AGENT_COPY_THREAD:
         copy_thread(app);
+        break;
+    case AGENT_COMPACT_THREAD:
+        agent_compact(app);
         break;
     case AGENT_EDIT_MESSAGE:
         agent_edit_message(app, b);

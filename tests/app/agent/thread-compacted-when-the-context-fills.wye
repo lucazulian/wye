@@ -1,0 +1,16 @@
+# When the conversation fills four fifths of the model's window (the default), the next
+# message waits for a summary, and the usage line says how much of the window is read.
+project basic
+model
+---
+action agent-panel
+text fill the context
+key enter
+expect agent.compacted 0
+expect-match agent.usage ctx 170k/200k
+text what do you remember
+key enter
+expect agent.compacted 2
+expect agent.last messages=1 summary=Summary of 3 messages. Last asked: fill the context
+expect-no-match agent.usage ctx 170k
+quit

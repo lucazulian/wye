@@ -214,6 +214,24 @@ bool ai_agent_sent_text(const AiAgent *a, u32 note, Arena *arena, Str *out);
 // message could not be sent (empty, files the provider does not take, the
 // queue full).
 bool ai_agent_resend(AiAgent *a, u32 note, Str text, Str shown, const AiFile *files, u32 count);
+// Compaction. A long conversation does not fit what the model can read, so the model is asked
+// to write a summary of it, and from then on it is sent the summary and what was said since.
+// Nothing is lost on the person's side: the transcript keeps every note, and the conversation
+// every message (ai_conversation_view says what is sent), so that a message from before can
+// still be edited and sent again, which drops the summary. What the summary leaves out, the
+// model no longer knows: files that came with messages are among it.
+//
+// It happens by itself before a request, when the conversation the model last read filled its
+// window (ai_context_window) past AiConfig.compact_at percent: in the middle of a turn too,
+// which then goes on. The transcript shows it as a line (AI_COMPACT_LINE) with the summary
+// under it. A summary that does not come (an error, a refusal, one cut short) is said as an
+// error, and the turn ends there.
+#define AI_COMPACT_LINE "Compact the conversation"
+// Whether ai_agent_compact would do something: the agent idle, and messages no summary
+// stands for yet.
+bool ai_agent_can_compact(const AiAgent *a);
+// Compacts now, whatever the size. False, and nothing done, when it cannot.
+bool ai_agent_compact(AiAgent *a);
 // Main thread, whenever woken and while ai_agent_busy.
 void ai_agent_poll(AiAgent *a);
 // Gives up the request and the tools under way.

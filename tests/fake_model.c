@@ -19,10 +19,18 @@
 // "browse this: ADDRESS" (browser_open), "picture this: ADDRESS" (browser_open, then
 // browser_screenshot), "call this: TOOL {INPUT}" (that tool with that input),
 // "busy once", "status 400", "hang", "slow", "markdown", "what files" (the images and documents
-// that came with it); "Staged changes:" (a commit message is
-// wanted) gets one. The inline assistant gets the part it sent in capitals, fenced, and a command
-// for a terminal gets "ls -la | head", fenced, with a sentence after it. Requests are checked, and
-// one that the real service would refuse is refused here with a 400 that says why.
+// that came with it), "fill the context" and "read then fill" (answers that say the request was
+// 170,000 tokens long, the second with a call to read_file), "what do you remember" (how many
+// messages the request holds, and the summary it begins with); "Staged changes:" (a commit
+// message is wanted) gets one. A request that ends by asking for a summary of the conversation
+// (compaction) gets one that counts its messages, in two blocks of text; when the person last
+// said "no summary" it gets none, "cut summary" one that stops at the limit of tokens, "decline
+// summary" a refusal, and "busy summary" a 529 the first time. A conversation that is a summary
+// alone gets "Going on from the summary." "always busy" is a 529 every time, and "keep
+// reading" a call to read_file at every step, without end. The inline
+// assistant gets the part it sent in capitals, fenced, and a command for a terminal gets "ls -la |
+// head", fenced, with a sentence after it. Requests are checked, and one that the real service
+// would refuse is refused here with a 400 that says why.
 //
 // It also stands in for llama-server (edit predictions): /health, and
 // /v1/completions answering a Sweep or Zeta 2.1 prompt with the window rewritten by
@@ -53,7 +61,7 @@
 #include <time.h>
 #include <unistd.h>
 
-static atomic_int g_busy_seen;
+static atomic_int g_busy_seen, g_summary_busy_seen;
 static atomic_int g_completions, g_warmups;
 static int g_crash_after, g_load_ms;
 static struct timespec g_started;
@@ -136,12 +144,20 @@ static void event(ByteBuf *b, const char *name, const char *json) {
     put(b, "\n\n");
 }
 
-static void message_start(ByteBuf *b) {
-    event(b, "message_start",
-          "{\"type\":\"message_start\",\"message\":{\"id\":\"msg_fake\",\"type\":\"message\","
-          "\"role\":\"assistant\",\"model\":\"fake\",\"content\":[],\"stop_reason\":null,"
-          "\"usage\":{\"input_tokens\":11,\"output_tokens\":1}}}");
+// The start of an answer to a request that was `input_tokens` long.
+static void message_start_after(ByteBuf *b, int input_tokens) {
+    char json[320];
+    snprintf(json, sizeof json,
+             "{\"type\":\"message_start\",\"message\":{\"id\":\"msg_fake\",\"type\":\"message\","
+             "\"role\":\"assistant\",\"model\":\"fake\",\"content\":[],\"stop_reason\":null,"
+             "\"usage\":{\"input_tokens\":%d,\"output_tokens\":1}}}",
+             input_tokens);
+    event(b, "message_start", json);
     event(b, "ping", "{\"type\":\"ping\"}");
+}
+
+static void message_start(ByteBuf *b) {
+    message_start_after(b, 11);
 }
 
 static void block_stop(ByteBuf *b, int index) {
@@ -241,6 +257,41 @@ static Str message_text(const JsonValue *m) {
     return S("");
 }
 
+// How Wye begins the summary of a compacted conversation, and how it asks for one.
+#define SUMMARY_LEAD "[The conversation up to here was too long to keep whole."
+#define SUMMARY_ASK "This conversation is about to be too long for you to read whole."
+
+// What the person wrote in a message: its first text that is neither of the two above.
+static Str person_text(const JsonValue *m) {
+    const JsonValue *content = json_get(m, "content");
+    if (!content || content->type != JSON_ARRAY) return message_text(m);
+    for (u32 i = 0; i < content->item_count; i++) {
+        Str text = json_str(json_get(content->items[i], "text"), S(""));
+        if (str_eq(json_str(json_get(content->items[i], "type"), S("")), S("text")) &&
+            !str_starts_with(text, S(SUMMARY_LEAD)) && !str_starts_with(text, S(SUMMARY_ASK)))
+            return text;
+    }
+    return S("");
+}
+
+// The summary a conversation begins with, or "" when it has none.
+static Str summary_of(const JsonValue *messages) {
+    Str text = messages->item_count ? message_text(messages->items[0]) : S("");
+    usize from = str_find(text, S("place:]\n\n")),
+          to = str_find(text, S("\n\n[End of the summary."));
+    if (!str_starts_with(text, S(SUMMARY_LEAD)) || from == STR_NPOS || to == STR_NPOS) return S("");
+    return str_sub(text, from + 9, to);
+}
+
+// Whether the request ends by asking for a summary.
+static bool summary_asked(const JsonValue *messages) {
+    const JsonValue *last = messages->items[messages->item_count - 1];
+    const JsonValue *content = json_get(last, "content");
+    if (!content || content->type != JSON_ARRAY || !content->item_count) return false;
+    const JsonValue *end = content->items[content->item_count - 1];
+    return str_starts_with(json_str(json_get(end, "text"), S("")), S(SUMMARY_ASK));
+}
+
 // What the person said last, and how many answers came after it.
 static Str scenario(const JsonValue *messages, u32 *turn) {
     Str said = S("");
@@ -248,8 +299,8 @@ static Str scenario(const JsonValue *messages, u32 *turn) {
     for (u32 i = 0; messages && i < messages->item_count; i++) {
         const JsonValue *m = messages->items[i];
         Str role = json_str(json_get(m, "role"), S(""));
-        if (str_eq(role, S("user")) && message_text(m).len) {
-            said = message_text(m);
+        if (str_eq(role, S("user")) && person_text(m).len) {
+            said = person_text(m);
             *turn = 0;
         } else if (str_eq(role, S("assistant"))) {
             (*turn)++;
@@ -391,7 +442,53 @@ static void anthropic(int fd, const JsonValue *req, Str key, Str version) {
     ArenaMark scratch = scratch_begin(NULL);
 
     Str system_text = json_str(json_get(req, "system"), S(""));
-    if (!json_get(req, "tools") && has(system_text, "You rewrite a part of a file")) {
+    if (summary_asked(messages) && has(said, "busy summary") &&
+        atomic_fetch_add(&g_summary_busy_seen, 1) == 0) {
+        reply_error(fd, 529, "overloaded_error", "Overloaded", "retry-after: 1\r\n");
+        goto done;
+    } else if (summary_asked(messages) && has(said, "decline summary")) {
+        message_start(&b);
+        event(&b, "message_delta",
+              "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"refusal\"},"
+              "\"usage\":{\"output_tokens\":0}}");
+        event(&b, "message_stop", "{\"type\":\"message_stop\"}");
+    } else if (summary_asked(messages)) {
+        // Compaction: a summary that says how much it was asked to stand for.
+        message_start(&b);
+        if (!has(said, "no summary")) {
+            text_block(&b, &index,
+                       str_cstr(scratch.arena, str_fmt(scratch.arena, "Summary of %u messages.",
+                                                       messages->item_count)));
+            text_block(&b, &index,
+                       str_cstr(scratch.arena,
+                                str_fmt(scratch.arena, " Last asked: %.*s", STR_ARG(said))));
+        }
+        message_end(&b, has(said, "cut summary") ? "max_tokens" : "end_turn");
+    } else if (!said.len && summary_of(messages).len) {
+        message_start(&b);
+        text_block(&b, &index, "Going on from the summary.");
+        message_end(&b, "end_turn");
+    } else if (has(said, "what do you remember")) {
+        message_start(&b);
+        text_block(
+            &b, &index,
+            str_cstr(scratch.arena, str_fmt(scratch.arena, "messages=%u summary=%.*s",
+                                            messages->item_count, STR_ARG(summary_of(messages)))));
+        message_end(&b, "end_turn");
+    } else if (has(said, "fill the context")) {
+        message_start_after(&b, 170000);
+        text_block(&b, &index, "The context is nearly full.");
+        message_end(&b, "end_turn");
+    } else if (has(said, "read then fill")) {
+        message_start_after(&b, turn == 0 ? 170000 : 11);
+        if (turn == 0) {
+            tool_block(&b, &index, "toolu_fill", "read_file", "{\"path\": \"a.txt\"}");
+            message_end(&b, "tool_use");
+        } else {
+            text_block(&b, &index, "Read it.");
+            message_end(&b, "end_turn");
+        }
+    } else if (!json_get(req, "tools") && has(system_text, "You rewrite a part of a file")) {
         // The inline assistant: the part between <part> and </part> in capitals, in a fence
         // the editor has to take off.
         usize at = str_find(said, S("<part>\n")), end = str_find(said, S("</part>"));
@@ -489,6 +586,15 @@ static void anthropic(int fd, const JsonValue *req, Str key, Str version) {
     } else if (has(said, "status 400")) {
         reply_error(fd, 400, "invalid_request_error", "the fake was asked to refuse this", NULL);
         goto done;
+    } else if (has(said, "always busy")) {
+        reply_error(fd, 529, "overloaded_error", "Overloaded", "retry-after: 1\r\n");
+        goto done;
+    } else if (has(said, "keep reading")) {
+        char id[32];
+        snprintf(id, sizeof id, "toolu_keep_%u", turn);
+        message_start(&b);
+        tool_block(&b, &index, id, "read_file", "{\"path\": \"a.txt\"}");
+        message_end(&b, "tool_use");
     } else if (has(said, "busy once") && atomic_fetch_add(&g_busy_seen, 1) == 0) {
         reply_error(fd, 529, "overloaded_error", "Overloaded", "retry-after: 1\r\n");
         goto done;

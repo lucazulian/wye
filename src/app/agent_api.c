@@ -286,6 +286,15 @@ bool agent_query(App *app, Str name, Str arg, Arena *arena, Str *out, Str *error
         *out = str_dup(arena, str_from_cstr(title));
     } else if (IS("agent.delegations")) {
         *out = str_fmt(arena, "%zu", a->delegations.len);
+    } else if (IS("agent.compacted") || IS("agent.summary")) {
+        const AiConversation *c = s.chosen < 0 && s.thread ? ai_agent_conversation(s.thread) : NULL;
+        *out = IS("agent.compacted")
+                   ? str_fmt(arena, "%zu", c ? c->summarised : 0)
+                   : str_dup(arena, str_from_cstr(c && c->summary ? c->summary : ""));
+    } else if (IS("agent.usage")) {
+        char usage[160];
+        agent_usage_text(a, usage, sizeof usage);
+        *out = str_dup(arena, str_from_cstr(usage));
     } else if (IS("agent.queued")) {
         const MessageQueue *q = agent_slot_queue(&s);
         *out = str_fmt(arena, "%zu", q ? q->items.len : 0);

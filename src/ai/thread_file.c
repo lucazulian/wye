@@ -171,6 +171,11 @@ void thread_encode(const ThreadRecord *r, ByteBuf *out) {
         json_end_object(&w);
     }
     json_end_array(&w);
+    if (r->conversation.summary) {
+        put_field(&w, "summary", r->conversation.summary);
+        json_key(&w, "summarised");
+        json_write_int(&w, (i64)r->conversation.summarised);
+    }
 
     json_key(&w, "queue");
     json_begin_array(&w);
@@ -314,6 +319,25 @@ static void read_messages(Reader *rd, const JsonValue *messages, AiConversation 
     }
 }
 
+// The summary of a compacted thread, and how many messages it stands for. One that stands for
+// messages the thread does not have, or that would leave the results of calls without their
+// calls, is not a summary this version wrote.
+static void read_summary(Reader *rd, const JsonValue *root, AiConversation *c) {
+    Str summary = text_of(rd, root, "summary");
+    if (!rd->ok || !summary.len) return;
+    i64 summarised = number(root, "summarised");
+    // The message after those it stands for, when there is one (a negative number is past
+    // every message, as an unsigned one).
+    const AiMessage *next =
+        (u64)summarised < c->messages.len ? &c->messages.items[summarised] : NULL;
+    if (summarised <= 0 || (u64)summarised > c->messages.len ||
+        (next && !next->assistant && next->blocks.items[0].kind == AI_TOOL_RESULT)) {
+        fail(rd, "its summary does not stand for its messages");
+        return;
+    }
+    ai_conversation_set_summary(c, summary, (usize)summarised);
+}
+
 // Calls the model asked for and that were never answered (Wye stopped while they ran) get an
 // answer, or no provider would take the conversation again.
 static void answer_dangling(AiConversation *c) {
@@ -384,6 +408,7 @@ bool thread_decode(Str json, ThreadRecord *out, Arena *arena, Str *error) {
     const JsonValue *queue = list(&rd, root, "queue", QUEUE_MAX);
     read_notes(&rd, notes, &out->transcript);
     read_messages(&rd, messages, &out->conversation);
+    read_summary(&rd, root, &out->conversation);
     for (u32 i = 0; queue && rd.ok && i < queue->item_count; i++) {
         Str text = text_of(&rd, queue->items[i], "text"),
             shown = text_of(&rd, queue->items[i], "shown");

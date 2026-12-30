@@ -534,6 +534,7 @@ static const MenuDef k_bar[] = {
     {1, "Move Thread Left", "agent-move-thread-left"},
     {1, "Move Thread Right", "agent-move-thread-right"},
     {1, "Copy Thread", "agent-copy-thread"},
+    {1, "Compact Thread", "agent-compact-thread"},
     {1, "Close Thread", "agent-close-thread"},
     {1, "Delete Thread…", "agent-delete-thread"},
     {1, "Open Worktree in New Window", "agent-open-worktree"},

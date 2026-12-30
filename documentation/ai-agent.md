@@ -94,8 +94,10 @@ Open it with Cmd+Shift+A, View > Agent Panel, or the spark icon in the status ba
   pointer over it says the folder; a click opens a worktree in a new window. See
   [Where a thread works](agent-threads.md#where-a-thread-works).
 - A line above the field shows what the thread used: input tokens (and how many were cached),
-  output tokens, and the speed in tokens a second. For external agents it can also show the
-  context used and the cost, when the agent reports them. A `~` marks an estimate.
+  output tokens, the speed in tokens a second, and after `ctx` how much of what the model can
+  read the conversation fills, when that is known (see
+  [Compacting a long thread](#compacting-a-long-thread)). For external agents it can also show
+  the cost, when the agent reports it. A `~` marks an estimate.
 
 ### Threads
 
@@ -396,6 +398,35 @@ sending an edited message again forgets those of the messages it replaces. At mo
 checkpoints and 64 MB of text are kept for a thread; past that a file changed is not kept, and
 a restore says that some files could not be put back.
 
+### Compacting a long thread
+
+A model reads only so much, and every request sends the conversation again, so a long thread
+would end where the model's context is full. Before that, Wye Agent compacts the thread: it
+asks the model for a summary of the conversation so far, and from then on sends the summary
+and what is said after it, in place of the messages the summary stands for.
+
+It happens by itself when the conversation the model last read filled `ai.compact_at` percent
+(80) of the model's window, before the next request goes: also in the middle of a turn, between
+two steps, and the turn then goes on from the summary. **Compact Thread**
+(`agent-compact-thread`, in the Agent menu and in the panel's context menu) does it at once,
+while the agent is idle and something was said since the last summary.
+
+The window is `ai.context_window` tokens. At 0, the default, it is the provider's usual:
+200,000 for Anthropic and 1,000,000 for Gemini. For a server of chat completions nobody knows
+it: set it to what your model reads, or the thread is compacted only when you ask.
+
+In the conversation a compaction is a line, **Compact the conversation**, with the summary
+under it, so that you can read what the model still knows. Nothing else changes on your side:
+every message stays in the thread and in its file. A message from before the summary can
+still be edited and sent again; the summary then stood for messages that are gone, so it is
+dropped, and what is left is sent whole.
+
+What the summary does not say, the model no longer knows: a file's text it read, the output
+of a command, a picture or a PDF that came with a message. It reads a file again when it needs
+it. A summary that does not come (an error of the service, a refusal, one cut at
+`ai.max_tokens`) is said as an error in the thread; nothing is compacted and the turn ends
+there. An external agent keeps its own conversation and compacts it when it sees fit.
+
 ### Proposed changes and the "Agent Changes" tab
 
 When the agent edits a file, the change goes into the file's buffer, not to disk. The file opens
@@ -500,6 +531,7 @@ resolution it writes is marked in the file like any other change.
 | `agent-copy` | Cmd+C (in the panel) | Panel context menu: Copy | Copy the selected text of the conversation, or else of the message box |
 | `agent-copy-message` | | Panel context menu: Copy Message | Copy the message under the pointer, or the agent's last answer |
 | `agent-copy-thread` | | Panel context menu: Copy Thread | Copy the whole thread as Markdown |
+| `agent-compact-thread` | | Agent > Compact Thread; panel context menu: Compact Thread | Have Wye Agent's model write a summary of the thread and go on from it |
 | `agent-edit-message` | | Panel context menu: Edit Message; Edit on a message's frame | Put a message you sent back into the field, to send it again in its place |
 | `agent-edit-cancel` | Escape (in the field) | Panel context menu: Cancel Editing | Stop editing a message sent; otherwise Escape's usual `cancel` |
 | `agent-queue-send-now` | Cmd+Enter (in the field) | Panel context menu: Send Next Queued Message Now | Stop the turn and send the first queued message |
@@ -885,6 +917,13 @@ server or an agent.
         // Output tokens of one answer, 256..128000; a value outside keeps the default.
         // Default: 64000 for anthropic, 8192 for the others.
         "max_tokens": 64000,
+        // The tokens the model can read, 1000..10000000, or 0 for the provider's usual:
+        // 200000 for anthropic, 1000000 for gemini, not known for the others (a thread is
+        // then compacted only when you ask). Default: 0.
+        "context_window": 0,
+        // A thread of Wye Agent is compacted by itself when the conversation fills this
+        // share of the context window, in percent, 10..95; 0 for never. Default: 80.
+        "compact_at": 80,
         // Tell you when a thread finishes or asks while Wye's window is not the active
         // one: true or false. Default: true.
         "notify": true,
@@ -1167,8 +1206,19 @@ The model chosen in the panel lasts for the run; Wye does not rewrite `settings.
   query of the application tests and were looked at in a screenshot with the Metal renderer;
   the hover of a note under the pointer is not checked by a unit test. Copy Thread does not
   write the times.
-- A long thread is not summarised: the whole conversation is sent with every request, and a
-  thread ends when the model's context is full.
+- Compaction: the summary is the model's own and is not checked: what it leaves out or gets
+  wrong is lost to the model, though not to you. Files that came with messages (pictures,
+  PDF) are not sent again after it. The window is a number of the settings or of the
+  provider, not asked of the service: a model that reads more than its provider's usual is
+  compacted earlier than it needs, until `ai.context_window` says so, and one that reads less
+  ends in the service's error. The size is what the service counted at the last answer: one
+  result of a tool larger than what was left of the window is not seen coming, and a request
+  the service refuses as too long is not compacted and tried again. The request for the
+  summary is itself as long as the conversation. A summary cannot be edited, or asked for with
+  words of your own. Checked with the scripted model, which writes a fixed summary: how well a
+  real model's summary carries a long task is not known. A mutation run of the code leaves
+  one mutant alive: a summary you ask for after a turn that gave up on a busy service is asked
+  again one time fewer, which a test would need seconds of waiting to tell.
 - Over the conversation the pointer stays an arrow, not a text cursor.
 - A change of the agent's settings is marked only when you make it in Wye: a model or mode the
   external agent changes by itself is not. A change can be undone only while its mark is the

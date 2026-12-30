@@ -576,6 +576,11 @@ const Transcript *agent_slot_transcript(const Slot *s);
 u64 agent_spin_step(const App *app);
 void agent_start_external(App *app);
 void agent_stop(App *app);
+// The line under the conversation: tokens in and out, the speed of the answers, how much of
+// the model's window the conversation fills, the cost. "" while nobody said any of them.
+void agent_usage_text(const Agent *a, char *out, usize cap);
+// Compact Thread: the thread shown is summarised for its model, when it is Wye Agent's.
+void agent_compact(App *app);
 bool agent_tab_drop_before(const Agent *a, f32 x, f32 y, u32 *before);
 void agent_tab_label(const Agent *a, u32 k, char *out, usize cap);
 f32 agent_tab_mark_width(App *app, const Agent *a, u32 k);

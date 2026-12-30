@@ -35,8 +35,11 @@ folder, in `threads/<a hash of the project's folder>/`.
 When the project is opened again, the threads that were open come back as tabs, the one that
 was shown in front. Messages that were waiting stay held: Enter in an empty box sends them.
 
-- **Wye Agent** goes on where it was: the model is sent the whole conversation from before. A
-  tool call that was running when Wye quit is answered as not finished.
+- **Wye Agent** goes on where it was: the model is sent the whole conversation from before,
+  or, for a thread that was compacted, its summary and what was said after it
+  ([Compacting a long thread](ai-agent.md#compacting-a-long-thread)); the file keeps both the
+  summary and every message. A tool call that was running when Wye quit is answered as not
+  finished.
 - **An external agent** is started when you send the thread its next message. When the agent
   says it can load sessions, it is asked to load the one it had and tells the conversation again
   itself. Otherwise the conversation is shown as it was and a note says that the agent starts a

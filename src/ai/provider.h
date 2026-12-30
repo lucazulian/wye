@@ -51,6 +51,10 @@ typedef struct AiConfig {
     char *api_key;        // from the environment only; never written anywhere
     bool refusal_fallback;
     u32 max_tokens;
+    // Compaction (ai/agent.h): the tokens the model can read, 0 for its provider's usual, and
+    // the share of them, in percent, past which a thread is compacted by itself; 0: never.
+    u32 context_window;
+    u8 compact_at;
     bool notify;         // a notification when a thread finishes or asks, the window not active
     u8 notify_sound;     // AiNotifySound
     u8 mcp_tool_loading; // AiMcpLoading
@@ -86,6 +90,9 @@ const SettingRow *ai_settings_schema(u32 *count);
 void ai_config_free(AiConfig *c);
 // Whether requests can be made: a hosted provider needs a key.
 bool ai_config_usable(const AiConfig *c);
+// The tokens a model of this configuration can read: what the settings say, else the provider's
+// usual (200,000 for Anthropic, 1,000,000 for Gemini). 0 when nobody knows, as for a local server.
+u64 ai_context_window(const AiConfig *c);
 
 typedef enum AiBlockKind {
     AI_TEXT,
@@ -107,8 +114,12 @@ typedef struct AiMessage {
     Array(AiBlock) blocks;
 } AiMessage;
 
+// The messages are kept whole. Once a thread was compacted (ai/agent.h), `summary` stands for
+// the first `summarised` of them in what the model is sent: see ai_conversation_view.
 typedef struct AiConversation {
     Array(AiMessage) messages;
+    char *summary;    // NULL: none
+    usize summarised; // 0 without a summary; never the place of a message of tool results
 } AiConversation;
 
 AiMessage *ai_add_message(AiConversation *c, bool assistant);
@@ -117,6 +128,16 @@ void ai_add_block(AiMessage *m, AiBlockKind kind, Str text, Str id, Str name, bo
 void ai_block_set_signature(AiBlock *b, Str signature);
 void ai_message_free(AiMessage *m);
 void ai_conversation_free(AiConversation *c);
+// The summary now stands for the first `summarised` messages (empty: none does).
+void ai_conversation_set_summary(AiConversation *c, Str summary, usize summarised);
+// What a request sends of the first `upto` messages: the summary in place of those it stands
+// for, as the person's words, then the others. `ask`, when not empty, is added as what the
+// person says last. The summary and `ask` join the person's message beside them when there is
+// one, so that the two sides still take turns. The view is in the arena and shares its blocks
+// with `c`: it is not freed, and is good until `c` changes.
+AiConversation ai_conversation_view(const AiConversation *c, Arena *arena, usize upto, Str ask);
+// How the summary begins in what the model is sent.
+#define AI_SUMMARY_LEAD "[The conversation up to here was too long to keep whole."
 
 typedef struct AiTool {
     Str name, description;
@@ -127,7 +148,7 @@ typedef struct AiRequest {
     const AiConfig *config;
     const char *model;
     Str system;
-    const AiConversation *conversation;
+    const AiConversation *conversation; // every message of it is sent: its summary is not read
     const AiTool *tools;
     u32 tool_count;
     u32 max_tokens;

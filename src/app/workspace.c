@@ -3254,6 +3254,7 @@ static const Action k_actions[] = {
     {"agent-copy-code", act_agent, AGENT_COPY_CODE, 0},
     {"agent-open-image", act_agent, AGENT_OPEN_IMAGE, 0},
     {"agent-copy-thread", act_agent, AGENT_COPY_THREAD, 0},
+    {"agent-compact-thread", act_agent, AGENT_COMPACT_THREAD, 0},
     {"agent-edit-message", act_agent, AGENT_EDIT_MESSAGE, 0},
     {"agent-edit-cancel", act_agent, AGENT_EDIT_CANCEL, 0},
     {"agent-add-selection", act_agent, AGENT_ADD_SELECTION, 0},

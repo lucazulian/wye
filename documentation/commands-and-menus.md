@@ -573,6 +573,7 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Move Thread Left | `agent-move-thread-left` |  |
 | Move Thread Right | `agent-move-thread-right` |  |
 | Copy Thread | `agent-copy-thread` |  |
+| Compact Thread | `agent-compact-thread` |  |
 | Close Thread | `agent-close-thread` |  |
 | Delete Thread… | `agent-delete-thread` |  |
 | Open Worktree in New Window | `agent-open-worktree` |  |
@@ -819,6 +820,7 @@ is where the action is in the menu bar, when it is there.
 | `agent-browser-take-over` |  | Agent > Take Over Browser / Hand Back; the Browser tab's context menu | Gives the page to you, or back to the agent |
 | `agent-choose-model` |  |  | Chooses the agent's model |
 | `agent-close-thread` |  | Agent > Close Thread | Closes the current agent thread; it is kept and can be opened again |
+| `agent-compact-thread` |  | Agent > Compact Thread | Has Wye Agent's model write a summary of the thread shown, which it is sent from then on in place of the messages before it |
 | `agent-copy` | `cmd-c` |  | Copies the selected text of the agent's conversation, or of its message box |
 | `agent-copy-code` |  |  | Copies the code of a block of the agent's conversation: the one the context menu was opened on, else the last of the agent's last answer |
 | `agent-copy-message` |  |  | Copies one message of the agent's conversation, or its last answer |

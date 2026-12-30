@@ -1,0 +1,26 @@
+# Compact Thread has the model write a summary of the conversation, shown under a line of its
+# own. The conversation stays as it was for the person; the model is sent the summary and what
+# is said after it.
+project basic
+model
+---
+action agent-panel
+text say hello
+key enter
+expect agent.compacted 0
+menu Agent > Compact Thread
+expect agent.state idle
+expect agent.compacted 2
+expect agent.summary Summary of 3 messages. Last asked: say hello
+expect-match agent.transcript say hello
+expect-match agent.transcript Compact the conversation
+text what do you remember
+key enter
+expect agent.last messages=1 summary=Summary of 3 messages. Last asked: say hello
+# nothing new to stand for until more is said: then again
+text what do you remember
+key enter
+expect agent.last messages=3 summary=Summary of 3 messages. Last asked: say hello
+action agent-compact-thread
+expect agent.compacted 6
+quit

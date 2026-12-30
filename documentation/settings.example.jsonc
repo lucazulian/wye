@@ -862,6 +862,12 @@
         "refusal_fallback": true,               // default: true
         // 256..128000; a value outside keeps the default: 64000 (8192 for the others).
         "max_tokens": 64000,
+        // The tokens the model can read, 1000..10000000; 0 (default): the provider's usual,
+        // 200000 for anthropic, 1000000 for gemini, not known for the others
+        "context_window": 0,
+        // A thread is compacted (summarised for the model) by itself past this share of
+        // the context window, in percent, 10..95; 0: never; default: 80
+        "compact_at": 80,
         // A notification when a thread finishes or asks while the window is not the
         // active one; default: true
         "notify": true,

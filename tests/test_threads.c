@@ -126,6 +126,34 @@ TEST(threads_round_trip) {
               ((Str){(const char *)json.items, json.len}));
     array_free(&again);
     thread_record_free(&back);
+    // A compacted thread: its summary, and how much of the conversation it stands for.
+    ai_conversation_set_summary(&r.conversation, S("It read a.c.\n\xe2\x9c\x93"), 3);
+    array_clear(&json);
+    thread_encode(&r, &json);
+    CHECK(thread_decode((Str){(const char *)json.items, json.len}, &back, arena, &why));
+    CHECK_STR(str_from_cstr(back.conversation.summary ? back.conversation.summary : ""),
+              S("It read a.c.\n\xe2\x9c\x93"));
+    CHECK_EQ(back.conversation.summarised, 3);
+    CHECK_EQ(back.conversation.messages.len, 4);
+    thread_record_free(&back);
+    // One that stands for every message, and ones that could not have been written: for more
+    // messages than there are, for none, or up to the results of calls it would leave alone.
+    static const struct {
+        usize summarised;
+        bool good;
+    } cases[] = {{4, true}, {1, true}, {5, false}, {0, false}, {2, false}};
+    for (usize i = 0; i < ARRAY_LEN(cases); i++) {
+        ai_conversation_set_summary(&r.conversation, S("so far"), cases[i].summarised);
+        array_clear(&json);
+        thread_encode(&r, &json);
+        why = S("");
+        bool read = thread_decode((Str){(const char *)json.items, json.len}, &back, arena, &why);
+        CHECK_EQ(read, cases[i].good);
+        if (read) CHECK_EQ(back.conversation.summarised, cases[i].summarised);
+        if (!read) CHECK_STR(why, S("its summary does not stand for its messages"));
+        thread_record_free(&back);
+    }
+    ai_conversation_set_summary(&r.conversation, S(""), 0);
     // The worktree its agent made, however short its names.
     snprintf(r.seen, sizeof r.seen, "/");
     snprintf(r.seen_branch, sizeof r.seen_branch, "x");

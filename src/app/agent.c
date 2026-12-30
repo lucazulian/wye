@@ -2923,6 +2923,17 @@ void agent_stop(App *app) {
         app_set_status(app, "stopped; Enter in the empty field sends the next queued message");
 }
 
+// Wye Agent writes a summary of the thread shown and goes on from it (ai/agent.h). An external
+// agent keeps its own conversation, and compacts it when it sees fit.
+void agent_compact(App *app) {
+    Agent *a = app->agent;
+    if (a->chosen >= 0)
+        app_set_status(app, "an external agent compacts its conversation by itself");
+    else if (!a->thread || !ai_agent_compact(a->thread))
+        app_set_status(app, agent_busy(a) ? "the agent is at work: it can be compacted when idle"
+                                          : "nothing to compact");
+}
+
 // --- editing a message sent -------------------------------------------------------------------
 
 // A message of the person's goes back into the field; sent again, it takes the

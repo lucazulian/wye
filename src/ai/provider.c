@@ -28,6 +28,7 @@ void ai_config_default(AiConfig *c) {
     *c = (AiConfig){.provider = AI_ANTHROPIC,
                     .refusal_fallback = true,
                     .max_tokens = 64000,
+                    .compact_at = 80,
                     .notify = true,
                     .notify_sound = AI_SOUND_NEVER};
     c->api_key = key;
@@ -48,7 +49,7 @@ static bool env_name_ok(const char *s) {
     return true;
 }
 
-enum { ROW_MAX_TOKENS = 7 };
+enum { ROW_MAX_TOKENS = 7, ROW_CONTEXT_WINDOW = 8, ROW_COMPACT_AT = 9 };
 // clang-format off
 static const SettingRow k_ai_rows[] = {
     {"ai.provider", "AI agent", "anthropic|gemini|openai|openai-compatible|ollama", "Anthropic, Google's Gemini, or a server of chat completions", 0, 0, SETTING_ENUM, 0},
@@ -59,6 +60,8 @@ static const SettingRow k_ai_rows[] = {
     {"ai.effort", "AI agent", "|low|medium|high|xhigh|max", "How hard the model thinks (reasoning); empty for its default", 0, 0, SETTING_ENUM, 0},
     {"ai.refusal_fallback", "AI agent", NULL, "A refused answer is asked again of another model", 0, 0, SETTING_BOOL, 0},
     {"ai.max_tokens", "AI agent", NULL, "The longest answer, in tokens; a value outside keeps the default", 256, 128000, SETTING_NUMBER, SETTING_INTEGER | SETTING_IGNORE},
+    {"ai.context_window", "AI agent", NULL, "The tokens the model can read; 0 for its provider's usual", 1000, 10000000, SETTING_NUMBER, SETTING_INTEGER | SETTING_ZERO},
+    {"ai.compact_at", "AI agent", NULL, "A thread is compacted by itself past this share of the context window, in percent; 0 for never", 10, 95, SETTING_NUMBER, SETTING_INTEGER | SETTING_ZERO},
     {"ai.notify", "AI agent", NULL, "A notification when a thread finishes or asks, the window not active", 0, 0, SETTING_BOOL, 0},
     {"ai.notify_sound", "AI agent", "never|when_hidden|always", "When that notification makes a sound", 0, 0, SETTING_ENUM, 0},
     {"ai.mcp_tool_loading", "AI agent", "auto|all|on_demand", "MCP servers' tools sent whole, or loaded by the model when it needs them", 0, 0, SETTING_ENUM, 0},
@@ -178,6 +181,12 @@ void ai_config_load(AiConfig *c, const JsonValue *ai) {
                      ? setting_clamp(&k_ai_rows[ROW_MAX_TOKENS], max->number, &in_range)
                      : 0;
     if (in_range) c->max_tokens = (u32)tokens;
+    const JsonValue *window = json_get(ai, "context_window"), *at = json_get(ai, "compact_at");
+    if (window && window->type == JSON_NUMBER)
+        c->context_window =
+            (u32)setting_clamp(&k_ai_rows[ROW_CONTEXT_WINDOW], window->number, NULL);
+    if (at && at->type == JSON_NUMBER)
+        c->compact_at = (u8)setting_clamp(&k_ai_rows[ROW_COMPACT_AT], at->number, NULL);
     c->notify = json_bool(json_get(ai, "notify"), true);
     Str sound = json_str(json_get(ai, "notify_sound"), S(""));
     if (str_eq(sound, S("when_hidden"))) c->notify_sound = AI_SOUND_WHEN_HIDDEN;
@@ -206,6 +215,10 @@ void ai_config_write(JsonWriter *w, const AiConfig *c) {
     json_write_bool(w, c->refusal_fallback);
     json_key(w, "max_tokens");
     json_write_int(w, c->max_tokens);
+    json_key(w, "context_window");
+    json_write_int(w, c->context_window);
+    json_key(w, "compact_at");
+    json_write_int(w, c->compact_at);
     json_key(w, "notify");
     json_write_bool(w, c->notify);
     static const char *const sounds[] = {"never", "when_hidden", "always"};
@@ -239,6 +252,11 @@ bool ai_config_usable(const AiConfig *c) {
     HttpUrl url;
     if (!c->model[0] || !http_parse_url(str_from_cstr(c->base_url), &url)) return false;
     return c->provider == AI_OPENAI || c->api_key != NULL;
+}
+
+u64 ai_context_window(const AiConfig *c) {
+    if (c->context_window) return c->context_window;
+    return c->provider == AI_ANTHROPIC ? 200000 : c->provider == AI_GEMINI ? 1000000 : 0;
 }
 
 // --- blocks ----------------------------------------------------------------------------------
@@ -284,6 +302,61 @@ void ai_message_free(AiMessage *m) {
 void ai_conversation_free(AiConversation *c) {
     for (usize i = 0; i < c->messages.len; i++) ai_message_free(&c->messages.items[i]);
     array_free(&c->messages);
+    free(c->summary); // mutate: ignore (without it, a leak no test here sees)
+    *c = (AiConversation){0};
+}
+
+void ai_conversation_set_summary(AiConversation *c, Str summary, usize summarised) {
+    free(c->summary); // mutate: ignore (without it, a leak no test here sees)
+    c->summary = summary.len ? dup_str(summary) : NULL;
+    c->summarised = summary.len ? summarised : 0;
+}
+
+// A message of the person's that says `text`, before or after what `m` holds; in the arena.
+static AiMessage with_text(Arena *arena, const AiMessage *m, Str text, bool before) {
+    usize had = m ? m->blocks.len : 0;
+    AiBlock *blocks = arena_alloc_n(arena, AiBlock, had + 1);
+    if (had) memcpy(blocks + (before ? 1 : 0), m->blocks.items, had * sizeof *blocks);
+    blocks[before ? 0 : had] =
+        (AiBlock){.kind = AI_TEXT, .text = str_cstr(arena, text), .id = "", .name = ""};
+    AiMessage out = {0};
+    out.blocks.items = blocks;
+    out.blocks.len = had + 1;
+    return out;
+}
+
+AiConversation ai_conversation_view(const AiConversation *c, Arena *arena, usize upto, Str ask) {
+    upto = MIN(upto, c->messages.len);
+    usize from = c->summary ? MIN(c->summarised, upto) : 0;
+    usize count = upto - from;
+    // At most the summary before and the question after, each a message of its own.
+    // mutate: ignore (room for more is the same, and the arena does not show room for less)
+    AiMessage *items = arena_alloc_n(arena, AiMessage, count + 2); // mutate: ignore
+    usize n = 0;
+    if (c->summary) {
+        bool joins = count && !c->messages.items[from].assistant;
+        Str lead = str_fmt(arena,
+                           AI_SUMMARY_LEAD " You wrote this summary of it, which stands in its "
+                                           "place:]\n\n%s\n\n[End of the summary.%s]\n\n",
+                           c->summary,
+                           count || ask.len ? ""
+                                            : " Go on with the work from where it leaves off, "
+                                              "without asking the person to say again what it "
+                                              "holds.");
+        items[n++] = with_text(arena, joins ? &c->messages.items[from] : NULL, lead, true);
+        if (joins) from++;
+    }
+    for (usize i = from; i < upto; i++) items[n++] = c->messages.items[i];
+    if (ask.len) {
+        if (n && !items[n - 1].assistant)
+            items[n - 1] = with_text(arena, &items[n - 1], ask, false);
+        else
+            items[n++] = with_text(arena, NULL, ask, false); // mutate: ignore (alone: no order)
+    }
+    AiConversation view = {0};
+    view.messages.items = items;
+    view.messages.len = n;
+    return view;
 }
 
 // --- requests ------------------------------------------------------------------------------

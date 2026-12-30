@@ -40,6 +40,10 @@ typedef struct Offered {
 
 typedef enum Phase { IDLE, ASKING, TOOLS, BACKOFF } Phase;
 
+// Whether a request asks for the model's answer, or for a summary of the first `compact_upto`
+// messages: one the person asked for, or one a turn waits for and then goes on.
+typedef enum Compacting { COMPACT_NO, COMPACT_ONLY, COMPACT_THEN_ASK } Compacting;
+
 struct AiAgent {
     const AiConfig *config;
     const ToolEnv *env;
@@ -71,6 +75,8 @@ struct AiAgent {
     bool lazy;             // the servers' tools were offered on demand in the last request
     Array(Offered) loaded; // the tools load_mcp_tools loaded, offered whole since
     McpAppHost *apps;
+    u8 compacting; // Compacting: what the request under way asks for
+    usize compact_upto;
 };
 
 // --- the transcript -------------------------------------------------------------------------
@@ -723,7 +729,33 @@ static void on_text(void *user, Str delta) {
     transcript_append(&a->transcript, NOTE_ASSISTANT, delta);
 }
 
-static void ask(AiAgent *a) {
+// Whether a message is what the person said, not the results of calls.
+static bool from_person(const AiMessage *m) {
+    return !m->assistant && m->blocks.len && m->blocks.items[0].kind != AI_TOOL_RESULT;
+}
+
+// How many messages a summary made now would stand for: all of them, but for a message of the
+// person's that still waits for its answer, which is sent after the summary as it was written.
+static usize compactable(const AiAgent *a) {
+    const AiConversation *c = &a->conversation;
+    usize n = c->messages.len;
+    return n && from_person(&c->messages.items[n - 1]) ? n - 1 : n;
+}
+
+// What the model is asked in place of the person, to have the summary. It is sent with the same
+// system prompt and tools as every other request, so that the conversation is read from the
+// provider's cache.
+#define COMPACT_ASK                                                                                \
+    "This conversation is about to be too long for you to read whole. Write the summary that "     \
+    "will stand in its place: you will go on from the summary alone, without the messages "        \
+    "above or the results of your tools. Say what the person asked for, in their own words "       \
+    "where the words matter, and what they told you to do or not to do; what you found, with "     \
+    "the names of the files, functions and commands and what they showed; what you changed or "    \
+    "proposed, file by file, and what became of it as far as you know; what is left to do, and "   \
+    "the step you were at. Answer with the summary only, as text, and call no tool."
+
+// Sends the conversation: for the model's next answer, or for a summary when compacting.
+static void start_request(AiAgent *a) {
     ArenaMark scratch = scratch_begin(NULL);
     offer_tools(a);
     u32 builtin_total;
@@ -808,23 +840,59 @@ static void ask(AiAgent *a) {
     snprintf(a->rules, sizeof a->rules, "%s", rules.name ? rules.name : "");
     system = str_concat(scratch.arena, system, rules_prompt(scratch.arena, &rules));
     system = str_concat(scratch.arena, system, a->env->user_rules);
+    AiConversation sent =
+        ai_conversation_view(&a->conversation, scratch.arena,
+                             a->compacting ? a->compact_upto : a->conversation.messages.len,
+                             a->compacting ? S(COMPACT_ASK) : S(""));
     AiRequest r = {.config = a->config,
                    .model = a->config->model,
                    .system = system,
-                   .conversation = &a->conversation,
+                   .conversation = &sent,
                    .tools = tools,
                    .tool_count = n,
                    .max_tokens = a->config->max_tokens};
     model_call_free(a->call);
     a->call = model_call_start(&r, a->wake, a->user);
-    ModelStream *s = model_call_stream(a->call);
-    s->on_text = on_text;
-    s->user = a;
     a->answer_note = a->transcript.notes.len;
     a->answer_open = false;
     a->phase = ASKING;
-    a->steps++;
+    if (a->compacting) {
+        // The summary is not an answer to read as it comes: it shows under this line, whole.
+        transcript_add(&a->transcript, NOTE_TOOL, S(AI_COMPACT_LINE))->status = NOTE_RUNNING;
+    } else {
+        ModelStream *s = model_call_stream(a->call);
+        s->on_text = on_text;
+        s->user = a;
+    }
     scratch_end(scratch);
+}
+
+// Whether the conversation the model last read fills its window past the share the settings
+// name, and there is something a summary could stand for.
+static bool compaction_due(const AiAgent *a) {
+    u64 window = ai_context_window(a->config);
+    return window && a->config->compact_at && a->context * 100 >= window * a->config->compact_at &&
+           compactable(a) > a->conversation.summarised;
+}
+
+// Asks the model for its next answer, after a summary when the conversation is due for one.
+static void ask(AiAgent *a) {
+    a->compact_upto = compactable(a);
+    a->compacting = compaction_due(a) ? COMPACT_THEN_ASK : COMPACT_NO;
+    start_request(a);
+}
+
+bool ai_agent_can_compact(const AiAgent *a) {
+    return a->phase == IDLE && compactable(a) > a->conversation.summarised;
+}
+
+bool ai_agent_compact(AiAgent *a) {
+    if (!ai_agent_can_compact(a)) return false;
+    a->compact_upto = compactable(a);
+    a->compacting = COMPACT_ONLY;
+    a->retries = 0; // those of a turn that failed are not this request's
+    start_request(a);
+    return true;
 }
 
 bool ai_agent_send(AiAgent *a, Str text, Str shown) {
@@ -933,8 +1001,7 @@ static bool person_message(const AiAgent *a, u32 note, usize *out) {
     u32 before = 0;
     for (u32 i = 0; i < note; i++) before += t->notes.items[i].kind == NOTE_USER;
     for (usize i = 0; i < a->conversation.messages.len; i++) {
-        const AiMessage *m = &a->conversation.messages.items[i];
-        if (m->assistant || !m->blocks.len || m->blocks.items[0].kind == AI_TOOL_RESULT) continue;
+        if (!from_person(&a->conversation.messages.items[i])) continue;
         if (before-- == 0) {
             *out = i;
             return true;
@@ -967,6 +1034,10 @@ bool ai_agent_resend(AiAgent *a, u32 note, Str text, Str shown, const AiFile *fi
         ai_message_free(&array_last(&a->conversation.messages));
         a->conversation.messages.len--;
     }
+    // A summary of messages that are no longer there stands for nothing: those left are sent
+    // whole again, and compacted again if they are too many.
+    if (a->conversation.summarised > at)
+        ai_conversation_set_summary(&a->conversation, S(""), 0); // mutate: ignore (none: 0 anyway)
     Transcript *t = &a->transcript;
     while (t->notes.len > note) {
         note_free(&array_last(&t->notes));
@@ -1114,6 +1185,51 @@ static void forget_answer(AiAgent *a) {
     a->answer_open = false;
 }
 
+// The line of the compaction under way ended as `status`, and the request is no longer one.
+static Note *compaction_over(AiAgent *a, NoteStatus status) {
+    Note *n = &a->transcript.notes.items[a->answer_note];
+    n->status = status;
+    note_touch(n); // mutate: ignore (a test would have to tell two moments of the clock apart)
+    a->transcript.revision++;
+    a->compacting = COMPACT_NO;
+    return n;
+}
+
+// The summary came: it stands for the messages it was asked about, and the turn that waited
+// for it goes on.
+static void compacted(AiAgent *a) {
+    ModelStream *s = model_call_stream(a->call);
+    ByteBuf said = {0};
+    for (usize i = 0; i < s->message.blocks.len; i++) {
+        const AiBlock *b = &s->message.blocks.items[i];
+        if (b->kind == AI_TEXT) array_append(&said, (const u8 *)b->text, strlen(b->text));
+    }
+    Str summary = str_trim((Str){(const char *)said.items, said.len});
+    // A summary cut short would lose the end of the work, the part that matters most.
+    const char *wrong = !strcmp(s->stop_reason, "max_tokens") ? "did not finish its summary"
+                        : !strcmp(s->stop_reason, "refusal")  ? "declined to write a summary"
+                        : !summary.len                        ? "wrote no summary"
+                                                              : NULL;
+    u64 tokens = s->output_tokens;
+    bool then_ask = a->compacting == COMPACT_THEN_ASK;
+    model_call_free(a->call); // mutate: ignore (without it, a leak no test here sees)
+    a->call = NULL;
+    a->phase = IDLE;
+    if (wrong) {
+        compaction_over(a, NOTE_FAILED);
+        say_error(a, "The conversation could not be compacted: the model %s.", wrong);
+    } else {
+        ai_conversation_set_summary(&a->conversation, summary, a->compact_upto);
+        Note *n = compaction_over(a, NOTE_DONE);
+        array_append(&n->detail, (const u8 *)summary.ptr, summary.len);
+        // What the model reads next is the summary: about its own length, until an answer
+        // says how long the request was.
+        a->context = tokens;
+    }
+    array_free(&said); // mutate: ignore (without it, a leak no test here sees)
+    if (!wrong && then_ask) start_request(a);
+}
+
 static void answer_arrived(AiAgent *a) {
     ModelStream *s = model_call_stream(a->call);
     const char *error = model_call_error(a->call);
@@ -1139,9 +1255,9 @@ static void answer_arrived(AiAgent *a) {
             a->retries++;
             a->retry_at_ns = os_now_ns() + (u64)MIN(wait, 60u) * 1000000000ull;
             forget_answer(a);
-            a->steps--;
             a->phase = BACKOFF;
         } else {
+            if (a->compacting) compaction_over(a, NOTE_FAILED);
             say_error(a, "%s", error);
             a->phase = IDLE;
         }
@@ -1150,6 +1266,11 @@ static void answer_arrived(AiAgent *a) {
         return;
     }
     a->retries = 0;
+    if (a->compacting) {
+        compacted(a);
+        return;
+    }
+    a->steps++;
     // The answer becomes part of the conversation as it came.
     AiMessage message = s->message;
     s->message = (AiMessage){.assistant = true};
@@ -1424,7 +1545,7 @@ void ai_agent_poll(AiAgent *a) {
     if (a->phase == TOOLS) tools_step(a);
     if (a->phase == BACKOFF && os_now_ns() >= a->retry_at_ns) {
         a->phase = IDLE;
-        ask(a);
+        start_request(a); // the same request again: an answer, or a summary
     }
     // The turn is over: the next message waiting goes, unless the turn went
     // wrong, and then the person decides.
@@ -1498,6 +1619,7 @@ void ai_agent_stats(const AiAgent *a, AiUsage *out) {
                      .cache_read = a->cache_read,
                      .cache_write = a->cache_write,
                      .context = a->context,
+                     .window = ai_context_window(a->config),
                      .rate = a->last_rate,
                      .estimated = a->last_estimated};
     if (a->phase == ASKING && a->call) {

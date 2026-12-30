@@ -89,7 +89,7 @@ each key with its default and the values it takes. All the keys together are als
 | --- | --- |
 | [Collaboration](collaboration.md) | Sharing a file or a project, the relay, guests |
 | [Remote development](remote-development.md) | A folder over ssh or in a container, edited from this window |
-| [AI agent](ai-agent.md) | Model settings, the agent panel, @-mentions and slash commands, the rules library, profiles, checkpoints, MCP servers, external agents |
+| [AI agent](ai-agent.md) | Model settings, the agent panel, @-mentions and slash commands, the rules library, profiles, checkpoints, long threads compacted, MCP servers, external agents |
 | [Inline assistant](inline-assistant.md) | A selection rewritten as you describe it, a terminal command written from a description |
 | [Agent threads](agent-threads.md) | Threads kept and watched, worktrees, commands and permission modes, `wye ctl` |
 | [The agent on the web](agent-browser.md) | Pages fetched and searched by the agent, a browser it drives and you watch, site rules, recordings, `wye ctl browser` and `wye ctl mcp` |
