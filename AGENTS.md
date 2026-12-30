@@ -198,6 +198,16 @@ headless modules and tests are built, silently. tree-sitter and the grammars are
 formatted with it (`brew install clang-format`; `clang-format` on Debian and Ubuntu,
 `clang-tools-extra` on Fedora).
 
+### Before starting a feature
+
+1. Look at what earlier work left: `git worktree list`, `du -sh build .claude/worktrees/*/build`,
+   `ls -d /tmp/wye-*` and `df -h .`.
+2. Remove what is no longer used, by the rules of "Leave as little on disk as possible" under
+   Git and CI. What holds work found nowhere else is not removed: say what it is and ask.
+3. Keep everything the feature needs outside the tree (logs, copies, scripts, pictures,
+   configuration folders) in one folder, `/tmp/wye-<feature>/`, so that the end of the feature
+   has one folder to remove. Do not write loose files in `/tmp`.
+
 ### What to run before calling a change done
 
 1. The changed lines formatted with `clang-format`: `make format-check` passes (see C
@@ -922,6 +932,9 @@ with a placeholder. Do not make a request to a real model service from a test.
   or configuration folders left in `build/` or `/tmp` as scratch space. Keep only the build
   folder you are still iterating in. Before removing a build folder, check that no other
   session is using it (a process running in it, or files changed in the last minutes).
+  In `/tmp`, remove your own `/tmp/wye-<feature>/`; of the rest, only what tests left (`wye_*`,
+  `wye-*-test-*`) more than a day ago, and never a folder with a `.git` that has uncommitted
+  changes. Other projects and sessions use `/tmp` too.
   Never remove a worktree that holds uncommitted changes or commits that are neither merged
   nor pushed, and never touch one in use: locked (`git worktree list`), or with a process
   running in it (`lsof +D PATH`). Kill test helpers left running (a `fake_*` from a run that
