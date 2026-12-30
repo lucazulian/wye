@@ -568,12 +568,16 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | New Thread | `agent-new-thread` |  |
 | New Thread in Worktree… | `agent-new-worktree-thread` |  |
 | Threads… | `agent-threads` |  |
+| Search Threads… | `agent-search-threads` |  |
 | Next Thread Needing You | `agent-next-attention` | `alt-cmd-a` |
 | Rename Thread… | `agent-rename-thread` |  |
 | Move Thread Left | `agent-move-thread-left` |  |
 | Move Thread Right | `agent-move-thread-right` |  |
 | Copy Thread | `agent-copy-thread` |  |
 | Compact Thread | `agent-compact-thread` |  |
+| Find in Thread… | `agent-find` |  |
+| Pin or Unpin Message | `agent-pin-message` |  |
+| Pinned Messages… | `agent-pinned-messages` |  |
 | Close Thread | `agent-close-thread` |  |
 | Delete Thread… | `agent-delete-thread` |  |
 | Open Worktree in New Window | `agent-open-worktree` |  |
@@ -828,6 +832,7 @@ is where the action is in the menu bar, when it is there.
 | `agent-delete-thread` |  | Agent > Delete Thread… | Deletes the current agent thread, after asking |
 | `agent-edit-cancel` | `escape` |  | Stops editing a message sent to the agent; otherwise does what `cancel` does |
 | `agent-edit-message` |  |  | Puts a message sent to the agent back into its field, to send it again in its place |
+| `agent-find` |  | Agent > Find in Thread… | Opens the find bar on the conversation of the thread shown, as `find` does from the Agent panel |
 | `agent-follow` |  | Agent > Follow Agent On/Off | Turns following the agent on or off: the editors go to the files the thread shown reads and writes, until you do something in them |
 | `agent-mention` | `@` (in the message box) | Agent > Mention… | Lists files, symbols, threads and rules to add to the next message; an address typed there is fetched |
 | `agent-mention-rule` |  |  | The mentions list, at its Rules tab |
@@ -852,6 +857,8 @@ is where the action is in the menu bar, when it is there.
 | `agent-plan-proceed` |  | Agent > Proceed with Plan | Leaves plan mode and has the agent carry the plan out, with the comments not sent |
 | `agent-plan-proceed-in-threads` |  | Agent > Proceed with Plan in Threads | The same, asking the agent to give the independent steps to delegated threads |
 | `agent-plan-revise` |  | Agent > Revise Plan | Sends the comments back: the agent writes a new version of the plan |
+| `agent-pin-message` |  | Agent > Pin or Unpin Message | Pins a message of the agent's conversation, or unpins it: the one under the context menu, else the thread's last answer |
+| `agent-pinned-messages` |  | Agent > Pinned Messages… | Lists the pinned messages of the thread shown; shows the one chosen |
 | `agent-profile` |  | Agent > Profile… | Chooses the profile of Wye Agent, the tools it is offered, for this run |
 | `agent-reasoning` |  | Agent > Reasoning Effort… | Chooses how hard Wye Agent thinks, from the thread's next request, until the settings change |
 | `agent-queue-clear` |  |  | Throws away every queued message of the agent thread |
@@ -866,6 +873,7 @@ is where the action is in the menu bar, when it is there.
 | `agent-review-changes` |  |  | Opens the agent's proposed changes for review |
 | `agent-review-worktree` |  | Agent > Review Thread's Branch | Commits what the thread left in its worktree and reviews its branch since its base, in this window |
 | `agent-rules-library` |  | Agent > Rules Library… | Lists your rules to edit one, or makes one of the name typed |
+| `agent-search-threads` |  | Agent > Search Threads… | Searches the messages of every thread, open and closed; opens the thread of the message chosen, at that message |
 | `agent-send` | `enter` |  | Sends the message to the agent, or queues it while the agent works |
 | `agent-sign-in` |  | Agent > Sign In to Agent… | Asks how to sign in to the external agent in use, with the ways it offers |
 | `agent-slash-command` | `/` (first in the message box) | Agent > Slash Command… | Lists the slash commands that add something to the next message |
@@ -1082,7 +1090,7 @@ is where the action is in the menu bar, when it is there.
 | `extension-previous` | `up` |  | Selects the previous extension |
 | `extensions` |  | Wye > Extensions > Show Extensions | Shows or focuses the Extensions panel |
 | `extract-method` | `alt-cmd-m` | Edit > Refactor > Extract Method…; editor context menu | Turns the selected Python statements or expression into a function (asks its name). See [Python refactoring](refactoring.md#extract-method) |
-| `find` | `cmd-f`; `ctrl-shift-f` in a terminal (not macOS) | Edit > Find; terminal menu | Opens the find bar, over a file or a terminal's output |
+| `find` | `cmd-f`; `ctrl-shift-f` in a terminal (not macOS) | Edit > Find; terminal menu | Opens the find bar, over a file, a terminal's output or, from the Agent panel, the thread's conversation |
 | `find-confirm` | `enter` |  | Goes to the next match; in the replace field, replaces the current one |
 | `find-file` | `cmd-p` | Go > Go to File… | Opens a file of the project by name; `path:line[:col]` opens it there |
 | `find-in-folder` |  |  | Searches in the folder selected in the file tree |

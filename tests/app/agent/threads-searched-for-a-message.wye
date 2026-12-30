@@ -1,0 +1,88 @@
+# Search Threads looks for what is typed in the messages of every thread of the project, the
+# closed ones too, whatever the case: each result is the line that holds it, who said it, and
+# its thread. Choosing one shows its thread, opened again when it was closed, at that message,
+# with the find bar on what was looked for.
+project basic
+model
+---
+action agent-panel
+text say hello
+key enter
+expect agent.last Hello, wörld ✓
+action agent-new-thread
+text slow
+key enter
+expect agent.last slowly does it
+action agent-new-thread
+text say hello again
+key enter
+expect agent.last Hello, wörld ✓
+action agent-close-thread
+expect agent.threads 2
+expect agent.closed 1
+expect agent.thread slow
+action agent-search-threads
+expect picker Search the messages of every thread...
+expect focus picker
+# Nothing is listed until something is typed.
+expect picker.items 0
+text HELLO
+# The open thread first, its last message at the top; then the closed one.
+expect picker.items 4
+expect picker.item 1 Hello, wörld ✓
+expect picker.detail 1 Agent
+expect-match picker.sub 1 ^say hello · [A-Z][a-z]+day [0-9]+ [A-Z][a-z]+ 20[0-9]{2}, [0-9:]{8}$
+expect picker.item 2 say hello
+expect picker.detail 2 You
+expect picker.item 3 Hello, wörld ✓
+expect-match picker.sub 3 ^say hello again · 
+expect picker.item 4 say hello again
+# What is typed is looked for as it is: more words, fewer results.
+text  again
+expect picker.items 1
+expect picker.item 1 say hello again
+key cmd-a
+text slowly
+expect picker.items 1
+expect picker.item 1 slowly does it
+expect-match picker.sub 1 ^slow · 
+key cmd-a
+text nothing says this
+expect picker.items 0
+key cmd-a
+text hello again
+key enter
+# The closed thread is open again and shown, at the message, with its matches marked.
+expect picker closed
+expect agent.threads 3
+expect agent.closed 0
+expect agent.thread say hello again
+expect find open
+expect focus find
+expect find.count 1
+expect find.current 1
+expect-visible agent match
+key escape
+expect focus agent
+# A message of a thread that is open: the thread is shown, the first match of the message
+# chosen rather than the last of the thread.
+action agent-search-threads
+text hello
+expect picker.items 4
+expect picker.item 4 say hello
+expect-match picker.sub 4 ^say hello · 
+key up
+key enter
+expect agent.threads 3
+expect agent.thread say hello
+expect find.count 2
+expect find.current 1
+key escape
+# Escape leaves everything as it was.
+action agent-search-threads
+text slow
+key escape
+expect picker closed
+expect agent.thread say hello
+expect find closed
+quit

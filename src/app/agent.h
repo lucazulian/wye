@@ -19,6 +19,7 @@
 #include "office/office.h"
 #include "ai/rules.h"
 #include "ai/thread_file.h"
+#include "ai/thread_search.h"
 #include "base/base64.h"
 #include "browser/browser.h"
 #include "base/utf8.h"
@@ -28,6 +29,7 @@
 #include "platform/process.h"
 #include "text/markdown.h"
 #include "text/markdown_cells.h"
+#include "text/shown_find.h"
 #include "workspace/worktree.h"
 
 #define GHOST_REST_NS 350000000ull    // typing pauses this long before a completion is asked for
@@ -45,6 +47,9 @@
 #define CODE_BLOCKS_SHOWN 32    // code blocks on screen, remembered for the pointer
 #define PICTURES_SHOWN 16       // pictures on screen, remembered for the pointer
 #define CARDS_SHOWN 16          // cards of attached files on screen, remembered for the pointer
+#define PINS_SHOWN 32           // marks of pinned messages on screen, remembered for tests
+#define FIND_MAX 10000          // matches of the find bar in one conversation
+#define SEARCH_SHOWN 200        // messages the search of the threads lists
 #define COPIED_NS 1500000000ull // a Copy button says Copied this long after a click
 #define REVIEW_TITLE "Agent Changes"
 #define THREAD_SAVE_NS 2000000000ull // a thread at work is written at most this often
@@ -291,6 +296,12 @@ typedef struct Listed {
     i32 open; // the slot, or -1
 } Listed;
 
+// What the search of the threads offered, by the items' ref: a message of a thread.
+typedef struct Searched {
+    char id[40];
+    u32 note;
+} Searched;
+
 struct Agent {
     Array(Listed) listed; // what the list of threads offered, by the items' ref
     AiConfig config;
@@ -343,6 +354,7 @@ struct Agent {
     f64 scroll;
     bool follow;
     RectF list, box, chooser, top_button, review, accept_all, reject_all;
+    RectF find_button;                     // the lens left of top_button: Find in Thread
     RectF option_buttons[ACP_MAX_OPTIONS]; // the agent's other choices, under the field
     RectF model_button;                    // the model, at the right of them
     RectF mode_button;                     // the thread's permission mode, beside it
@@ -402,6 +414,34 @@ struct Agent {
     char stamp_text[STAMPS_SHOWN][96];
     u32 stamps_shown;
     RectF undo_button; // beside the last change of the agent's settings, while it can go back
+    // The marks of pinned messages on screen in the last frame, from the top, and the notes
+    // they are on: a mark is pressed to take the pin away. The message under the pointer that
+    // has none is offered one at the same place.
+    RectF pins[PINS_SHOWN];
+    u32 pin_notes[PINS_SHOWN];
+    u32 pins_shown;
+    RectF pin_button;
+    u32 pin_note;
+    // Find: what the find bar looks for in the conversation shown, and its matches as parts of
+    // the rows. The rows are read only while the panel is drawn, right after they are laid
+    // out: a search or rows that changed (find_stale) and a step to another match (find_step)
+    // wait for the next frame.
+    Search *find;          // NULL while nothing is looked for
+    ShownSpans find_spans; // the matches, as of the rows when they were last looked for
+    u32 find_count;
+    i32 find_hit;            // the match chosen; -1 for none
+    TranscriptPoint find_at; // where it begins, to stay on it when the rows change
+    bool find_stale;         // the matches are to be looked for again
+    bool find_newest;        // and the last one chosen then, not the one at find_at
+    i32 find_step;           // matches to go forward (back, when negative) in the next frame
+    bool find_show;          // the next frame scrolls to the match chosen
+    RectF find_rect;         // the first part of the match chosen, when it is on screen
+    RectF find_area;         // where the bar stands, above the conversation; empty without it
+    u32 show_note;           // 1 + a note the next frame scrolls to; 0 for none
+    // The search of every thread: the messages it looks in, while its list is open, and what
+    // the list offered.
+    ThreadIndex *search;
+    Array(Searched) searched;
     u32 option_shown;
     int hovered; // the control under the pointer, to light it up
     // The threads. The one shown lives in the fields above; slots[current] is
@@ -589,6 +629,8 @@ ToolMode agent_thread_mode(App *app, const ThreadMeta *m);
 void agent_thread_scan(App *app, ThreadMeta *m);
 WhereKind agent_thread_where(App *app, const ThreadMeta *m, char *branch, usize cap,
                              const char **folder);
+void agent_search_threads_open(App *app);
+void agent_show_note(App *app, u32 note);
 void agent_threads_list_open(App *app);
 i32 agent_timed_row_at(Agent *a, f32 x, f32 y);
 Transcript *agent_transcript(Agent *a);

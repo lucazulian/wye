@@ -529,9 +529,10 @@ static void watch_lists(App *app) {
     }
     // Find: "3 of 17".
     Tab *tab = app_text_tab(app);
-    if (app->win->find.open && tab && tab->ed && buf_len(app->win->find.query_buf)) {
-        u32 count = editor_find_count(tab->ed);
-        i32 cur = editor_find_current(tab->ed);
+    const FindBar *find = &app->win->find;
+    if (find->open && (find->agent || (tab && tab->ed)) && buf_len(find->query_buf)) {
+        u32 count = find->agent ? agent_find_count(app) : editor_find_count(tab->ed);
+        i32 cur = find->agent ? agent_find_current(app) : editor_find_current(tab->ed);
         say_once(app, SEEN_FIND, ANNOUNCE_FIND,
                  count ? str_fmt(a, "%d of %u", cur < 0 ? 0 : cur + 1, count) : S("no results"));
     } else {

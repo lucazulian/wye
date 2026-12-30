@@ -112,7 +112,7 @@ Everything goes through the Makefile, a thin wrapper around CMake presets.
 | `make check` | `format-check`, `werror`, `test`, `app-test` and every `smoke-*`, in turn, stopping at the first failure. Needs a display |
 | `build/debug/wye_tests [filter]` | Only the tests whose name contains `filter` (fastest loop) |
 | `make app-test` | The application tests `tests/app/<area>/*.wye`, in parallel, under ASan/UBSan; `TESTS="undo find"` filters, `TAGS=slow`, `JOBS=n`, `ALL=1`. Needs a display |
-| `make screenshots` | macOS: the README's pictures of the review, of agent threads, of a plan to review, of delegated threads, of an agent followed, of Mermaid diagrams, of a notebook, of Python, of a value viewed as a table, of a spreadsheet, of the Settings tab, of an update's card, of the list of themes, of the Containers tab, of the Podman tab, of the Kubernetes tab, of Vim mode, of the keyboard on a control with Accessibility Help, of a 3D model, of a circuit board, of the debugger, of the HTTP client, of a merge conflict, of a change opened in place, of the list of projects, of code coverage, of the icon in the menu bar and of the About panel again, from `tests/app/screenshots/*.wye` (tagged `screenshot`, so `make app-test` skips them) into `documentation/screenshots/review-*.png`, `agent-threads*.png`, `agent-plan.png`, `agent-delegate.png`, `agent-follow.png`, `markdown-preview.png`, `mermaid.png`, `notebook.png`, `python.png`, `data-table.png`, `spreadsheet.png`, `settings-editor.png`, `update.png`, `theme-picker.png`, `containers.png`, `podman.png`, `kubernetes.png`, `modal-editing.png`, `accessibility.png`, `3d-model.png`, `3d-model-text.png`, `circuit-board.png`, `circuit-board-text.png`, `debugger.png`, `http-client.png`, `merge-conflict.png`, `opened-change.png`, `project-list.png`, `coverage.png`, `menu-bar-icon.png` and `about.png`; then `editor.png`, `search.png`, `preview.png`, `project-statistics.png`, `hex-editor.png`, `compare.png` and `git.png` from `tests/app/readme/*.wye`, on a copy of Wye's sources in `build/readme-shots`, and from `tests/app/pictures.sh` those that need a program beside Wye: `language-servers.png`, `terminal.png`, `data-sources.png`, `edit-predictions.png`, `embedded.png`, `collaboration.png`, `remote-development.png`, `voice-input.png`, `recording.png`, and `agent-browser.png` with an installed Chrome, Chromium, Edge or Brave |
+| `make screenshots` | macOS: the README's pictures of the review, of agent threads, of a plan to review, of delegated threads, of an agent followed, of a conversation searched, of Mermaid diagrams, of a notebook, of Python, of a value viewed as a table, of a spreadsheet, of the Settings tab, of an update's card, of the list of themes, of the Containers tab, of the Podman tab, of the Kubernetes tab, of Vim mode, of the keyboard on a control with Accessibility Help, of a 3D model, of a circuit board, of the debugger, of the HTTP client, of a merge conflict, of a change opened in place, of the list of projects, of code coverage, of the icon in the menu bar and of the About panel again, from `tests/app/screenshots/*.wye` (tagged `screenshot`, so `make app-test` skips them) into `documentation/screenshots/review-*.png`, `agent-threads*.png`, `agent-plan.png`, `agent-delegate.png`, `agent-follow.png`, `agent-find.png`, `markdown-preview.png`, `mermaid.png`, `notebook.png`, `python.png`, `data-table.png`, `spreadsheet.png`, `settings-editor.png`, `update.png`, `theme-picker.png`, `containers.png`, `podman.png`, `kubernetes.png`, `modal-editing.png`, `accessibility.png`, `3d-model.png`, `3d-model-text.png`, `circuit-board.png`, `circuit-board-text.png`, `debugger.png`, `http-client.png`, `merge-conflict.png`, `opened-change.png`, `project-list.png`, `coverage.png`, `menu-bar-icon.png` and `about.png`; then `editor.png`, `search.png`, `preview.png`, `project-statistics.png`, `hex-editor.png`, `compare.png` and `git.png` from `tests/app/readme/*.wye`, on a copy of Wye's sources in `build/readme-shots`, and from `tests/app/pictures.sh` those that need a program beside Wye: `language-servers.png`, `terminal.png`, `data-sources.png`, `edit-predictions.png`, `embedded.png`, `collaboration.png`, `remote-development.png`, `voice-input.png`, `recording.png`, and `agent-browser.png` with an installed Chrome, Chromium, Edge or Brave |
 | `cmake --build build/debug --target wye_tests` | Build one target |
 | `make fuzz` | Every fuzz target for `FUZZ_SECONDS` (default 30) on `build/sanopt` |
 | `make converge DURATION=3600` | The long CRDT convergence run, 5 replicas |
@@ -144,6 +144,7 @@ Smoke checks, each driving the real editor hidden, with a scripted input file fr
 | `make smoke-tests` | Go tests run from the gutter's ▶: a failure and its excerpt, the failures again, the results list, a run with coverage and its marks (needs `go`) |
 | `make smoke-git` | Staging, commits, branches on a temporary repository |
 | `make smoke-review` | A branch reviewed against `main`: files marked, a comment, the guide, an edit |
+| `make smoke-compare` | `wye --diff` on two files: both layouts, an edit saved, the patch copied |
 | `make smoke-share` | Two instances editing one file over a Unix socket |
 | `make smoke-debug` | Breakpoints, stepping, variables, against `tests/fake_dap.c` |
 | `make smoke-gdb` | A board debugged through gdb: the gdb server started, the program written, a breakpoint, registers, peripherals, a pause, against `tests/fake_gdb.c` behind the real `wye-gdb` |
@@ -298,7 +299,8 @@ src/platform   os.c files/clock, process.c, pty.c, socket.c, watch.c, channel.c,
                is the same interface where there is none
 src/text       metric tree, rope, CRDT buffer, operation codec, documents, the encodings
                files are read and written in (encoding.c), diff, patch,
-               three-way merge (merge3.c), multibuffer, search, Markdown parsing, formulas as
+               three-way merge (merge3.c), multibuffer, search, the find bar's search of rows a
+               view wrapped (shown_find.c), Markdown parsing, formulas as
                text (md_math.c), Mermaid diagrams read and laid out as pictures (mermaid*.c), Jupyter
                notebooks read and edited as JSON text (notebook.c), a file's bytes edited one at
                a time, with their undo (hex.c)
@@ -356,7 +358,8 @@ src/net        HTTP client (http.c), child processes with pipes (spawn.c), a sma
 src/ai         model providers, tools, MCP, agent loop, ACP, Gemini (gemini.c), pictures from
                a description (image_gen.c), MCP at an address (mcp_http.c) and the views of
                MCP Apps served to the browser (mcp_apps.c),
-               threads kept on disk (thread_file.c), what following an agent through the
+               threads kept on disk (thread_file.c) and their messages searched
+               (thread_search.c), what following an agent through the
                files needs (follow.c), the plan written in plan mode for review (agent_plan.c)
 src/browser    the agent on the web: which sites it may reach (site_rules.c), search services
                and their answers (search.c), the Chrome DevTools Protocol on a pipe (cdp.c), a

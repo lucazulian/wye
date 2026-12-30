@@ -1,0 +1,66 @@
+# Find in the agent panel searches the conversation shown: the matches are counted and marked,
+# the newest is chosen, Enter and Shift+Enter go to the next and the previous around the ends,
+# the options of the bar apply, and Escape gives the keyboard back to the panel.
+project basic
+model
+---
+action agent-panel
+text say hello
+key enter
+expect agent.last Hello, wörld ✓
+key cmd-f
+expect find open
+expect focus find
+expect-hidden agent match
+text hello
+expect find.count 2
+expect find.current 2
+expect-visible agent match
+key enter
+expect find.current 1
+key enter
+expect find.current 2
+key shift-enter
+expect find.current 1
+key shift-enter
+expect find.current 2
+# Match Case leaves the person's "hello"; Whole Word has no "hell".
+key alt-cmd-c
+expect find.options case
+expect find.count 1
+key alt-cmd-c
+key cmd-a
+text hell
+expect find.count 2
+key alt-cmd-w
+expect find.count 0
+expect-hidden agent match
+key enter
+expect status no matches
+key alt-cmd-w
+# A conversation is searched, not edited: nothing to replace, no second field.
+key cmd-enter
+expect status a conversation cannot be replaced
+key tab
+expect focus find
+expect agent.last Hello, wörld ✓
+# Not a regular expression until it is asked to be one; one that is none says why.
+key cmd-a
+text w.rld
+expect find.count 0
+key alt-cmd-r
+expect find.count 1
+key cmd-a
+text (
+expect find.count 0
+key alt-cmd-r
+key escape
+expect find closed
+expect focus agent
+expect-hidden agent match
+# Find Next from the panel opens the bar again, on what was looked for.
+key cmd-g
+expect find open
+expect focus find
+key escape
+quit

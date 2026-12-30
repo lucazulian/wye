@@ -1785,8 +1785,8 @@ static void on_response(AcpAgent *a, const JsonValue *msg) {
             return;
         }
         // It told the whole conversation again: the copy kept is not needed, but for when
-        // each thing was said, which the telling does not carry.
-        transcript_take_times(&a->transcript, &a->history);
+        // each thing was said and what the person pinned, which the telling does not carry.
+        transcript_take_kept(&a->transcript, &a->history);
         transcript_clear(&a->history);
         copy(a->session, sizeof a->session, str_from_cstr(a->load));
         a->state = ACP_READY;

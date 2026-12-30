@@ -624,6 +624,11 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
         *out = device_state(app, arena);
     } else if (IS("find")) {
         *out = app->win->find.open ? S("open") : S("closed");
+    } else if (IS("find.count") && app->win->find.agent) {
+        *out = number(arena, app->win->find.open ? agent_find_count(app) : 0);
+    } else if (IS("find.current") && app->win->find.agent) {
+        i32 cur = app->win->find.open ? agent_find_current(app) : -1;
+        *out = number(arena, cur < 0 ? 0 : (u64)cur + 1);
     } else if (IS("find.count") && tab && tab->kind == TAB_TERMINAL) {
         *out = number(arena, app->win->find.open ? terminal_find_count(tab) : 0);
     } else if (IS("find.current") && tab && tab->kind == TAB_TERMINAL) {

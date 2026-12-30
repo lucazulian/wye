@@ -3810,12 +3810,15 @@ TEST(ai_transcript_told_again_keeps_the_times_kept) {
     transcript_add(&kept, NOTE_ASSISTANT, S("hi"))->at = 2000;
     kept.notes.items[1].until = 2500;
     transcript_add(&kept, NOTE_ASSISTANT, S("more"))->at = 3000;
+    // What the person pinned is kept with the note it was on, and with no other.
+    CHECK(transcript_pin(&kept, 1, true));
+    CHECK(transcript_pin(&kept, 2, true));
     transcript_add(&told, NOTE_USER, S("hello"));
     transcript_add(&told, NOTE_ASSISTANT, S("hi"));
     transcript_add(&told, NOTE_ASSISTANT, S("other"));
     transcript_add(&told, NOTE_ASSISTANT, S("past the end"));
     u64 revision = told.revision;
-    transcript_take_times(&told, &kept);
+    transcript_take_kept(&told, &kept);
     CHECK(told.revision > revision);
     CHECK_EQ(told.notes.items[0].at, 1000);
     CHECK_EQ(told.notes.items[1].at, 2000);
@@ -3823,6 +3826,10 @@ TEST(ai_transcript_told_again_keeps_the_times_kept) {
     CHECK_EQ(told.notes.items[2].at, 0);
     CHECK_EQ(told.notes.items[2].until, 0);
     CHECK_EQ(told.notes.items[3].at, 0);
+    CHECK(!told.notes.items[0].pinned);
+    CHECK(told.notes.items[1].pinned);
+    CHECK(!told.notes.items[2].pinned);
+    CHECK(!told.notes.items[3].pinned);
     transcript_clear(&kept);
     transcript_clear(&told);
 }

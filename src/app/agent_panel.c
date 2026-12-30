@@ -312,15 +312,22 @@ static bool copy_selection(App *app) {
     return text.len > 0;
 }
 
-// The message the context menu was opened on, or else the agent's last answer.
-static void copy_message(App *app) {
-    Agent *a = app->agent;
+// The message the context menu was opened on, or else the agent's last answer: NO_NOTE when
+// the thread has neither.
+static u32 menu_message(Agent *a) {
     const Transcript *t = agent_transcript(a);
     u32 note = a->menu_note ? a->menu_note - 1 : NO_NOTE;
     a->menu_note = 0;
     for (usize i = t ? t->notes.len : 0; note == NO_NOTE && i-- > 0;)
         if (t->notes.items[i].kind == NOTE_ASSISTANT) note = (u32)i;
-    if (!t || note >= t->notes.len) {
+    return t && note < t->notes.len ? note : NO_NOTE;
+}
+
+static void copy_message(App *app) {
+    Agent *a = app->agent;
+    const Transcript *t = agent_transcript(a);
+    u32 note = menu_message(a);
+    if (note == NO_NOTE) {
         app_set_status(app, "no message to copy");
         return;
     }
@@ -379,6 +386,236 @@ static void copy_thread(App *app) {
     else
         copy_text(app, text, "the thread");
     scratch_end(scratch);
+}
+
+// --- finding text in the conversation ----------------------------------------------------------
+
+// Where a match begins in the conversation: the note, and the place in what its rows show.
+static TranscriptPoint match_place(const Agent *a, u32 match) {
+    for (usize i = 0; i < a->find_spans.len; i++) {
+        const ShownSpan *s = &a->find_spans.items[i];
+        if (s->match == match && s->row < a->rows.len)
+            return (TranscriptPoint){a->rows.items[s->row].note,
+                                     a->rows.items[s->row].offset + s->start};
+    }
+    return (TranscriptPoint){0, 0};
+}
+
+static bool point_before(TranscriptPoint a, TranscriptPoint b) {
+    return a.note < b.note || (a.note == b.note && a.offset < b.offset);
+}
+
+// Looks for a->find in the rows as they are now. The match chosen is the last one after a
+// new search, and otherwise the one that begins where the chosen one did, or the next one
+// after that place: an answer still arriving moves nothing.
+static void find_again(Agent *a) {
+    a->find_stale = false;
+    array_clear(&a->find_spans);
+    a->find_count = 0;
+    a->find_hit = -1;
+    if (!a->find) return;
+    // What a note shows is searched line by line; the rows that show none of the
+    // conversation's text (blank rows, marks of time, pictures, cards) are lines with nothing.
+    Array(ShownRow) rows = {0};
+    for (usize i = 0; i < a->rows.len; i++) {
+        const Row *row = &a->rows.items[i];
+        bool text = row->note != NO_NOTE && !row->blank && !row->image && !row->card;
+        bool goes_on = text && row->rich && i > 0 && a->rows.items[i - 1].note == row->note;
+        ShownRow shown = {text ? row_text(a, row) : S(""), row->pad,
+                          goes_on ? row->join : (u8)MDC_NEW_LINE};
+        array_push(&rows, shown);
+    }
+    a->find_count = shown_find(a->find, rows.items, rows.len, FIND_MAX, &a->find_spans);
+    array_free(&rows);
+    if (!a->find_count) return;
+    a->find_hit = (i32)a->find_count - 1;
+    if (!a->find_newest) {
+        a->find_hit = 0;
+        while ((u32)a->find_hit + 1 < a->find_count &&
+               point_before(match_place(a, (u32)a->find_hit), a->find_at))
+            a->find_hit++;
+    }
+    a->find_newest = false;
+    a->find_at = match_place(a, (u32)a->find_hit);
+}
+
+// Once a frame, when the rows are laid out: the matches brought up to date, then the steps
+// asked for since the last frame.
+static void find_update(Agent *a) {
+    if (a->find_stale) find_again(a);
+    if (a->find_step && a->find_count) {
+        // A match is always chosen while there are some: the steps count from it.
+        i64 n = a->find_count;
+        a->find_hit = (i32)(((a->find_hit + a->find_step) % n + n) % n);
+        a->find_at = match_place(a, (u32)a->find_hit);
+        a->find_show = true;
+    }
+    a->find_step = 0;
+}
+
+void agent_find(App *app, Str query, u32 flags, bool jump, const char **error) {
+    Agent *a = app->agent;
+    search_free(a->find);
+    a->find = search_new(query, flags, error);
+    a->find_stale = true;
+    a->find_newest |= jump;
+    a->find_show |= jump;
+    a->find_step = 0;
+    app->dirty = true;
+}
+
+bool agent_find_step(App *app, bool backward) {
+    Agent *a = app->agent;
+    if (!a->find_count) return false;
+    a->find_step += backward ? -1 : 1;
+    app->dirty = true;
+    return true;
+}
+
+u32 agent_find_count(App *app) {
+    return app->agent->find_count;
+}
+
+i32 agent_find_current(App *app) {
+    return app->agent->find_hit;
+}
+
+RectF agent_find_area(App *app) {
+    return app->agent->find_area;
+}
+
+Str agent_selected_text(App *app, Arena *arena) {
+    Agent *a = app->agent;
+    const Transcript *t = agent_transcript(a);
+    if (!a->selected || !t || t != a->sel_of) return S("");
+    return shown_text(a, t, arena, a->sel_anchor, a->sel_head);
+}
+
+void agent_show_note(App *app, u32 note) {
+    app->agent->show_note = note + 1;
+    app->dirty = true;
+}
+
+// Scrolls to what was asked for since the last frame: a note, at the top of the list with the
+// row above it; the match chosen, in the middle when it is not in view. `max` is the furthest
+// the list scrolls.
+static void show_asked(Agent *a, f32 lh, f64 max) {
+    i64 top = -1;
+    for (usize i = 0; a->show_note && i < a->rows.len && top < 0; i++)
+        if (!a->rows.items[i].blank && a->rows.items[i].note == a->show_note - 1)
+            top = i ? (i64)i - 1 : 0;
+    a->show_note = 0;
+    for (usize i = 0; a->find_show && a->find_hit >= 0 && i < a->find_spans.len; i++) {
+        const ShownSpan *s = &a->find_spans.items[i];
+        if (s->match != (u32)a->find_hit) continue;
+        f64 y = (f64)s->row * lh, shown_from = top >= 0 ? (f64)top * lh : floor(a->scroll);
+        bool in_view = y >= shown_from && y + lh <= shown_from + a->list.h;
+        if (!in_view) top = MAX((i64)s->row - (i64)(a->list.h / lh / 2), 0);
+        break;
+    }
+    a->find_show = false;
+    if (top < 0) return;
+    a->scroll = CLAMP((f64)top * lh, 0, max);
+    a->follow = false; // drawing turns it on again at the end
+}
+
+// --- pinned messages ------------------------------------------------------------------------
+
+// `asked` is 1 + the note whose pin was pressed; 0 for the message the menu was opened on.
+static void pin_message(App *app, u32 asked) {
+    Agent *a = app->agent;
+    Transcript *t = agent_transcript(a);
+    u32 note = asked ? asked - 1 : menu_message(a);
+    if (note == NO_NOTE || !t || note >= t->notes.len) {
+        app_set_status(app, "no message to pin");
+        return;
+    }
+    bool on = !t->notes.items[note].pinned;
+    if (!transcript_pin(t, note, on)) {
+        app_set_status(app, "only a message of yours or an answer can be pinned");
+        return;
+    }
+    app_set_status(app, on ? "pinned the message" : "unpinned the message");
+}
+
+// The first line of a text that has words, as a list shows it.
+static void first_words(Str text, char *out, usize cap) {
+    Str line = S("");
+    while (text.len && !line.len) {
+        usize nl = str_find_char(text, '\n');
+        line = str_trim(str_sub(text, 0, nl == STR_NPOS ? text.len : nl));
+        text = nl == STR_NPOS ? S("") : str_sub(text, nl + 1, text.len);
+    }
+    usize len = MIN(line.len, MIN(cap - 4, 120));
+    while (len < line.len && len > 0 && !utf8_is_boundary((u8)line.ptr[len])) len--;
+    snprintf(out, cap, "%.*s%s", (int)len, line.ptr, len < line.len ? "\xe2\x80\xa6" : "");
+}
+
+static void pin_chosen(App *app, const PickItem *item, Str text) {
+    UNUSED(text);
+    app_show_side(app, SIDE_AGENT);
+    app->win->focus = FOCUS_AGENT;
+    agent_show_note(app, item->ref);
+}
+
+// The pinned messages of the thread shown, from the first: choosing one goes to it.
+static void pins_list_open(App *app) {
+    Agent *a = app->agent;
+    const Transcript *t = agent_transcript(a);
+    array_clear(&app->win->picker.all);
+    for (usize i = 0; t && i < t->notes.len; i++) {
+        const Note *n = &t->notes.items[i];
+        if (!n->pinned) continue;
+        PickItem item = {.ref = (u32)i};
+        first_words((Str){(const char *)n->text.items, n->text.len}, item.label, sizeof item.label);
+        snprintf(item.detail, sizeof item.detail, "%s", n->kind == NOTE_USER ? "You" : "Agent");
+        if (n->at > 0) agent_full_time(n->at, item.sub, sizeof item.sub);
+        array_push(&app->win->picker.all, item);
+    }
+    if (!app->win->picker.all.len) {
+        app_set_status(app, "no message of this thread is pinned");
+        return;
+    }
+    picker_open_list(app, "Go to a pinned message...", pin_chosen);
+    app->win->picker.two_lines = true;
+}
+
+// The pin of a message, on the row above it: lit on one that is pinned, and offered unlit on
+// the one under the pointer (`pointed`), to be pressed. A message may be in view while that
+// row is not: only the pins in view are remembered.
+static void pin_draw(App *app, f32 x, f32 y, f32 side, const Note *n, u32 note, bool pointed) {
+    Agent *a = app->agent;
+    RectF at = {x, y, side, side};
+    if (!note_is_message(n) || y + side <= a->list.y || y >= a->list.y + a->list.h) return;
+    f32 mx = app->assist.mouse_x, my = app->assist.mouse_y;
+    bool on_it = rect_contains(a->list, mx, my) && rect_contains(at, mx, my);
+    if (!n->pinned && !pointed && !on_it) return;
+    // A little smaller than the row, and low in it: the frame of a message above reaches in.
+    f32 air = px(app, 4);
+    Color color = n->pinned ? g_theme.accent : on_it ? g_theme.text : g_theme.dim;
+    ui_icon_draw(app, UI_PIN, (RectF){x, y + air, side - air, side - air}, color);
+    if (!n->pinned) {
+        a->pin_button = at;
+        a->pin_note = note;
+        return;
+    }
+    if (a->pins_shown == PINS_SHOWN) return;
+    // From the top down, whatever the order they are drawn in.
+    u32 k = a->pins_shown++;
+    for (; k > 0 && a->pins[k - 1].y > y; k--) {
+        a->pins[k] = a->pins[k - 1];
+        a->pin_notes[k] = a->pin_notes[k - 1];
+    }
+    a->pins[k] = at;
+    a->pin_notes[k] = note;
+}
+
+// The pin at (x, y), lit or offered: 1 + its note, or 0.
+static u32 pin_at(const Agent *a, f32 x, f32 y) {
+    if (!rect_contains(a->list, x, y)) return 0;
+    for (u32 i = 0; i < a->pins_shown; i++)
+        if (rect_contains(a->pins[i], x, y)) return a->pin_notes[i] + 1;
+    return rect_contains(a->pin_button, x, y) ? a->pin_note + 1 : 0;
 }
 
 // 950, 12.3k, 1.2M
@@ -771,7 +1008,9 @@ void agent_panel_draw(App *app, RectF area) {
     FontMetrics um = fontset_metrics(app->win->ui_fonts);
     f32 head_h = bh + px(app, 4), small_h = lh + px(app, 6), hair = ui_hair(app);
     gfx_rect(r, (RectF){area.x, area.y, area.w, head_h}, g_theme.tab_inactive);
-    f32 plus = px(app, 30);
+    // Two buttons at the right, narrow enough that, with the least width of a tab, three
+    // threads keep their tabs in a panel of the default width.
+    f32 plus = px(app, 24);
     a->top_button = (RectF){area.x + area.w - plus, area.y, plus, head_h};
     {
         bool hover = rect_contains(a->top_button, app->assist.mouse_x, app->assist.mouse_y);
@@ -786,7 +1025,23 @@ void agent_panel_draw(App *app, RectF area) {
         gfx_rect(r, (RectF){cx - len * 0.5f, cy - thick * 0.5f, len, thick}, c);
         gfx_rect(r, (RectF){cx - thick * 0.5f, cy - len * 0.5f, thick, len}, c);
     }
-    f32 right_edge = a->top_button.x;
+    // Left of it, the lens that opens the find bar on the conversation; lit while it is open.
+    a->find_button = (RectF){a->top_button.x - plus, area.y, plus, head_h};
+    {
+        RectF in = {a->find_button.x + px(app, 3), area.y + px(app, 4), plus - px(app, 6),
+                    head_h - px(app, 8)};
+        bool hover = rect_contains(a->find_button, app->assist.mouse_x, app->assist.mouse_y);
+        bool open = app->win->find.open && app->win->find.agent;
+        if (hover)
+            gfx_rect_styled(r, in, g_theme.line_highlight, px(app, UI_RADIUS), 0,
+                            g_theme.line_highlight);
+        ui_icon_draw(app, UI_SEARCH, in,
+                     open    ? g_theme.accent
+                     : hover ? g_theme.text
+                             : g_theme.dim);
+        app_hint(app, a->find_button, "agent-find");
+    }
+    f32 right_edge = a->find_button.x;
     RectF room = {area.x, area.y, right_edge - area.x, head_h};
     a->strip = room;
     gfx_clip(r, &room);
@@ -795,7 +1050,7 @@ void agent_panel_draw(App *app, RectF area) {
     // As wide as its title, but all of them fit: they narrow as there are more,
     // down to a least width. Past that the strip starts late enough for the
     // thread shown to be in it.
-    f32 fair = MAX(floorf(room.w / (f32)a->slots.len), px(app, 64));
+    f32 fair = MAX(floorf(room.w / (f32)a->slots.len), px(app, 60));
     a->first_tab = 0;
     f32 used = 0;
     for (u32 k = a->current + 1; k-- > 0;) {
@@ -1254,6 +1509,13 @@ void agent_panel_draw(App *app, RectF area) {
         y -= gap;
     }
     f32 list_top = area.y + head_h + gap;
+    // The find bar, while it is on the conversation, stands above it and hides none of it.
+    a->find_area = (RectF){0};
+    if (app->win->find.open && app->win->find.agent) {
+        a->find_area =
+            (RectF){area.x + pad, list_top, area.w - 2 * pad, app_find_bar_height(app, false)};
+        list_top += a->find_area.h + gap;
+    }
     a->list = (RectF){area.x, list_top, area.w, MAX(y - list_top, 0)};
 
     // The conversation.
@@ -1265,6 +1527,8 @@ void agent_panel_draw(App *app, RectF area) {
         a->follow = true;
     }
     a->scroll = CLAMP(a->scroll, 0, max);
+    find_update(a);
+    show_asked(a, lh, max);
     a->rows_x = area.x + pad;
     a->rows_indent = m.space_width * 3;
     a->user_indent = px(app, 4);
@@ -1288,9 +1552,15 @@ void agent_panel_draw(App *app, RectF area) {
     a->code_blocks_shown = 0;
     a->pictures_shown = 0;
     a->cards_shown = 0;
+    a->pins_shown = 0;
+    a->find_rect = (RectF){0};
     a->edit_button = (RectF){0};
     a->undo_button = (RectF){0};
+    a->pin_button = (RectF){0};
     f32 mx = app->assist.mouse_x, my = app->assist.mouse_y;
+    const Transcript *talk = agent_transcript(a);
+    TranscriptPoint pointed;
+    u32 pointed_note = point_at(app, mx, my, false, &pointed) ? pointed.note : NO_NOTE;
     for (usize i = 0; i < a->rows.len; i++) {
         const Row *row = &a->rows.items[i];
         if (row->kind != NOTE_USER || !row->first || row->blank) continue;
@@ -1310,9 +1580,12 @@ void agent_panel_draw(App *app, RectF area) {
                                                       : g_theme.panel_border;
         gfx_rect_styled(r, frame, g_theme.background, px(app, UI_RADIUS_CARD),
                         this_edited ? MAX(2, px(app, 2)) : hair, border);
-        // When it was sent, on the blank row above the frame, at its left.
-        const Transcript *tr = agent_transcript(a);
-        i64 sent = tr && row->note < tr->notes.len ? tr->notes.items[row->note].at : 0;
+        // When it was sent, on the blank row above the frame, at its left; after it, the
+        // message's pin.
+        const Note *sent_note =
+            talk && row->note < talk->notes.len ? &talk->notes.items[row->note] : NULL;
+        i64 sent = sent_note ? sent_note->at : 0;
+        f32 pin_x = frame.x + px(app, 6);
         if (sent > 0 && a->stamps_shown < STAMPS_SHOWN) {
             u32 k = a->stamps_shown;
             char *label = a->stamp_text[k];
@@ -1327,7 +1600,9 @@ void agent_panel_draw(App *app, RectF area) {
                       at.y + roundf((lh - um.line_height) * 0.5f) + um.baseline, g_theme.dim,
                       area.x, area.x + area.w);
             a->stamps[a->stamps_shown++] = at;
+            pin_x = at.x + at.w + px(app, 6);
         }
+        if (sent_note) pin_draw(app, pin_x, frame.y - lh, lh, sent_note, row->note, over);
         if (a->boxes_shown < BOXES_SHOWN) {
             a->boxes[a->boxes_shown] = frame;
             a->box_notes[a->boxes_shown++] = row->note;
@@ -1345,10 +1620,15 @@ void agent_panel_draw(App *app, RectF area) {
             a->edit_note = row->note;
         }
     }
+    usize span = 0; // the first part of a match not above the row being drawn
     for (usize i = 0; i < a->rows.len; i++) {
         const Row *row = &a->rows.items[i];
         f32 ry = a->list.y + (f32)i * lh - (f32)floor(a->scroll);
         if (row->blank || ry + lh < a->list.y || ry > a->list.y + a->list.h) continue;
+        // An answer has its pin on the blank row above it, at the left.
+        if (row->first && row->kind == NOTE_ASSISTANT && talk && row->note < talk->notes.len)
+            pin_draw(app, area.x + pad, ry - lh, lh, &talk->notes.items[row->note], row->note,
+                     row->note == pointed_note);
         // The Edit button sits on the frame's first row.
         if (a->edit_button.w > 0 && ry < a->edit_button.y + a->edit_button.h &&
             ry + lh > a->edit_button.y && row->note == a->edit_note) {
@@ -1510,6 +1790,19 @@ void agent_panel_draw(App *app, RectF area) {
                          (more ? m.space_width : 0);
                 gfx_rect(r, (RectF){xa, ry, xb - xa, lh}, g_theme.selection);
             }
+        }
+        // The matches of the find bar, the one chosen in its own color.
+        while (span < a->find_spans.len && a->find_spans.items[span].row < i) span++;
+        for (usize k = span; k < a->find_spans.len && a->find_spans.items[k].row == i; k++) {
+            ShownSpan s = a->find_spans.items[k];
+            bool chosen = (i32)s.match == a->find_hit;
+            f32 xa = x + text_width(app->win->fonts, (Str){line, MIN(s.start, shown.len)});
+            f32 xb = x + text_width(app->win->fonts, (Str){line, MIN(s.end, shown.len)});
+            RectF mark = {xa, ry, xb - xa, lh};
+            gfx_rect(r, mark, chosen ? g_theme.find_current : g_theme.find_match);
+            if (chosen && a->find_rect.w <= 0 && ry >= a->list.y &&
+                ry + lh <= a->list.y + a->list.h)
+                a->find_rect = mark;
         }
         if (row->rich)
             rich_text(app, row, (Str){line, shown.len}, x, ry, area.x, row_right, color, style);
@@ -1733,8 +2026,12 @@ bool agent_panel_hover(App *app, f32 x, f32 y) {
     for (u32 i = 0; i < a->stamps_shown && rect_contains(a->list, x, y); i++)
         if (rect_contains(a->stamps[i], x, y)) stamp = (int)i;
     i32 timed = agent_timed_row_at(a, x, y);
+    // The message pointed at is offered its pin.
+    TranscriptPoint pointed;
     int now = rect_contains(a->chooser, x, y)         ? 100
               : rect_contains(a->top_button, x, y)    ? 101
+              : rect_contains(a->find_button, x, y)   ? 110
+              : pin_at(a, x, y)                       ? 1000000 + (int)pin_at(a, x, y)
               : rect_contains(a->model_button, x, y)  ? 102
               : rect_contains(a->mode_button, x, y)   ? 103
               : rect_contains(a->where_button, x, y)  ? 109
@@ -1752,6 +2049,7 @@ bool agent_panel_hover(App *app, f32 x, f32 y) {
               : stamp >= 0                            ? 4000 + stamp
               : box >= 0                              ? 1000 + box
               : timed >= 0                            ? 10000 + timed
+              : point_at(app, x, y, false, &pointed)  ? 2000000 + (int)pointed.note
                                                       : option_at(a, x, y);
     bool changed = now != a->hovered;
     a->hovered = now;
@@ -1789,6 +2087,10 @@ void agent_panel_click(App *app, const Event *ev) {
         }
     } else if (rect_contains(a->top_button, x, y)) {
         act_agent(app, AGENT_NEW_THREAD, 0);
+    } else if (rect_contains(a->find_button, x, y)) {
+        act_agent(app, AGENT_FIND, 0);
+    } else if (ev->button == 1 && pin_at(a, x, y)) {
+        act_agent(app, AGENT_PIN_MESSAGE, (int)pin_at(a, x, y));
     } else if (ev->button == 1 && rect_contains(a->code_copy, x, y) && a->code_copy_block >= 0) {
         act_agent(app, AGENT_COPY_CODE, a->code_copy_block + 1);
     } else if (ev->button == 1 && picture_at(a, x, y) >= 0) {
@@ -1863,6 +2165,10 @@ void agent_panel_context(App *app, const Event *ev) {
         {"Open Image", "agent-open-image"},
         {"Copy Thread", "agent-copy-thread"},
         {"Compact Thread", "agent-compact-thread"},
+        {"Pin or Unpin Message", "agent-pin-message"},
+        {"Pinned Messages...", "agent-pinned-messages"},
+        {"Find in Thread...", "agent-find"},
+        {"Search Threads...", "agent-search-threads"},
         {"Edit Message", "agent-edit-message"},
         {"Cancel Editing", "agent-edit-cancel"},
         {"Restore Checkpoint", "agent-restore-checkpoint"},
@@ -1913,7 +2219,8 @@ void agent_panel_context(App *app, const Event *ev) {
 }
 
 // A control of the panel by name, for tests (query.c): "stop", "send", "follow", "copy",
-// "code-N".
+// "code-N", "pin-N" (a lit pin), "pin" (the one offered under the pointer), "find" (the lens),
+// "match" (the find bar's chosen match).
 // The marks of time on screen from the top down, and from the left on one row: their
 // indexes in a->stamps.
 void agent_stamps_in_order(const Agent *a, u32 order[STAMPS_SHOWN]) {
@@ -2031,8 +2338,23 @@ bool agent_target(App *app, Str name, RectF *out) {
         }
         return out->w > 0;
     }
+    // "pin-N": the mark of the N-th pinned message on screen, from the top.
+    if (str_starts_with(name, S("pin-"))) {
+        u32 n = 0;
+        for (usize i = 4; i < name.len && name.ptr[i] >= '0' && name.ptr[i] <= '9'; i++)
+            n = n * 10 + (u32)(name.ptr[i] - '0');
+        *out = n >= 1 && n <= a->pins_shown ? a->pins[n - 1] : (RectF){0};
+        // Its part in the list, as for a picture.
+        f32 top = MAX(out->y, a->list.y), bottom = MIN(out->y + out->h, a->list.y + a->list.h);
+        out->y = top;
+        out->h = MAX(bottom - top, 0);
+        return out->w > 0 && out->h > 0;
+    }
     *out = str_eq(name, S("stop"))     ? a->stop_button
+           : str_eq(name, S("match"))  ? a->find_rect
            : str_eq(name, S("copy"))   ? a->code_copy
+           : str_eq(name, S("pin"))    ? a->pin_button
+           : str_eq(name, S("find"))   ? a->find_button
            : str_eq(name, S("send"))   ? a->send_button
            : str_eq(name, S("follow")) ? a->follow_button
            : str_eq(name, S("where"))  ? a->where_button
@@ -2080,8 +2402,20 @@ bool agent_enabled(App *app, const char *action) {
         }
         return any;
     }
-    if (!strcmp(action, "agent-copy-message") || !strcmp(action, "agent-copy-thread"))
+    if (!strcmp(action, "agent-copy-message") || !strcmp(action, "agent-copy-thread") ||
+        !strcmp(action, "agent-find"))
         return agent_transcript(a) && agent_transcript(a)->notes.len > 0;
+    if (!strcmp(action, "agent-pin-message") || !strcmp(action, "agent-pinned-messages")) {
+        // A message to pin: the one the menu was opened on, or else an answer; and one pinned.
+        const Transcript *t = agent_transcript(a);
+        bool pins = !strcmp(action, "agent-pinned-messages");
+        if (!pins && t && a->menu_note && a->menu_note <= t->notes.len)
+            return note_is_message(&t->notes.items[a->menu_note - 1]);
+        for (usize i = 0; t && i < t->notes.len; i++)
+            if (pins ? t->notes.items[i].pinned : t->notes.items[i].kind == NOTE_ASSISTANT)
+                return true;
+        return false;
+    }
     if (!strcmp(action, "agent-edit-message")) {
         const Transcript *t = agent_transcript(a);
         bool any = false;
@@ -2260,6 +2594,19 @@ void act_agent(App *app, int what, int b) {
         break;
     case AGENT_COMPACT_THREAD:
         agent_compact(app);
+        break;
+    case AGENT_FIND:
+        app_show_side(app, SIDE_AGENT);
+        app_find_in_agent(app, S(""));
+        break;
+    case AGENT_PIN_MESSAGE:
+        pin_message(app, (u32)b);
+        break;
+    case AGENT_PINNED_MESSAGES:
+        pins_list_open(app);
+        break;
+    case AGENT_SEARCH_THREADS:
+        agent_search_threads_open(app);
         break;
     case AGENT_EDIT_MESSAGE:
         agent_edit_message(app, b);

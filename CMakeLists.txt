@@ -102,7 +102,7 @@ add_library(wye_text STATIC
   src/text/mermaid_packet.c src/text/mermaid_journey.c src/text/mermaid_timeline.c
   src/text/mermaid_gitgraph.c src/text/mermaid_mindmap.c src/text/mermaid_kanban.c
   src/text/mermaid_block.c src/text/mermaid_architecture.c
-  src/text/search.c src/text/multibuffer.c src/text/notebook.c)
+  src/text/search.c src/text/shown_find.c src/text/multibuffer.c src/text/notebook.c)
 target_link_libraries(wye_text PUBLIC wye_telemetry)
 
 # Third-party code (see third_party/README.md) is built without Wye's warning
@@ -684,7 +684,7 @@ target_link_libraries(wye_browser PUBLIC wye_net wye_record)
 # Model providers, tools, MCP, the agent loop and ACP.
 add_library(wye_ai STATIC
   src/ai/provider.c src/ai/gemini.c src/ai/image_gen.c src/ai/tools.c src/ai/web.c src/ai/mcp.c src/ai/mcp_http.c src/ai/mcp_apps.c src/ai/agent.c src/ai/acp.c
-  src/ai/rules.c src/ai/thread_file.c src/ai/proposal.c src/ai/command_rules.c src/ai/inline_assist.c
+  src/ai/rules.c src/ai/thread_file.c src/ai/thread_search.c src/ai/proposal.c src/ai/command_rules.c src/ai/inline_assist.c
   src/ai/follow.c src/ai/checkpoint.c src/ai/rule_library.c src/ai/profile.c
   src/ai/agent_plan.c)
 target_link_libraries(wye_ai PUBLIC wye_net wye_language wye_workspace wye_office wye_browser)
@@ -917,6 +917,7 @@ add_executable(wye_tests
   tests/test_icons.c
   tests/test_http_file.c tests/test_remote.c tests/test_hosting.c tests/test_update.c
   tests/test_hosting_services.c
+  tests/test_thread_search.c
   tests/prop.c tests/test_prop.c tests/test_properties.c
   fuzz/fuzz_converge.c)
 target_include_directories(wye_tests PRIVATE tests fuzz)

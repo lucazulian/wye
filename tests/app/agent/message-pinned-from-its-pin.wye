@@ -1,0 +1,49 @@
+# A message under the pointer is offered a pin on the row above it: pressing it pins the
+# message, and pressing the pin of a pinned message takes it away. A tool call is offered
+# none. The lens at the top of the panel opens the find bar on the conversation.
+project lines
+model
+window 900 500
+settings {"ai": {"base_url": "@MODEL@"}}
+---
+action agent-panel
+text say hello
+key enter
+expect agent.last Hello, wörld ✓
+expect agent.pins
+expect-hidden agent pin-1
+# The agent's answer, pointed at.
+hover agent note-2
+expect-visible agent pin
+click agent pin
+expect status pinned the message
+expect agent.pins 2
+expect-visible agent pin-1
+# A message of the person's.
+hover agent note-1
+expect-visible agent pin
+click agent pin
+expect agent.pins 1,2
+expect-visible agent pin-2
+# A message that is pinned is offered nothing more: its pin is the control.
+expect-hidden agent pin
+click agent pin-1
+expect status unpinned the message
+expect agent.pins 2
+click agent pin-1
+expect agent.pins
+expect-hidden agent pin-1
+# A tool call is no message.
+text search
+key enter
+expect agent.state idle
+hover agent note-4
+expect-hidden agent pin
+# The lens opens the find bar on the conversation.
+expect find closed
+click agent find
+expect find open
+expect focus find
+text hello
+expect find.count 2
+quit

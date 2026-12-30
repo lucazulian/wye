@@ -1,0 +1,78 @@
+# A message is pinned from its context menu, or the agent's last answer from the palette; a
+# pin stands above it. Pinned Messages lists them and goes to the one chosen, also when it is
+# far up. Only what was said can be pinned, a tool call cannot. The pins are kept with the
+# thread, and the same command takes one away.
+project lines
+model
+window 900 500
+settings {"ai": {"base_url": "@MODEL@"}}
+---
+action agent-panel
+text say hello
+key enter
+expect agent.last Hello, wörld ✓
+expect agent.pins
+expect-hidden agent pin-1
+# Nothing is pinned yet: the list says so, and does not open.
+action agent-pinned-messages
+expect status no message of this thread is pinned
+expect picker closed
+# With no message pointed at, the agent's last answer is the one.
+action agent-pin-message
+expect status pinned the message
+expect agent.pins 2
+expect-visible agent pin-1
+expect-hidden agent pin-2
+# A message of the person's, from its menu.
+rclick agent note-1
+click menu-item "Pin or Unpin Message"
+expect agent.pins 1,2
+expect-visible agent pin-2
+# A tool call is no message.
+text search
+key enter
+expect agent.state idle
+rclick agent note-4
+expect-match menu Pin or Unpin Message \(off\)
+key escape
+expect agent.pins 1,2
+# Long answers push the pinned ones out of sight.
+text markdown
+key enter
+expect-match agent.last ^## Two commits
+text markdown
+key enter
+expect agent.state idle
+expect-hidden agent pin-1
+expect-hidden agent note-2
+action agent-pinned-messages
+expect picker Go to a pinned message...
+expect picker.items 2
+expect picker.item 1 say hello
+expect picker.detail 1 You
+expect picker.item 2 Hello, wörld ✓
+expect picker.detail 2 Agent
+expect-match picker.sub 2 ^[A-Z][a-z]+day [0-9]+ [A-Z][a-z]+ 20[0-9]{2}, [0-9:]{8}$
+key down
+key enter
+expect picker closed
+expect focus agent
+expect-visible agent note-2
+expect-visible agent pin-1
+# Kept with the thread.
+restart
+action agent-panel
+expect agent.pins 1,2
+# The same command unpins.
+action agent-pinned-messages
+key enter
+expect-visible agent note-1
+rclick agent note-1
+click menu-item "Pin or Unpin Message"
+expect status unpinned the message
+expect agent.pins 2
+action agent-pinned-messages
+expect picker.items 1
+expect picker.item 1 Hello, wörld ✓
+key escape
+quit

@@ -36,6 +36,7 @@ typedef struct Note {
     // Milliseconds since 1970: when the note began, and when it last changed (its text grew, a
     // call ended). 0 when not known, as in a thread kept by a version that did not say.
     i64 at, until;
+    bool pinned; // the person marked it to find it again: only a message can be (note_is_message)
 } Note;
 
 void note_free(Note *n);
@@ -58,6 +59,11 @@ Note *transcript_find(Transcript *t, Str id);
 // a conversation that has not begun, or when `before` and `now` are the same.
 void transcript_change(Transcript *t, const char *what, Str before, Str now, Str text);
 bool note_is_change(const Note *n);
+// Whether a note is something that was said: a message of the person's or an answer of the
+// agent's. These are what can be pinned, and what the threads are searched in.
+bool note_is_message(const Note *n);
+// Pins note i, or takes its pin away. False, and nothing changed, when it is no message.
+bool transcript_pin(Transcript *t, usize i, bool on);
 // The change the last note marks, which can still be taken back; false when there is none.
 // `what` and `before` point into the note.
 bool transcript_last_change(const Transcript *t, Str *what, Str *before);
@@ -72,9 +78,10 @@ usize transcript_memory(const Transcript *t);
 // or nothing after it has a time.
 bool transcript_turn(const Transcript *t, usize user, i64 *start, i64 *end);
 // An external agent that loads a session tells the conversation again, and the notes it
-// makes then are as old as the telling: each one that matches the note at the same place
-// of `kept` (same kind, same text) takes that one's times, the others have none.
-void transcript_take_times(Transcript *to, const Transcript *kept);
+// makes then are as old as the telling and know nothing of what the person did with them:
+// each one that matches the note at the same place of `kept` (same kind, same text) takes
+// that one's times and its pin, the others have neither.
+void transcript_take_kept(Transcript *to, const Transcript *kept);
 
 // How the panel says when. A day, both dates local: "Today", "Yesterday", "Monday 14
 // December", with the year when it is not today's.

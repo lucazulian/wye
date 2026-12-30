@@ -16,7 +16,8 @@ make app-test TAGS=slow             # only the tests tagged slow (they are skipp
 make app-test ALL=1 JOBS=4          # slow ones too, four at a time
 make screenshots                    # macOS: the tests tagged screenshot, which take the README's
                                     # pictures of the review (documentation/screenshots/review-*.png)
-                                    # of the agent (agent-threads*.png, agent-follow.png) and
+                                    # of the agent (agent-threads*.png, agent-follow.png,
+                                    # agent-find.png) and
                                     # of the Markdown preview (markdown-preview.png), of
                                     # Mermaid diagrams (mermaid.png) and
                                     # of a notebook (notebook.png), of Python (python.png)
@@ -318,8 +319,10 @@ values.
 | `agent.compacted` | How many messages of the conversation the thread's summary stands for; `0` for a thread that was not compacted |
 | `agent.summary` | The summary Wye Agent's model is sent in their place; empty for none |
 | `agent.usage` | The line above the message field of the thread shown: tokens, speed, `ctx` and how much of the model's window is filled |
+| `agent.pins` | The pinned messages of the thread shown, as the numbers of their notes from 1: `2,5`; empty for none |
 | `agent.kept`, `agent.closed` | Number of threads kept on disk for the project; of those, the closed ones |
 | `agent.mode` | `ask`, `auto` or `plan` |
+| `agent.rules` | The rules file of the project that Wye Agent is sent with the thread shown; empty for none |
 | `agent.plan` | The text of the thread's plan, written with `write_plan`; empty for none |
 | `agent.plan_version`, `agent.plan_approved` | The plan's version, from 1; the version approved with Proceed; `0` for none |
 | `agent.plan_comments` | The comments on the plan not sent yet, one a line, as `STEP:TEXT`: `STEP` from 1, `all` for the whole plan, `earlier` for a step of an earlier version |
@@ -358,7 +361,7 @@ An `agent.` query is about the thread shown; `agent.last:2` asks the same of the
 | `picker.cursor` | `end` when the field's cursor is drawn where its text ends, else `N px before the end` |
 | `picker.none` | The row that says nothing matches: `inside` the box, `outside` it, or `none` when there is no such row |
 | `find` | `open` or `closed` |
-| `find.count` | Matches in the active file, or in the output of the terminal in front |
+| `find.count` | Matches in the active file, in the output of the terminal in front, or in the agent's conversation when the find bar is on it |
 | `find.current` | Number of the selected match, 0 for none |
 | `runnables` | The lines of the active file that have a ▶, from 1, with their names: `5 TestAdd; 11 TestSub` |
 | `outline` | The symbols of the active file in order, each after a dot per level it is nested: `%% Load; .area` |
@@ -382,6 +385,8 @@ An `agent.` query is about the thread shown; `agent.last:2` asks the same of the
 | `docker`, `podman` | The Containers or the Podman tab: `endpoint RULE PATH (WHY)` (`endpoint none: ERROR`, `endpoint asking podman` while the podman program is asked), `version V`, `state ready`, then `box TITLE count=N` (a pod's title is `pod NAME`), `card PROJECT SERVICE NAME STATE x= y=` with ` dimmed`, ` locked`, `link FROM -> TO KIND LABEL`, `selected NAME`, `filter TEXT`, and the detail's lines; `containers closed` or `podman closed` when the tab is not open |
 | `debug` | The debugger's state as text, as `wait-debug` reads it: state, frames, variables, watches, breakpoints with their settings (`break: prog.c:3 placed hit 2`), on functions (`function: inner placed`) and on data, the sessions when there are several (`session: * worker`), the current instruction of the disassembly, the console |
 | `hover` | The text of the hover box, from a language server or the debugger (`counter = 5`); empty when it is closed |
+| `doc.links` | The links of the documentation a hover or the completion menu shows, as `text -> target`, one after the other with ` \| ` between; empty for none |
+| `doc.code-colored` | How many runs of code that documentation draws in a color of syntax, in the last frame |
 | `tests` | The last test run: `none`, `running`, or `N passed, N failed, N skipped` |
 | `find.options` | The options on: `case`, `word`, `regex`, space separated |
 | `search.options` | The options of the project search that are on: `case`, `word`, `regex`, space separated |
@@ -568,7 +573,7 @@ the last frame drawn, so it follows the layout, the font size and the window siz
 | `find-option NAME`, `search-option NAME` | A button of the find bar, or of the project search: `case` (Aa), `word` (W) or `regex` (.*) |
 | `dock-icon NAME` | An icon at the top of the dock that holds the files: `files` or `git` |
 | `minimap N%` | The point of the active editor's minimap `N` percent of the way down its strip; `minimap` alone is its middle |
-| `agent PART` | A control of the agent's panel: `send` (the round button in the message box while the agent is idle), `code-N` (the `N`-th code block of the conversation on screen), `image-N` (the `N`-th picture of the conversation on screen), `card-N` (the `N`-th card of an attached file on screen), `time-N` (the `N`-th mark of time on screen, from the top), `note-N` (the first row of the `N`-th note of the conversation, from 1, when it is on screen), `queued-N` (the text of the `N`-th queued message, left of its arrow and cross), `copy` (the Copy button over the code block under the pointer), `stop` (the same button while it works), `link:HREF` (the first link to `HREF` on screen, as `link:wye-plan:proceed` on a plan's card), `follow` (the sight icon under it), `where` (the branch where the thread works, under the message box), `thread-N` (the tab of the `N`-th thread) |
+| `agent PART` | A control of the agent's panel: `send` (the round button in the message box while the agent is idle), `code-N` (the `N`-th code block of the conversation on screen), `image-N` (the `N`-th picture of the conversation on screen), `card-N` (the `N`-th card of an attached file on screen), `time-N` (the `N`-th mark of time on screen, from the top), `note-N` (the first row of the `N`-th note of the conversation, from 1, when it is on screen), `queued-N` (the text of the `N`-th queued message, left of its arrow and cross), `copy` (the Copy button over the code block under the pointer), `stop` (the same button while it works), `link:HREF` (the first link to `HREF` on screen, as `link:wye-plan:proceed` on a plan's card), `follow` (the sight icon under it), `where` (the branch where the thread works, under the message box), `thread-N` (the tab of the `N`-th thread), `pin-N` (the `N`-th pin mark on screen, from the top), `pin` (the unlit pin offered on the message under the pointer), `find` (the lens at the top of the panel), `match` (the selected match of the find bar in the conversation) |
 | `menu-item "LABEL"` | A row of the open context menu, by its label: `menu-item "Record Tab"` |
 | `update-button "LABEL"` | A button of the card of an update, by its label: `update-button "View Release"` |
 | `record-control NAME` | A control of a screen recording floating at the bottom right when there is no status bar: `mark`, `pause` or `stop`. With a status bar, use `status-item record-stop` and `status-item record-pause` |

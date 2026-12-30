@@ -103,6 +103,18 @@ bool note_is_change(const Note *n) {
     return n->kind == NOTE_INFO && !strncmp(n->id, CHANGE_PREFIX, sizeof CHANGE_PREFIX - 1);
 }
 
+bool note_is_message(const Note *n) {
+    return n->kind == NOTE_USER || n->kind == NOTE_ASSISTANT;
+}
+
+bool transcript_pin(Transcript *t, usize i, bool on) {
+    if (i >= t->notes.len || !note_is_message(&t->notes.items[i])) return false;
+    if (t->notes.items[i].pinned == on) return true;
+    t->notes.items[i].pinned = on;
+    t->revision++;
+    return true;
+}
+
 bool transcript_last_change(const Transcript *t, Str *what, Str *before) {
     if (!t->notes.len || !note_is_change(&array_last(&t->notes))) return false;
     const Note *n = &array_last(&t->notes);
@@ -155,7 +167,7 @@ bool transcript_turn(const Transcript *t, usize user, i64 *start, i64 *end) {
     return *start > 0 && *end > 0;
 }
 
-void transcript_take_times(Transcript *to, const Transcript *kept) {
+void transcript_take_kept(Transcript *to, const Transcript *kept) {
     for (usize i = 0; i < to->notes.len; i++) {
         Note *n = &to->notes.items[i];
         const Note *k = i < kept->notes.len ? &kept->notes.items[i] : NULL;
@@ -163,6 +175,7 @@ void transcript_take_times(Transcript *to, const Transcript *kept) {
                     !memcmp(k->text.items, n->text.items, n->text.len);
         n->at = same ? k->at : 0;
         n->until = same ? k->until : 0;
+        n->pinned = same && k->pinned;
     }
     to->revision++;
 }

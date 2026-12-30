@@ -1,0 +1,70 @@
+# The find bar stays on the conversation while it goes on: the matches of a new answer are
+# counted, the one chosen stays chosen, and another thread shown has its own matches. The bar
+# is not about the tabs: another tab shown does not close it, hiding the panel does.
+project basic
+model
+open a.txt
+---
+action agent-panel
+text say hello
+key enter
+expect agent.last Hello, wörld ✓
+key cmd-f
+text hello
+expect find.count 2
+key enter
+expect find.current 1
+# Another message, from the panel's field, with the bar open.
+action agent-panel
+expect focus agent
+text say hello again
+key enter
+expect agent.state idle
+expect find open
+expect find.count 4
+expect find.current 1
+# Find Next and Find Previous work from the panel while the bar is on its conversation.
+key cmd-g
+expect find.current 2
+key cmd-shift-g
+expect find.current 1
+# A tab of the editor shown: the bar is still the conversation's.
+key cmd-p
+text b.txt
+key enter
+expect tab b.txt
+expect find open
+expect find.count 4
+# Another thread has other matches, or none.
+action agent-new-thread
+expect find open
+expect find.count 0
+action agent-next-thread
+expect find.count 4
+# Find from the editor moves the bar there; the conversation's matches go.
+click text 1:1
+expect focus editor
+key cmd-f
+expect focus find
+key cmd-a
+text line
+expect-not find.count 4
+expect-hidden agent match
+key escape
+expect focus editor
+# And back; with the panel hidden, the bar goes with it.
+action agent-panel
+key cmd-f
+text hello
+expect find.count 4
+action focus-file-tree
+expect find closed
+expect focus tree
+action agent-panel
+key cmd-f
+expect find.count 4
+expect focus find
+action toggle-sidebar
+expect find closed
+expect focus editor
+quit

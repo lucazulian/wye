@@ -76,6 +76,26 @@ A closed thread shows its branch, when it was last active and its agent.
 `"ai": { "keep_threads": false }` writes nothing. Run with `--no-session`, or with
 `"restore_session": false`, the threads are kept and listed but not opened at the start.
 
+## Searching every thread
+
+Search Threads… (`agent-search-threads`, in the Agent menu and the panel's context menu) looks
+for what you type in what was said in every thread of the project: the thread shown first,
+then the other open ones in the order of their tabs, then the closed ones, the last updated
+first. Within a thread the last message comes first.
+
+Each result is a message: the line that holds what was typed, who said it (`You` or `Agent`),
+and under it the thread's title and when it was said. A long line is cut around the match.
+Choosing a result shows its thread, opening it again when it was closed, scrolled to that
+message, with the find bar on what was typed so that its matches are marked
+([Finding text in the conversation](ai-agent.md#finding-text-in-the-conversation)). Escape
+leaves everything as it was.
+
+What is typed is looked for as it is, whatever the case of its letters: it is not a pattern,
+and its words are not looked for one by one. Only messages are searched, yours and the
+agent's answers, as they were written: tool calls, what they produced, thoughts and errors
+are not. A message is listed once however many times it holds the text, and the list stops at
+200 results.
+
 ## Threads that need you
 
 A thread is in one of these states, shown on its tab:
@@ -359,6 +379,7 @@ sandbox keeps them off local sockets on macOS.
 | Action | Default key | Menu | What it does |
 | --- | --- | --- | --- |
 | `agent-threads` | | Agent > Threads… | List the open and closed threads, open one |
+| `agent-search-threads` | | Agent > Search Threads… | Search what was said in every thread of the project, go to a message |
 | `agent-next-attention` | Alt+Cmd+A | Agent > Next Thread Needing You | Show the next thread that asks, failed or finished |
 | `agent-delete-thread` | | Agent > Delete Thread… | Delete the thread shown, after asking |
 | `agent-move-thread-left` | | Agent > Move Thread Left | Move the tab of the thread shown one place to the left |
@@ -376,11 +397,12 @@ sandbox keeps them off local sockets on macOS.
 | `agent-plan-proceed-in-threads` | | Agent > Proceed with Plan in Threads | The same, its independent steps in delegated threads |
 | `agent-plan-open` | | Agent > Open Plan | The plan in a tab of its own, read as Markdown |
 
-The Agent menu also has Agent Panel, New Thread, Rename Thread…, Copy Thread, Close Thread,
+The Agent menu also has Agent Panel, New Thread, Rename Thread…, Copy Thread, Find in Thread…,
+Pin or Unpin Message, Pinned Messages…, Close Thread,
 Review Agent Changes, Accept All Changes and Reject All Changes. The panel's context menu has
-Threads…, Next Thread Needing You, Delete Thread…, New Thread in Worktree…, Review Thread's
-Branch, Take Thread's Work…, Permission Mode…, Plan Mode On/Off, Comment on Plan…, Proceed
-with Plan and Open Plan.
+Threads…, Search Threads…, Next Thread Needing You, Delete Thread…, New Thread in Worktree…,
+Review Thread's Branch, Take Thread's Work…, Permission Mode…, Plan Mode On/Off, Comment on
+Plan…, Proceed with Plan and Open Plan.
 
 ## Settings
 
@@ -421,6 +443,11 @@ with Plan and Open Plan.
 - A thread's file is rewritten whole each time; a very long conversation makes that slower.
   Images in queued messages are not kept. Threads are listed per project: the list does not show
   other projects' threads.
+- Search Threads reads every thread's file when its list opens, in the window's own thread:
+  with many long threads the list takes a moment to open. A thread closed or changed by
+  another window while the list is open is searched as it was. A file that cannot be read is
+  left out without a word. The search is of this project's threads only, and needs
+  `ai.keep_threads` to find the closed ones.
 - Threads open again only with the session (`restore_session`, not with `--no-session`).
 - The `done` and `failed` marks are cleared only by showing the thread with the window in front.
   The Dock count is macOS only.

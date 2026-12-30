@@ -607,10 +607,15 @@ static Tab *tab_new(App *app, OpenDoc *od) {
     return t;
 }
 
+// Closes the find bar. One on the agent's conversation takes its matches with it, and the
+// keyboard goes back to the panel it was opened from.
 static void find_reset(App *app) {
-    app->win->find.open = false;
+    FindBar *f = &app->win->find;
+    f->open = false;
+    if (f->agent) agent_find(app, S(""), 0, false, NULL);
     if (app->win->focus == FOCUS_FIND || app->win->focus == FOCUS_REPLACE)
-        app->win->focus = FOCUS_EDITOR;
+        app->win->focus = f->agent ? FOCUS_AGENT : FOCUS_EDITOR;
+    f->agent = false;
 }
 
 static bool in_tree(const Pane *root, const Pane *p) {
@@ -631,8 +636,9 @@ void app_activate(App *app, Pane *pane, u32 tab_index) {
     app->win->active_pane = pane;
     if (pane->tabs.len) pane->active = MIN(tab_index, (u32)pane->tabs.len - 1);
     Tab *now = app_active_tab(app);
-    if (before != now) {
-        assist_close(app);
+    if (before != now) assist_close(app);
+    // A bar on the agent's conversation is not about the tabs: it stays.
+    if (before != now && !app->win->find.agent) {
         if (before && before->kind == TAB_TERMINAL)
             terminal_find(before, S(""), 0, false, NULL);
         else if (before && !before->od->search_results)
@@ -1072,7 +1078,7 @@ void app_close_tab(App *app, Pane *pane, u32 index, bool force) {
         return;
     }
     bool was_active_pane = pane == app->win->active_pane;
-    if (was_active_pane) find_reset(app);
+    if (was_active_pane && !app->win->find.agent) find_reset(app);
     array_remove(&pane->tabs, index);
     tab_free(app, t);
     // The tab in front stays in front when one before it goes.
@@ -1217,6 +1223,7 @@ void picker_close(App *app) {
     Picker *p = &app->win->picker;
     if (!p->open) return;
     p->open = false;
+    if (p->kind == PICK_THREAD_SEARCH) agent_search_closed(app); // what it searched in is big
     crypto_wipe(p->secret, sizeof p->secret);
     p->secret_len = 0;
     app->win->focus = p->return_focus;
@@ -1243,6 +1250,11 @@ static void picker_refresh(App *app) {
     p->selected = p->first_visible = 0;
     if (p->kind == PICK_PROJECT_SYMBOLS) {
         assist_project_symbols(app, query);
+        scratch_end(scratch);
+        return;
+    }
+    if (p->kind == PICK_THREAD_SEARCH) {
+        agent_search_threads(app, query);
         scratch_end(scratch);
         return;
     }
@@ -1705,10 +1717,12 @@ static Str field_text(Editor *ed, Arena *arena) {
 static void find_refresh(App *app, bool jump) {
     FindBar *f = &app->win->find;
     Tab *tab = app_active_tab(app);
-    if (!tab) return;
+    if (!tab && !f->agent) return;
     ArenaMark scratch = scratch_begin(NULL);
     f->error = NULL;
-    if (tab->kind == TAB_TERMINAL) {
+    if (f->agent) {
+        agent_find(app, field_text(f->query, scratch.arena), f->flags, jump, &f->error);
+    } else if (tab->kind == TAB_TERMINAL) {
         terminal_find(tab, field_text(f->query, scratch.arena), f->flags, jump, &f->error);
     } else if (editor_find_set(tab->ed, field_text(f->query, scratch.arena), f->flags, &f->error) &&
                jump) {
@@ -1721,22 +1735,38 @@ static void find_refresh(App *app, bool jump) {
 }
 
 static void find_open(App *app, Focus focus) {
+    FindBar *f = &app->win->find;
+    // From the agent panel, the conversation is what is searched; from the bar itself, what
+    // it was already on.
+    Focus from = app->win->focus;
+    bool agent = from == FOCUS_AGENT ||
+                 ((from == FOCUS_FIND || from == FOCUS_REPLACE) && f->open && f->agent);
     Tab *term = app_active_tab(app);
     if (term && term->kind != TAB_TERMINAL) term = NULL;
     Tab *tab = term ? term : app_text_tab(app);
-    if (!tab) return;
-    FindBar *f = &app->win->find;
+    if (!tab && !agent) return;
     if (!f->query) {
         f->query_buf = buf_new(1, S(""));
         f->replace_buf = buf_new(1, S(""));
         f->query = editor_new(f->query_buf);
         f->replace = editor_new(f->replace_buf);
     }
-    if (term) {
-        // A terminal is searched, not edited: the bar has no replace field there. A selection of
-        // one line becomes the query.
+    // The bar moves from the conversation to the tab, or back: the matches it leaves go.
+    if (f->open && f->agent && !agent) agent_find(app, S(""), 0, false, NULL);
+    if (f->open && !f->agent && agent && app_active_tab(app)) {
+        Tab *left = app_active_tab(app);
+        if (left->kind == TAB_TERMINAL)
+            terminal_find(left, S(""), 0, false, NULL);
+        else
+            editor_find_set(left->ed, S(""), 0, NULL);
+    }
+    f->agent = agent;
+    if (agent || term) {
+        // A conversation or a terminal is searched, not edited: the bar has no replace field
+        // there. A selection of one line becomes the query.
         ArenaMark scratch = scratch_begin(NULL);
-        Str s = terminal_selected_text(term, scratch.arena);
+        Str s = agent ? agent_selected_text(app, scratch.arena)
+                      : terminal_selected_text(term, scratch.arena);
         if (s.len && s.len < 200 && str_find_char(s, '\n') == STR_NPOS) {
             editor_select_all(f->query);
             editor_insert(f->query, s);
@@ -1780,7 +1810,9 @@ static void act_escape(App *app, int a, int b) {
         picker_close(app);
     } else if (app->win->find.open) {
         Tab *tab = app_active_tab(app);
-        if (tab && tab->kind == TAB_TERMINAL)
+        if (app->win->find.agent)
+            ; // find_reset drops the conversation's matches
+        else if (tab && tab->kind == TAB_TERMINAL)
             terminal_find(tab, S(""), 0, false, NULL);
         else if (tab)
             editor_find_set(tab->ed, S(""), 0, NULL);
@@ -1805,7 +1837,29 @@ static void act_escape(App *app, int a, int b) {
 static void act_find(App *app, int replace, int b) {
     find_open(app, replace ? FOCUS_REPLACE : FOCUS_FIND);
 }
+void app_find_in_agent(App *app, Str query) {
+    FindBar *f = &app->win->find;
+    app->win->focus = FOCUS_AGENT;
+    find_open(app, FOCUS_FIND);
+    if (!query.len) return;
+    editor_select_all(f->query);
+    editor_insert(f->query, query);
+    editor_select_all(f->query);
+    find_refresh(app, true);
+}
+// Whether Find Next acts on the agent's conversation: the bar is on it, or would open on it.
+static bool find_in_agent(const App *app) {
+    const FindBar *f = &app->win->find;
+    return f->open ? f->agent : app->win->focus == FOCUS_AGENT;
+}
 static void act_find_next(App *app, int backward, int b) {
+    if (find_in_agent(app)) {
+        if (!app->win->find.open)
+            find_open(app, FOCUS_FIND);
+        else if (!agent_find_step(app, backward != 0))
+            app_set_status(app, "no matches");
+        return;
+    }
     Tab *term = app_active_tab(app);
     if (term && term->kind == TAB_TERMINAL) {
         if (!app->win->find.open)
@@ -1824,6 +1878,13 @@ static void act_find_next(App *app, int backward, int b) {
     app->win->find.origin = editor_primary(tab->ed).start;
 }
 static void act_find_enter(App *app, int all, int b) {
+    if (app->win->find.open && app->win->find.agent) {
+        if (all)
+            app_set_status(app, "a conversation cannot be replaced");
+        else
+            act_find_next(app, 0, 0);
+        return;
+    }
     Tab *term = app_active_tab(app);
     if (term && term->kind == TAB_TERMINAL) {
         if (all)
@@ -1849,7 +1910,7 @@ static void act_find_enter(App *app, int all, int b) {
 // the keyboard back.
 static void act_find_select_all(App *app, int a, int b) {
     NEED_TAB();
-    if (!app->win->find.open) return;
+    if (!app->win->find.open || app->win->find.agent) return;
     u32 n = editor_find_select_all(tab->ed);
     if (n == 0) {
         app_set_status(app, "no matches");
@@ -1860,7 +1921,7 @@ static void act_find_select_all(App *app, int a, int b) {
 }
 static void act_find_switch(App *app, int a, int b) {
     Tab *tab = app_active_tab(app);
-    if (!app->win->find.open || (tab && tab->kind == TAB_TERMINAL)) return;
+    if (!app->win->find.open || app->win->find.agent || (tab && tab->kind == TAB_TERMINAL)) return;
     app->win->focus = app->win->focus == FOCUS_FIND ? FOCUS_REPLACE : FOCUS_FIND;
     editor_select_all(app_focused_editor(app));
 }
@@ -2338,8 +2399,11 @@ SideDock *app_dock_at(App *app, f32 x, f32 y) {
             return &app->win->docks[i];
     return NULL;
 }
-// Takes the keyboard back from a panel in a dock that is no longer visible.
+// Takes the keyboard back from a panel in a dock that is no longer visible. The find bar of
+// the agent's conversation goes with its panel.
 static void focus_out_of_hidden(App *app) {
+    if (app->win->find.open && app->win->find.agent && !app_side_shown(app, SIDE_AGENT))
+        find_reset(app);
     SidePanel f = focused_side(app);
     if (f != SIDE_COUNT && !app_side_shown(app, f)) app->win->focus = FOCUS_EDITOR;
 }
@@ -3255,6 +3319,10 @@ static const Action k_actions[] = {
     {"agent-open-image", act_agent, AGENT_OPEN_IMAGE, 0},
     {"agent-copy-thread", act_agent, AGENT_COPY_THREAD, 0},
     {"agent-compact-thread", act_agent, AGENT_COMPACT_THREAD, 0},
+    {"agent-find", act_agent, AGENT_FIND, 0},
+    {"agent-pin-message", act_agent, AGENT_PIN_MESSAGE, 0},
+    {"agent-pinned-messages", act_agent, AGENT_PINNED_MESSAGES, 0},
+    {"agent-search-threads", act_agent, AGENT_SEARCH_THREADS, 0},
     {"agent-edit-message", act_agent, AGENT_EDIT_MESSAGE, 0},
     {"agent-edit-cancel", act_agent, AGENT_EDIT_CANCEL, 0},
     {"agent-add-selection", act_agent, AGENT_ADD_SELECTION, 0},

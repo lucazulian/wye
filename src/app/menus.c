@@ -528,6 +528,7 @@ static const MenuDef k_bar[] = {
     {1, "New Thread", "agent-new-thread"},
     {1, "New Thread in Worktree…", "agent-new-worktree-thread"},
     {1, "Threads…", "agent-threads"},
+    {1, "Search Threads…", "agent-search-threads"},
     {1, "Next Thread Needing You", "agent-next-attention"},
     {1, "-", NULL},
     {1, "Rename Thread…", "agent-rename-thread"},
@@ -535,6 +536,9 @@ static const MenuDef k_bar[] = {
     {1, "Move Thread Right", "agent-move-thread-right"},
     {1, "Copy Thread", "agent-copy-thread"},
     {1, "Compact Thread", "agent-compact-thread"},
+    {1, "Find in Thread…", "agent-find"},
+    {1, "Pin or Unpin Message", "agent-pin-message"},
+    {1, "Pinned Messages…", "agent-pinned-messages"},
     {1, "Close Thread", "agent-close-thread"},
     {1, "Delete Thread…", "agent-delete-thread"},
     {1, "Open Worktree in New Window", "agent-open-worktree"},
@@ -1384,9 +1388,12 @@ bool menus_enabled(App *app, const char *action) {
     if (!strncmp(action, "markdown-preview", 16)) return preview_available(app);
     if (!strncmp(action, "pcb-", 4)) return pcb_enabled(app);
     if (!strncmp(action, "mesh-", 5)) return mesh_enabled(app);
-    // A terminal's output can be searched.
-    static const char *const in_terminal[] = {"find", "find-next", "find-previous"};
-    if (tab && tab->kind == TAB_TERMINAL && one_of(action, in_terminal, ARRAY_LEN(in_terminal)))
+    // A terminal's output can be searched, and so can the agent's conversation: from its
+    // panel, or while the find bar is on it.
+    static const char *const searching[] = {"find", "find-next", "find-previous"};
+    bool in_agent = app->win->find.open ? app->win->find.agent : app->win->focus == FOCUS_AGENT;
+    if (((tab && tab->kind == TAB_TERMINAL) || in_agent) &&
+        one_of(action, searching, ARRAY_LEN(searching)))
         return true;
     if (one_of(action, needs_tab, ARRAY_LEN(needs_tab)))
         return tab && (tab->kind == TAB_TEXT || one_of(action, any_tab, ARRAY_LEN(any_tab)));

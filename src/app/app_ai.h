@@ -210,6 +210,25 @@ void agent_attach_text(App *app, Str name, Str block);
 void agent_drop_hover(App *app, bool over);
 void agent_panel_scroll(App *app, f64 dy);
 void agent_panel_context(App *app, const Event *ev);
+// The find bar on the conversation of the thread shown (workspace.c opens it there with
+// app_find_in_agent). agent_find looks for `query`, with the FIND_ flags of text/search.h, in
+// what the conversation shows; the newest match is chosen and shown with `jump`, and otherwise
+// the one that was, or the next after it. An empty query drops the matches. *error (may be
+// NULL) says why a regular expression is not one.
+void agent_find(App *app, Str query, u32 flags, bool jump, const char **error);
+// Chooses the next match down (or up, backward), wrapping around, and scrolls to it. False
+// when there are no matches.
+bool agent_find_step(App *app, bool backward);
+u32 agent_find_count(App *app);
+i32 agent_find_current(App *app); // -1 when none is chosen
+// Where the bar stands in the panel, above the conversation.
+RectF agent_find_area(App *app);
+// What is selected of the conversation, as it would be copied; empty for nothing.
+Str agent_selected_text(App *app, Arena *arena);
+// The list of a search of every thread: its results for what is typed (the picker asks), and
+// the list closed.
+void agent_search_threads(App *app, Str query);
+void agent_search_closed(App *app);
 Editor *agent_editor(App *app);
 bool agent_enabled(App *app, const char *action);
 // A control of the panel as drawn in the last frame, by name ("stop", "send", "follow"), for tests.
@@ -300,6 +319,10 @@ enum {
     AGENT_PLAN_REVISE,
     AGENT_PLAN_COMMENT,
     AGENT_PLAN_OPEN,
+    AGENT_FIND,
+    AGENT_PIN_MESSAGE,
+    AGENT_PINNED_MESSAGES,
+    AGENT_SEARCH_THREADS,
 };
 void act_agent(App *app, int what, int b);
 

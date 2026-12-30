@@ -1,0 +1,30 @@
+# The picture of a conversation searched, in the documentation: `make screenshots`. The find
+# bar is on the conversation, its matches are marked and the chosen one stands out; the answer
+# is pinned, with its mark above it.
+project code
+model
+git
+tags screenshot
+window 1440 900
+settings {"ai": {"base_url": "@MODEL@"}, "sidebar_width": 560}
+open main.c
+---
+action agent-panel
+text say hello
+key enter
+expect agent.last Hello, wörld ✓
+text markdown
+key enter
+expect-match agent.last ^## Two commits
+action agent-pin-message
+expect agent.pins 4
+key cmd-f
+text two
+expect find.count 2
+expect find.current 2
+key shift-enter
+expect find.current 1
+expect-visible agent match
+expect-visible agent pin-1
+shot build/screenshots/agent-find.bmp
+quit

@@ -1,0 +1,37 @@
+# What is searched is what the conversation shows, not the Markdown it was written in: words
+# set in bold are found as words, their marks are not there to find. A selection of one line
+# becomes what is looked for, and Find in Thread opens the bar from anywhere.
+project lines
+model
+window 1200 900
+settings {"ai": {"base_url": "@MODEL@"}, "sidebar_width": 700}
+open a.txt
+---
+action agent-panel
+text markdown
+key enter
+expect-match agent.last ^## Two commits
+click text 1:1
+expect focus editor
+action agent-find
+expect find open
+expect focus find
+text are two and independent
+expect find.count 1
+expect-visible agent match
+key cmd-a
+text **two**
+expect find.count 0
+# The tool calls and what they show are searched too, and the person's own messages.
+key cmd-a
+text markdown
+expect find.count 1
+key escape
+expect focus agent
+# A word selected in the conversation is looked for.
+double-click agent note-1
+key cmd-f
+expect find.count 1
+expect find.current 1
+key escape
+quit

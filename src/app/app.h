@@ -792,6 +792,7 @@ typedef struct FindBar {
     usize seen_query_edits;
     u32 origin; // where the cursor was when the search began
     const char *error;
+    bool agent;      // it searches the agent's conversation, not the active tab
     RectF rect;      // the bar as drawn last; empty while it is closed
     RectF field[2];  // its fields: what to find, what to put there
     RectF option[3]; // its buttons: case, whole words, regular expression
@@ -903,6 +904,7 @@ typedef enum PickerKind {
     PICK_INPUT,           // free text (a line number, a file name)
     PICK_LIST,            // a prepared list that typing filters
     PICK_PROJECT_SYMBOLS, // asked of the language server as one types
+    PICK_THREAD_SEARCH,   // the messages of the agent's threads, searched as one types
     PICK_SECRET,          // a password: typed into `secret`, drawn as dots, wiped once used
 } PickerKind;
 
@@ -2005,6 +2007,13 @@ void app_tab_apply_settings(App *app, Tab *t);
 // Typing in a field updates what it drives: the matches of the find bar, the list of a
 // picker. Once a frame, and after each step of a macro, whose steps have no frame between them.
 void app_refresh_fields(App *app);
+// Opens the find bar on the conversation the agent panel shows, which takes the keyboard's
+// place in the window; with `query` in it when that is not empty, and else what is selected
+// of the conversation.
+void app_find_in_agent(App *app, Str query);
+// How high the find bar is: with its replace field, or with the one row a terminal and a
+// conversation have.
+f32 app_find_bar_height(App *app, bool replace);
 void picker_open(App *app, PickerKind kind, const char *title, PickAccept accept);
 // Opens a list made of picker.all, which the caller has filled.
 void picker_open_list(App *app, const char *title, PickAccept accept);

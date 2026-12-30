@@ -887,6 +887,10 @@ void agent_shutdown(App *app) {
     array_free(&a->rows);
     array_free(&a->laid);
     if (a->rows_arena) arena_free(a->rows_arena);
+    search_free(a->find);
+    array_free(&a->find_spans);
+    thread_index_free(a->search);
+    array_free(&a->searched);
     array_free(&a->slots);
     // After the threads, whose calls under way give their delegations up as they go.
     while (a->delegations.len) agent_delegation_remove(a, a->delegations.len - 1);
@@ -1674,6 +1678,77 @@ static void thread_opened(App *app, const PickItem *item, Str text) {
         app_show_side(app, SIDE_AGENT);
         app->win->focus = FOCUS_AGENT;
     }
+}
+
+// --- every thread searched -------------------------------------------------------------------
+
+void agent_search_closed(App *app) {
+    Agent *a = app->agent;
+    thread_index_free(a->search);
+    a->search = NULL;
+}
+
+// The message chosen: its thread shown, opened again when it was closed, at that message, with
+// the find bar on what was looked for.
+static void search_chosen(App *app, const PickItem *item, Str text) {
+    Agent *a = app->agent;
+    if (item->ref >= a->searched.len) return;
+    Searched to = a->searched.items[item->ref];
+    if (!thread_open_id(app, to.id)) return;
+    app_show_side(app, SIDE_AGENT);
+    app->win->focus = FOCUS_AGENT;
+    agent_show_note(app, to.note);
+    app_find_in_agent(app, str_trim(text));
+    // Of its matches, the first one in the message rather than the newest of the thread.
+    a->find_newest = false;
+    a->find_at = (TranscriptPoint){to.note, 0};
+}
+
+void agent_search_threads(App *app, Str query) {
+    Agent *a = app->agent;
+    Picker *p = &app->win->picker;
+    array_clear(&a->searched);
+    app->dirty = true;
+    if (!a->search) return;
+    ArenaMark scratch = scratch_begin(NULL);
+    ThreadFound *found;
+    u32 n = thread_index_search(a->search, query, SEARCH_SHOWN, scratch.arena, &found);
+    for (u32 i = 0; i < n; i++) {
+        PickItem item = {.ref = i};
+        char when[80] = "";
+        if (found[i].at > 0) agent_full_time(found[i].at, when, sizeof when);
+        snprintf(item.label, sizeof item.label, "%.*s", STR_ARG(found[i].line));
+        snprintf(item.detail, sizeof item.detail, "%s",
+                 found[i].kind == NOTE_USER ? "You" : "Agent");
+        snprintf(item.sub, sizeof item.sub, "%s%s%s", found[i].title, when[0] ? " \xc2\xb7 " : "",
+                 when);
+        array_push(&p->items, item);
+        Searched s = {.note = found[i].note};
+        snprintf(s.id, sizeof s.id, "%s", found[i].id);
+        array_push(&a->searched, s);
+    }
+    scratch_end(scratch);
+}
+
+// The list that searches what was said in every thread of the project: the one shown first,
+// then the other open ones in the order of their tabs, as they are now, then the closed ones
+// from their files, the last updated first.
+void agent_search_threads_open(App *app) {
+    Agent *a = app->agent;
+    agent_search_closed(app);
+    a->search = thread_index_new();
+    for (u32 i = 0; i < a->slots.len; i++) {
+        u32 k = i == 0 ? a->current : i <= a->current ? i - 1 : i;
+        Slot s = agent_slot_at(a, k);
+        const Transcript *t = agent_slot_transcript(&s);
+        if (!t || !s.meta.id[0]) continue;
+        char title[96];
+        agent_slot_title(&s, title, sizeof title);
+        thread_index_add(a->search, s.meta.id, title, t);
+    }
+    if (a->threads_dir) thread_index_add_dir(a->search, a->threads_dir);
+    picker_open(app, PICK_THREAD_SEARCH, "Search the messages of every thread...", search_chosen);
+    app->win->picker.two_lines = true;
 }
 
 // The next thread that wants the person, after the one shown: one that asks before one that
@@ -4634,6 +4709,7 @@ void agent_layout_rows(App *app, u32 cols) {
     if (same && (!t || t->revision == a->rows_revision) && is_busy == a->rows_busy && a->rows.len)
         return;
     a->rows_of = t;
+    a->find_stale = true; // the find bar's matches are of the rows
     a->rows_revision = t ? t->revision : 0;
     a->rows_cols = cols;
     a->rows_hint = hint;

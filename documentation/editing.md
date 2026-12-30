@@ -216,6 +216,8 @@ In the find bar:
 - The three options are also buttons inside the search field, at its right end: `Aa` (match
   case), `W` (whole word) and `.*` (regular expression). One that is on is lit; a click turns it on or off.
 - Selected text of one line (under 200 bytes) fills the find field when the bar opens.
+- With the keyboard in the Agent panel, `find` searches the thread's conversation instead of
+  the file: see [AI agent](ai-agent.md#finding-text-in-the-conversation).
 - Matches update while you type, and when the text changes. Up to 200,000 matches are found.
 - Without "match case", letters match in either case, in every script: Unicode's simple case
   folding, so `Σ`, `σ` and `ς` find each other, and so do `K` and the Kelvin sign. A letter

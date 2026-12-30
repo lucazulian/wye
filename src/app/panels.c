@@ -1582,29 +1582,43 @@ static void draw_picker(App *app) {
 
 // --- find bar and status ------------------------------------------------------
 
+f32 app_find_bar_height(App *app, bool replace) {
+    FontMetrics m = fontset_metrics(app->win->ui_fonts);
+    f32 pad = px(app, UI_PAD), field_h = m.line_height + px(app, 8);
+    return replace ? 2 * field_h + 3 * pad : field_h + 2 * pad;
+}
+
 static void draw_find_bar(App *app) {
     FindBar *f = &app->win->find;
     Tab *tab = app_active_tab(app);
     f->rect = (RectF){0};
-    if (!f->open || !tab) return;
+    if (!f->open || (!tab && !f->agent)) return;
     Renderer *r = app->win->renderer;
     FontMetrics m = fontset_metrics(app->win->ui_fonts);
-    RectF area = app->win->active_pane->content;
+    RectF area = f->agent ? agent_find_area(app) : app->win->active_pane->content;
     f32 pad = px(app, UI_PAD);
     f32 field_h = m.line_height + px(app, 8);
-    f32 w = MIN(px(app, 520), area.w - 4 * pad);
+    // Over the top right of a tab; the agent panel keeps a strip of its own for it.
+    f32 w = f->agent ? area.w : MIN(px(app, 520), area.w - 4 * pad);
     if (w < px(app, 160)) return;
-    // A terminal is only searched: one row, without the replace field.
-    bool term = tab->kind == TAB_TERMINAL;
-    f32 h = term ? field_h + 2 * pad : 2 * field_h + 3 * pad;
+    // A terminal and a conversation are only searched: one row, without the replace field.
+    bool term = !f->agent && tab->kind == TAB_TERMINAL;
+    bool searched = term || f->agent;
+    Str title = f->agent ? S("Find in thread") : term ? S("Find in terminal") : S("Find");
+    f32 h = app_find_bar_height(app, !searched);
     f32 x = area.x + area.w - w - px(app, 22), y = area.y + pad;
+    if (f->agent) x = area.x, y = area.y;
     f->rect = (RectF){x, y, w, h};
-    a11y_group(app, S("find"), A11Y_GROUP, term ? S("Find in terminal") : S("Find"), f->rect);
+    a11y_group(app, S("find"), A11Y_GROUP, title, f->rect);
     gfx_rect_styled(r, f->rect, g_theme.popup, px(app, UI_RADIUS_CARD), ui_hair(app),
                     g_theme.popup_border);
     char info[96];
-    u32 count = term ? terminal_find_count(tab) : editor_find_count(tab->ed);
-    i32 current = term ? terminal_find_current(tab) : editor_find_current(tab->ed);
+    u32 count = f->agent ? agent_find_count(app)
+                : term   ? terminal_find_count(tab)
+                         : editor_find_count(tab->ed);
+    i32 current = f->agent ? agent_find_current(app)
+                  : term   ? terminal_find_current(tab)
+                           : editor_find_current(tab->ed);
     if (f->error)
         snprintf(info, sizeof info, "%s", f->error);
     else if (current >= 0)
@@ -1617,14 +1631,13 @@ static void draw_find_bar(App *app) {
     RectF q = {x + pad, y + pad, w - 3 * pad - info_w, field_h};
     RectF rp = {x + pad, y + 2 * pad + field_h, q.w, field_h};
     f->field[0] = q;
-    f->field[1] = term ? (RectF){0} : rp;
+    f->field[1] = searched ? (RectF){0} : rp;
     // The options are inside the field they change the meaning of, at its right end.
     field_draw_inset(app, r, app->win->ui_fonts, f->query, q, options_w + inset,
-                     app->win->focus == FOCUS_FIND, term ? S("Find in terminal") : S("Find"),
-                     app->win->scale, app->now_ns);
+                     app->win->focus == FOCUS_FIND, title, app->win->scale, app->now_ns);
     ui_find_options(app, q.x + q.w - options_w - inset, q.y + inset, field_h - 2 * inset, f->flags,
                     f->option);
-    if (!term)
+    if (!searched)
         field_draw(app, r, app->win->ui_fonts, f->replace, rp, app->win->focus == FOCUS_REPLACE,
                    S("Replace"), app->win->scale, app->now_ns);
     f32 tx = q.x + q.w + pad;

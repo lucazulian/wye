@@ -140,6 +140,10 @@ void thread_encode(const ThreadRecord *r, ByteBuf *out) {
             json_key(&w, "until");
             json_write_int(&w, n->until);
         }
+        if (n->pinned) {
+            json_key(&w, "pinned");
+            json_write_bool(&w, true);
+        }
         json_end_object(&w);
     }
     json_end_array(&w);
@@ -284,6 +288,8 @@ static void read_notes(Reader *rd, const JsonValue *notes, Transcript *t) {
         // When it was said, if the file says: a time that cannot be one is taken as unknown.
         n->at = MAX(number(o, "at"), 0);
         n->until = MAX(number(o, "until"), n->at);
+        // Only a message can be pinned: a pin on anything else is not one Wye wrote.
+        n->pinned = note_is_message(n) && json_bool(json_get(o, "pinned"), false);
     }
 }
 

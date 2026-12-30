@@ -266,6 +266,56 @@ aloud as a quote, errors after `**Error:**`.
 Cmd+C copies the selection of the conversation when there is one, and otherwise what is selected
 in the message box. A click in the message box, or showing another thread, drops the selection.
 
+### Finding text in the conversation
+
+The find bar searches the conversation of the thread shown, as it searches a file or a
+terminal:
+
+| To | Do |
+| --- | --- |
+| Open the bar on the conversation | The lens at the top of the panel, left of **+**; Cmd+F with the keyboard in the panel; Find in Thread… in the Agent menu and the panel's context menu (`agent-find`, from anywhere) |
+| Go to the next match, the previous | Enter, Shift+Enter in the bar; Cmd+G, Cmd+Shift+G also from the panel |
+| Match case, whole words, a regular expression | The three buttons in the field, or Alt+Cmd+C, Alt+Cmd+W, Alt+Cmd+R |
+| Close the bar | Escape. The keyboard goes back to the message box |
+
+The lens is lit while the bar is open on the conversation. The bar stands above the
+conversation and says which match is chosen and how many there are, `3/12`. Every match is
+marked in the text, the chosen one in another color; the newest match is chosen first, and the
+conversation scrolls to a match that is not in view. Text selected in the conversation, on one
+line, is what the bar looks for when it opens.
+
+![The find bar on a conversation: two matches marked, one chosen, and a pin above the answer](screenshots/agent-find.png)
+
+What is searched is what the conversation shows: your messages, the agent's answers, what it
+thought aloud, the lines of tool calls and what they show under them, errors and notes. Text
+is found as it reads, not as it was written in Markdown: `two and independent` is found in
+"**two** and *independent*", and `**two**` is not. A match may begin on one row and end on the
+next where a line was wrapped, and never holds a line break.
+
+The bar stays while the conversation goes on: the matches of an answer that arrives are
+counted, and the one chosen stays chosen. Another thread shown has its own matches. Another
+tab of the editor shown does not close the bar; hiding the panel does. Cmd+F in the editor
+moves the bar there.
+
+### Pinned messages
+
+A message worth finding again can be pinned: one of yours, or an answer of the agent's.
+
+| To | Do |
+| --- | --- |
+| Pin a message | Point at it and press the pin that shows above it, at the left; or right-click it, then Pin or Unpin Message. From the Agent menu or the command palette (`agent-pin-message`), with no message pointed at, the agent's last answer |
+| Take a pin away | Press the pin of the message, or the same command again |
+| Go to a pinned message | Pinned Messages… in the Agent menu and the panel's context menu (`agent-pinned-messages`): the list has the first line of each, who said it and when, in the order of the conversation. Choosing one scrolls the conversation to it; typing filters the list |
+
+A pin stands above a pinned message, at the left: after the time of a message of yours, over
+the first line of an answer. The message under the pointer shows an unlit pin at the same
+place. The pins are kept with the thread and come back with it. With an
+external agent that tells the conversation again when its session is loaded, a pin stays on a
+message that is told again as it was, at the same place.
+
+Tool calls, thoughts, errors and notes cannot be pinned. A message sent again after editing
+takes everything after it out of the thread, pinned messages included.
+
 ### Adding context to a message
 
 What you add shows as a chip above the text of the message, with a cross to take it out again.
@@ -532,6 +582,10 @@ resolution it writes is marked in the file like any other change.
 | `agent-copy-message` | | Panel context menu: Copy Message | Copy the message under the pointer, or the agent's last answer |
 | `agent-copy-thread` | | Panel context menu: Copy Thread | Copy the whole thread as Markdown |
 | `agent-compact-thread` | | Agent > Compact Thread; panel context menu: Compact Thread | Have Wye Agent's model write a summary of the thread and go on from it |
+| `agent-find` | Cmd+F (in the panel, as `find`) | Agent > Find in Thread…; panel context menu | Open the find bar on the conversation of the thread shown |
+| `agent-pin-message` | | Agent > Pin or Unpin Message; panel context menu | Pin the message under the pointer, or the agent's last answer; unpin one that is pinned |
+| `agent-pinned-messages` | | Agent > Pinned Messages…; panel context menu | List the pinned messages of the thread shown, go to one |
+| `agent-search-threads` | | Agent > Search Threads…; panel context menu | Search the messages of every thread of the project ([agent-threads.md](agent-threads.md#searching-every-thread)) |
 | `agent-edit-message` | | Panel context menu: Edit Message; Edit on a message's frame | Put a message you sent back into the field, to send it again in its place |
 | `agent-edit-cancel` | Escape (in the field) | Panel context menu: Cancel Editing | Stop editing a message sent; otherwise Escape's usual `cancel` |
 | `agent-queue-send-now` | Cmd+Enter (in the field) | Panel context menu: Send Next Queued Message Now | Stop the turn and send the first queued message |
@@ -1075,6 +1129,21 @@ The model chosen in the panel lasts for the run; Wye does not rewrite `settings.
 
 ## Limits
 
+- Find in the conversation searches line by line, 10,000 matches at most, and marks nothing
+  in the scrollbar. Pictures and the cards of attached files have no text to find. What it
+  marks is measured as plain text of the panel's font. Pins are per thread: there is no list
+  of the pins of every thread, and no key that steps from one pin to the next. The pin to
+  press is above the first line of a message: a long answer whose first line is out of view
+  is pinned from its context menu. The pins on the messages are not told to a screen reader
+  as buttons; the command is. With an external agent, a pin is lost when the agent tells a
+  message again in other words or at another place. The matches drawn and the pin's mark are
+  checked by application tests through where they are on screen, not by looking at pixels; the
+  drawing code itself is not reached by mutation testing, which was run on the headless parts
+  (`src/text/shown_find.c`,
+  `src/ai/thread_search.c`, the pins in `src/ai/agent.c` and `src/ai/thread_file.c`). The
+  mutants left alive there read one item past the end of a list, which the mutation build,
+  made without sanitizers, does not see, or change nothing a caller can tell; the limit of
+  1000 thread files read in a folder is not tested.
 - The web tools and the browser have their own list in
   [agent-browser.md](agent-browser.md#limits): above all, marking what a page says as content
   lowers the risk of a page steering the agent and does not remove it.

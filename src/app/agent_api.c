@@ -298,6 +298,14 @@ bool agent_query(App *app, Str name, Str arg, Arena *arena, Str *out, Str *error
     } else if (IS("agent.queued")) {
         const MessageQueue *q = agent_slot_queue(&s);
         *out = str_fmt(arena, "%zu", q ? q->items.len : 0);
+    } else if (IS("agent.pins")) {
+        // The pinned messages, as the places of their notes in the conversation: "2,5".
+        const Transcript *t = agent_slot_transcript(&s);
+        Str list = S("");
+        for (usize i = 0; t && i < t->notes.len; i++)
+            if (t->notes.items[i].pinned)
+                list = str_fmt(arena, "%.*s%s%zu", STR_ARG(list), list.len ? "," : "", i + 1);
+        *out = list;
     } else if (IS("agent.kept") || IS("agent.closed")) {
         ThreadSummary *list;
         u32 n = a->threads_dir ? thread_list(a->threads_dir, arena, &list) : 0, closed = 0;

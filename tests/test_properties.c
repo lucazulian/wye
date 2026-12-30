@@ -18,6 +18,8 @@
 #include "ai/proposal.h"
 #include "ai/agent.h"
 #include "ai/thread_file.h"
+#include "ai/thread_search.h"
+#include "text/shown_find.h"
 #include "ai/acp.h"
 #include "ai/command_rules.h"
 #include "ai/follow.h"
@@ -13614,4 +13616,203 @@ PROP(ignore_prop_rule_for_a_path_matches_it_alone, 400) {
     ignore_add(set, S(""), S("!unrelated\n"));
     PROP_CHECK(ignore_match(set, paths[0], is_dir));
     ignore_free(set);
+}
+
+// --- finding things again in the agent's conversations ---------------------------------------
+
+// Lines wrapped into rows at any place hold the matches the whole lines hold, and the parts of
+// a match, put together again, are what was matched.
+PROP(shown_find_prop_wrapped_rows_match_as_their_lines, 300) {
+    Arena *a = prop_arena(p);
+    Array(ShownRow) rows = {0};
+    Array(Str) lines = {0};
+    Array(u32) line_of = {0}; // the line each row is part of
+    u32 n = 0;
+    while (prop_more(p, &n, 3, 6)) {
+        Str line = prop_from(p, S("ab "), 24);
+        array_push(&lines, line);
+        // Cut it into rows: at a blank, which then goes, or anywhere else.
+        usize at = 0;
+        bool first = true;
+        u8 join = MDC_NEW_LINE;
+        do {
+            usize end = at + prop_range_u32(p, 1, 8);
+            if (end > line.len || prop_chance(p, 30)) end = line.len;
+            Str pad = first ? S("") : prop_from(p, S(" "), 3);
+            ShownRow row = {str_concat(a, pad, str_sub(line, at, end)), (u32)pad.len, join};
+            array_push(&rows, row);
+            array_push(&line_of, (u32)lines.len - 1);
+            first = false;
+            join = MDC_JOINED;
+            if (end < line.len && line.ptr[end] == ' ') {
+                join = MDC_AFTER_SPACE;
+                end++;
+            }
+            at = end;
+        } while (at < line.len);
+    }
+    // What is asked begins and ends with a letter, so no match is only the blank of a join.
+    Str query = prop_from(p, S("ab "), 4);
+    query = str_fmt(a, "%s%.*s%s", prop_bool(p) ? "a" : "b", STR_ARG(query),
+                    prop_bool(p)   ? "a"
+                    : prop_bool(p) ? "b"
+                                   : "");
+    if (query.ptr[query.len - 1] == ' ') query = str_concat(a, query, S("b"));
+    u32 flags = prop_bool(p) ? FIND_WORD : 0;
+    prop_note(p, "query \"%.*s\" flags %u, %zu lines in %zu rows", STR_ARG(query), flags, lines.len,
+              rows.len);
+    Search *s = search_new(query, flags, NULL);
+    ShownSpans spans = {0};
+    u32 found = shown_find(s, rows.items, rows.len, 1000, &spans);
+    // The same search on the lines as they were.
+    u32 want = 0;
+    usize k = 0;
+    for (usize i = 0; i < lines.len; i++) {
+        SearchHits hits = {0};
+        search_all(s, lines.items[i], 1000, &hits);
+        for (usize h = 0; h < hits.len; h++, want++) {
+            Str matched = str_sub(lines.items[i], hits.items[h].start, hits.items[h].end);
+            Str got = S("");
+            u32 last_row = 0;
+            bool any = false;
+            for (; k < spans.len && spans.items[k].match == want; k++) {
+                ShownSpan sp = spans.items[k];
+                PROP_CHECK(sp.row < rows.len && sp.start < sp.end);
+                if (sp.row >= rows.len) continue;
+                const ShownRow *row = &rows.items[sp.row];
+                PROP_CHECK_EQ(line_of.items[sp.row], i);
+                PROP_CHECK(sp.end <= row->text.len);
+                // Rows in order, each once, and never the indentation of one that goes on.
+                PROP_CHECK(!any || sp.row > last_row);
+                PROP_CHECK(row->join == MDC_NEW_LINE || sp.start >= row->pad);
+                if (any && row->join == MDC_AFTER_SPACE) got = str_concat(a, got, S(" "));
+                got = str_concat(a, got, str_sub(row->text, sp.start, MIN(sp.end, row->text.len)));
+                last_row = sp.row;
+                any = true;
+            }
+            PROP_CHECK_STR(got, matched);
+        }
+        array_free(&hits);
+    }
+    PROP_CHECK_EQ(found, want);
+    PROP_CHECK_EQ(k, spans.len);
+    // A limit gives the first matches, and no part of another.
+    if (found > 1) {
+        u32 max = prop_range_u32(p, 1, found - 1);
+        ShownSpans some = {0};
+        PROP_CHECK_EQ(shown_find(s, rows.items, rows.len, max, &some), max);
+        PROP_CHECK(some.len <= spans.len && some.len > 0);
+        for (usize i = 0; i < some.len && i < spans.len; i++) {
+            PROP_CHECK_EQ(some.items[i].match, spans.items[i].match);
+            PROP_CHECK_EQ(some.items[i].row, spans.items[i].row);
+            PROP_CHECK_EQ(some.items[i].start, spans.items[i].start);
+            PROP_CHECK_EQ(some.items[i].end, spans.items[i].end);
+        }
+        PROP_CHECK(some.len == spans.len || spans.items[some.len].match == max);
+        array_free(&some);
+    }
+    search_free(s);
+    array_free(&spans);
+    array_free(&rows);
+    array_free(&lines);
+    array_free(&line_of);
+}
+
+// Whether `text` holds `query`, the case of ASCII letters aside.
+static bool holds_ignoring_case(Str text, Str query) {
+    for (usize i = 0; i + query.len <= text.len; i++) {
+        usize k = 0;
+        while (k < query.len && (text.ptr[i + k] | 0x20) == (query.ptr[k] | 0x20)) k++;
+        if (k == query.len) return true;
+    }
+    return false;
+}
+
+// The search of the threads finds the messages a plain scan of them finds, in the order it
+// says, and each result's line is one line that holds what was asked.
+PROP(thread_search_prop_finds_what_a_scan_finds, 200) {
+    static const char *const words[] = {"alpha", "Beta", "GAMMA", "al", "pha", "\n", " ", "\t"};
+    static const NoteKind kinds[] = {NOTE_USER, NOTE_ASSISTANT, NOTE_THOUGHT,
+                                     NOTE_TOOL, NOTE_ERROR,     NOTE_INFO};
+    Arena *a = prop_arena(p);
+    enum { THREADS = 3 };
+    Transcript threads[THREADS] = {0};
+    ThreadIndex *x = thread_index_new();
+    for (u32 t = 0; t < THREADS; t++) {
+        u32 notes = 0;
+        while (prop_more(p, &notes, 3, 6)) {
+            Str text = S("");
+            u32 parts = 0;
+            while (prop_more(p, &parts, 4, 10))
+                text = str_concat(a, text, prop_one_of(p, words, ARRAY_LEN(words)));
+            transcript_add(&threads[t], kinds[prop_pick(p, ARRAY_LEN(kinds))], text);
+        }
+        thread_index_add(x, str_cstr(a, str_fmt(a, "id-%u", t)), "title", &threads[t]);
+    }
+    Str query = prop_one_of(p, words, 5);
+    u32 max = prop_range_u32(p, 1, 40);
+    prop_note(p, "query \"%.*s\", at most %u", STR_ARG(query), max);
+    ThreadFound *found;
+    u32 n = thread_index_search(x, query, max, a, &found);
+    u32 k = 0;
+    for (u32 t = 0; t < THREADS; t++)
+        for (usize i = threads[t].notes.len; i-- > 0;) {
+            const Note *note = &threads[t].notes.items[i];
+            Str text = {(const char *)note->text.items, note->text.len};
+            if (!note_is_message(note) || !holds_ignoring_case(text, query)) continue;
+            if (k < n) {
+                PROP_CHECK_STR(str_from_cstr(found[k].id), str_fmt(a, "id-%u", t));
+                PROP_CHECK_EQ(found[k].note, i);
+                PROP_CHECK_EQ(found[k].kind, note->kind);
+                PROP_CHECK_EQ(found[k].at, note->at);
+                PROP_CHECK(holds_ignoring_case(found[k].line, query));
+                PROP_CHECK(str_find_char(found[k].line, '\n') == STR_NPOS);
+                PROP_CHECK(str_find_char(found[k].line, '\t') == STR_NPOS);
+                PROP_CHECK(found[k].line.len <= THREAD_FOUND_LINE + 6);
+            }
+            k++;
+        }
+    PROP_CHECK_EQ(n, MIN(k, max));
+    thread_index_free(x);
+    for (u32 t = 0; t < THREADS; t++) transcript_clear(&threads[t]);
+}
+
+// The pins of a thread are those of its file read back, and only messages have one.
+PROP(threads_prop_pins_survive_the_file, 150) {
+    static const NoteKind kinds[] = {NOTE_USER, NOTE_ASSISTANT, NOTE_THOUGHT,
+                                     NOTE_TOOL, NOTE_ERROR,     NOTE_INFO};
+    Arena *a = prop_arena(p);
+    ThreadRecord r = {0};
+    thread_new_id(r.id, sizeof r.id);
+    u32 notes = 0;
+    while (prop_more(p, &notes, 4, 12))
+        transcript_add(&r.transcript, kinds[prop_pick(p, ARRAY_LEN(kinds))], prop_utf8(p, 12));
+    // Pinned and unpinned in any order, anywhere: what is left is what the last word was.
+    u32 steps = 0;
+    while (prop_more(p, &steps, 4, 16) && r.transcript.notes.len) {
+        usize i = prop_pick(p, (u32)r.transcript.notes.len);
+        bool on = prop_bool(p);
+        const Note *note = &r.transcript.notes.items[i];
+        bool message = note_is_message(note), before = note->pinned;
+        PROP_CHECK_EQ(transcript_pin(&r.transcript, i, on), message);
+        PROP_CHECK_EQ(note->pinned, message ? on : before);
+    }
+    ByteBuf json = {0};
+    thread_encode(&r, &json);
+    ThreadRecord back;
+    Str why = {0};
+    bool ok = thread_decode((Str){(const char *)json.items, json.len}, &back, a, &why);
+    PROP_CHECK(ok);
+    if (ok) {
+        PROP_CHECK_EQ(back.transcript.notes.len, r.transcript.notes.len);
+        for (usize i = 0; i < back.transcript.notes.len && i < r.transcript.notes.len; i++) {
+            PROP_CHECK_EQ(back.transcript.notes.items[i].pinned,
+                          r.transcript.notes.items[i].pinned);
+            PROP_CHECK(!back.transcript.notes.items[i].pinned ||
+                       note_is_message(&back.transcript.notes.items[i]));
+        }
+        thread_record_free(&back);
+    }
+    array_free(&json);
+    transcript_clear(&r.transcript);
 }
