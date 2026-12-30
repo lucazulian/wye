@@ -684,8 +684,8 @@ Str git_unstage_lines(Arena *arena, Str head, Str index, Str text, u32 first, u3
     DiffHunks diff = {0};
     diff_lines(index, text, &diff);
     i64 from = row_before(&diff, first, true), to = row_before(&diff, last, false);
-    array_free(&diff);
-    if (last < first || to < from) return index;
+    array_free(&diff); // mutate: ignore (a leak, which no test on macOS sees)
+    if (last < first || to < from) return index; // mutate: ignore (else the index is remade)
     // The commit's text, with what the index changed before those rows and after them.
     Str before = from > 0 ? git_stage_lines(arena, head, index, 0, (u32)from - 1) : head;
     // Past the index's last line there is nothing more to keep: the newline at its end goes

@@ -243,6 +243,35 @@ TEST(keymap_set_reads_past_comments_and_nested_values) {
     arena_free(a);
 }
 
+// Found by fuzz_keymap: a NUL in a comment ended the text for one reader and not the other.
+TEST(keymap_set_with_a_nul_in_a_comment) {
+    Arena *a = arena_new(0);
+    Str out = {0}, error = {0};
+    Str text = {"//\0\n[]", 6};
+    bool set = keymap_set(text, S(""), S("f2"), S("x"), false, a, &out, &error);
+    Keymap km = {0};
+    if (set) {
+        CHECK(keymap_load(&km, out, a, &error));
+        CHECK_EQ(km.len, 1);
+    } else {
+        CHECK(error.len > 0);
+    }
+    array_free(&km);
+    arena_free(a);
+}
+
+// Found by fuzz_keymap: the byte order mark was taken for the array's bracket.
+TEST(keymap_set_in_a_file_that_begins_with_a_byte_order_mark) {
+    Arena *a = arena_new(0);
+    CHECK_STR(set(a, "\xEF\xBB\xBF[9]\t", "", "f2", "x", false),
+              S("\xEF\xBB\xBF[9,\n    {\n        \"bindings\": {\n            \"f2\": \"x\"\n"
+                "        }\n    }]\t"));
+    CHECK_STR(set(a, "\xEF\xBB\xBF[]", "", "f2", "x", false),
+              S("\xEF\xBB\xBF[\n    {\n        \"bindings\": {\n            \"f2\": \"x\"\n"
+                "        }\n    }\n]"));
+    arena_free(a);
+}
+
 TEST(keymap_set_refuses_what_it_cannot_read) {
     Arena *a = arena_new(0);
     Str out = S("untouched"), error = {0};

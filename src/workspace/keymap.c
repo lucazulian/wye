@@ -418,7 +418,8 @@ static usize skip_value(Str t, usize i) {
 // The items of the array the text is, where each is written; *open is the bracket that
 // starts it and *last_comma the comma after the last item, or 0 for none.
 static void array_items(Str t, Spans *out, usize *open, usize *last_comma) {
-    usize i = skip_blanks(t, 0);
+    // The mark some editors begin a file with is skipped, as the parser skips it.
+    usize i = skip_blanks(t, str_starts_with(t, S("\xEF\xBB\xBF")) ? 3 : 0);
     *open = i;
     *last_comma = 0;
     i = skip_blanks(t, i + 1);
@@ -458,6 +459,11 @@ static Str new_group(Arena *arena, Str context, Str keys, Str value) {
                    STR_ARG(head), STR_ARG(quoted(arena, keys)), STR_ARG(value));
 }
 
+// The file's text is joined as bytes: a format would stop at a NUL in it.
+static Str join3(Arena *arena, Str a, Str b, Str c) {
+    return str_concat(arena, str_concat(arena, a, b), c);
+}
+
 bool keymap_set(Str text, Str context, Str keys, Str action, bool remove, Arena *arena, Str *out,
                 Str *error) {
     Str unused;
@@ -478,9 +484,9 @@ bool keymap_set(Str text, Str context, Str keys, Str action, bool remove, Arena 
             *out = text;
             return true;
         }
-        const char *gap = text.len && text.ptr[text.len - 1] != '\n' ? "\n" : "";
-        *out = str_fmt(arena, "%.*s%s[\n%.*s\n]\n", STR_ARG(text), gap,
-                       STR_ARG(new_group(arena, context, keys, value)));
+        Str gap = text.len && text.ptr[text.len - 1] != '\n' ? S("\n[\n") : S("[\n");
+        *out = join3(arena, text, gap,
+                     str_concat(arena, new_group(arena, context, keys, value), S("\n]\n")));
         return true;
     }
     if (root->type != JSON_ARRAY) {
@@ -526,21 +532,20 @@ bool keymap_set(Str text, Str context, Str keys, Str action, bool remove, Arena 
             ok = jsonc_set(part, path, 2, value, arena, &part, error);
         }
         if (ok)
-            result = str_fmt(arena, "%.*s%.*s%.*s", STR_ARG(str_sub(result, 0, at.start)),
-                             STR_ARG(part), STR_ARG(str_sub(result, at.end, result.len)));
+            result = join3(arena, str_sub(result, 0, at.start), part,
+                           str_sub(result, at.end, result.len));
     }
     if (ok && !remove && first < 0) {
         Str group = new_group(arena, context, keys, value);
         if (items.len) {
             usize at = last_comma ? last_comma + 1 : items.items[items.len - 1].end;
-            result = str_fmt(arena, "%.*s%s\n%.*s%.*s", STR_ARG(str_sub(result, 0, at)),
-                             last_comma ? "" : ",", STR_ARG(group),
-                             STR_ARG(str_sub(result, at, result.len)));
+            group = join3(arena, last_comma ? S("\n") : S(",\n"), group, S(""));
+            result = join3(arena, str_sub(result, 0, at), group, str_sub(result, at, result.len));
         } else {
             Str rest = str_sub(result, open + 1, result.len);
             bool own_line = str_find_char(rest, '\n') < str_find_char(rest, ']');
-            result = str_fmt(arena, "%.*s\n%.*s%s%.*s", STR_ARG(str_sub(result, 0, open + 1)),
-                             STR_ARG(group), own_line ? "" : "\n", STR_ARG(rest));
+            group = join3(arena, S("\n"), group, own_line ? S("") : S("\n"));
+            result = join3(arena, str_sub(result, 0, open + 1), group, rest);
         }
     }
     array_free(&items); // mutate: ignore (a leak, which no test on macOS sees)

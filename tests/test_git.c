@@ -365,6 +365,48 @@ TEST(git_unstage_lines_examples) {
     arena_free(a);
 }
 
+// The rows are the text's, and the text has changed since the index was written.
+TEST(git_unstage_lines_of_a_text_that_moved_on) {
+    Arena *a = arena_new(0);
+    Str head = S("a\nb\nc\n"), index = S("A\nB\nC\n");
+    // Each row alone, with staged changes before it and after it.
+    CHECK_STR(git_unstage_lines(a, head, index, index, 0, 0), S("a\nB\nC\n"));
+    CHECK_STR(git_unstage_lines(a, head, index, index, 1, 1), S("A\nb\nC\n"));
+    CHECK_STR(git_unstage_lines(a, head, index, index, 2, 2), S("A\nB\nc\n"));
+    // Two lines changed again: the second is the index's second.
+    CHECK_STR(git_unstage_lines(a, head, index, S("A2\nB2\nC\n"), 1, 1), S("A\nb\nC\n"));
+    // B changed again and a line added under it, which is no line of the index: alone it
+    // takes nothing back, and a selection that begins or ends on it stops at its neighbour.
+    Str text = S("A\nB2\nX\nC\n");
+    CHECK_STR(git_unstage_lines(a, head, index, text, 2, 2), index);
+    CHECK_STR(git_unstage_lines(a, head, index, text, 2, 3), S("A\nB\nc\n"));
+    CHECK_STR(git_unstage_lines(a, head, index, text, 1, 2), S("A\nb\nC\n"));
+    CHECK_STR(git_unstage_lines(a, head, index, text, 3, 3), S("A\nB\nc\n"));
+    // The same with a line added between two the index has.
+    text = S("A\nX\nB\nC\n");
+    CHECK_STR(git_unstage_lines(a, head, index, text, 1, 1), index);
+    CHECK_STR(git_unstage_lines(a, head, index, text, 2, 2), S("A\nb\nC\n"));
+    // Lines added in two places: the rows after both are counted from both.
+    CHECK_STR(git_unstage_lines(a, head, index, S("new\nA\nB\nmid\nC\n"), 4, 4), S("A\nB\nc\n"));
+    arena_free(a);
+}
+
+TEST(git_unstage_lines_at_the_end_of_the_index) {
+    Arena *a = arena_new(0);
+    // An index that does not end with a newline has its last line all the same.
+    Str head = S("a\nb\nc"), index = S("a\nB\nC");
+    CHECK_STR(git_unstage_lines(a, head, index, index, 1, 1), S("a\nb\nC"));
+    CHECK_STR(git_unstage_lines(a, head, index, index, 2, 2), S("a\nB\nc"));
+    // The newline at the end goes with the last line: staged with it, and taken back with it.
+    CHECK_STR(git_unstage_lines(a, S("a\nb"), S("a\nB\n"), S("a\nB\n"), 1, 1), S("a\nb"));
+    CHECK_STR(git_unstage_lines(a, S("a\nb\n"), S("a\nB"), S("a\nB"), 1, 1), S("a\nb\n"));
+    CHECK_STR(git_unstage_lines(a, S("a\n"), S("a\nb\n"), S("a\nb\n"), 1, 1), S("a\n"));
+    CHECK_STR(git_unstage_lines(a, S("a\n"), S("A\nb"), S("A\nb"), 1, 1), S("A\n"));
+    // An empty first line is a line.
+    CHECK_STR(git_unstage_lines(a, S("x\nb\n"), S("\nB\n"), S("\nB\n"), 0, 0), S("x\nB\n"));
+    arena_free(a);
+}
+
 TEST(git_stage_lines_examples) {
     Arena *a = arena_new(0);
     Str index = S("a\nb\nc\nd\n");
